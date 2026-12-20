@@ -9,8 +9,9 @@
     "dev": "pnpm --filter @oxihelm/desktop dev",
     "build": "pnpm --filter @oxihelm/desktop build",
     "typecheck": "pnpm --filter @oxihelm/desktop typecheck",
-    "tauri:dev": "pnpm --filter @oxihelm/desktop tauri dev",
-    "tauri:build": "pnpm --filter @oxihelm/desktop tauri build",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
     "rust:check": "cargo check --workspace",
     "rust:test": "cargo test --workspace --exclude oxihelm-desktop"
   },
