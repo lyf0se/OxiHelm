@@ -22,6 +22,8 @@ import { AiCopilotDrawer } from "./components/AiCopilotDrawer";
 import { ConnectionModal } from "./components/ConnectionModal";
 import { VaultGate } from "./components/VaultGate";
 import { isTauriRuntime, oxiBridge } from "./lib/bridge";
+import { DevWorkbench } from "./modules/DevWorkbench";
+import { TestWorkbench } from "./modules/TestWorkbench";
 import type {
   AppOverview,
   ConnectionKind,
@@ -269,7 +271,8 @@ export function App() {
           />
         ) : (
           <>
-            {/* 左侧统一连接管理栏 */}
+            {/* 左侧统一连接管理栏（测试模块自带加密请求集合栏，故自动隐藏避免四栏过窄） */}
+            {activeNav !== "test" && (
             <aside className="flex w-72 shrink-0 flex-col border-r border-slate-800 bg-[#13161C]">
               <div className="flex items-center gap-2 border-b border-slate-800 p-3">
                 <div className="relative flex-1">
@@ -376,11 +379,22 @@ export function App() {
                 )}
               </div>
             </aside>
+            )}
 
             {/* 中央主工作区 */}
-            <main className="flex min-w-0 flex-1 flex-col overflow-y-auto p-6">
-              {selectedConn?.env === "prod" && (
-                <div className="mb-4 flex items-center justify-between rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-xs text-red-200">
+            <main
+              className={
+                activeNav === "dev" || activeNav === "test"
+                  ? "flex min-w-0 flex-1 flex-col overflow-hidden"
+                  : "flex min-w-0 flex-1 flex-col overflow-y-auto p-6"
+              }
+            >
+              {activeNav !== "test" && selectedConn?.env === "prod" && (
+                <div
+                  className={`flex shrink-0 items-center justify-between border border-red-500/40 bg-red-500/10 px-4 py-2 text-xs text-red-200 ${
+                    activeNav === "dev" ? "border-x-0 border-t-0" : "mb-4 rounded-xl"
+                  }`}
+                >
                   <div className="flex items-center gap-2 font-medium">
                     <Shield className="h-4 w-4 text-red-400" />
                     生产环境红线保护已激活：当前选中「{selectedConn.name}」，所有写操作将强制升级为
@@ -453,7 +467,13 @@ export function App() {
                 </div>
               )}
 
-              {activeNav !== "home" && (
+              {activeNav === "dev" && (
+                <DevWorkbench connection={selectedConn} onNotify={showToast} />
+              )}
+
+              {activeNav === "test" && <TestWorkbench onNotify={showToast} />}
+
+              {activeNav !== "home" && activeNav !== "dev" && activeNav !== "test" && (
                 <div className="mx-auto w-full max-w-4xl space-y-5">
                   <div className="rounded-2xl border border-slate-800 bg-[#161920] p-6">
                     <div className="flex items-center gap-3">
@@ -463,12 +483,8 @@ export function App() {
                           {NAV_ITEMS.find((n) => n.id === activeNav)?.label}工作区
                         </h2>
                         <p className="text-xs text-slate-400">
-                          {activeNav === "dev" &&
-                            "Phase 1 优先交付：MySQL / SQLite / Redis 统一驱动、类 Navicat 对象树、表格内联编辑与 SQL/自然语言混合查询。"}
                           {activeNav === "ops" &&
-                            "Phase 1 优先交付：基于 russh 的多标签分屏 SSH 终端、并排 SFTP 文件中心与本地安全端口转发。"}
-                          {activeNav === "test" &&
-                            "Phase 1 优先交付 HTTP API 调试与 cURL 导入导出；Phase 2 接入 MITM HTTPS 抓包与高并发压测引擎。"}
+                            "Phase 1.2 即将交付：基于 russh 的多标签分屏 SSH 终端、并排 SFTP 文件中心与本地安全端口转发。"}
                           {activeNav === "services" &&
                             "Phase 3 规划：本地多版本 MySQL / Redis / Nginx / Java / Node / Python 一键隔离安装与自动建连。"}
                           {activeNav === "toolbox" &&
@@ -537,7 +553,7 @@ export function App() {
         <div className="flex items-center gap-4">
           <span>内核：Rust Workspace ({overview?.version ?? "..."})</span>
           <span>已加密连接：{overview?.vault.connectionCount ?? 0}</span>
-          <span>安全状态：{unlocked ? "已解锁（AES-256-GCM）" : "已锁定"}</span>
+          <span>Phase 1.1：SQLite / MySQL / Redis / HTTP API 已上线</span>
         </div>
         <div>Ctrl+K 快速跳转 · Apache-2.0 开源本地优先</div>
       </footer>

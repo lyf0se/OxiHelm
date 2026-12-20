@@ -39,6 +39,12 @@ zeroize = { version = "1.8", features = ["derive"] }
 # SQL 解析（AI 安全风控）
 sqlparser = "0.53"
 
+# 异步运行时与网络/数据库驱动（统一使用 native-tls，Windows 走系统 SChannel 零 OpenSSL 依赖）
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "charset", "http2", "system-proxy", "json", "gzip"] }
+mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "native-tls-tls"] }
+redis = { version = "1", default-features = false, features = ["tokio-comp", "tokio-native-tls-comp"] }
+
 # Tauri 2 桌面框架
 tauri = { version = "2", features = [] }
 tauri-build = { version = "2", features = [] }
@@ -48,6 +54,7 @@ oxihelm-types = { path = "crates/oxihelm-types" }
 oxihelm-vault = { path = "crates/oxihelm-vault" }
 oxihelm-ai = { path = "crates/oxihelm-ai" }
 oxihelm-db = { path = "crates/oxihelm-db" }
+oxihelm-test = { path = "crates/oxihelm-test" }
 oxihelm-core = { path = "crates/oxihelm-core" }
 
 [profile.dev]

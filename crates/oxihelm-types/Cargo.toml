@@ -10,5 +10,6 @@ description = "OxiHelm 公共领域模型、错误定义与安全风控契约"
 
 [dependencies]
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 chrono.workspace = true

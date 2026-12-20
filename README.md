@@ -18,8 +18,9 @@
 
 ## 分阶段路线图
 
-- [x] **Phase 0（当前已落地）**：Rust Workspace 工程底座、零知识加密保险库（`oxihelm-vault`）、AI 三级风控解析引擎（`oxihelm-ai`）、Tauri 2 安全桥接与 React + TypeScript 7 大模块工作台壳子。
-- [ ] **Phase 1（MVP v0.1，推进中）**：SSH/SFTP 终端与文件传输、MySQL / SQLite / Redis 工作台、HTTP API 调试器（支持 cURL 导入导出）、BYOK AI 助手与确认执行闭环。
+- [x] **Phase 0（已落地）**：Rust Workspace 工程底座、零知识加密保险库（`oxihelm-vault`）、AI 三级风控解析引擎（`oxihelm-ai`）、Tauri 2 安全桥接与 React + TypeScript 7 大模块工作台壳子。
+- [x] **Phase 1.1（已落地）**：真实 SQLite / MySQL / Redis 开发工作台（连通测试、对象树浏览、SQL 执行、CSV/JSON 导出、Redis SCAN 扫描与命令执行）、真实 HTTP API 与 cURL 双向引擎、AES-256-GCM 加密请求集合，以及 Rust 服务端强制风控校验闭环。
+- [ ] **Phase 1.2（下一步）**：基于 `russh` 的多标签分屏 SSH/SFTP 终端与文件传输、BYOK AI 助手对话（DeepSeek / OpenAI / Ollama 本地模型）与自然语言生成执行闭环。
 - [ ] **Phase 2（Beta v0.5）**：MITM 本地 HTTPS 抓包调试与一键回放、Rust 高并发接口压测引擎、AI 自动生成测试用例、Docker 容器管理与高频离线工具箱（端口查杀、2FA 等）。
 - [ ] **Phase 3（v1.0）**：本地多版本软件服务管理、内置 MCP Server、CLI 模式、端到端加密自建同步（WebDAV / Git / S3）与三端自动打包发布。
 
@@ -38,9 +39,9 @@ oxihelm/
 │   ├── oxihelm-types/         # 全局公共数据结构、风控分级与统一错误定义
 │   ├── oxihelm-vault/         # Argon2id + AES-256-GCM 零知识加密保险库（SQLite）
 │   ├── oxihelm-ai/            # SQL / Shell 静态风控引擎与 AI Agent 协议底座
-│   ├── oxihelm-db/            # 数据库统一抽象与驱动引擎（Phase 1 持续完善）
-│   ├── oxihelm-ops/           # SSH / SFTP / PTY / Docker 运维引擎（Phase 1 持续完善）
-│   ├── oxihelm-test/          # HTTP API / 抓包 / 压测引擎（Phase 1 持续完善）
+│   ├── oxihelm-db/            # SQLite / MySQL / Redis 真实驱动引擎
+│   ├── oxihelm-ops/           # SSH / SFTP / PTY / Docker 运维引擎（Phase 1.2 接入）
+│   ├── oxihelm-test/          # HTTP API / cURL 双向引擎（后续叠加抓包与压测）
 │   └── oxihelm-core/          # 应用编排中枢（聚合所有领域引擎）
 └── docs/
     └── DESIGN.md              # 完整架构设计文档

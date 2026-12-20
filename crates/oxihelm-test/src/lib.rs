@@ -1,35 +1,111 @@
-//! OxiHelm 测试实验室引擎契约（Phase 1 接入 HTTP API + cURL，Phase 2 接入 MITM 抓包与压测）。
+//! OxiHelm 测试实验室引擎（Phase 1：HTTP API 调试与 cURL 双向引擎）。
 
-use serde::{Deserialize, Serialize};
+pub mod curl;
+pub mod http_client;
 
-/// 单个 HTTP API 请求定义（支持纯文本 YAML 落盘以便 Git 协作）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ApiRequestSpec {
-    /// 请求名称。
-    pub name: String,
-    /// HTTP 方法（GET / POST / PUT / DELETE / PATCH 等）。
-    pub method: String,
-    /// 完整 URL（支持 `{{env_var}}` 模板变量）。
-    pub url: String,
-    /// 请求头键值对。
-    pub headers: Vec<(String, String)>,
-    /// 可选请求体文本。
-    pub body: Option<String>,
-}
+pub use curl::{export_curl, parse_curl};
+pub use http_client::send_request;
 
-/// HTTP 响应摘要结构。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ApiResponseSummary {
-    /// HTTP 状态码。
-    pub status: u16,
-    /// 总耗时（毫秒）。
-    pub elapsed_ms: u64,
-    /// 响应字节大小。
-    pub size_bytes: usize,
-    /// 响应头键值对。
-    pub headers: Vec<(String, String)>,
-    /// 响应体文本。
-    pub body: String,
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxihelm_types::{EnvironmentTag, HttpHeader, HttpRequestInput};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn test_curl_parse_and_export_roundtrip() {
+        let raw = r#"curl -u admin:pass123 \
+          --json '{"hello":"oxihelm"}' \
+          -H 'X-Trace-Id: trace-001' \
+          https://api.example.com/v1/echo"#;
+
+        let parsed = parse_curl(raw).unwrap();
+        assert_eq!(parsed.method, "POST");
+        assert_eq!(parsed.url, "https://api.example.com/v1/echo");
+        assert_eq!(parsed.body.as_deref(), Some("{\"hello\":\"oxihelm\"}"));
+        assert!(parsed
+            .headers
+            .iter()
+            .any(|h| h.key == "Authorization" && h.value.starts_with("Basic ")));
+        assert!(parsed
+            .headers
+            .iter()
+            .any(|h| h.key == "X-Trace-Id" && h.value == "trace-001"));
+
+        let exported = export_curl(&parsed);
+        assert!(exported.contains("curl -X POST"));
+        assert!(exported.contains("https://api.example.com/v1/echo"));
+        assert!(exported.contains("trace-001"));
+    }
+
+    #[tokio::test]
+    async fn test_loopback_http_get_and_post() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap();
+                let req_text = String::from_utf8_lossy(&buf[..n]);
+                let is_post = req_text.starts_with("POST ");
+                let body = if is_post {
+                    r#"{"method":"POST","ok":true}"#
+                } else {
+                    r#"{"method":"GET","ok":true}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let get_res = send_request(&HttpRequestInput {
+            id: None,
+            name: "GET 测试".to_string(),
+            method: "GET".to_string(),
+            url: format!("http://{addr}/ping"),
+            headers: vec![],
+            body: None,
+            timeout_ms: Some(5000),
+            follow_redirects: false,
+            env: EnvironmentTag::Dev,
+            confirmed: false,
+            confirm_phrase: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(get_res.status, 200);
+        assert!(get_res.is_json);
+        assert!(get_res.body.contains("GET"));
+
+        let post_res = send_request(&HttpRequestInput {
+            id: None,
+            name: "POST 测试".to_string(),
+            method: "POST".to_string(),
+            url: format!("http://{addr}/echo"),
+            headers: vec![HttpHeader {
+                key: "Content-Type".to_string(),
+                value: "application/json".to_string(),
+                enabled: true,
+            }],
+            body: Some(r#"{"msg":"hi"}"#.to_string()),
+            timeout_ms: Some(5000),
+            follow_redirects: false,
+            env: EnvironmentTag::Dev,
+            confirmed: true,
+            confirm_phrase: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(post_res.status, 200);
+        assert!(post_res.body.contains("POST"));
+
+        server.await.unwrap();
+    }
 }

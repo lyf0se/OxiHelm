@@ -2,9 +2,22 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AppOverview,
   ConnectionSummary,
+  DbQueryInput,
+  DbQueryResult,
+  DbSchemaTree,
+  DbTestResult,
+  HttpRequestInput,
+  HttpResponseResult,
+  RedisCommandInput,
+  RedisCommandResult,
+  RedisKeyDetail,
+  RedisKeyEntry,
+  RedisScanInput,
   RiskAssessInput,
   RiskAssessment,
   SaveConnectionInput,
+  SaveHttpRequestInput,
+  SavedHttpRequest,
   VaultStatus,
 } from "../types/oxihelm";
 
@@ -12,6 +25,9 @@ import type {
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
+
+const DESKTOP_ONLY_MSG =
+  "此功能依赖 Rust 原生引擎，请在本地终端运行 pnpm tauri:dev 打开桌面端使用。";
 
 // ---------------------------------------------------------------------------
 // 纯浏览器开发预览降级实现（仅在脱离 Tauri 容器单独运行 `vite` 时启用）
@@ -105,23 +121,23 @@ export const oxiBridge = {
         {
           id: "dev-db",
           name: "开发工作台（数据库 & Redis）",
-          phase: "Phase 1",
-          ready: false,
-          description: "首期支持 MySQL / SQLite / Redis 对象树、表编辑与自然语言 SQL",
+          phase: "Phase 1.1",
+          ready: true,
+          description: "已接入 SQLite / MySQL / Redis 连通探测、对象树、SQL 与键空间执行",
         },
         {
           id: "ops-ssh",
           name: "运维中枢（SSH & SFTP）",
-          phase: "Phase 1",
+          phase: "Phase 1.2",
           ready: false,
           description: "基于 russh 的多标签分屏终端、并排 SFTP 传输与本地端口转发",
         },
         {
           id: "test-api",
-          name: "测试实验室（HTTP API & 抓包压测）",
-          phase: "Phase 1/2",
-          ready: false,
-          description: "cURL 导入导出、Git 友好集合，后续接入 MITM 抓包与高并发压测引擎",
+          name: "测试实验室（HTTP API & cURL）",
+          phase: "Phase 1.1",
+          ready: true,
+          description: "已接入真实 HTTP 请求执行、cURL 导入导出与加密集合，后续叠加抓包与压测",
         },
       ],
     };
@@ -206,5 +222,71 @@ export const oxiBridge = {
       return invoke<RiskAssessment>("assess_command_risk", { input });
     }
     return mockAssessRisk(input);
+  },
+
+  // -------------------------------------------------------------------------
+  // 数据库与 Redis 真实驱动调用
+  // -------------------------------------------------------------------------
+  async dbTestConnection(connectionId: string): Promise<DbTestResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<DbTestResult>("db_test_connection", { connectionId });
+  },
+
+  async dbSchemaTree(connectionId: string): Promise<DbSchemaTree> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<DbSchemaTree>("db_schema_tree", { connectionId });
+  },
+
+  async dbExecuteQuery(input: DbQueryInput): Promise<DbQueryResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<DbQueryResult>("db_execute_query", { input });
+  },
+
+  async redisScanKeys(input: RedisScanInput): Promise<RedisKeyEntry[]> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<RedisKeyEntry[]>("redis_scan_keys", { input });
+  },
+
+  async redisKeyDetail(connectionId: string, key: string): Promise<RedisKeyDetail> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<RedisKeyDetail>("redis_key_detail", { connectionId, key });
+  },
+
+  async redisExecuteCommand(input: RedisCommandInput): Promise<RedisCommandResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<RedisCommandResult>("redis_execute_command", { input });
+  },
+
+  // -------------------------------------------------------------------------
+  // HTTP API、cURL 与加密请求集合
+  // -------------------------------------------------------------------------
+  async httpSendRequest(input: HttpRequestInput): Promise<HttpResponseResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<HttpResponseResult>("http_send_request", { input });
+  },
+
+  async httpParseCurl(raw: string): Promise<HttpRequestInput> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<HttpRequestInput>("http_parse_curl", { raw });
+  },
+
+  async httpExportCurl(input: HttpRequestInput): Promise<string> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<string>("http_export_curl", { input });
+  },
+
+  async listHttpRequests(): Promise<SavedHttpRequest[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<SavedHttpRequest[]>("list_http_requests");
+  },
+
+  async saveHttpRequest(input: SaveHttpRequestInput): Promise<SavedHttpRequest> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<SavedHttpRequest>("save_http_request", { input });
+  },
+
+  async deleteHttpRequest(id: string): Promise<void> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<void>("delete_http_request", { id });
   },
 };

@@ -1,21 +1,13 @@
-//! OxiHelm 数据库与缓存引擎统一契约（Phase 1 接入 MySQL / SQLite / Redis 驱动）。
+//! OxiHelm 数据库与缓存真实驱动引擎（Phase 1：SQLite / MySQL / Redis）。
 
-use oxihelm_types::ConnectionKind;
-use serde::{Deserialize, Serialize};
+pub mod mysql;
+pub mod redis_driver;
+pub mod sqlite;
 
-/// 单次 SQL / Redis 查询结果的结构化描述。
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QueryExecutionResult {
-    /// 列名列表。
-    pub columns: Vec<String>,
-    /// 行数据（JSON 值二维数组，便于精确表达 NULL、数字与字符串）。
-    pub rows: Vec<Vec<serde_json::Value>>,
-    /// 影响行数（DML 写入时有效）。
-    pub affected_rows: u64,
-    /// 执行耗时（毫秒）。
-    pub elapsed_ms: u64,
-}
+use oxihelm_types::{
+    ConnectionKind, ConnectionSummary, DbQueryResult, DbSchemaTree, DbTestResult, OxiError,
+    OxiResult, RedisCommandResult, RedisKeyDetail, RedisKeyEntry,
+};
 
 /// Phase 1 首期支持的数据库引擎清单。
 pub fn supported_engines() -> &'static [ConnectionKind] {
@@ -24,4 +16,151 @@ pub fn supported_engines() -> &'static [ConnectionKind] {
         ConnectionKind::Sqlite,
         ConnectionKind::Redis,
     ]
+}
+
+/// 按连接类型统一测试连通性。
+pub async fn test_connection(
+    conn_info: &ConnectionSummary,
+    secret: Option<&str>,
+) -> OxiResult<DbTestResult> {
+    match conn_info.kind {
+        ConnectionKind::Sqlite => sqlite::test_connection(conn_info.host.clone()).await,
+        ConnectionKind::Mysql => mysql::test_connection(conn_info, secret).await,
+        ConnectionKind::Redis => redis_driver::test_connection(conn_info, secret).await,
+        other => Err(OxiError::NotImplemented(format!(
+            "当前版本暂未接入 {other:?} 实时驱动，规划于后续阶段"
+        ))),
+    }
+}
+
+/// 按连接类型获取数据库 Schema 对象树。
+pub async fn fetch_schema_tree(
+    conn_info: &ConnectionSummary,
+    secret: Option<&str>,
+) -> OxiResult<DbSchemaTree> {
+    match conn_info.kind {
+        ConnectionKind::Sqlite => sqlite::fetch_schema_tree(conn_info.host.clone()).await,
+        ConnectionKind::Mysql => mysql::fetch_schema_tree(conn_info, secret).await,
+        other => Err(OxiError::NotImplemented(format!(
+            "{other:?} 不支持关系型 Schema 对象树"
+        ))),
+    }
+}
+
+/// 按连接类型执行 SQL 语句。
+pub async fn execute_sql(
+    conn_info: &ConnectionSummary,
+    secret: Option<&str>,
+    database: Option<&str>,
+    sql: &str,
+) -> OxiResult<DbQueryResult> {
+    match conn_info.kind {
+        ConnectionKind::Sqlite => {
+            sqlite::execute_query(conn_info.host.clone(), sql.to_string()).await
+        }
+        ConnectionKind::Mysql => mysql::execute_query(conn_info, secret, database, sql).await,
+        other => Err(OxiError::NotImplemented(format!(
+            "{other:?} 不支持 SQL 执行接口"
+        ))),
+    }
+}
+
+/// 扫描 Redis 键空间。
+pub async fn redis_scan_keys(
+    conn_info: &ConnectionSummary,
+    secret: Option<&str>,
+    pattern: &str,
+    count: usize,
+) -> OxiResult<Vec<RedisKeyEntry>> {
+    if conn_info.kind != ConnectionKind::Redis {
+        return Err(OxiError::Validation(
+            "仅 Redis 连接支持键空间扫描".to_string(),
+        ));
+    }
+    redis_driver::scan_keys(conn_info, secret, pattern, count).await
+}
+
+/// 读取 Redis 键详情。
+pub async fn redis_get_key_detail(
+    conn_info: &ConnectionSummary,
+    secret: Option<&str>,
+    key: &str,
+) -> OxiResult<RedisKeyDetail> {
+    if conn_info.kind != ConnectionKind::Redis {
+        return Err(OxiError::Validation(
+            "仅 Redis 连接支持读取键详情".to_string(),
+        ));
+    }
+    redis_driver::get_key_detail(conn_info, secret, key).await
+}
+
+/// 执行 Redis 原生命令。
+pub async fn redis_execute_command(
+    conn_info: &ConnectionSummary,
+    secret: Option<&str>,
+    command: &str,
+) -> OxiResult<RedisCommandResult> {
+    if conn_info.kind != ConnectionKind::Redis {
+        return Err(OxiError::Validation(
+            "仅 Redis 连接支持执行 Redis 命令".to_string(),
+        ));
+    }
+    redis_driver::execute_command(conn_info, secret, command).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_sqlite_real_crud_and_schema_tree() {
+        let db_path = std::env::temp_dir().join(format!(
+            "oxihelm_sqlite_driver_{}_{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path_str = db_path.to_string_lossy().to_string();
+
+        let ping = sqlite::test_connection(path_str.clone()).await.unwrap();
+        assert!(ping.ok);
+        assert!(!ping.server_version.is_empty());
+
+        let create = sqlite::execute_query(
+            path_str.clone(),
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, score REAL, bio TEXT);
+             INSERT INTO users (name, score, bio) VALUES ('mars', 99.5, NULL), ('oxi', 100.0, 'rust');"
+                .to_string(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(create.affected_rows, 2);
+
+        let tree = sqlite::fetch_schema_tree(path_str.clone()).await.unwrap();
+        assert_eq!(tree.databases.len(), 1);
+        assert_eq!(tree.databases[0].tables[0].name, "users");
+
+        let res = sqlite::execute_query(
+            path_str.clone(),
+            "SELECT id, name, score, bio FROM users ORDER BY id ASC".to_string(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.columns, vec!["id", "name", "score", "bio"]);
+        assert_eq!(res.rows.len(), 2);
+        assert_eq!(res.rows[0][1], serde_json::json!("mars"));
+        assert!(res.rows[0][3].is_null());
+
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn test_redis_command_tokenizer() {
+        let tokens =
+            redis_driver::tokenize_redis_command("SET \"user:1\" 'hello world' EX 60").unwrap();
+        assert_eq!(tokens, vec!["SET", "user:1", "hello world", "EX", "60"]);
+        assert!(redis_driver::tokenize_redis_command("SET k 'unclosed").is_err());
+    }
 }

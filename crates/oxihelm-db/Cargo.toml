@@ -6,9 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "OxiHelm 数据库与 Redis 统一驱动抽象（Phase 1 核心）"
+description = "OxiHelm 数据库与 Redis 真实驱动引擎（SQLite / MySQL / Redis）"
 
 [dependencies]
 oxihelm-types.workspace = true
+tokio.workspace = true
+rusqlite.workspace = true
+mysql_async.workspace = true
+redis.workspace = true
 serde.workspace = true
 serde_json.workspace = true

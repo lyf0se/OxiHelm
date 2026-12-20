@@ -13,4 +13,8 @@ oxihelm-types.workspace = true
 oxihelm-vault.workspace = true
 oxihelm-ai.workspace = true
 oxihelm-db.workspace = true
+oxihelm-test.workspace = true
 dirs.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

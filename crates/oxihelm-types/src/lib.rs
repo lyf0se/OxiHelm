@@ -43,6 +43,14 @@ pub enum OxiError {
     /// 尚未实现或预留于后续阶段的能力。
     #[error("功能规划中: {0}")]
     NotImplemented(String),
+
+    /// 数据库 / Redis / HTTP 执行失败。
+    #[error("执行失败: {0}")]
+    Execution(String),
+
+    /// 服务端强制风控拦截（未确认 L1 或未匹配 L2 确认口令）。
+    #[error("风控拦截: {0}")]
+    RiskBlocked(String),
 }
 
 /// 连接所属类型（覆盖开发、运维与测试三大核心域）。
@@ -245,4 +253,262 @@ pub struct ModuleCapability {
     pub ready: bool,
     /// 简短能力描述。
     pub description: String,
+}
+
+// ===========================================================================
+// 数据库（SQLite / MySQL）共享模型
+// ===========================================================================
+
+/// 数据库或缓存连通性测试结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbTestResult {
+    /// 是否连通成功。
+    pub ok: bool,
+    /// 服务端版本号（如 `3.46.0` / `8.0.41` / `7.2.4`）。
+    pub server_version: String,
+    /// 探测耗时（毫秒）。
+    pub elapsed_ms: u64,
+    /// 结果提示信息。
+    pub message: String,
+}
+
+/// 数据库对象树中的表或视图节点。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbTableNode {
+    /// 表或视图名称。
+    pub name: String,
+    /// 类型标识（如 `TABLE`、`VIEW`）。
+    pub table_type: String,
+    /// 估算行数（不支持时为 None）。
+    pub row_estimate: Option<u64>,
+    /// 表注释（可选）。
+    pub comment: Option<String>,
+}
+
+/// 数据库对象树中的库节点。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbDatabaseNode {
+    /// 库名（SQLite 固定为 `main`）。
+    pub name: String,
+    /// 该库下的表和视图列表。
+    pub tables: Vec<DbTableNode>,
+}
+
+/// 完整数据库 Schema 对象树。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbSchemaTree {
+    /// 可见数据库列表。
+    pub databases: Vec<DbDatabaseNode>,
+}
+
+/// 执行 SQL 查询输入参数（带服务端强制风控确认字段）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbQueryInput {
+    /// 目标连接 ID。
+    pub connection_id: String,
+    /// 目标数据库名（可选，覆盖连接默认库）。
+    pub database: Option<String>,
+    /// 待执行 SQL 语句。
+    pub sql: String,
+    /// 用户是否已完成 L1/L2 弹窗确认。
+    pub confirmed: bool,
+    /// L2 高危场景下用户手动输入的确认口令。
+    pub confirm_phrase: Option<String>,
+}
+
+/// SQL 查询或变更执行结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbQueryResult {
+    /// 结果集列名列表（写操作无结果集时为空）。
+    pub columns: Vec<String>,
+    /// 结果集行数据（二维 JSON 值数组，精确保留 NULL、数字与布尔）。
+    pub rows: Vec<Vec<serde_json::Value>>,
+    /// 写操作影响行数。
+    pub affected_rows: u64,
+    /// 执行耗时（毫秒）。
+    pub elapsed_ms: u64,
+    /// 是否超过单次 500 行预览上限被截断。
+    pub truncated: bool,
+    /// 附加说明信息。
+    pub message: String,
+}
+
+// ===========================================================================
+// Redis 共享模型
+// ===========================================================================
+
+/// Redis 键空间扫描输入参数。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisScanInput {
+    /// 目标连接 ID。
+    pub connection_id: String,
+    /// 匹配模式（默认 `*`）。
+    pub pattern: String,
+    /// 单次扫描期望返回数量（上限 200）。
+    pub count: usize,
+}
+
+/// Redis 键列表项摘要。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisKeyEntry {
+    /// 键名。
+    pub key: String,
+    /// 数据类型（`string` / `hash` / `list` / `set` / `zset` / `stream` 等）。
+    pub key_type: String,
+    /// 剩余生存时间（秒）：`-1` 永不过期，`-2` 已过期或不存在。
+    pub ttl_secs: i64,
+}
+
+/// Redis 单个键的完整详情。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisKeyDetail {
+    /// 键名。
+    pub key: String,
+    /// 数据类型。
+    pub key_type: String,
+    /// 剩余 TTL（秒）。
+    pub ttl_secs: i64,
+    /// 键的值（按类型映射为字符串、数组或对象 JSON）。
+    pub value: serde_json::Value,
+}
+
+/// 执行 Redis 原生命令输入参数（带服务端强制风控确认字段）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisCommandInput {
+    /// 目标连接 ID。
+    pub connection_id: String,
+    /// 待执行命令文本（如 `GET user:1`）。
+    pub command: String,
+    /// 用户是否已完成 L1/L2 弹窗确认。
+    pub confirmed: bool,
+    /// L2 高危场景下用户手动输入的确认口令。
+    pub confirm_phrase: Option<String>,
+}
+
+/// Redis 命令执行结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisCommandResult {
+    /// 命令返回值（递归转换为易读 JSON）。
+    pub output: serde_json::Value,
+    /// 执行耗时（毫秒）。
+    pub elapsed_ms: u64,
+}
+
+// ===========================================================================
+// HTTP API 与 cURL 共享模型
+// ===========================================================================
+
+/// HTTP 请求头或响应头键值对。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HttpHeader {
+    /// Header 名称。
+    pub key: String,
+    /// Header 值。
+    pub value: String,
+    /// 是否启用（发送请求时仅携带启用项）。
+    pub enabled: bool,
+}
+
+/// 发送 HTTP 请求输入参数。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HttpRequestInput {
+    /// 关联的已保存请求 ID（可选）。
+    pub id: Option<String>,
+    /// 请求名称（用于风控提示与 cURL 导出备注）。
+    pub name: String,
+    /// HTTP 方法（GET / POST / PUT / PATCH / DELETE / HEAD / OPTIONS）。
+    pub method: String,
+    /// 完整请求 URL。
+    pub url: String,
+    /// 请求头列表。
+    pub headers: Vec<HttpHeader>,
+    /// 请求体原文（可选）。
+    pub body: Option<String>,
+    /// 超时毫秒数（默认 15000）。
+    pub timeout_ms: Option<u64>,
+    /// 是否自动跟随 3xx 重定向。
+    pub follow_redirects: bool,
+    /// 所属环境标识（生产环境非只读请求会触发 L2 确认）。
+    pub env: EnvironmentTag,
+    /// 用户是否已完成风控弹窗确认。
+    pub confirmed: bool,
+    /// L2 高危场景下用户手动输入的确认口令。
+    pub confirm_phrase: Option<String>,
+}
+
+/// HTTP 响应结果详情。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HttpResponseResult {
+    /// HTTP 状态码（如 200 / 404）。
+    pub status: u16,
+    /// 状态描述文本（如 `OK`）。
+    pub status_text: String,
+    /// 请求总耗时（毫秒）。
+    pub elapsed_ms: u64,
+    /// 响应体字节长度。
+    pub size_bytes: usize,
+    /// 响应头列表。
+    pub headers: Vec<HttpHeader>,
+    /// 响应体文本。
+    pub body: String,
+    /// Content-Type 响应头值（可选）。
+    pub content_type: Option<String>,
+    /// 响应体是否为合法 JSON。
+    pub is_json: bool,
+}
+
+/// 已保存于加密保险库中的 HTTP API 请求条目。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedHttpRequest {
+    /// 唯一 ID（UUID v4）。
+    pub id: String,
+    /// 分组文件夹名。
+    pub folder: String,
+    /// 请求名称。
+    pub name: String,
+    /// HTTP 方法。
+    pub method: String,
+    /// 请求 URL。
+    pub url: String,
+    /// 已解密的请求头列表。
+    pub headers: Vec<HttpHeader>,
+    /// 已解密的请求体（可选）。
+    pub body: Option<String>,
+    /// 最近更新时间（UTC）。
+    pub updated_at: DateTime<Utc>,
+}
+
+/// 新增或更新已保存 HTTP API 请求的输入参数。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveHttpRequestInput {
+    /// 传入已有 ID 表示更新；为空则新建。
+    pub id: Option<String>,
+    /// 分组文件夹名。
+    pub folder: String,
+    /// 请求名称。
+    pub name: String,
+    /// HTTP 方法。
+    pub method: String,
+    /// 请求 URL。
+    pub url: String,
+    /// 请求头列表（与 body 一起经 AES-256-GCM 加密存储）。
+    pub headers: Vec<HttpHeader>,
+    /// 请求体原文（可选）。
+    pub body: Option<String>,
 }

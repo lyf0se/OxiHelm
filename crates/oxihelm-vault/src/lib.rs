@@ -15,8 +15,8 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use oxihelm_types::{
-    ConnectionKind, ConnectionSummary, EnvironmentTag, OxiError, OxiResult, SaveConnectionInput,
-    VaultStatus,
+    ConnectionKind, ConnectionSummary, EnvironmentTag, HttpHeader, OxiError, OxiResult,
+    SaveConnectionInput, SaveHttpRequestInput, SavedHttpRequest, VaultStatus,
 };
 use rand::rngs::OsRng;
 use rand::RngCore;
@@ -76,6 +76,16 @@ impl VaultStore {
                 secret_nonce_b64 TEXT,
                 secret_ct_b64 TEXT,
                 created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS http_requests (
+                id TEXT PRIMARY KEY,
+                folder TEXT NOT NULL,
+                name TEXT NOT NULL,
+                method TEXT NOT NULL,
+                url TEXT NOT NULL,
+                payload_nonce_b64 TEXT NOT NULL,
+                payload_ct_b64 TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
             ",
@@ -444,6 +454,233 @@ impl VaultStore {
         }
     }
 
+    /// 读取指定连接的公开摘要与已解密敏感凭证（仅供内核驱动建连使用，严禁直接返回前端）。
+    pub fn get_connection_with_secret(
+        &self,
+        connection_id: &str,
+    ) -> OxiResult<(ConnectionSummary, Option<String>)> {
+        let key = self.require_master_key()?;
+
+        let row: Option<RawConnectionRow> = self
+            .conn
+            .query_row(
+                "SELECT id, name, kind, env, host, port, username, database_name, color, notes,
+                        secret_nonce_b64, secret_ct_b64, created_at, updated_at
+                 FROM connections
+                 WHERE id = ?1",
+                params![connection_id],
+                |row| {
+                    Ok(RawConnectionRow {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        kind_str: row.get(2)?,
+                        env_str: row.get(3)?,
+                        host: row.get(4)?,
+                        port: row.get(5)?,
+                        username: row.get(6)?,
+                        database: row.get(7)?,
+                        color: row.get(8)?,
+                        notes: row.get(9)?,
+                        nonce_opt: row.get(10)?,
+                        ct_opt: row.get(11)?,
+                        created_str: row.get(12)?,
+                        updated_str: row.get(13)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| OxiError::Storage(format!("查询连接详情失败: {e}")))?;
+
+        let Some(RawConnectionRow {
+            id,
+            name,
+            kind_str,
+            env_str,
+            host,
+            port,
+            username,
+            database,
+            color,
+            notes,
+            nonce_opt,
+            ct_opt,
+            created_str,
+            updated_str,
+        }) = row
+        else {
+            return Err(OxiError::NotFound(format!("连接 {connection_id}")));
+        };
+
+        let kind: ConnectionKind = serde_json::from_str(&format!("\"{kind_str}\""))
+            .map_err(|e| OxiError::Storage(format!("未知连接类型 {kind_str}: {e}")))?;
+        let env: EnvironmentTag = serde_json::from_str(&format!("\"{env_str}\""))
+            .map_err(|e| OxiError::Storage(format!("未知环境标签 {env_str}: {e}")))?;
+        let created_at = DateTime::parse_from_rfc3339(&created_str)
+            .map(|dt| dt.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now());
+        let updated_at = DateTime::parse_from_rfc3339(&updated_str)
+            .map(|dt| dt.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now());
+
+        let has_secret = ct_opt.is_some();
+        let secret = match (nonce_opt, ct_opt) {
+            (Some(nonce_b64), Some(ct_b64)) => {
+                let aad = connection_aad(&id);
+                let bytes = decrypt_with_aad(key, &nonce_b64, &ct_b64, aad.as_bytes())?;
+                let text = String::from_utf8(bytes)
+                    .map_err(|e| OxiError::Crypto(format!("解密内容非合法 UTF-8: {e}")))?;
+                Some(text)
+            }
+            _ => None,
+        };
+
+        let summary = ConnectionSummary {
+            id,
+            name,
+            kind,
+            env,
+            host,
+            port,
+            username,
+            database,
+            color,
+            notes,
+            has_secret,
+            created_at,
+            updated_at,
+        };
+        Ok((summary, secret))
+    }
+
+    /// 列出所有已保存且已解密的 HTTP API 请求（敏感请求头与请求体存储在密文中）。
+    pub fn list_http_requests(&self) -> OxiResult<Vec<SavedHttpRequest>> {
+        let key = self.require_master_key()?;
+
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, folder, name, method, url, payload_nonce_b64, payload_ct_b64, updated_at
+                 FROM http_requests
+                 ORDER BY folder ASC, updated_at DESC",
+            )
+            .map_err(|e| OxiError::Storage(format!("准备 HTTP 请求集合查询失败: {e}")))?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                ))
+            })
+            .map_err(|e| OxiError::Storage(format!("查询 HTTP 请求集合失败: {e}")))?;
+
+        let mut list = Vec::new();
+        for item in rows {
+            let (id, folder, name, method, url, nonce_b64, ct_b64, updated_str) =
+                item.map_err(|e| OxiError::Storage(format!("解析 HTTP 请求记录失败: {e}")))?;
+            let aad = http_req_aad(&id);
+            let bytes = decrypt_with_aad(key, &nonce_b64, &ct_b64, aad.as_bytes())?;
+            let payload: HttpRequestSecretPayload = serde_json::from_slice(&bytes)
+                .map_err(|e| OxiError::Crypto(format!("反序列化加密请求体失败: {e}")))?;
+            let updated_at = DateTime::parse_from_rfc3339(&updated_str)
+                .map(|dt| dt.with_timezone(&Utc))
+                .unwrap_or_else(|_| Utc::now());
+
+            list.push(SavedHttpRequest {
+                id,
+                folder,
+                name,
+                method,
+                url,
+                headers: payload.headers,
+                body: payload.body,
+                updated_at,
+            });
+        }
+        Ok(list)
+    }
+
+    /// 新建或更新一条 HTTP API 请求（请求头与请求体经 AES-256-GCM 加密落盘）。
+    pub fn save_http_request(&self, input: SaveHttpRequestInput) -> OxiResult<SavedHttpRequest> {
+        let key = self.require_master_key()?;
+
+        let trimmed_name = input.name.trim();
+        let trimmed_url = input.url.trim();
+        if trimmed_name.is_empty() {
+            return Err(OxiError::Validation("请求名称不能为空".to_string()));
+        }
+        if trimmed_url.is_empty() {
+            return Err(OxiError::Validation("请求 URL 不能为空".to_string()));
+        }
+        let folder = if input.folder.trim().is_empty() {
+            "默认集合".to_string()
+        } else {
+            input.folder.trim().to_string()
+        };
+        let method = input.method.trim().to_uppercase();
+        let id = input
+            .id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+
+        let payload = HttpRequestSecretPayload {
+            headers: input.headers.clone(),
+            body: input.body.clone(),
+        };
+        let payload_bytes = serde_json::to_vec(&payload)
+            .map_err(|e| OxiError::Crypto(format!("序列化请求敏感载荷失败: {e}")))?;
+        let aad = http_req_aad(&id);
+        let (nonce_b64, ct_b64) = encrypt_with_aad(key, &payload_bytes, aad.as_bytes())?;
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+
+        self.conn
+            .execute(
+                "INSERT INTO http_requests (id, folder, name, method, url, payload_nonce_b64, payload_ct_b64, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(id) DO UPDATE SET
+                     folder = excluded.folder,
+                     name = excluded.name,
+                     method = excluded.method,
+                     url = excluded.url,
+                     payload_nonce_b64 = excluded.payload_nonce_b64,
+                     payload_ct_b64 = excluded.payload_ct_b64,
+                     updated_at = excluded.updated_at",
+                params![id, folder, trimmed_name, method, trimmed_url, nonce_b64, ct_b64, now_str],
+            )
+            .map_err(|e| OxiError::Storage(format!("保存 HTTP 请求失败: {e}")))?;
+
+        Ok(SavedHttpRequest {
+            id,
+            folder,
+            name: trimmed_name.to_string(),
+            method,
+            url: trimmed_url.to_string(),
+            headers: input.headers,
+            body: input.body,
+            updated_at: now,
+        })
+    }
+
+    /// 删除指定已保存的 HTTP API 请求。
+    pub fn delete_http_request(&self, id: &str) -> OxiResult<()> {
+        self.ensure_unlocked()?;
+        let affected = self
+            .conn
+            .execute("DELETE FROM http_requests WHERE id = ?1", params![id])
+            .map_err(|e| OxiError::Storage(format!("删除 HTTP 请求失败: {e}")))?;
+        if affected == 0 {
+            return Err(OxiError::NotFound(format!("HTTP 请求 {id}")));
+        }
+        Ok(())
+    }
+
     /// 删除指定连接及其加密凭证。
     pub fn delete_connection(&self, connection_id: &str) -> OxiResult<()> {
         self.ensure_unlocked()?;
@@ -478,8 +715,35 @@ impl VaultStore {
     }
 }
 
+struct RawConnectionRow {
+    id: String,
+    name: String,
+    kind_str: String,
+    env_str: String,
+    host: String,
+    port: u16,
+    username: Option<String>,
+    database: Option<String>,
+    color: Option<String>,
+    notes: Option<String>,
+    nonce_opt: Option<String>,
+    ct_opt: Option<String>,
+    created_str: String,
+    updated_str: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct HttpRequestSecretPayload {
+    headers: Vec<HttpHeader>,
+    body: Option<String>,
+}
+
 fn connection_aad(connection_id: &str) -> String {
     format!("oxihelm:connection:{connection_id}:secret:v1")
+}
+
+fn http_req_aad(id: &str) -> String {
+    format!("oxihelm:http_req:{id}:v1")
 }
 
 fn enum_to_snake<T: serde::Serialize>(val: &T) -> OxiResult<String> {
@@ -660,6 +924,48 @@ mod tests {
         // 删除后列表为空
         vault.delete_connection(&saved.id).unwrap();
         assert!(vault.list_connections().unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_http_requests_encrypted_crud() {
+        let dir = temp_dir("http_req");
+        let mut vault = VaultStore::open(&dir).unwrap();
+        vault.initialize("HttpVault!2026").unwrap();
+
+        let saved = vault
+            .save_http_request(SaveHttpRequestInput {
+                id: None,
+                folder: "用户服务".to_string(),
+                name: "获取当前用户信息".to_string(),
+                method: "get".to_string(),
+                url: "https://api.example.com/me".to_string(),
+                headers: vec![HttpHeader {
+                    key: "Authorization".to_string(),
+                    value: "Bearer super-secret-token-xyz".to_string(),
+                    enabled: true,
+                }],
+                body: Some("{\"debug\":true}".to_string()),
+            })
+            .unwrap();
+        assert_eq!(saved.method, "GET");
+
+        // 磁盘数据库中绝不得出现明文 Bearer Token
+        let raw_db = std::fs::read(dir.join("oxihelm_vault.db")).unwrap();
+        let needle = b"super-secret-token-xyz";
+        assert!(
+            !raw_db.windows(needle.len()).any(|w| w == needle),
+            "HTTP 请求敏感 Token 不得以明文出现在磁盘文件中"
+        );
+
+        let list = vault.list_http_requests().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].headers[0].value, "Bearer super-secret-token-xyz");
+        assert_eq!(list[0].body.as_deref(), Some("{\"debug\":true}"));
+
+        vault.delete_http_request(&saved.id).unwrap();
+        assert!(vault.list_http_requests().unwrap().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

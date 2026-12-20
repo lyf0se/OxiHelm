@@ -5,8 +5,10 @@
 
 use oxihelm_core::OxiHelmCore;
 use oxihelm_types::{
-    AppOverview, ConnectionSummary, RiskAssessInput, RiskAssessment, SaveConnectionInput,
-    VaultStatus,
+    AppOverview, ConnectionSummary, DbQueryInput, DbQueryResult, DbSchemaTree, DbTestResult,
+    HttpRequestInput, HttpResponseResult, RedisCommandInput, RedisCommandResult, RedisKeyDetail,
+    RedisKeyEntry, RedisScanInput, RiskAssessInput, RiskAssessment, SaveConnectionInput,
+    SaveHttpRequestInput, SavedHttpRequest, VaultStatus,
 };
 use tauri::State;
 
@@ -73,6 +75,125 @@ fn assess_command_risk(state: State<'_, AppState>, input: RiskAssessInput) -> Ri
     state.core.assess_risk(input)
 }
 
+#[tauri::command]
+async fn db_test_connection(
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> Result<DbTestResult, String> {
+    state
+        .core
+        .db_test_connection(&connection_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn db_schema_tree(
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> Result<DbSchemaTree, String> {
+    state
+        .core
+        .db_schema_tree(&connection_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn db_execute_query(
+    state: State<'_, AppState>,
+    input: DbQueryInput,
+) -> Result<DbQueryResult, String> {
+    state
+        .core
+        .db_execute_query(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn redis_scan_keys(
+    state: State<'_, AppState>,
+    input: RedisScanInput,
+) -> Result<Vec<RedisKeyEntry>, String> {
+    state
+        .core
+        .redis_scan_keys(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn redis_key_detail(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key: String,
+) -> Result<RedisKeyDetail, String> {
+    state
+        .core
+        .redis_key_detail(&connection_id, &key)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn redis_execute_command(
+    state: State<'_, AppState>,
+    input: RedisCommandInput,
+) -> Result<RedisCommandResult, String> {
+    state
+        .core
+        .redis_execute_command(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn http_send_request(
+    state: State<'_, AppState>,
+    input: HttpRequestInput,
+) -> Result<HttpResponseResult, String> {
+    state
+        .core
+        .http_send_request(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn http_parse_curl(state: State<'_, AppState>, raw: String) -> Result<HttpRequestInput, String> {
+    state.core.http_parse_curl(&raw).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn http_export_curl(state: State<'_, AppState>, input: HttpRequestInput) -> String {
+    state.core.http_export_curl(&input)
+}
+
+#[tauri::command]
+fn list_http_requests(state: State<'_, AppState>) -> Result<Vec<SavedHttpRequest>, String> {
+    state.core.list_http_requests().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_http_request(
+    state: State<'_, AppState>,
+    input: SaveHttpRequestInput,
+) -> Result<SavedHttpRequest, String> {
+    state
+        .core
+        .save_http_request(input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_http_request(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state
+        .core
+        .delete_http_request(&id)
+        .map_err(|e| e.to_string())
+}
+
 /// 启动 Tauri 2 桌面应用运行时。
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -89,6 +210,18 @@ pub fn run() {
             save_connection,
             delete_connection,
             assess_command_risk,
+            db_test_connection,
+            db_schema_tree,
+            db_execute_query,
+            redis_scan_keys,
+            redis_key_detail,
+            redis_execute_command,
+            http_send_request,
+            http_parse_curl,
+            http_export_curl,
+            list_http_requests,
+            save_http_request,
+            delete_http_request,
         ])
         .run(tauri::generate_context!())
         .expect("启动 OxiHelm 桌面客户端失败");

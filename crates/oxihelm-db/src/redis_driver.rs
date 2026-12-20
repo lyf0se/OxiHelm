@@ -1,0 +1,411 @@
+//! Redis 异步驱动（基于 `redis` + Tokio + 系统 native-tls）。
+//!
+//! 使用 `ConnectionInfo` + `RedisConnectionInfo` 构造连接，避免密码含 `@:/?#` 等特殊字符引发 URL 解析异常。
+
+use std::time::{Duration, Instant};
+
+use oxihelm_types::{
+    ConnectionSummary, DbTestResult, OxiError, OxiResult, RedisCommandResult, RedisKeyDetail,
+    RedisKeyEntry,
+};
+use redis::aio::MultiplexedConnection;
+use redis::{Client, IntoConnectionInfo, RedisConnectionInfo, Value as RedisValue};
+use serde_json::{Map as JsonMap, Value as JsonValue};
+
+/// 默认建连与命令超时时间。
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// 单次键空间扫描上限。
+const MAX_SCAN_LIMIT: usize = 200;
+/// 集合类键值详情最大返回元素数量。
+const MAX_COLLECTION_ITEMS: isize = 200;
+
+/// 构建 Redis 异步复用连接（附带超时保护）。
+async fn open_conn(
+    conn_info: &ConnectionSummary,
+    password: Option<&str>,
+) -> OxiResult<MultiplexedConnection> {
+    let port = if conn_info.port == 0 {
+        6379
+    } else {
+        conn_info.port
+    };
+    let db_index: i64 = conn_info
+        .database
+        .as_deref()
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .unwrap_or(0);
+
+    let mut rci = RedisConnectionInfo::default().set_db(db_index);
+    if let Some(user) = conn_info.username.as_deref().filter(|s| !s.is_empty()) {
+        rci = rci.set_username(user);
+    }
+    if let Some(pass) = password.filter(|s| !s.is_empty()) {
+        rci = rci.set_password(pass);
+    }
+
+    let info = (conn_info.host.clone(), port)
+        .into_connection_info()
+        .map_err(|e| OxiError::Execution(format!("构造 Redis 连接地址失败: {e}")))?
+        .set_redis_settings(rci);
+
+    let client = Client::open(info)
+        .map_err(|e| OxiError::Execution(format!("构造 Redis 客户端失败: {e}")))?;
+
+    tokio::time::timeout(CONNECT_TIMEOUT, client.get_multiplexed_async_connection())
+        .await
+        .map_err(|_| {
+            OxiError::Execution(format!(
+                "连接 Redis {}:{} 超时（{}秒）",
+                conn_info.host,
+                port,
+                CONNECT_TIMEOUT.as_secs()
+            ))
+        })?
+        .map_err(|e| OxiError::Execution(format!("连接 Redis 失败: {e}")))
+}
+
+/// 测试 Redis 连通性并尝试提取 `redis_version`。
+pub async fn test_connection(
+    conn_info: &ConnectionSummary,
+    password: Option<&str>,
+) -> OxiResult<DbTestResult> {
+    let start = Instant::now();
+    let mut conn = open_conn(conn_info, password).await?;
+    let pong: String = redis::cmd("PING")
+        .query_async(&mut conn)
+        .await
+        .map_err(|e| OxiError::Execution(format!("Redis PING 失败: {e}")))?;
+
+    let info_text: String = redis::cmd("INFO")
+        .arg("server")
+        .query_async(&mut conn)
+        .await
+        .unwrap_or_default();
+    let version = info_text
+        .lines()
+        .find_map(|line| line.strip_prefix("redis_version:"))
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| pong.clone());
+
+    let elapsed_ms = start.elapsed().as_millis() as u64;
+    Ok(DbTestResult {
+        ok: true,
+        server_version: version.clone(),
+        elapsed_ms,
+        message: format!("连接成功（{pong}），Redis 版本 {version}"),
+    })
+}
+
+/// 使用 `SCAN` 游标安全扫描键列表，并批量读取每个键的类型与 TTL。
+pub async fn scan_keys(
+    conn_info: &ConnectionSummary,
+    password: Option<&str>,
+    pattern: &str,
+    count: usize,
+) -> OxiResult<Vec<RedisKeyEntry>> {
+    let mut conn = open_conn(conn_info, password).await?;
+    let match_pat = if pattern.trim().is_empty() {
+        "*"
+    } else {
+        pattern.trim()
+    };
+    let limit = count.clamp(1, MAX_SCAN_LIMIT);
+
+    // 限制扫描轮数，防止在超大库上死循环阻塞
+    let mut cursor: u64 = 0;
+    let mut collected_keys: Vec<String> = Vec::new();
+    for _ in 0..8 {
+        let (next_cursor, batch): (u64, Vec<String>) = redis::cmd("SCAN")
+            .arg(cursor)
+            .arg("MATCH")
+            .arg(match_pat)
+            .arg("COUNT")
+            .arg(limit)
+            .query_async(&mut conn)
+            .await
+            .map_err(|e| OxiError::Execution(format!("Redis SCAN 失败: {e}")))?;
+
+        for k in batch {
+            if !collected_keys.contains(&k) {
+                collected_keys.push(k);
+                if collected_keys.len() >= limit {
+                    break;
+                }
+            }
+        }
+        cursor = next_cursor;
+        if cursor == 0 || collected_keys.len() >= limit {
+            break;
+        }
+    }
+
+    collected_keys.sort();
+    if collected_keys.is_empty() {
+        return Ok(vec![]);
+    }
+
+    let mut pipe = redis::pipe();
+    for k in &collected_keys {
+        pipe.cmd("TYPE").arg(k).cmd("TTL").arg(k);
+    }
+    let meta: Vec<RedisValue> = pipe
+        .query_async(&mut conn)
+        .await
+        .map_err(|e| OxiError::Execution(format!("读取 Redis 键元数据失败: {e}")))?;
+
+    let mut entries = Vec::with_capacity(collected_keys.len());
+    for (idx, key) in collected_keys.into_iter().enumerate() {
+        let key_type = meta
+            .get(idx * 2)
+            .map(redis_val_to_plain_string)
+            .unwrap_or_else(|| "unknown".to_string());
+        let ttl_secs = meta
+            .get(idx * 2 + 1)
+            .and_then(|v| match v {
+                RedisValue::Int(i) => Some(*i),
+                _ => None,
+            })
+            .unwrap_or(-2);
+        entries.push(RedisKeyEntry {
+            key,
+            key_type,
+            ttl_secs,
+        });
+    }
+    Ok(entries)
+}
+
+/// 读取单个 Redis 键的完整详情（大集合自动限制返回前 200 项）。
+pub async fn get_key_detail(
+    conn_info: &ConnectionSummary,
+    password: Option<&str>,
+    key: &str,
+) -> OxiResult<RedisKeyDetail> {
+    let mut conn = open_conn(conn_info, password).await?;
+    let key_type: String = redis::cmd("TYPE")
+        .arg(key)
+        .query_async(&mut conn)
+        .await
+        .map_err(|e| OxiError::Execution(format!("读取键类型失败: {e}")))?;
+    let ttl_secs: i64 = redis::cmd("TTL")
+        .arg(key)
+        .query_async(&mut conn)
+        .await
+        .unwrap_or(-2);
+
+    let value: JsonValue = match key_type.as_str() {
+        "string" => {
+            let v: RedisValue = redis::cmd("GET")
+                .arg(key)
+                .query_async(&mut conn)
+                .await
+                .map_err(|e| OxiError::Execution(format!("读取 String 失败: {e}")))?;
+            redis_val_to_json(&v)
+        }
+        "hash" => {
+            let v: RedisValue = redis::cmd("HGETALL")
+                .arg(key)
+                .query_async(&mut conn)
+                .await
+                .map_err(|e| OxiError::Execution(format!("读取 Hash 失败: {e}")))?;
+            redis_flat_pairs_to_object(&v)
+        }
+        "list" => {
+            let v: RedisValue = redis::cmd("LRANGE")
+                .arg(key)
+                .arg(0)
+                .arg(MAX_COLLECTION_ITEMS - 1)
+                .query_async(&mut conn)
+                .await
+                .map_err(|e| OxiError::Execution(format!("读取 List 失败: {e}")))?;
+            redis_val_to_json(&v)
+        }
+        "set" => {
+            let v: RedisValue = redis::cmd("SMEMBERS")
+                .arg(key)
+                .query_async(&mut conn)
+                .await
+                .map_err(|e| OxiError::Execution(format!("读取 Set 失败: {e}")))?;
+            redis_val_to_json(&v)
+        }
+        "zset" => {
+            let v: RedisValue = redis::cmd("ZRANGE")
+                .arg(key)
+                .arg(0)
+                .arg(MAX_COLLECTION_ITEMS - 1)
+                .arg("WITHSCORES")
+                .query_async(&mut conn)
+                .await
+                .map_err(|e| OxiError::Execution(format!("读取 ZSet 失败: {e}")))?;
+            redis_val_to_json(&v)
+        }
+        "none" => JsonValue::Null,
+        other => JsonValue::String(format!("暂不支持直接展开类型 `{other}`，请在命令区查询")),
+    };
+
+    Ok(RedisKeyDetail {
+        key: key.to_string(),
+        key_type,
+        ttl_secs,
+        value,
+    })
+}
+
+/// 执行任意单条 Redis 原生命令（支持引号包裹参数）。
+pub async fn execute_command(
+    conn_info: &ConnectionSummary,
+    password: Option<&str>,
+    raw_cmd: &str,
+) -> OxiResult<RedisCommandResult> {
+    let args = tokenize_redis_command(raw_cmd)?;
+    let Some((first, rest)) = args.split_first() else {
+        return Err(OxiError::Validation("Redis 命令不能为空".to_string()));
+    };
+
+    let start = Instant::now();
+    let mut conn = open_conn(conn_info, password).await?;
+    let mut cmd = redis::cmd(first);
+    for arg in rest {
+        cmd.arg(arg);
+    }
+
+    let val: RedisValue = cmd
+        .query_async(&mut conn)
+        .await
+        .map_err(|e| OxiError::Execution(format!("Redis 命令执行失败: {e}")))?;
+
+    Ok(RedisCommandResult {
+        output: redis_val_to_json(&val),
+        elapsed_ms: start.elapsed().as_millis() as u64,
+    })
+}
+
+/// 支持单双引号与反斜杠转义的 Redis 命令分词器。
+pub fn tokenize_redis_command(input: &str) -> OxiResult<Vec<String>> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_quote: Option<char> = None;
+    let mut chars = input.trim().chars().peekable();
+    let mut token_started = false;
+
+    while let Some(ch) = chars.next() {
+        match in_quote {
+            Some(q) => {
+                if ch == '\\' {
+                    if let Some(next) = chars.next() {
+                        match next {
+                            'n' => current.push('\n'),
+                            'r' => current.push('\r'),
+                            't' => current.push('\t'),
+                            other => current.push(other),
+                        }
+                    } else {
+                        return Err(OxiError::Validation(
+                            "命令末尾存在未闭合的转义符".to_string(),
+                        ));
+                    }
+                } else if ch == q {
+                    in_quote = None;
+                } else {
+                    current.push(ch);
+                }
+            }
+            None => {
+                if ch.is_whitespace() {
+                    if token_started {
+                        tokens.push(std::mem::take(&mut current));
+                        token_started = false;
+                    }
+                } else if ch == '\'' || ch == '"' {
+                    in_quote = Some(ch);
+                    token_started = true;
+                } else if ch == '\\' {
+                    token_started = true;
+                    if let Some(next) = chars.next() {
+                        current.push(next);
+                    } else {
+                        return Err(OxiError::Validation(
+                            "命令末尾存在未闭合的转义符".to_string(),
+                        ));
+                    }
+                } else {
+                    token_started = true;
+                    current.push(ch);
+                }
+            }
+        }
+    }
+
+    if in_quote.is_some() {
+        return Err(OxiError::Validation(
+            "Redis 命令存在未闭合的引号".to_string(),
+        ));
+    }
+    if token_started {
+        tokens.push(current);
+    }
+    Ok(tokens)
+}
+
+fn redis_val_to_plain_string(v: &RedisValue) -> String {
+    match v {
+        RedisValue::SimpleString(s) => s.clone(),
+        RedisValue::BulkString(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+        RedisValue::Int(i) => i.to_string(),
+        RedisValue::Okay => "OK".to_string(),
+        RedisValue::Nil => "nil".to_string(),
+        other => format!("{other:?}"),
+    }
+}
+
+fn redis_flat_pairs_to_object(v: &RedisValue) -> JsonValue {
+    match v {
+        RedisValue::Array(items) => {
+            let mut map = JsonMap::new();
+            let mut iter = items.iter();
+            while let (Some(k), Some(val)) = (iter.next(), iter.next()) {
+                map.insert(redis_val_to_plain_string(k), redis_val_to_json(val));
+            }
+            JsonValue::Object(map)
+        }
+        RedisValue::Map(pairs) => {
+            let mut map = JsonMap::new();
+            for (k, val) in pairs {
+                map.insert(redis_val_to_plain_string(k), redis_val_to_json(val));
+            }
+            JsonValue::Object(map)
+        }
+        other => redis_val_to_json(other),
+    }
+}
+
+fn redis_val_to_json(v: &RedisValue) -> JsonValue {
+    match v {
+        RedisValue::Nil => JsonValue::Null,
+        RedisValue::Int(i) => JsonValue::from(*i),
+        RedisValue::Double(f) => serde_json::Number::from_f64(*f)
+            .map(JsonValue::Number)
+            .unwrap_or(JsonValue::Null),
+        RedisValue::Boolean(b) => JsonValue::Bool(*b),
+        RedisValue::Okay => JsonValue::String("OK".to_string()),
+        RedisValue::SimpleString(s) => JsonValue::String(s.clone()),
+        RedisValue::BulkString(bytes) => {
+            JsonValue::String(String::from_utf8_lossy(bytes).into_owned())
+        }
+        RedisValue::Array(items)
+        | RedisValue::Set(items)
+        | RedisValue::Push { data: items, .. } => {
+            JsonValue::Array(items.iter().map(redis_val_to_json).collect())
+        }
+        RedisValue::Map(pairs) => {
+            let mut map = JsonMap::new();
+            for (k, val) in pairs {
+                map.insert(redis_val_to_plain_string(k), redis_val_to_json(val));
+            }
+            JsonValue::Object(map)
+        }
+        RedisValue::VerbatimString { text, .. } => JsonValue::String(text.clone()),
+        RedisValue::BigNumber(n) => JsonValue::String(String::from_utf8_lossy(n).into_owned()),
+        other => JsonValue::String(format!("{other:?}")),
+    }
+}

@@ -6,7 +6,7 @@ interface RiskConfirmModalProps {
   request: RiskAssessInput;
   assessment: RiskAssessment;
   onCancel: () => void;
-  onConfirm: () => void;
+  onConfirm: (confirmPhrase?: string) => void;
 }
 
 /**
@@ -143,7 +143,7 @@ export function RiskConfirmModal({
             <button
               type="button"
               disabled={!canConfirm}
-              onClick={onConfirm}
+              onClick={() => onConfirm(isL2 ? typedPhrase.trim() : undefined)}
               className={`rounded-lg px-4 py-2 text-xs font-medium text-white transition disabled:cursor-not-allowed disabled:opacity-40 ${
                 isL2
                   ? "bg-red-600 hover:bg-red-500"
