@@ -1,16 +1,22 @@
 //! OxiHelm Tauri 2 桌面端薄壳。
 //!
-//! 本模块只负责窗口启动与 IPC 命令转发，所有业务逻辑、加密保险库与风控规则
+//! 本模块只负责窗口启动、事件推流与 IPC 命令转发，所有业务逻辑、加密保险库与风控规则
 //! 均下沉在 `oxihelm-core` 中，确保桌面端、CLI 与 MCP 共享完全一致的内核。
 
+use std::sync::Arc;
+
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
 use oxihelm_core::OxiHelmCore;
 use oxihelm_types::{
-    AppOverview, ConnectionSummary, DbQueryInput, DbQueryResult, DbSchemaTree, DbTestResult,
-    HttpRequestInput, HttpResponseResult, RedisCommandInput, RedisCommandResult, RedisKeyDetail,
-    RedisKeyEntry, RedisScanInput, RiskAssessInput, RiskAssessment, SaveConnectionInput,
-    SaveHttpRequestInput, SavedHttpRequest, VaultStatus,
+    AiChatInput, AiChatReply, AiConfigView, AppOverview, ConnectionSummary, DbQueryInput,
+    DbQueryResult, DbSchemaTree, DbTestResult, HostMetricsSnapshot, HttpRequestInput,
+    HttpResponseResult, RedisCommandInput, RedisCommandResult, RedisKeyDetail, RedisKeyEntry,
+    RedisScanInput, RiskAssessInput, RiskAssessment, SaveAiConfigInput, SaveConnectionInput,
+    SaveHttpRequestInput, SavedHttpRequest, SftpDeleteInput, SftpListResult, SftpWriteTextInput,
+    SshExecInput, SshExecResult, SshTerminalOpened, SshTestResult, VaultStatus,
 };
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
 /// 共享应用状态包装。
 pub struct AppState {
@@ -194,6 +200,236 @@ fn delete_http_request(state: State<'_, AppState>, id: String) -> Result<(), Str
         .map_err(|e| e.to_string())
 }
 
+// ---------------------------------------------------------------------------
+// SSH 终端、SFTP 文件管理与主机监控 IPC 命令（Phase 1.2）
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+async fn ssh_test_connection(
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> Result<SshTestResult, String> {
+    state
+        .core
+        .ssh_test_connection(&connection_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn ssh_open_terminal(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    connection_id: String,
+    cols: u32,
+    rows: u32,
+) -> Result<SshTerminalOpened, String> {
+    // 提前创建共享会话事件名称槽，避免闭环回调与返回 session_id 的竞态
+    let sid_slot: Arc<std::sync::OnceLock<String>> = Arc::new(std::sync::OnceLock::new());
+
+    let app_out = app.clone();
+    let sid_out = sid_slot.clone();
+    let on_output = Arc::new(move |chunk: Vec<u8>| {
+        if let Some(sid) = sid_out.get() {
+            let _ = app_out.emit(&format!("ssh-output://{sid}"), B64.encode(&chunk));
+        }
+    });
+
+    let app_close = app.clone();
+    let sid_close = sid_slot.clone();
+    let on_closed = Arc::new(move |reason: String| {
+        if let Some(sid) = sid_close.get() {
+            let _ = app_close.emit(&format!("ssh-closed://{sid}"), reason);
+        }
+    });
+
+    let opened = state
+        .core
+        .ssh_open_terminal(&connection_id, cols, rows, on_output, on_closed)
+        .await
+        .map_err(|e| e.to_string())?;
+    let _ = sid_slot.set(opened.session_id.clone());
+    Ok(opened)
+}
+
+#[tauri::command]
+async fn ssh_write_terminal(
+    state: State<'_, AppState>,
+    session_id: String,
+    data_b64: String,
+) -> Result<(), String> {
+    let bytes = B64
+        .decode(data_b64)
+        .map_err(|e| format!("终端输入 Base64 解码失败: {e}"))?;
+    state
+        .core
+        .ssh_write_terminal(&session_id, bytes)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn ssh_resize_terminal(
+    state: State<'_, AppState>,
+    session_id: String,
+    cols: u32,
+    rows: u32,
+) -> Result<(), String> {
+    state
+        .core
+        .ssh_resize_terminal(&session_id, cols, rows)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn ssh_close_terminal(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
+    state
+        .core
+        .ssh_close_terminal(&session_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn ssh_exec_command(
+    state: State<'_, AppState>,
+    input: SshExecInput,
+) -> Result<SshExecResult, String> {
+    state
+        .core
+        .ssh_exec_command(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn ssh_host_metrics(
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> Result<HostMetricsSnapshot, String> {
+    state
+        .core
+        .ssh_host_metrics(&connection_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sftp_list_dir(
+    state: State<'_, AppState>,
+    connection_id: String,
+    path: String,
+) -> Result<SftpListResult, String> {
+    state
+        .core
+        .sftp_list_dir(&connection_id, &path)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sftp_read_text_file(
+    state: State<'_, AppState>,
+    connection_id: String,
+    remote_path: String,
+) -> Result<String, String> {
+    state
+        .core
+        .sftp_read_text_file(&connection_id, &remote_path)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sftp_write_text_file(
+    state: State<'_, AppState>,
+    input: SftpWriteTextInput,
+) -> Result<(), String> {
+    state
+        .core
+        .sftp_write_text_file(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sftp_upload_file(
+    state: State<'_, AppState>,
+    connection_id: String,
+    local_path: String,
+    remote_path: String,
+) -> Result<u64, String> {
+    state
+        .core
+        .sftp_upload_file(&connection_id, &local_path, &remote_path)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sftp_download_file(
+    state: State<'_, AppState>,
+    connection_id: String,
+    remote_path: String,
+    local_path: String,
+) -> Result<u64, String> {
+    state
+        .core
+        .sftp_download_file(&connection_id, &remote_path, &local_path)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sftp_mkdir(
+    state: State<'_, AppState>,
+    connection_id: String,
+    remote_path: String,
+) -> Result<(), String> {
+    state
+        .core
+        .sftp_mkdir(&connection_id, &remote_path)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sftp_delete(state: State<'_, AppState>, input: SftpDeleteInput) -> Result<(), String> {
+    state
+        .core
+        .sftp_delete(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// BYOK AI 助手配置与对话 IPC 命令（Phase 1.2）
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+fn ai_get_config(state: State<'_, AppState>) -> Result<AiConfigView, String> {
+    state.core.ai_get_config().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn ai_save_config(
+    state: State<'_, AppState>,
+    input: SaveAiConfigInput,
+) -> Result<AiConfigView, String> {
+    state.core.ai_save_config(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn ai_test_config(state: State<'_, AppState>) -> Result<String, String> {
+    state.core.ai_test_config().await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn ai_chat(state: State<'_, AppState>, input: AiChatInput) -> Result<AiChatReply, String> {
+    state.core.ai_chat(input).await.map_err(|e| e.to_string())
+}
+
 /// 启动 Tauri 2 桌面应用运行时。
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -222,6 +458,24 @@ pub fn run() {
             list_http_requests,
             save_http_request,
             delete_http_request,
+            ssh_test_connection,
+            ssh_open_terminal,
+            ssh_write_terminal,
+            ssh_resize_terminal,
+            ssh_close_terminal,
+            ssh_exec_command,
+            ssh_host_metrics,
+            sftp_list_dir,
+            sftp_read_text_file,
+            sftp_write_text_file,
+            sftp_upload_file,
+            sftp_download_file,
+            sftp_mkdir,
+            sftp_delete,
+            ai_get_config,
+            ai_save_config,
+            ai_test_config,
+            ai_chat,
         ])
         .run(tauri::generate_context!())
         .expect("启动 OxiHelm 桌面客户端失败");

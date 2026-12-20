@@ -15,8 +15,9 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use oxihelm_types::{
-    ConnectionKind, ConnectionSummary, EnvironmentTag, HttpHeader, OxiError, OxiResult,
-    SaveConnectionInput, SaveHttpRequestInput, SavedHttpRequest, VaultStatus,
+    AiConfigView, AiProviderKind, ConnectionKind, ConnectionSummary, EnvironmentTag, HttpHeader,
+    OxiError, OxiResult, SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput,
+    SavedHttpRequest, VaultStatus,
 };
 use rand::rngs::OsRng;
 use rand::RngCore;
@@ -86,6 +87,16 @@ impl VaultStore {
                 url TEXT NOT NULL,
                 payload_nonce_b64 TEXT NOT NULL,
                 payload_ct_b64 TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS ai_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                provider TEXT NOT NULL,
+                base_url TEXT NOT NULL,
+                model TEXT NOT NULL,
+                temperature REAL NOT NULL,
+                key_nonce_b64 TEXT,
+                key_ct_b64 TEXT,
                 updated_at TEXT NOT NULL
             );
             ",
@@ -697,6 +708,150 @@ impl VaultStore {
         Ok(())
     }
 
+    /// 读取 BYOK AI 服务商配置脱敏视图（未配置时返回 DeepSeek 默认模板，绝不返回明文 Key）。
+    pub fn get_ai_config_view(&self) -> OxiResult<AiConfigView> {
+        let (view, _) = self.get_ai_config_with_secret()?;
+        Ok(view)
+    }
+
+    /// 读取 BYOK AI 服务商配置及解密后的 API Key（仅供内核调用大模型使用）。
+    pub fn get_ai_config_with_secret(&self) -> OxiResult<(AiConfigView, Option<String>)> {
+        let key = self.require_master_key()?;
+        let row: Option<RawAiSettingsRow> = self
+            .conn
+            .query_row(
+                "SELECT provider, base_url, model, temperature, key_nonce_b64, key_ct_b64
+                 FROM ai_settings WHERE id = 1",
+                [],
+                |r| {
+                    Ok(RawAiSettingsRow {
+                        provider_str: r.get(0)?,
+                        base_url: r.get(1)?,
+                        model: r.get(2)?,
+                        temp: r.get(3)?,
+                        nonce_opt: r.get(4)?,
+                        ct_opt: r.get(5)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| OxiError::Storage(format!("读取 AI 配置失败: {e}")))?;
+
+        let Some(RawAiSettingsRow {
+            provider_str,
+            base_url,
+            model,
+            temp,
+            nonce_opt,
+            ct_opt,
+        }) = row
+        else {
+            return Ok((
+                AiConfigView {
+                    provider: AiProviderKind::Deepseek,
+                    base_url: "https://api.deepseek.com/v1".to_string(),
+                    model: "deepseek-chat".to_string(),
+                    temperature: 0.2,
+                    has_api_key: false,
+                    api_key_masked: None,
+                },
+                None,
+            ));
+        };
+
+        let provider: AiProviderKind =
+            serde_json::from_str(&format!("\"{provider_str}\"")).unwrap_or(AiProviderKind::Custom);
+        let api_key = match (nonce_opt, ct_opt) {
+            (Some(n), Some(c)) => {
+                let bytes = decrypt_with_aad(key, &n, &c, AI_SETTINGS_AAD)?;
+                let text = String::from_utf8(bytes)
+                    .map_err(|e| OxiError::Crypto(format!("AI API Key 解码失败: {e}")))?;
+                if text.is_empty() {
+                    None
+                } else {
+                    Some(text)
+                }
+            }
+            _ => None,
+        };
+        let masked = api_key.as_deref().map(mask_api_key);
+        Ok((
+            AiConfigView {
+                provider,
+                base_url,
+                model,
+                temperature: temp as f32,
+                has_api_key: api_key.is_some(),
+                api_key_masked: masked,
+            },
+            api_key,
+        ))
+    }
+
+    /// 保存 BYOK AI 服务商配置；API Key 使用 AES-256-GCM 加密持久化。
+    pub fn save_ai_config(&self, input: SaveAiConfigInput) -> OxiResult<AiConfigView> {
+        let key = self.require_master_key()?;
+        let base_url = input.base_url.trim().trim_end_matches('/').to_string();
+        let model = input.model.trim().to_string();
+        if base_url.is_empty() {
+            return Err(OxiError::Validation(
+                "AI 服务 Base URL 不能为空".to_string(),
+            ));
+        }
+        if model.is_empty() {
+            return Err(OxiError::Validation("AI 模型名称不能为空".to_string()));
+        }
+        let temp = input.temperature.clamp(0.0, 2.0);
+        let provider_str = enum_to_snake(&input.provider)?;
+
+        let old_key_pair: Option<(Option<String>, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT key_nonce_b64, key_ct_b64 FROM ai_settings WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| OxiError::Storage(format!("读取已有 AI 密钥失败: {e}")))?;
+
+        let (nonce_opt, ct_opt) = match input.api_key {
+            Some(ref raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    // 显式传空串且为 Ollama 时允许清空密钥；否则保留原有密文避免误覆盖
+                    if matches!(input.provider, AiProviderKind::Ollama) {
+                        (None, None)
+                    } else {
+                        old_key_pair.unwrap_or((None, None))
+                    }
+                } else {
+                    let (n, c) = encrypt_with_aad(key, trimmed.as_bytes(), AI_SETTINGS_AAD)?;
+                    (Some(n), Some(c))
+                }
+            }
+            None => old_key_pair.unwrap_or((None, None)),
+        };
+
+        let now_str = Utc::now().to_rfc3339();
+        self.conn
+            .execute(
+                "INSERT INTO ai_settings (id, provider, base_url, model, temperature, key_nonce_b64, key_ct_b64, updated_at)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(id) DO UPDATE SET
+                     provider = excluded.provider,
+                     base_url = excluded.base_url,
+                     model = excluded.model,
+                     temperature = excluded.temperature,
+                     key_nonce_b64 = excluded.key_nonce_b64,
+                     key_ct_b64 = excluded.key_ct_b64,
+                     updated_at = excluded.updated_at",
+                params![provider_str, base_url, model, temp as f64, nonce_opt, ct_opt, now_str],
+            )
+            .map_err(|e| OxiError::Storage(format!("保存 AI 配置失败: {e}")))?;
+
+        self.get_ai_config_view()
+    }
+
     fn ensure_unlocked(&self) -> OxiResult<()> {
         if !self.is_initialized()? {
             return Err(OxiError::VaultNotInitialized);
@@ -732,6 +887,15 @@ struct RawConnectionRow {
     updated_str: String,
 }
 
+struct RawAiSettingsRow {
+    provider_str: String,
+    base_url: String,
+    model: String,
+    temp: f64,
+    nonce_opt: Option<String>,
+    ct_opt: Option<String>,
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct HttpRequestSecretPayload {
     headers: Vec<HttpHeader>,
@@ -744,6 +908,18 @@ fn connection_aad(connection_id: &str) -> String {
 
 fn http_req_aad(id: &str) -> String {
     format!("oxihelm:http_req:{id}:v1")
+}
+
+const AI_SETTINGS_AAD: &[u8] = b"oxihelm:ai_settings:v1";
+
+fn mask_api_key(key: &str) -> String {
+    let chars: Vec<char> = key.chars().collect();
+    if chars.len() <= 8 {
+        return "****".to_string();
+    }
+    let head: String = chars[..3].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}***{tail}")
 }
 
 fn enum_to_snake<T: serde::Serialize>(val: &T) -> OxiResult<String> {
@@ -966,6 +1142,62 @@ mod tests {
 
         vault.delete_http_request(&saved.id).unwrap();
         assert!(vault.list_http_requests().unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_ai_settings_encrypted_storage() {
+        let dir = temp_dir("ai_cfg");
+        let mut vault = VaultStore::open(&dir).unwrap();
+        vault.initialize("AiVault!2026").unwrap();
+
+        // 未保存前返回默认 DeepSeek 模板
+        let def = vault.get_ai_config_view().unwrap();
+        assert!(!def.has_api_key);
+        assert_eq!(def.provider, AiProviderKind::Deepseek);
+
+        let saved = vault
+            .save_ai_config(SaveAiConfigInput {
+                provider: AiProviderKind::Deepseek,
+                base_url: "https://api.deepseek.com/v1/".to_string(),
+                model: "deepseek-chat".to_string(),
+                temperature: 0.3,
+                api_key: Some("sk-secret-deepseek-998877".to_string()),
+            })
+            .unwrap();
+        assert!(saved.has_api_key);
+        assert_eq!(saved.base_url, "https://api.deepseek.com/v1");
+        assert_eq!(saved.api_key_masked.as_deref(), Some("sk-***8877"));
+
+        // 磁盘文件中绝不得出现明文 API Key
+        let raw_db = std::fs::read(dir.join("oxihelm_vault.db")).unwrap();
+        let needle = b"sk-secret-deepseek-998877";
+        assert!(
+            !raw_db.windows(needle.len()).any(|w| w == needle),
+            "AI API Key 不得以明文出现在磁盘文件中"
+        );
+
+        // 内核可准确解密还原
+        let (_, raw_key) = vault.get_ai_config_with_secret().unwrap();
+        assert_eq!(raw_key.as_deref(), Some("sk-secret-deepseek-998877"));
+
+        // 更新模型但不传 api_key，应保留原加密密钥
+        let updated = vault
+            .save_ai_config(SaveAiConfigInput {
+                provider: AiProviderKind::Deepseek,
+                base_url: "https://api.deepseek.com/v1".to_string(),
+                model: "deepseek-reasoner".to_string(),
+                temperature: 0.5,
+                api_key: None,
+            })
+            .unwrap();
+        assert_eq!(updated.model, "deepseek-reasoner");
+        assert!(updated.has_api_key);
+        assert_eq!(
+            vault.get_ai_config_with_secret().unwrap().1.as_deref(),
+            Some("sk-secret-deepseek-998877")
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

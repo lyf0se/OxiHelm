@@ -1,11 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  AiChatInput,
+  AiChatReply,
+  AiConfigView,
   AppOverview,
   ConnectionSummary,
   DbQueryInput,
   DbQueryResult,
   DbSchemaTree,
   DbTestResult,
+  HostMetricsSnapshot,
   HttpRequestInput,
   HttpResponseResult,
   RedisCommandInput,
@@ -15,11 +20,39 @@ import type {
   RedisScanInput,
   RiskAssessInput,
   RiskAssessment,
+  SaveAiConfigInput,
   SaveConnectionInput,
   SaveHttpRequestInput,
   SavedHttpRequest,
+  SftpDeleteInput,
+  SftpListResult,
+  SftpWriteTextInput,
+  SshExecInput,
+  SshExecResult,
+  SshTerminalOpened,
+  SshTestResult,
   VaultStatus,
 } from "../types/oxihelm";
+
+/** UTF-8 文本编码为 Base64（用于 SSH 终端输入传输）。 */
+export function encodeTextBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+/** Base64 解码为字节数组（用于 xterm.js 渲染远端 SSH 字节流）。 */
+export function decodeBase64Bytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
 
 /** 判断当前是否运行于原生 Tauri 2 桌面容器内。 */
 export function isTauriRuntime(): boolean {
@@ -113,10 +146,10 @@ export const oxiBridge = {
         },
         {
           id: "ai-guard",
-          name: "AI 三级风控护栏",
-          phase: "Phase 0",
+          name: "BYOK AI 助手与三级风控",
+          phase: "Phase 1.2",
           ready: true,
-          description: "基于 SQL AST 与 Shell 规则实现 L0 只读 / L1 变更确认 / L2 红线拦截",
+          description: "已接入 DeepSeek/OpenAI/Ollama 对话、建议代码块提取及 L0/L1/L2 强制风控",
         },
         {
           id: "dev-db",
@@ -129,8 +162,8 @@ export const oxiBridge = {
           id: "ops-ssh",
           name: "运维中枢（SSH & SFTP）",
           phase: "Phase 1.2",
-          ready: false,
-          description: "基于 russh 的多标签分屏终端、并排 SFTP 传输与本地端口转发",
+          ready: true,
+          description: "已接入纯 Rust russh 交互终端、SFTP 文件浏览编辑与无代理主机监控",
         },
         {
           id: "test-api",
@@ -288,5 +321,143 @@ export const oxiBridge = {
   async deleteHttpRequest(id: string): Promise<void> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
     return invoke<void>("delete_http_request", { id });
+  },
+
+  // -------------------------------------------------------------------------
+  // SSH 终端、SFTP 文件管理与主机监控（Phase 1.2）
+  // -------------------------------------------------------------------------
+  async sshTestConnection(connectionId: string): Promise<SshTestResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<SshTestResult>("ssh_test_connection", { connectionId });
+  },
+
+  async sshOpenTerminal(
+    connectionId: string,
+    cols: number,
+    rows: number,
+  ): Promise<SshTerminalOpened> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<SshTerminalOpened>("ssh_open_terminal", { connectionId, cols, rows });
+  },
+
+  async sshWriteTerminal(sessionId: string, text: string): Promise<void> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<void>("ssh_write_terminal", {
+      sessionId,
+      dataB64: encodeTextBase64(text),
+    });
+  },
+
+  async sshResizeTerminal(sessionId: string, cols: number, rows: number): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>("ssh_resize_terminal", { sessionId, cols, rows });
+  },
+
+  async sshCloseTerminal(sessionId: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>("ssh_close_terminal", { sessionId });
+  },
+
+  async subscribeSshOutput(
+    sessionId: string,
+    onData: (chunk: Uint8Array) => void,
+    onClosed: (reason: string) => void,
+  ): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    const unOutput = await listen<string>(`ssh-output://${sessionId}`, (evt) => {
+      onData(decodeBase64Bytes(evt.payload));
+    });
+    const unClosed = await listen<string>(`ssh-closed://${sessionId}`, (evt) => {
+      onClosed(evt.payload);
+    });
+    return () => {
+      unOutput();
+      unClosed();
+    };
+  },
+
+  async sshExecCommand(input: SshExecInput): Promise<SshExecResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<SshExecResult>("ssh_exec_command", { input });
+  },
+
+  async sshHostMetrics(connectionId: string): Promise<HostMetricsSnapshot> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<HostMetricsSnapshot>("ssh_host_metrics", { connectionId });
+  },
+
+  async sftpListDir(connectionId: string, path: string): Promise<SftpListResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<SftpListResult>("sftp_list_dir", { connectionId, path });
+  },
+
+  async sftpReadTextFile(connectionId: string, remotePath: string): Promise<string> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<string>("sftp_read_text_file", { connectionId, remotePath });
+  },
+
+  async sftpWriteTextFile(input: SftpWriteTextInput): Promise<void> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<void>("sftp_write_text_file", { input });
+  },
+
+  async sftpUploadFile(
+    connectionId: string,
+    localPath: string,
+    remotePath: string,
+  ): Promise<number> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<number>("sftp_upload_file", { connectionId, localPath, remotePath });
+  },
+
+  async sftpDownloadFile(
+    connectionId: string,
+    remotePath: string,
+    localPath: string,
+  ): Promise<number> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<number>("sftp_download_file", { connectionId, remotePath, localPath });
+  },
+
+  async sftpMkdir(connectionId: string, remotePath: string): Promise<void> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<void>("sftp_mkdir", { connectionId, remotePath });
+  },
+
+  async sftpDelete(input: SftpDeleteInput): Promise<void> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<void>("sftp_delete", { input });
+  },
+
+  // -------------------------------------------------------------------------
+  // BYOK AI 服务商配置与对话闭环（Phase 1.2）
+  // -------------------------------------------------------------------------
+  async aiGetConfig(): Promise<AiConfigView> {
+    if (!isTauriRuntime()) {
+      return {
+        provider: "deepseek",
+        baseUrl: "https://api.deepseek.com/v1",
+        model: "deepseek-chat",
+        temperature: 0.2,
+        hasApiKey: false,
+        apiKeyMasked: null,
+      };
+    }
+    return invoke<AiConfigView>("ai_get_config");
+  },
+
+  async aiSaveConfig(input: SaveAiConfigInput): Promise<AiConfigView> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<AiConfigView>("ai_save_config", { input });
+  },
+
+  async aiTestConfig(): Promise<string> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<string>("ai_test_config");
+  },
+
+  async aiChat(input: AiChatInput): Promise<AiChatReply> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<AiChatReply>("ai_chat", { input });
   },
 };

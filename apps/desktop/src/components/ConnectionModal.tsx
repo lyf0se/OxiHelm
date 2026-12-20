@@ -54,6 +54,8 @@ export function ConnectionModal({
   const [username, setUsername] = useState(initial?.username ?? "root");
   const [database, setDatabase] = useState(initial?.database ?? "");
   const [secretPayload, setSecretPayload] = useState("");
+  const [sshAuthType, setSshAuthType] = useState<"password" | "private_key">("password");
+  const [sshPassphrase, setSshPassphrase] = useState("");
   const [notes, setNotes] = useState(initial?.notes ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -84,6 +86,14 @@ export function ConnectionModal({
     setSaving(true);
     try {
       const envColor = ENV_OPTIONS.find((item) => item.value === env)?.color;
+      let finalSecret: string | null = secretPayload.length > 0 ? secretPayload : null;
+      if (kind === "ssh" && sshAuthType === "private_key" && secretPayload.trim().length > 0) {
+        finalSecret = JSON.stringify({
+          authType: "private_key",
+          privateKey: secretPayload.trim(),
+          passphrase: sshPassphrase.length > 0 ? sshPassphrase : null,
+        });
+      }
       await onSave({
         id: initial?.id ?? null,
         name,
@@ -95,7 +105,7 @@ export function ConnectionModal({
         database: database.trim() || null,
         color: envColor ?? "#E06C3A",
         notes: notes.trim() || null,
-        secretPayload: secretPayload.length > 0 ? secretPayload : null,
+        secretPayload: finalSecret,
       });
       onClose();
     } catch (err) {
@@ -218,21 +228,80 @@ export function ConnectionModal({
           </div>
 
           <div>
-            <label className="mb-1 flex items-center gap-1.5 text-xs text-slate-400">
-              <Lock className="h-3.5 w-3.5 text-[#E06C3A]" />
-              密码 / SSH 私钥 / API Token（AES-256-GCM 加密保存）
-            </label>
-            <input
-              type="password"
-              value={secretPayload}
-              onChange={(e) => setSecretPayload(e.target.value)}
-              placeholder={
-                initial?.hasSecret
-                  ? "留空则保留已加密凭证不变"
-                  : "输入密码或 Token，绝不以明文落盘"
-              }
-              className="w-full rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 text-sm text-slate-100 outline-none focus:border-[#E06C3A]"
-            />
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <label className="flex items-center gap-1.5 text-xs text-slate-400">
+                <Lock className="h-3.5 w-3.5 text-[#E06C3A]" />
+                {kind === "ssh"
+                  ? "SSH 认证凭证（AES-256-GCM 加密保存）"
+                  : "密码 / API Token（AES-256-GCM 加密保存）"}
+              </label>
+              {kind === "ssh" && (
+                <div className="flex rounded-md border border-slate-700 bg-[#0F1115] p-0.5 text-[10px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSshAuthType("password");
+                      setSecretPayload("");
+                    }}
+                    className={`rounded px-2 py-0.5 ${
+                      sshAuthType === "password"
+                        ? "bg-[#E06C3A] text-white"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    密码
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSshAuthType("private_key");
+                      setSecretPayload("");
+                    }}
+                    className={`rounded px-2 py-0.5 ${
+                      sshAuthType === "private_key"
+                        ? "bg-[#E06C3A] text-white"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    私钥 (PEM)
+                  </button>
+                </div>
+              )}
+            </div>
+            {kind === "ssh" && sshAuthType === "private_key" ? (
+              <div className="space-y-2">
+                <textarea
+                  rows={4}
+                  value={secretPayload}
+                  onChange={(e) => setSecretPayload(e.target.value)}
+                  placeholder={
+                    initial?.hasSecret
+                      ? "留空则保留已加密凭证不变；如需更换请粘贴完整 PEM 私钥"
+                      : "粘贴 -----BEGIN OPENSSH PRIVATE KEY----- 完整内容"
+                  }
+                  className="w-full rounded-lg border border-slate-700 bg-[#0F1115] p-2.5 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                />
+                <input
+                  type="password"
+                  value={sshPassphrase}
+                  onChange={(e) => setSshPassphrase(e.target.value)}
+                  placeholder="私钥口令 Passphrase（若无加密可留空）"
+                  className="w-full rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                />
+              </div>
+            ) : (
+              <input
+                type="password"
+                value={secretPayload}
+                onChange={(e) => setSecretPayload(e.target.value)}
+                placeholder={
+                  initial?.hasSecret
+                    ? "留空则保留已加密凭证不变"
+                    : "输入密码或 Token，绝不以明文落盘"
+                }
+                className="w-full rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 text-sm text-slate-100 outline-none focus:border-[#E06C3A]"
+              />
+            )}
           </div>
 
           <div>

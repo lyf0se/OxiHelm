@@ -44,6 +44,9 @@ tokio = { version = "1", features = ["full"] }
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "charset", "http2", "system-proxy", "json", "gzip"] }
 mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "native-tls-tls"] }
 redis = { version = "1", default-features = false, features = ["tokio-comp", "tokio-native-tls-comp"] }
+# SSH / SFTP 纯 Rust 引擎（显式使用 ring 后端，避免 Windows 下触发 aws-lc-rs/cmake）
+russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
+russh-sftp = "4"
 
 # Tauri 2 桌面框架
 tauri = { version = "2", features = [] }
@@ -54,6 +57,7 @@ oxihelm-types = { path = "crates/oxihelm-types" }
 oxihelm-vault = { path = "crates/oxihelm-vault" }
 oxihelm-ai = { path = "crates/oxihelm-ai" }
 oxihelm-db = { path = "crates/oxihelm-db" }
+oxihelm-ops = { path = "crates/oxihelm-ops" }
 oxihelm-test = { path = "crates/oxihelm-test" }
 oxihelm-core = { path = "crates/oxihelm-core" }
 

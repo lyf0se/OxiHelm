@@ -17,5 +17,6 @@ tauri-build.workspace = true
 
 [dependencies]
 tauri.workspace = true
+base64.workspace = true
 oxihelm-types.workspace = true
 oxihelm-core.workspace = true

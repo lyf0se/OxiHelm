@@ -3,21 +3,25 @@
 //! 本层不包含任何窗口或 UI 依赖，可同时服务于 Tauri 2 桌面端、CLI（`oxh`）与 MCP Server。
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
-use oxihelm_ai::assess_command_risk;
+use oxihelm_ai::{assess_command_risk, chat_completion, test_provider_connection};
+use oxihelm_ops::SshSessionManager;
 use oxihelm_types::{
-    ActionDomain, AppOverview, ConnectionSummary, DbQueryInput, DbQueryResult, DbSchemaTree,
-    DbTestResult, EnvironmentTag, HttpRequestInput, HttpResponseResult, ModuleCapability, OxiError,
-    OxiResult, RedisCommandInput, RedisCommandResult, RedisKeyDetail, RedisKeyEntry,
-    RedisScanInput, RiskAssessInput, RiskAssessment, RiskLevel, SaveConnectionInput,
-    SaveHttpRequestInput, SavedHttpRequest, VaultStatus,
+    ActionDomain, AiChatInput, AiChatReply, AiConfigView, AppOverview, ConnectionSummary,
+    DbQueryInput, DbQueryResult, DbSchemaTree, DbTestResult, EnvironmentTag, HostMetricsSnapshot,
+    HttpRequestInput, HttpResponseResult, ModuleCapability, OxiError, OxiResult, RedisCommandInput,
+    RedisCommandResult, RedisKeyDetail, RedisKeyEntry, RedisScanInput, RiskAssessInput,
+    RiskAssessment, RiskLevel, SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput,
+    SavedHttpRequest, SftpDeleteInput, SftpListResult, SftpWriteTextInput, SshExecInput,
+    SshExecResult, SshTerminalOpened, SshTestResult, VaultStatus,
 };
 use oxihelm_vault::VaultStore;
 
-/// OxiHelm 应用核心实例，持有受互斥锁保护的本地加密保险库。
+/// OxiHelm 应用核心实例，持有受互斥锁保护的本地加密保险库与 SSH 交互会话池。
 pub struct OxiHelmCore {
     vault: Mutex<VaultStore>,
+    ssh_sessions: SshSessionManager,
 }
 
 impl OxiHelmCore {
@@ -32,6 +36,7 @@ impl OxiHelmCore {
         let store = VaultStore::open(data_dir)?;
         Ok(Self {
             vault: Mutex::new(store),
+            ssh_sessions: SshSessionManager::new(),
         })
     }
 
@@ -308,6 +313,240 @@ impl OxiHelmCore {
             .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
         guard.delete_http_request(id)
     }
+
+    // -----------------------------------------------------------------------
+    // SSH 交互终端、SFTP 文件管理与无代理主机监控（Phase 1.2）
+    // -----------------------------------------------------------------------
+
+    /// 测试 SSH 连通性并返回远端主机 SHA-256 指纹与 OS 信息。
+    pub async fn ssh_test_connection(&self, connection_id: &str) -> OxiResult<SshTestResult> {
+        let (conn, secret) = self.load_conn_with_secret(connection_id)?;
+        oxihelm_ops::test_connection(&conn, secret.as_deref()).await
+    }
+
+    /// 开启新的交互式 SSH PTY 终端会话。
+    pub async fn ssh_open_terminal(
+        &self,
+        connection_id: &str,
+        cols: u32,
+        rows: u32,
+        on_output: Arc<dyn Fn(Vec<u8>) + Send + Sync>,
+        on_closed: Arc<dyn Fn(String) + Send + Sync>,
+    ) -> OxiResult<SshTerminalOpened> {
+        let (conn, secret) = self.load_conn_with_secret(connection_id)?;
+        self.ssh_sessions
+            .open_terminal(&conn, secret.as_deref(), cols, rows, on_output, on_closed)
+            .await
+    }
+
+    /// 向活跃 SSH 终端写入用户输入字节。
+    pub async fn ssh_write_terminal(&self, session_id: &str, data: Vec<u8>) -> OxiResult<()> {
+        self.ssh_sessions.write_input(session_id, data).await
+    }
+
+    /// 调整活跃 SSH 终端窗口大小。
+    pub async fn ssh_resize_terminal(
+        &self,
+        session_id: &str,
+        cols: u32,
+        rows: u32,
+    ) -> OxiResult<()> {
+        self.ssh_sessions.resize(session_id, cols, rows).await
+    }
+
+    /// 关闭指定 SSH 终端会话。
+    pub async fn ssh_close_terminal(&self, session_id: &str) -> OxiResult<()> {
+        self.ssh_sessions.close(session_id).await
+    }
+
+    /// 执行单次远程 Shell 命令（强制经过 Rust 服务端风控校验）。
+    pub async fn ssh_exec_command(&self, input: SshExecInput) -> OxiResult<SshExecResult> {
+        let (conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        self.enforce_risk_guard(
+            ActionDomain::Shell,
+            &input.command,
+            conn.env,
+            &conn.name,
+            input.confirmed,
+            input.confirm_phrase.as_deref(),
+        )?;
+        oxihelm_ops::exec_command(&conn, secret.as_deref(), &input.command).await
+    }
+
+    /// 无代理采集远端主机资源指标。
+    pub async fn ssh_host_metrics(&self, connection_id: &str) -> OxiResult<HostMetricsSnapshot> {
+        let (conn, secret) = self.load_conn_with_secret(connection_id)?;
+        oxihelm_ops::fetch_host_metrics(&conn, secret.as_deref()).await
+    }
+
+    /// SFTP 列目录。
+    pub async fn sftp_list_dir(
+        &self,
+        connection_id: &str,
+        path: &str,
+    ) -> OxiResult<SftpListResult> {
+        let (conn, secret) = self.load_conn_with_secret(connection_id)?;
+        oxihelm_ops::sftp::list_dir(&conn, secret.as_deref(), path).await
+    }
+
+    /// SFTP 读取远程文本文件。
+    pub async fn sftp_read_text_file(
+        &self,
+        connection_id: &str,
+        remote_path: &str,
+    ) -> OxiResult<String> {
+        let (conn, secret) = self.load_conn_with_secret(connection_id)?;
+        oxihelm_ops::sftp::read_text_file(&conn, secret.as_deref(), remote_path).await
+    }
+
+    /// SFTP 在线覆盖写入文本文件（强制走 L1/L2 风控校验）。
+    pub async fn sftp_write_text_file(&self, input: SftpWriteTextInput) -> OxiResult<()> {
+        let (conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        let pseudo_cmd = format!("echo write > {}", input.remote_path.trim());
+        self.enforce_risk_guard(
+            ActionDomain::Shell,
+            &pseudo_cmd,
+            conn.env,
+            &conn.name,
+            input.confirmed,
+            input.confirm_phrase.as_deref(),
+        )?;
+        oxihelm_ops::sftp::write_text_file(
+            &conn,
+            secret.as_deref(),
+            &input.remote_path,
+            &input.content,
+        )
+        .await
+    }
+
+    /// SFTP 上传本地文件到远端。
+    pub async fn sftp_upload_file(
+        &self,
+        connection_id: &str,
+        local_path: &str,
+        remote_path: &str,
+    ) -> OxiResult<u64> {
+        let (conn, secret) = self.load_conn_with_secret(connection_id)?;
+        oxihelm_ops::sftp::upload_file(&conn, secret.as_deref(), local_path, remote_path).await
+    }
+
+    /// SFTP 从远端下载文件到本地。
+    pub async fn sftp_download_file(
+        &self,
+        connection_id: &str,
+        remote_path: &str,
+        local_path: &str,
+    ) -> OxiResult<u64> {
+        let (conn, secret) = self.load_conn_with_secret(connection_id)?;
+        oxihelm_ops::sftp::download_file(&conn, secret.as_deref(), remote_path, local_path).await
+    }
+
+    /// SFTP 新建远程目录。
+    pub async fn sftp_mkdir(&self, connection_id: &str, remote_path: &str) -> OxiResult<()> {
+        let (conn, secret) = self.load_conn_with_secret(connection_id)?;
+        oxihelm_ops::sftp::mkdir(&conn, secret.as_deref(), remote_path).await
+    }
+
+    /// SFTP 删除远程文件或空目录（强制走 L2 高危风控校验）。
+    pub async fn sftp_delete(&self, input: SftpDeleteInput) -> OxiResult<()> {
+        let (conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        let pseudo_cmd = if input.is_dir {
+            format!("rm -r {}", input.remote_path.trim())
+        } else {
+            format!("rm {}", input.remote_path.trim())
+        };
+        self.enforce_risk_guard(
+            ActionDomain::Shell,
+            &pseudo_cmd,
+            conn.env,
+            &conn.name,
+            input.confirmed,
+            input.confirm_phrase.as_deref(),
+        )?;
+        oxihelm_ops::sftp::delete_entry(&conn, secret.as_deref(), &input.remote_path, input.is_dir)
+            .await
+    }
+
+    // -----------------------------------------------------------------------
+    // BYOK AI 助手配置与安全对话闭环（Phase 1.2）
+    // -----------------------------------------------------------------------
+
+    /// 获取 BYOK AI 配置脱敏视图（不含明文 API Key）。
+    pub fn ai_get_config(&self) -> OxiResult<AiConfigView> {
+        let guard = self
+            .vault
+            .lock()
+            .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
+        guard.get_ai_config_view()
+    }
+
+    /// 保存 BYOK AI 配置（API Key 经 AES-256-GCM 加密落盘）。
+    pub fn ai_save_config(&self, input: SaveAiConfigInput) -> OxiResult<AiConfigView> {
+        let guard = self
+            .vault
+            .lock()
+            .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
+        guard.save_ai_config(input)
+    }
+
+    /// 测试当前已保存 AI 配置的连通性。
+    pub async fn ai_test_config(&self) -> OxiResult<String> {
+        let (cfg, key) = {
+            let guard = self
+                .vault
+                .lock()
+                .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
+            guard.get_ai_config_with_secret()?
+        };
+        test_provider_connection(&cfg, key.as_deref()).await
+    }
+
+    /// 发起 BYOK AI 对话（仅注入当前连接脱敏元数据，绝不向大模型传输密码/私钥）。
+    pub async fn ai_chat(&self, input: AiChatInput) -> OxiResult<AiChatReply> {
+        let (cfg, key) = {
+            let guard = self
+                .vault
+                .lock()
+                .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
+            guard.get_ai_config_with_secret()?
+        };
+
+        let mut target_env = EnvironmentTag::Dev;
+        let mut target_name = "通用工作区".to_string();
+        let mut ctx_summary: Option<String> = None;
+
+        if let Some(cid) = input
+            .connection_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            if let Ok((conn, _)) = self.load_conn_with_secret(cid) {
+                target_env = conn.env;
+                target_name = conn.name.clone();
+                ctx_summary = Some(format!(
+                    "名称：{}\n类型：{:?}\n地址：{}:{}\n环境：{:?}\n默认库/索引：{}\n用户名：{}",
+                    conn.name,
+                    conn.kind,
+                    conn.host,
+                    conn.port,
+                    conn.env,
+                    conn.database.as_deref().unwrap_or("—"),
+                    conn.username.as_deref().unwrap_or("—"),
+                ));
+            }
+        }
+
+        chat_completion(
+            &cfg,
+            key.as_deref(),
+            &input,
+            target_env,
+            &target_name,
+            ctx_summary.as_deref(),
+        )
+        .await
+    }
 }
 
 /// 决定本地数据目录：若可执行文件或工作目录旁存在 `oxihelm-data` 则启用便携模式，
@@ -336,10 +575,10 @@ fn default_module_capabilities() -> Vec<ModuleCapability> {
         },
         ModuleCapability {
             id: "ai-guard".to_string(),
-            name: "AI 三级风控护栏".to_string(),
-            phase: "Phase 0".to_string(),
+            name: "BYOK AI 助手与三级风控".to_string(),
+            phase: "Phase 1.2".to_string(),
             ready: true,
-            description: "基于 SQL AST 与 Shell 规则实现 L0 只读 / L1 变更确认 / L2 红线拦截"
+            description: "已接入 DeepSeek/OpenAI/Ollama 对话、建议代码块提取及 L0/L1/L2 强制风控"
                 .to_string(),
         },
         ModuleCapability {
@@ -356,8 +595,9 @@ fn default_module_capabilities() -> Vec<ModuleCapability> {
             id: "ops-ssh".to_string(),
             name: "运维中枢（SSH & SFTP）".to_string(),
             phase: "Phase 1.2".to_string(),
-            ready: false,
-            description: "基于 russh 的多标签分屏终端、并排 SFTP 传输与本地端口转发".to_string(),
+            ready: true,
+            description: "已接入纯 Rust russh 交互终端、SFTP 文件浏览编辑与无代理主机监控"
+                .to_string(),
         },
         ModuleCapability {
             id: "test-api".to_string(),
@@ -515,6 +755,61 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(deleted.affected_rows, 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_core_ssh_exec_risk_guard_blocks_rm_rf() {
+        let dir = std::env::temp_dir().join(format!(
+            "oxihelm_core_ssh_guard_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let core = OxiHelmCore::open_at(&dir).unwrap();
+        core.vault_initialize("SshGuard#2026").unwrap();
+
+        let ssh_conn = core
+            .save_connection(SaveConnectionInput {
+                id: None,
+                name: "测试跳板机".to_string(),
+                kind: ConnectionKind::Ssh,
+                env: EnvironmentTag::Prod,
+                host: "127.0.0.1".to_string(),
+                port: 22,
+                username: Some("root".to_string()),
+                database: None,
+                color: None,
+                notes: None,
+                secret_payload: Some("dummy-pass".to_string()),
+            })
+            .unwrap();
+
+        // 未确认高危 rm -rf 必须在建立 SSH 连接之前就被服务端强行拦截
+        let res = core
+            .ssh_exec_command(SshExecInput {
+                connection_id: ssh_conn.id.clone(),
+                command: "rm -rf /var/www".to_string(),
+                confirmed: false,
+                confirm_phrase: None,
+            })
+            .await;
+        assert!(matches!(res, Err(OxiError::RiskBlocked(_))));
+
+        // 口令不匹配同样必须拦截
+        let res2 = core
+            .ssh_exec_command(SshExecInput {
+                connection_id: ssh_conn.id,
+                command: "rm -rf /var/www".to_string(),
+                confirmed: true,
+                confirm_phrase: Some("WRONG".to_string()),
+            })
+            .await;
+        assert!(matches!(res2, Err(OxiError::RiskBlocked(_))));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

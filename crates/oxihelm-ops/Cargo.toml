@@ -6,7 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "OxiHelm SSH / SFTP / PTY 与服务器运维引擎契约（Phase 1 核心）"
+description = "OxiHelm SSH / SFTP / PTY 与无代理主机监控引擎（基于纯 Rust russh）"
 
 [dependencies]
+oxihelm-types.workspace = true
+tokio.workspace = true
+russh.workspace = true
+russh-sftp.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true

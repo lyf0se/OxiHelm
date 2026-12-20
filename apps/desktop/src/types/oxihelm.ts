@@ -227,3 +227,123 @@ export interface SaveHttpRequestInput {
   headers: HttpHeader[];
   body?: string | null;
 }
+
+// ===========================================================================
+// SSH / SFTP / 主机监控类型（Phase 1.2）
+// ===========================================================================
+
+export interface SshTestResult {
+  ok: boolean;
+  hostFingerprint: string;
+  remoteOs: string;
+  elapsedMs: number;
+  message: string;
+}
+
+export interface SshTerminalOpened {
+  sessionId: string;
+  hostFingerprint: string;
+}
+
+export interface SshExecInput {
+  connectionId: string;
+  command: string;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}
+
+export interface SshExecResult {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+  elapsedMs: number;
+}
+
+export interface SftpFileEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size: number;
+  permissions: string;
+  modifiedTs: number;
+}
+
+export interface SftpListResult {
+  cwd: string;
+  entries: SftpFileEntry[];
+}
+
+export interface SftpWriteTextInput {
+  connectionId: string;
+  remotePath: string;
+  content: string;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}
+
+export interface SftpDeleteInput {
+  connectionId: string;
+  remotePath: string;
+  isDir: boolean;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}
+
+export interface HostMetricsSnapshot {
+  hostname: string;
+  kernel: string;
+  uptime: string;
+  loadAvg: string;
+  cpuCores: number;
+  memTotalMb: number;
+  memUsedMb: number;
+  diskSummary: string;
+  collectedAtMs: number;
+}
+
+// ===========================================================================
+// BYOK AI 配置与对话类型（Phase 1.2）
+// ===========================================================================
+
+export type AiProviderKind = "deepseek" | "openai" | "qwen" | "ollama" | "custom";
+
+export interface AiConfigView {
+  provider: AiProviderKind;
+  baseUrl: string;
+  model: string;
+  temperature: number;
+  hasApiKey: boolean;
+  apiKeyMasked?: string | null;
+}
+
+export interface SaveAiConfigInput {
+  provider: AiProviderKind;
+  baseUrl: string;
+  model: string;
+  temperature: number;
+  apiKey?: string | null;
+}
+
+export interface AiChatMessage {
+  role: "user" | "assistant" | "system";
+  content: string;
+}
+
+export interface AiChatInput {
+  messages: AiChatMessage[];
+  connectionId?: string | null;
+  extraContext?: string | null;
+}
+
+export interface AiSuggestedAction {
+  domain: ActionDomain;
+  command: string;
+  assessment: RiskAssessment;
+}
+
+export interface AiChatReply {
+  reply: string;
+  model: string;
+  elapsedMs: number;
+  actions: AiSuggestedAction[];
+}

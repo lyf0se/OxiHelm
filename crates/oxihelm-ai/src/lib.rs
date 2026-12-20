@@ -3,6 +3,10 @@
 //! 任何由 AI 生成或待执行的 SQL、Shell、Redis、HTTP 操作在触达目标服务器前，
 //! 均须经过本模块的三级静态风险评估（L0 只读 / L1 变更二次确认 / L2 高危红线拦截）。
 
+pub mod client;
+
+pub use client::{chat_completion, extract_suggested_actions, test_provider_connection};
+
 use oxihelm_types::{ActionDomain, EnvironmentTag, RiskAssessInput, RiskAssessment, RiskLevel};
 use sqlparser::ast::Statement;
 use sqlparser::dialect::GenericDialect;
@@ -527,5 +531,85 @@ mod tests {
             target_name: "prod-redis".to_string(),
         });
         assert_eq!(prod_keys.level, RiskLevel::L2Destructive);
+    }
+
+    #[test]
+    fn test_extract_suggested_actions_with_risk() {
+        let md = "建议先检查磁盘：\n```bash\ndf -h\n```\n然后清理旧数据：\n```sql\nDELETE FROM temp_logs;\n```\n查看缓存：\n```redis\nGET session:1\n```";
+        let actions = extract_suggested_actions(md, EnvironmentTag::Dev, "demo_db");
+        assert_eq!(actions.len(), 3);
+        assert_eq!(actions[0].domain, ActionDomain::Shell);
+        assert_eq!(actions[0].assessment.level, RiskLevel::L0ReadOnly);
+        assert_eq!(actions[1].domain, ActionDomain::Sql);
+        assert_eq!(actions[1].assessment.level, RiskLevel::L2Destructive);
+        assert_eq!(actions[2].domain, ActionDomain::Redis);
+        assert_eq!(actions[2].assessment.level, RiskLevel::L0ReadOnly);
+    }
+
+    #[tokio::test]
+    async fn test_openai_compatible_loopback_chat() {
+        use oxihelm_types::{AiChatInput, AiChatMessage, AiConfigView, AiProviderKind};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(req.contains("POST /v1/chat/completions"));
+            assert!(req.contains("Bearer test-key-123"));
+
+            let body = serde_json::json!({
+                "model": "deepseek-chat",
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": "请执行以下只读巡检命令：\n```bash\nuptime && free -m\n```"
+                    }
+                }]
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let cfg = AiConfigView {
+            provider: AiProviderKind::Deepseek,
+            base_url: format!("http://{addr}/v1"),
+            model: "deepseek-chat".to_string(),
+            temperature: 0.2,
+            has_api_key: true,
+            api_key_masked: Some("tes***123".to_string()),
+        };
+        let reply = chat_completion(
+            &cfg,
+            Some("test-key-123"),
+            &AiChatInput {
+                messages: vec![AiChatMessage {
+                    role: "user".to_string(),
+                    content: "看看服务器负载".to_string(),
+                }],
+                connection_id: None,
+                extra_context: None,
+            },
+            EnvironmentTag::Prod,
+            "prod-web-1",
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply.actions.len(), 1);
+        assert_eq!(reply.actions[0].domain, ActionDomain::Shell);
+        assert_eq!(reply.actions[0].assessment.level, RiskLevel::L0ReadOnly);
+
+        server.await.unwrap();
     }
 }

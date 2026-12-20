@@ -6,8 +6,14 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "OxiHelm AI 助手协议与三级安全风控解析引擎"
+description = "OxiHelm AI 助手协议、BYOK 大模型客户端与三级安全风控解析引擎"
 
 [dependencies]
 oxihelm-types.workspace = true
 sqlparser.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

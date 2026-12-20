@@ -23,6 +23,8 @@ import { ConnectionModal } from "./components/ConnectionModal";
 import { VaultGate } from "./components/VaultGate";
 import { isTauriRuntime, oxiBridge } from "./lib/bridge";
 import { DevWorkbench } from "./modules/DevWorkbench";
+import { OpsWorkbench } from "./modules/OpsWorkbench";
+import { SettingsWorkbench } from "./modules/SettingsWorkbench";
 import { TestWorkbench } from "./modules/TestWorkbench";
 import type {
   AppOverview,
@@ -65,6 +67,7 @@ export function App() {
   const [editingConn, setEditingConn] = useState<ConnectionSummary | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
+  const [aiConfigTick, setAiConfigTick] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -271,8 +274,8 @@ export function App() {
           />
         ) : (
           <>
-            {/* 左侧统一连接管理栏（测试模块自带加密请求集合栏，故自动隐藏避免四栏过窄） */}
-            {activeNav !== "test" && (
+            {/* 左侧统一连接管理栏（测试与设置模块自动隐藏避免拥挤） */}
+            {activeNav !== "test" && activeNav !== "settings" && (
             <aside className="flex w-72 shrink-0 flex-col border-r border-slate-800 bg-[#13161C]">
               <div className="flex items-center gap-2 border-b border-slate-800 p-3">
                 <div className="relative flex-1">
@@ -384,15 +387,15 @@ export function App() {
             {/* 中央主工作区 */}
             <main
               className={
-                activeNav === "dev" || activeNav === "test"
+                activeNav === "dev" || activeNav === "ops" || activeNav === "test"
                   ? "flex min-w-0 flex-1 flex-col overflow-hidden"
                   : "flex min-w-0 flex-1 flex-col overflow-y-auto p-6"
               }
             >
-              {activeNav !== "test" && selectedConn?.env === "prod" && (
+              {activeNav !== "test" && activeNav !== "settings" && selectedConn?.env === "prod" && (
                 <div
                   className={`flex shrink-0 items-center justify-between border border-red-500/40 bg-red-500/10 px-4 py-2 text-xs text-red-200 ${
-                    activeNav === "dev" ? "border-x-0 border-t-0" : "mb-4 rounded-xl"
+                    activeNav === "dev" || activeNav === "ops" ? "border-x-0 border-t-0" : "mb-4 rounded-xl"
                   }`}
                 >
                   <div className="flex items-center gap-2 font-medium">
@@ -471,9 +474,25 @@ export function App() {
                 <DevWorkbench connection={selectedConn} onNotify={showToast} />
               )}
 
+              {activeNav === "ops" && (
+                <OpsWorkbench connection={selectedConn} onNotify={showToast} />
+              )}
+
               {activeNav === "test" && <TestWorkbench onNotify={showToast} />}
 
-              {activeNav !== "home" && activeNav !== "dev" && activeNav !== "test" && (
+              {activeNav === "settings" && (
+                <SettingsWorkbench
+                  vault={overview.vault}
+                  onNotify={showToast}
+                  onAiConfigUpdated={() => setAiConfigTick((n) => n + 1)}
+                />
+              )}
+
+              {activeNav !== "home" &&
+                activeNav !== "dev" &&
+                activeNav !== "ops" &&
+                activeNav !== "test" &&
+                activeNav !== "settings" && (
                 <div className="mx-auto w-full max-w-4xl space-y-5">
                   <div className="rounded-2xl border border-slate-800 bg-[#161920] p-6">
                     <div className="flex items-center gap-3">
@@ -483,14 +502,10 @@ export function App() {
                           {NAV_ITEMS.find((n) => n.id === activeNav)?.label}工作区
                         </h2>
                         <p className="text-xs text-slate-400">
-                          {activeNav === "ops" &&
-                            "Phase 1.2 即将交付：基于 russh 的多标签分屏 SSH 终端、并排 SFTP 文件中心与本地安全端口转发。"}
                           {activeNav === "services" &&
                             "Phase 3 规划：本地多版本 MySQL / Redis / Nginx / Java / Node / Python 一键隔离安装与自动建连。"}
                           {activeNav === "toolbox" &&
                             "Phase 2 规划：端口查杀、本地离线 2FA、JSON/JWT/编解码套件与可插拔扩展机制。"}
-                          {activeNav === "settings" &&
-                            "本地数据路径、BYOK 大模型配置、安全策略与端到端加密同步设置。"}
                         </p>
                       </div>
                     </div>
@@ -516,20 +531,7 @@ export function App() {
                       </div>
                     ) : (
                       <div className="mt-5 rounded-xl border border-dashed border-slate-800 p-5 text-center text-xs text-slate-500">
-                        可在左侧先管理好本模块连接（数据已实时通过 Rust 加密落盘），Phase 1 驱动上线后双击即可直连！
-                      </div>
-                    )}
-
-                    {activeNav === "settings" && (
-                      <div className="mt-5 rounded-xl border border-slate-800 bg-[#0F1115] p-4 text-xs leading-relaxed text-slate-400">
-                        <div className="font-semibold text-slate-200">本地零知识存储位置</div>
-                        <div className="mt-1 break-all font-mono text-slate-300">
-                          {overview.vault.dataDir}
-                        </div>
-                        <div className="mt-2 text-slate-500">
-                          提示：在程序同级目录创建 <code className="font-mono">oxihelm-data</code>{" "}
-                          文件夹可自动启用便携模式，方便随身携带或自行加密备份。
-                        </div>
+                        本模块将在下一阶段（Phase 2 / Phase 3）陆续交付，敬请期待。
                       </div>
                     )}
                   </div>
@@ -541,6 +543,10 @@ export function App() {
             {aiDrawerOpen && (
               <AiCopilotDrawer
                 connections={connections}
+                activeConnection={selectedConn}
+                aiConfigTick={aiConfigTick}
+                onOpenSettings={() => setActiveNav("settings")}
+                onNotify={showToast}
                 onClose={() => setAiDrawerOpen(false)}
               />
             )}
@@ -553,7 +559,7 @@ export function App() {
         <div className="flex items-center gap-4">
           <span>内核：Rust Workspace ({overview?.version ?? "..."})</span>
           <span>已加密连接：{overview?.vault.connectionCount ?? 0}</span>
-          <span>Phase 1.1：SQLite / MySQL / Redis / HTTP API 已上线</span>
+          <span>Phase 1 MVP 全部完成：SQLite / MySQL / Redis / HTTP API / SSH / SFTP / BYOK AI</span>
         </div>
         <div>Ctrl+K 快速跳转 · Apache-2.0 开源本地优先</div>
       </footer>
