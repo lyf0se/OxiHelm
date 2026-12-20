@@ -1,0 +1,14 @@
+[package]
+name = "oxihelm-db"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "OxiHelm 数据库与 Redis 统一驱动抽象（Phase 1 核心）"
+
+[dependencies]
+oxihelm-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true

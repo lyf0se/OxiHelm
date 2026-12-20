@@ -1,0 +1,62 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/oxihelm-types",
+    "crates/oxihelm-vault",
+    "crates/oxihelm-ai",
+    "crates/oxihelm-db",
+    "crates/oxihelm-ops",
+    "crates/oxihelm-test",
+    "crates/oxihelm-core",
+    "apps/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0-alpha.0"
+edition = "2021"
+rust-version = "1.82"
+license = "Apache-2.0"
+authors = ["OxiHelm Contributors"]
+repository = "https://github.com/lyf0se/OxiHelm"
+
+[workspace.dependencies]
+# 序列化与基础工具
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1.11", features = ["v4", "serde"] }
+base64 = "0.22"
+dirs = "6.0"
+
+# 本地存储与零知识加密
+rusqlite = { version = "0.32", features = ["bundled"] }
+argon2 = "0.5"
+aes-gcm = "0.10"
+rand = "0.8"
+zeroize = { version = "1.8", features = ["derive"] }
+
+# SQL 解析（AI 安全风控）
+sqlparser = "0.53"
+
+# Tauri 2 桌面框架
+tauri = { version = "2", features = [] }
+tauri-build = { version = "2", features = [] }
+
+# 内部工作区 crates
+oxihelm-types = { path = "crates/oxihelm-types" }
+oxihelm-vault = { path = "crates/oxihelm-vault" }
+oxihelm-ai = { path = "crates/oxihelm-ai" }
+oxihelm-db = { path = "crates/oxihelm-db" }
+oxihelm-core = { path = "crates/oxihelm-core" }
+
+[profile.dev]
+# 借鉴 dbx 工程经验：仅保留行号调试信息，大幅减少 Windows 链接耗时与产物体积
+debug = "line-tables-only"
+
+[profile.release]
+panic = "abort"
+strip = true
+lto = true
+codegen-units = 1
+opt-level = "s"

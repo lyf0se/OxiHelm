@@ -1,0 +1,80 @@
+# OxiHelm（锈舵）
+
+> **一舵统全局** —— 开源、轻量、本地优先、完全安全的 Rust 开发 · 运维 · 测试一体化桌面工作台。
+
+[![License](https://img.shields.io/badge/License-Apache--2.0-orange.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/Core-Rust%20Workspace-E06C3A.svg)](Cargo.toml)
+[![Frontend](https://img.shields.io/badge/UI-Tauri%202%20%2B%20React%2019%20%2B%20TS-3178C6.svg)](apps/desktop/package.json)
+
+## 为什么做 OxiHelm？
+
+日常研发中，我们的桌面常常同时塞满 Navicat、Xshell、RedisManager、Postman、抓包工具、压测工具和一堆零散脚本：不仅内存占用动辄数 GB、窗口来回切换极度割裂，很多商业一体化客户端还会通过连接数、设备数和核心功能筑起高昂的订阅付费墙。
+
+**OxiHelm** 希望提供一个**完全开源（Apache-2.0）、纯本地部署运行、零遥测上报、无连接数限制**的一体化工作台：
+
+- **纯本地优先与零知识安全**：所有连接配置、SSH 私钥、数据库密码与 API Key 均在本地通过 `Argon2id` + `AES-256-GCM` 加密保存于 SQLite 保险库中，内存敏感数据自动清零（`zeroize`），绝不主动向任何第三方服务器上传数据。
+- **Rust 原生内核，多端复用**：基于解耦的 Rust Workspace 分层架构，所有核心引擎与 UI 彻底分离，未来可由同一套内核同时驱动 **桌面客户端（Tauri 2）**、**CLI（`oxh`）** 与 **MCP Server**。
+- **AI 三级风控安全闭环**：支持 BYOK（自带 DeepSeek / OpenAI / Claude / Ollama 本地模型 Key），所有由 AI 生成的 SQL 与 Shell 命令均经过 Rust 本地风控引擎分级解析（`L0 只读` / `L1 写入二次确认` / `L2 高危红线强拦截`），严防误删库或误操作生产环境。
+
+## 分阶段路线图
+
+- [x] **Phase 0（当前已落地）**：Rust Workspace 工程底座、零知识加密保险库（`oxihelm-vault`）、AI 三级风控解析引擎（`oxihelm-ai`）、Tauri 2 安全桥接与 React + TypeScript 7 大模块工作台壳子。
+- [ ] **Phase 1（MVP v0.1，推进中）**：SSH/SFTP 终端与文件传输、MySQL / SQLite / Redis 工作台、HTTP API 调试器（支持 cURL 导入导出）、BYOK AI 助手与确认执行闭环。
+- [ ] **Phase 2（Beta v0.5）**：MITM 本地 HTTPS 抓包调试与一键回放、Rust 高并发接口压测引擎、AI 自动生成测试用例、Docker 容器管理与高频离线工具箱（端口查杀、2FA 等）。
+- [ ] **Phase 3（v1.0）**：本地多版本软件服务管理、内置 MCP Server、CLI 模式、端到端加密自建同步（WebDAV / Git / S3）与三端自动打包发布。
+
+详细架构与技术选型说明请阅读 [docs/DESIGN.md](docs/DESIGN.md)。
+
+## 工程结构
+
+```text
+oxihelm/
+├── Cargo.toml                 # Rust Workspace 根配置
+├── package.json               # 前端与桌面端统一脚本入口
+├── apps/
+│   ├── desktop/               # React 19 + TypeScript + Tailwind CSS 桌面前端
+│   └── src-tauri/             # Tauri 2 原生桌面薄壳
+├── crates/
+│   ├── oxihelm-types/         # 全局公共数据结构、风控分级与统一错误定义
+│   ├── oxihelm-vault/         # Argon2id + AES-256-GCM 零知识加密保险库（SQLite）
+│   ├── oxihelm-ai/            # SQL / Shell 静态风控引擎与 AI Agent 协议底座
+│   ├── oxihelm-db/            # 数据库统一抽象与驱动引擎（Phase 1 持续完善）
+│   ├── oxihelm-ops/           # SSH / SFTP / PTY / Docker 运维引擎（Phase 1 持续完善）
+│   ├── oxihelm-test/          # HTTP API / 抓包 / 压测引擎（Phase 1 持续完善）
+│   └── oxihelm-core/          # 应用编排中枢（聚合所有领域引擎）
+└── docs/
+    └── DESIGN.md              # 完整架构设计文档
+```
+
+## 本地开发环境快速启动
+
+### 前置依赖
+- **Rust**：1.85+（通过 `rustup` 安装，Windows 需 MSVC C++ Build Tools）
+- **Node.js**：20+（推荐 `pnpm` 10+）
+
+### 常用命令
+
+```bash
+# 1. 安装前端依赖
+pnpm install
+
+# 2. 运行 Rust 核心单元测试（验证加密保险库与 AI 风控引擎）
+cargo test --workspace
+
+# 3. 启动前端开发预览
+pnpm dev
+
+# 4. 启动完整的 Tauri 2 桌面客户端开发模式
+pnpm tauri:dev
+
+# 5. 构建本地生产安装包
+pnpm tauri:build
+```
+
+## 安全声明
+
+安全是 OxiHelm 的第一设计原则，详见 [SECURITY.md](SECURITY.md)。
+
+## 开源协议
+
+本项目基于 [Apache License 2.0](LICENSE) 协议完全开源。

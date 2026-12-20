@@ -1,0 +1,666 @@
+//! OxiHelm 本地零知识加密保险库。
+//!
+//! 安全模型：
+//! 1. 用户设置主密码后，生成 16 字节高熵随机盐，使用 Argon2id 派生 256-bit 主密钥。
+//! 2. 所有敏感凭证（数据库密码、SSH 私钥、API Token）均采用 AES-256-GCM 独立 96-bit 随机 Nonce 加密，
+//!    并绑定资源 ID 作为 AAD（附加认证数据），防止密文被跨记录移植或篡改。
+//! 3. 内存中的主密钥使用 `zeroize` 包装，在锁定或销毁时自动清零。
+
+use std::path::{Path, PathBuf};
+
+use aes_gcm::aead::{Aead, KeyInit, Payload};
+use aes_gcm::{Aes256Gcm, Nonce};
+use argon2::{Algorithm, Argon2, Params, Version};
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
+use chrono::{DateTime, Utc};
+use oxihelm_types::{
+    ConnectionKind, ConnectionSummary, EnvironmentTag, OxiError, OxiResult, SaveConnectionInput,
+    VaultStatus,
+};
+use rand::rngs::OsRng;
+use rand::RngCore;
+use rusqlite::{params, Connection, OptionalExtension};
+use uuid::Uuid;
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+/// 保险库主密码校验魔术字（经主密钥加密后存入元数据表，不存密码原文）。
+const VAULT_VERIFIER_MAGIC: &[u8] = b"OXIHELM_VAULT_VERIFIER_V1";
+const VERIFIER_AAD: &[u8] = b"oxihelm:vault:verifier:v1";
+
+/// 内存中受保护的 256-bit 主密钥，释放时自动擦除内存。
+#[derive(Zeroize, ZeroizeOnDrop)]
+struct MasterKey([u8; 32]);
+
+/// 本地加密配置与凭证保险库。
+pub struct VaultStore {
+    data_dir: PathBuf,
+    conn: Connection,
+    master_key: Option<MasterKey>,
+}
+
+impl VaultStore {
+    /// 打开或创建位于 `data_dir` 下的本地 SQLite 保险库文件。
+    pub fn open(data_dir: impl AsRef<Path>) -> OxiResult<Self> {
+        let dir = data_dir.as_ref().to_path_buf();
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| OxiError::Storage(format!("无法创建数据目录 {}: {e}", dir.display())))?;
+
+        let db_path = dir.join("oxihelm_vault.db");
+        let conn = Connection::open(&db_path)
+            .map_err(|e| OxiError::Storage(format!("打开保险库数据库失败: {e}")))?;
+
+        // 开启 WAL 日志与外键约束，提高并发读取与写入安全性
+        conn.execute_batch(
+            "
+            PRAGMA journal_mode = WAL;
+            PRAGMA foreign_keys = ON;
+            CREATE TABLE IF NOT EXISTS vault_meta (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                salt_b64 TEXT NOT NULL,
+                verifier_nonce_b64 TEXT NOT NULL,
+                verifier_ct_b64 TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS connections (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                env TEXT NOT NULL,
+                host TEXT NOT NULL,
+                port INTEGER NOT NULL,
+                username TEXT,
+                database_name TEXT,
+                color TEXT,
+                notes TEXT,
+                secret_nonce_b64 TEXT,
+                secret_ct_b64 TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            ",
+        )
+        .map_err(|e| OxiError::Storage(format!("初始化保险库表结构失败: {e}")))?;
+
+        Ok(Self {
+            data_dir: dir,
+            conn,
+            master_key: None,
+        })
+    }
+
+    /// 返回当前保险库运行状态（不含任何密钥材料）。
+    pub fn status(&self) -> OxiResult<VaultStatus> {
+        let initialized = self.is_initialized()?;
+        let connection_count: usize = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM connections", [], |row| row.get(0))
+            .map_err(|e| OxiError::Storage(format!("统计连接数失败: {e}")))?;
+
+        Ok(VaultStatus {
+            initialized,
+            unlocked: self.master_key.is_some(),
+            data_dir: self.data_dir.display().to_string(),
+            connection_count,
+        })
+    }
+
+    /// 检查是否已初始化主密码。
+    pub fn is_initialized(&self) -> OxiResult<bool> {
+        let exists: Option<i64> = self
+            .conn
+            .query_row("SELECT id FROM vault_meta WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(|e| OxiError::Storage(format!("查询保险库元数据失败: {e}")))?;
+        Ok(exists.is_some())
+    }
+
+    /// 首次初始化主密码，并立即进入已解锁状态。
+    pub fn initialize(&mut self, master_password: &str) -> OxiResult<VaultStatus> {
+        if master_password.chars().count() < 6 {
+            return Err(OxiError::Validation("主密码长度不能少于 6 位".to_string()));
+        }
+        if self.is_initialized()? {
+            return Err(OxiError::Validation(
+                "保险库已初始化，请使用解锁功能".to_string(),
+            ));
+        }
+
+        let mut salt = [0u8; 16];
+        OsRng.fill_bytes(&mut salt);
+
+        let key = derive_master_key(master_password, &salt)?;
+        let (nonce_b64, ct_b64) = encrypt_with_aad(&key, VAULT_VERIFIER_MAGIC, VERIFIER_AAD)?;
+
+        let now = Utc::now().to_rfc3339();
+        self.conn
+            .execute(
+                "INSERT INTO vault_meta (id, salt_b64, verifier_nonce_b64, verifier_ct_b64, created_at)
+                 VALUES (1, ?1, ?2, ?3, ?4)",
+                params![B64.encode(salt), nonce_b64, ct_b64, now],
+            )
+            .map_err(|e| OxiError::Storage(format!("写入保险库元数据失败: {e}")))?;
+
+        self.master_key = Some(key);
+        self.status()
+    }
+
+    /// 使用主密码解锁保险库。
+    pub fn unlock(&mut self, master_password: &str) -> OxiResult<VaultStatus> {
+        let meta: Option<(String, String, String)> = self
+            .conn
+            .query_row(
+                "SELECT salt_b64, verifier_nonce_b64, verifier_ct_b64 FROM vault_meta WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| OxiError::Storage(format!("读取保险库元数据失败: {e}")))?;
+
+        let Some((salt_b64, nonce_b64, ct_b64)) = meta else {
+            return Err(OxiError::VaultNotInitialized);
+        };
+
+        let salt = B64
+            .decode(salt_b64)
+            .map_err(|e| OxiError::Crypto(format!("盐值解码失败: {e}")))?;
+        let key = derive_master_key(master_password, &salt)?;
+
+        let plain = decrypt_with_aad(&key, &nonce_b64, &ct_b64, VERIFIER_AAD)
+            .map_err(|_| OxiError::InvalidMasterPassword)?;
+        if plain.as_slice() != VAULT_VERIFIER_MAGIC {
+            return Err(OxiError::InvalidMasterPassword);
+        }
+
+        self.master_key = Some(key);
+        self.status()
+    }
+
+    /// 锁定保险库：立即丢弃并擦除内存中的主密钥。
+    pub fn lock(&mut self) -> OxiResult<VaultStatus> {
+        self.master_key = None;
+        self.status()
+    }
+
+    /// 列出所有连接摘要（不返回任何明文敏感凭证）。
+    pub fn list_connections(&self) -> OxiResult<Vec<ConnectionSummary>> {
+        self.ensure_unlocked()?;
+
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, name, kind, env, host, port, username, database_name, color, notes,
+                        secret_ct_b64, created_at, updated_at
+                 FROM connections
+                 ORDER BY updated_at DESC",
+            )
+            .map_err(|e| OxiError::Storage(format!("准备连接查询失败: {e}")))?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                let kind_str: String = row.get(2)?;
+                let env_str: String = row.get(3)?;
+                let secret_ct: Option<String> = row.get(10)?;
+                let created_str: String = row.get(11)?;
+                let updated_str: String = row.get(12)?;
+
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    kind_str,
+                    env_str,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, u16>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<String>>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                    row.get::<_, Option<String>>(9)?,
+                    secret_ct.is_some(),
+                    created_str,
+                    updated_str,
+                ))
+            })
+            .map_err(|e| OxiError::Storage(format!("查询连接列表失败: {e}")))?;
+
+        let mut list = Vec::new();
+        for item in rows {
+            let (
+                id,
+                name,
+                kind_str,
+                env_str,
+                host,
+                port,
+                username,
+                database,
+                color,
+                notes,
+                has_secret,
+                created_str,
+                updated_str,
+            ) = item.map_err(|e| OxiError::Storage(format!("解析连接记录失败: {e}")))?;
+
+            let kind: ConnectionKind = serde_json::from_str(&format!("\"{kind_str}\""))
+                .map_err(|e| OxiError::Storage(format!("未知连接类型 {kind_str}: {e}")))?;
+            let env: EnvironmentTag = serde_json::from_str(&format!("\"{env_str}\""))
+                .map_err(|e| OxiError::Storage(format!("未知环境标签 {env_str}: {e}")))?;
+            let created_at = DateTime::parse_from_rfc3339(&created_str)
+                .map(|dt| dt.with_timezone(&Utc))
+                .unwrap_or_else(|_| Utc::now());
+            let updated_at = DateTime::parse_from_rfc3339(&updated_str)
+                .map(|dt| dt.with_timezone(&Utc))
+                .unwrap_or_else(|_| Utc::now());
+
+            list.push(ConnectionSummary {
+                id,
+                name,
+                kind,
+                env,
+                host,
+                port,
+                username,
+                database,
+                color,
+                notes,
+                has_secret,
+                created_at,
+                updated_at,
+            });
+        }
+
+        Ok(list)
+    }
+
+    /// 新建或更新一条连接配置；敏感凭证经 AES-256-GCM 加密后持久化。
+    pub fn save_connection(&self, input: SaveConnectionInput) -> OxiResult<ConnectionSummary> {
+        let key = self.require_master_key()?;
+
+        let trimmed_name = input.name.trim();
+        let trimmed_host = input.host.trim();
+        if trimmed_name.is_empty() {
+            return Err(OxiError::Validation("连接名称不能为空".to_string()));
+        }
+        if trimmed_host.is_empty() {
+            return Err(OxiError::Validation("主机地址或路径不能为空".to_string()));
+        }
+
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let kind_str = enum_to_snake(&input.kind)?;
+        let env_str = enum_to_snake(&input.env)?;
+
+        if let Some(existing_id) = input.id.filter(|s| !s.trim().is_empty()) {
+            // 读取旧记录以保留创建时间和未修改的密文
+            let existing: Option<(String, Option<String>, Option<String>)> = self
+                .conn
+                .query_row(
+                    "SELECT created_at, secret_nonce_b64, secret_ct_b64 FROM connections WHERE id = ?1",
+                    params![existing_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .map_err(|e| OxiError::Storage(format!("查询待更新连接失败: {e}")))?;
+
+            let Some((created_str, old_nonce, old_ct)) = existing else {
+                return Err(OxiError::NotFound(format!("连接 {existing_id}")));
+            };
+
+            let (secret_nonce, secret_ct) = match input.secret_payload {
+                Some(ref raw) if !raw.is_empty() => {
+                    let aad = connection_aad(&existing_id);
+                    let (n, c) = encrypt_with_aad(key, raw.as_bytes(), aad.as_bytes())?;
+                    (Some(n), Some(c))
+                }
+                _ => (old_nonce, old_ct),
+            };
+
+            self.conn
+                .execute(
+                    "UPDATE connections
+                     SET name = ?1, kind = ?2, env = ?3, host = ?4, port = ?5,
+                         username = ?6, database_name = ?7, color = ?8, notes = ?9,
+                         secret_nonce_b64 = ?10, secret_ct_b64 = ?11, updated_at = ?12
+                     WHERE id = ?13",
+                    params![
+                        trimmed_name,
+                        kind_str,
+                        env_str,
+                        trimmed_host,
+                        input.port,
+                        input.username,
+                        input.database,
+                        input.color,
+                        input.notes,
+                        secret_nonce,
+                        secret_ct,
+                        now_str,
+                        existing_id
+                    ],
+                )
+                .map_err(|e| OxiError::Storage(format!("更新连接配置失败: {e}")))?;
+
+            let created_at = DateTime::parse_from_rfc3339(&created_str)
+                .map(|dt| dt.with_timezone(&Utc))
+                .unwrap_or(now);
+
+            Ok(ConnectionSummary {
+                id: existing_id,
+                name: trimmed_name.to_string(),
+                kind: input.kind,
+                env: input.env,
+                host: trimmed_host.to_string(),
+                port: input.port,
+                username: input.username,
+                database: input.database,
+                color: input.color,
+                notes: input.notes,
+                has_secret: secret_ct.is_some(),
+                created_at,
+                updated_at: now,
+            })
+        } else {
+            let new_id = Uuid::new_v4().to_string();
+            let (secret_nonce, secret_ct) = match input.secret_payload {
+                Some(ref raw) if !raw.is_empty() => {
+                    let aad = connection_aad(&new_id);
+                    let (n, c) = encrypt_with_aad(key, raw.as_bytes(), aad.as_bytes())?;
+                    (Some(n), Some(c))
+                }
+                _ => (None, None),
+            };
+
+            self.conn
+                .execute(
+                    "INSERT INTO connections (
+                        id, name, kind, env, host, port, username, database_name,
+                        color, notes, secret_nonce_b64, secret_ct_b64, created_at, updated_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                    params![
+                        new_id,
+                        trimmed_name,
+                        kind_str,
+                        env_str,
+                        trimmed_host,
+                        input.port,
+                        input.username,
+                        input.database,
+                        input.color,
+                        input.notes,
+                        secret_nonce,
+                        secret_ct,
+                        now_str,
+                        now_str
+                    ],
+                )
+                .map_err(|e| OxiError::Storage(format!("保存连接配置失败: {e}")))?;
+
+            Ok(ConnectionSummary {
+                id: new_id,
+                name: trimmed_name.to_string(),
+                kind: input.kind,
+                env: input.env,
+                host: trimmed_host.to_string(),
+                port: input.port,
+                username: input.username,
+                database: input.database,
+                color: input.color,
+                notes: input.notes,
+                has_secret: secret_ct.is_some(),
+                created_at: now,
+                updated_at: now,
+            })
+        }
+    }
+
+    /// 读取并解密指定连接的敏感凭证（仅供内部驱动建连使用，切勿直接暴露到前端日志）。
+    pub fn read_connection_secret(&self, connection_id: &str) -> OxiResult<Option<String>> {
+        let key = self.require_master_key()?;
+
+        let row: Option<(Option<String>, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT secret_nonce_b64, secret_ct_b64 FROM connections WHERE id = ?1",
+                params![connection_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| OxiError::Storage(format!("查询连接凭证失败: {e}")))?;
+
+        let Some((nonce_opt, ct_opt)) = row else {
+            return Err(OxiError::NotFound(format!("连接 {connection_id}")));
+        };
+
+        match (nonce_opt, ct_opt) {
+            (Some(nonce_b64), Some(ct_b64)) => {
+                let aad = connection_aad(connection_id);
+                let bytes = decrypt_with_aad(key, &nonce_b64, &ct_b64, aad.as_bytes())?;
+                let secret = String::from_utf8(bytes)
+                    .map_err(|e| OxiError::Crypto(format!("解密内容非合法 UTF-8: {e}")))?;
+                Ok(Some(secret))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// 删除指定连接及其加密凭证。
+    pub fn delete_connection(&self, connection_id: &str) -> OxiResult<()> {
+        self.ensure_unlocked()?;
+        let affected = self
+            .conn
+            .execute(
+                "DELETE FROM connections WHERE id = ?1",
+                params![connection_id],
+            )
+            .map_err(|e| OxiError::Storage(format!("删除连接失败: {e}")))?;
+        if affected == 0 {
+            return Err(OxiError::NotFound(format!("连接 {connection_id}")));
+        }
+        Ok(())
+    }
+
+    fn ensure_unlocked(&self) -> OxiResult<()> {
+        if !self.is_initialized()? {
+            return Err(OxiError::VaultNotInitialized);
+        }
+        if self.master_key.is_none() {
+            return Err(OxiError::VaultLocked);
+        }
+        Ok(())
+    }
+
+    fn require_master_key(&self) -> OxiResult<&MasterKey> {
+        if !self.is_initialized()? {
+            return Err(OxiError::VaultNotInitialized);
+        }
+        self.master_key.as_ref().ok_or(OxiError::VaultLocked)
+    }
+}
+
+fn connection_aad(connection_id: &str) -> String {
+    format!("oxihelm:connection:{connection_id}:secret:v1")
+}
+
+fn enum_to_snake<T: serde::Serialize>(val: &T) -> OxiResult<String> {
+    let raw = serde_json::to_string(val)
+        .map_err(|e| OxiError::Validation(format!("序列化枚举失败: {e}")))?;
+    Ok(raw.trim_matches('"').to_string())
+}
+
+/// 使用 Argon2id 从主密码与盐值派生 256-bit 密钥。
+fn derive_master_key(password: &str, salt: &[u8]) -> OxiResult<MasterKey> {
+    // 兼顾本地解锁体验与抗暴力破解强度：32 MiB 内存、2 轮迭代、1 并发
+    let params = Params::new(32 * 1024, 2, 1, Some(32))
+        .map_err(|e| OxiError::Crypto(format!("构造 Argon2 参数失败: {e}")))?;
+    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut output = [0u8; 32];
+    argon2
+        .hash_password_into(password.as_bytes(), salt, &mut output)
+        .map_err(|e| OxiError::Crypto(format!("派生主密钥失败: {e}")))?;
+    Ok(MasterKey(output))
+}
+
+/// 使用 AES-256-GCM 与独立随机 Nonce 加密字节流，并绑定 AAD 防篡改。
+fn encrypt_with_aad(key: &MasterKey, plaintext: &[u8], aad: &[u8]) -> OxiResult<(String, String)> {
+    let cipher = Aes256Gcm::new_from_slice(&key.0)
+        .map_err(|e| OxiError::Crypto(format!("初始化 AES-256-GCM 失败: {e}")))?;
+    let mut nonce_bytes = [0u8; 12];
+    OsRng.fill_bytes(&mut nonce_bytes);
+    let nonce = Nonce::from_slice(&nonce_bytes);
+
+    let ciphertext = cipher
+        .encrypt(
+            nonce,
+            Payload {
+                msg: plaintext,
+                aad,
+            },
+        )
+        .map_err(|e| OxiError::Crypto(format!("加密失败: {e}")))?;
+
+    Ok((B64.encode(nonce_bytes), B64.encode(ciphertext)))
+}
+
+/// 使用 AES-256-GCM 验证 AAD 并解密密文。
+fn decrypt_with_aad(
+    key: &MasterKey,
+    nonce_b64: &str,
+    ciphertext_b64: &str,
+    aad: &[u8],
+) -> OxiResult<Vec<u8>> {
+    let cipher = Aes256Gcm::new_from_slice(&key.0)
+        .map_err(|e| OxiError::Crypto(format!("初始化 AES-256-GCM 失败: {e}")))?;
+    let nonce_bytes = B64
+        .decode(nonce_b64)
+        .map_err(|e| OxiError::Crypto(format!("Nonce 解码失败: {e}")))?;
+    if nonce_bytes.len() != 12 {
+        return Err(OxiError::Crypto("Nonce 长度非法".to_string()));
+    }
+    let ciphertext = B64
+        .decode(ciphertext_b64)
+        .map_err(|e| OxiError::Crypto(format!("密文解码失败: {e}")))?;
+
+    let nonce = Nonce::from_slice(&nonce_bytes);
+    cipher
+        .decrypt(
+            nonce,
+            Payload {
+                msg: &ciphertext,
+                aad,
+            },
+        )
+        .map_err(|e| OxiError::Crypto(format!("解密或认证标签校验失败: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("oxihelm_vault_test_{name}_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn test_vault_init_lock_unlock_and_wrong_password() {
+        let dir = temp_dir("lifecycle");
+        let mut vault = VaultStore::open(&dir).unwrap();
+        assert!(!vault.status().unwrap().initialized);
+
+        // 主密码太短应被拒绝
+        assert!(vault.initialize("123").is_err());
+
+        // 正确初始化并自动解锁
+        let status = vault.initialize("SuperSecret#2026").unwrap();
+        assert!(status.initialized);
+        assert!(status.unlocked);
+
+        // 锁定后禁止读取连接
+        vault.lock().unwrap();
+        assert!(!vault.status().unwrap().unlocked);
+        assert!(matches!(
+            vault.list_connections(),
+            Err(OxiError::VaultLocked)
+        ));
+
+        // 错误主密码无法解锁
+        assert!(matches!(
+            vault.unlock("WrongPassword"),
+            Err(OxiError::InvalidMasterPassword)
+        ));
+
+        // 正确主密码成功解锁
+        vault.unlock("SuperSecret#2026").unwrap();
+        assert!(vault.status().unwrap().unlocked);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_connection_crud_and_secret_encryption() {
+        let dir = temp_dir("crud");
+        let mut vault = VaultStore::open(&dir).unwrap();
+        vault.initialize("OxiHelmMaster!99").unwrap();
+
+        let saved = vault
+            .save_connection(SaveConnectionInput {
+                id: None,
+                name: "生产主库 MySQL".to_string(),
+                kind: ConnectionKind::Mysql,
+                env: EnvironmentTag::Prod,
+                host: "10.0.1.25".to_string(),
+                port: 3306,
+                username: Some("root".to_string()),
+                database: Some("orders".to_string()),
+                color: Some("#DC2626".to_string()),
+                notes: Some("只读优先".to_string()),
+                secret_payload: Some("my-ultra-secret-password".to_string()),
+            })
+            .unwrap();
+
+        assert!(saved.has_secret);
+
+        // 验证数据库磁盘上绝不以明文保存密码
+        let raw_db_bytes = std::fs::read(dir.join("oxihelm_vault.db")).unwrap();
+        let needle = b"my-ultra-secret-password";
+        assert!(
+            !raw_db_bytes.windows(needle.len()).any(|w| w == needle),
+            "敏感密码不得以明文形式出现在磁盘文件中"
+        );
+
+        // 解密读取应准确还原
+        let decrypted = vault.read_connection_secret(&saved.id).unwrap();
+        assert_eq!(decrypted.as_deref(), Some("my-ultra-secret-password"));
+
+        // 更新名称但不传 secret_payload，应保留原加密凭证
+        let updated = vault
+            .save_connection(SaveConnectionInput {
+                id: Some(saved.id.clone()),
+                name: "生产订单库 MySQL".to_string(),
+                kind: ConnectionKind::Mysql,
+                env: EnvironmentTag::Prod,
+                host: "10.0.1.25".to_string(),
+                port: 3306,
+                username: Some("root".to_string()),
+                database: Some("orders".to_string()),
+                color: Some("#DC2626".to_string()),
+                notes: None,
+                secret_payload: None,
+            })
+            .unwrap();
+        assert_eq!(updated.name, "生产订单库 MySQL");
+        assert_eq!(
+            vault.read_connection_secret(&saved.id).unwrap().as_deref(),
+            Some("my-ultra-secret-password")
+        );
+
+        // 删除后列表为空
+        vault.delete_connection(&saved.id).unwrap();
+        assert!(vault.list_connections().unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

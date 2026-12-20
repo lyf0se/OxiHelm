@@ -1,0 +1,13 @@
+[package]
+name = "oxihelm-ai"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "OxiHelm AI 助手协议与三级安全风控解析引擎"
+
+[dependencies]
+oxihelm-types.workspace = true
+sqlparser.workspace = true

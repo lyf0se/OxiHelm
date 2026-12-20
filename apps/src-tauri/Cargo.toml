@@ -1,0 +1,21 @@
+[package]
+name = "oxihelm-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "OxiHelm Tauri 2 桌面客户端原生外壳"
+
+[lib]
+name = "oxihelm_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+tauri.workspace = true
+oxihelm-types.workspace = true
+oxihelm-core.workspace = true

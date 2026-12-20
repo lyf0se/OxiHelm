@@ -1,0 +1,12 @@
+[package]
+name = "oxihelm-ops"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "OxiHelm SSH / SFTP / PTY 与服务器运维引擎契约（Phase 1 核心）"
+
+[dependencies]
+serde.workspace = true

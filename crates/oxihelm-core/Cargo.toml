@@ -1,0 +1,16 @@
+[package]
+name = "oxihelm-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "OxiHelm 核心应用编排中枢（桌面端、CLI 与 MCP 共享内核）"
+
+[dependencies]
+oxihelm-types.workspace = true
+oxihelm-vault.workspace = true
+oxihelm-ai.workspace = true
+oxihelm-db.workspace = true
+dirs.workspace = true

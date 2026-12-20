@@ -1,0 +1,531 @@
+//! OxiHelm AI 安全风控解析与代理引擎。
+//!
+//! 任何由 AI 生成或待执行的 SQL、Shell、Redis、HTTP 操作在触达目标服务器前，
+//! 均须经过本模块的三级静态风险评估（L0 只读 / L1 变更二次确认 / L2 高危红线拦截）。
+
+use oxihelm_types::{ActionDomain, EnvironmentTag, RiskAssessInput, RiskAssessment, RiskLevel};
+use sqlparser::ast::Statement;
+use sqlparser::dialect::GenericDialect;
+use sqlparser::parser::Parser;
+
+/// 对任意待执行命令进行本地离线安全风险评估。
+pub fn assess_command_risk(input: &RiskAssessInput) -> RiskAssessment {
+    let command = input.command.trim();
+    if command.is_empty() {
+        return RiskAssessment {
+            level: RiskLevel::L0ReadOnly,
+            summary: "空命令（无需执行）".to_string(),
+            reasons: vec!["输入内容为空".to_string()],
+            requires_confirmation: false,
+            required_confirm_phrase: None,
+            detected_actions: vec![],
+        };
+    }
+
+    match input.domain {
+        ActionDomain::Sql => assess_sql(command, input.env, &input.target_name),
+        ActionDomain::Shell => assess_shell(command, input.env, &input.target_name),
+        ActionDomain::Redis => assess_redis(command, input.env, &input.target_name),
+        ActionDomain::Http => assess_http(command, input.env, &input.target_name),
+    }
+}
+
+/// 基于 `sqlparser` 语法树精准评估单条或多条 SQL 语句风险。
+fn assess_sql(sql: &str, env: EnvironmentTag, target_name: &str) -> RiskAssessment {
+    let dialect = GenericDialect {};
+    let parsed = Parser::parse_sql(&dialect, sql);
+
+    let mut level = RiskLevel::L0ReadOnly;
+    let mut reasons = Vec::new();
+    let mut actions = Vec::new();
+
+    match parsed {
+        Ok(statements) if !statements.is_empty() => {
+            if statements.len() > 1 {
+                reasons.push(format!(
+                    "检测到批量多语句执行（共 {} 条），系统将按最高风险语句定级",
+                    statements.len()
+                ));
+            }
+            for stmt in statements {
+                match stmt {
+                    Statement::Query(_) => {
+                        actions.push("SELECT".to_string());
+                    }
+                    Statement::Explain { .. } | Statement::ExplainTable { .. } => {
+                        actions.push("EXPLAIN".to_string());
+                    }
+                    Statement::ShowTables { .. }
+                    | Statement::ShowColumns { .. }
+                    | Statement::ShowDatabases { .. }
+                    | Statement::ShowCreate { .. }
+                    | Statement::ShowVariable { .. }
+                    | Statement::ShowVariables { .. }
+                    | Statement::ShowStatus { .. }
+                    | Statement::ShowCollation { .. }
+                    | Statement::ShowFunctions { .. } => {
+                        actions.push("SHOW".to_string());
+                    }
+                    Statement::Insert(_) => {
+                        actions.push("INSERT".to_string());
+                        bump(&mut level, RiskLevel::L1WriteChange);
+                        reasons.push("包含数据新增操作（INSERT），将写入目标表".to_string());
+                    }
+                    Statement::Update { selection, .. } => {
+                        actions.push("UPDATE".to_string());
+                        if selection.is_none() {
+                            bump(&mut level, RiskLevel::L2Destructive);
+                            reasons.push(
+                                "高危警告：UPDATE 语句缺少 WHERE 条件，可能篡改整张表数据！"
+                                    .to_string(),
+                            );
+                        } else {
+                            bump(&mut level, RiskLevel::L1WriteChange);
+                            reasons.push("包含带条件的数据更新操作（UPDATE）".to_string());
+                        }
+                    }
+                    Statement::Delete(del) => {
+                        actions.push("DELETE".to_string());
+                        if del.selection.is_none() {
+                            bump(&mut level, RiskLevel::L2Destructive);
+                            reasons.push(
+                                "高危警告：DELETE 语句缺少 WHERE 条件，可能清空整张表数据！"
+                                    .to_string(),
+                            );
+                        } else {
+                            bump(&mut level, RiskLevel::L1WriteChange);
+                            reasons.push("包含带条件的数据删除操作（DELETE）".to_string());
+                        }
+                    }
+                    Statement::Drop { .. } => {
+                        actions.push("DROP".to_string());
+                        bump(&mut level, RiskLevel::L2Destructive);
+                        reasons.push("高危破坏操作：DROP 将永久销毁库/表/对象结构".to_string());
+                    }
+                    Statement::Truncate { .. } => {
+                        actions.push("TRUNCATE".to_string());
+                        bump(&mut level, RiskLevel::L2Destructive);
+                        reasons.push("高危破坏操作：TRUNCATE 将不可逆清空整表数据".to_string());
+                    }
+                    Statement::AlterTable { .. }
+                    | Statement::AlterIndex { .. }
+                    | Statement::AlterView { .. } => {
+                        actions.push("ALTER".to_string());
+                        bump(&mut level, RiskLevel::L2Destructive);
+                        reasons.push("高危结构变更：ALTER 可能触发表锁或破坏现有兼容".to_string());
+                    }
+                    Statement::CreateTable(_)
+                    | Statement::CreateIndex(_)
+                    | Statement::CreateView { .. }
+                    | Statement::CreateDatabase { .. } => {
+                        actions.push("CREATE".to_string());
+                        bump(&mut level, RiskLevel::L1WriteChange);
+                        reasons.push("包含 DDL 对象创建操作（CREATE）".to_string());
+                    }
+                    Statement::Grant { .. } | Statement::Revoke { .. } => {
+                        actions.push("PRIVILEGE".to_string());
+                        bump(&mut level, RiskLevel::L2Destructive);
+                        reasons.push("高危安全变更：涉及数据库权限授予或回收".to_string());
+                    }
+                    _ => {
+                        actions.push("OTHER_SQL".to_string());
+                        bump(&mut level, RiskLevel::L1WriteChange);
+                        reasons.push("非只读 SQL 语句，按安全保守原则要求二次确认".to_string());
+                    }
+                }
+            }
+        }
+        _ => {
+            // 无法解析的方言 SQL 绝不盲目当成只读放行
+            let upper = sql.to_uppercase();
+            actions.push("UNPARSED_SQL".to_string());
+            if ["DROP ", "TRUNCATE ", "ALTER ", "GRANT ", "REVOKE "]
+                .iter()
+                .any(|kw| upper.contains(kw))
+            {
+                bump(&mut level, RiskLevel::L2Destructive);
+                reasons.push("SQL 方言未能完全解析，但检测到高危破坏性关键词".to_string());
+            } else {
+                bump(&mut level, RiskLevel::L1WriteChange);
+                reasons.push("SQL 未能完全解析为标准只读 AST，保守要求二次确认".to_string());
+            }
+        }
+    }
+
+    finalize_assessment(level, env, target_name, reasons, actions)
+}
+
+/// 评估 Shell 终端命令风险。
+fn assess_shell(cmd: &str, env: EnvironmentTag, target_name: &str) -> RiskAssessment {
+    let lower = cmd.to_lowercase();
+    let mut level = RiskLevel::L0ReadOnly;
+    let mut reasons = Vec::new();
+    let mut actions = Vec::new();
+
+    // 1. 优先拦截常见致命与提权/下载执行模式
+    let l2_patterns = [
+        ("rm ", "删除文件/目录操作（rm）"),
+        ("mkfs", "格式化磁盘操作（mkfs）"),
+        ("dd ", "底层块设备写入（dd）"),
+        ("shutdown", "关机指令"),
+        ("reboot", "重启服务器指令"),
+        ("poweroff", "强制断电指令"),
+        ("init 0", "关机指令"),
+        ("kill -9", "强制杀死进程"),
+        ("pkill", "批量终止进程"),
+        ("killall", "批量终止进程"),
+        ("iptables", "修改防火墙规则"),
+        ("userdel", "删除系统用户"),
+        ("passwd", "修改系统密码"),
+        ("chmod 777", "过度放开文件权限"),
+        ("| sh", "远程脚本管道直接执行"),
+        ("| bash", "远程脚本管道直接执行"),
+    ];
+    for (pat, desc) in l2_patterns {
+        if lower.contains(pat) {
+            bump(&mut level, RiskLevel::L2Destructive);
+            reasons.push(format!("高危命令拦截：{desc}"));
+            actions.push(pat.trim().to_string());
+        }
+    }
+
+    // 2. 检测输出重定向覆写文件
+    if cmd.contains('>') {
+        bump(&mut level, RiskLevel::L1WriteChange);
+        reasons.push("检测到输出重定向符号（>），可能覆写或追加本地/远端文件".to_string());
+        actions.push("REDIRECT".to_string());
+    }
+
+    // 3. 拆分常见连接符并逐段比对只读白名单
+    let read_only_bins = [
+        "ls",
+        "ll",
+        "pwd",
+        "whoami",
+        "id",
+        "uname",
+        "uptime",
+        "df",
+        "du",
+        "free",
+        "ps",
+        "cat",
+        "head",
+        "tail",
+        "grep",
+        "egrep",
+        "rg",
+        "find",
+        "wc",
+        "ss",
+        "netstat",
+        "ip",
+        "ifconfig",
+        "ping",
+        "dig",
+        "nslookup",
+        "stat",
+        "file",
+        "env",
+        "printenv",
+        "which",
+        "echo",
+        "date",
+        "hostname",
+        "journalctl",
+        "awk",
+        "sed",
+        "sort",
+        "uniq",
+        "cut",
+        "tr",
+    ];
+
+    for segment in cmd.split([';', '|', '&']) {
+        let seg = segment.trim();
+        if seg.is_empty() {
+            continue;
+        }
+        let tokens: Vec<&str> = seg.split_whitespace().collect();
+        let Some(first) = tokens.first() else {
+            continue;
+        };
+        let bin = first.to_lowercase();
+        actions.push(bin.clone());
+
+        if bin == "sudo" {
+            bump(&mut level, RiskLevel::L1WriteChange);
+            reasons.push("命令包含提权前缀（sudo），需人工核对实际执行动作".to_string());
+            continue;
+        }
+
+        // 特别放行常见的安全只读复合子命令
+        let is_safe_sub = (bin == "docker"
+            && matches!(
+                tokens.get(1).copied(),
+                Some("ps" | "images" | "logs" | "inspect" | "stats" | "version" | "info")
+            ))
+            || (bin == "systemctl"
+                && matches!(tokens.get(1).copied(), Some("status" | "list-units")))
+            || (bin == "git"
+                && matches!(
+                    tokens.get(1).copied(),
+                    Some("status" | "log" | "diff" | "branch")
+                ));
+
+        if is_safe_sub {
+            continue;
+        }
+
+        // sed -i 会原地改文件，降级为变更操作
+        if bin == "sed" && tokens.iter().any(|t| t.starts_with("-i")) {
+            bump(&mut level, RiskLevel::L1WriteChange);
+            reasons.push("检测到 sed -i 原地文件修改操作".to_string());
+            continue;
+        }
+
+        if !read_only_bins.contains(&bin.as_str()) {
+            bump(&mut level, RiskLevel::L1WriteChange);
+            reasons.push(format!("命令 `{bin}` 不在纯只读白名单内，需二次确认后执行"));
+        }
+    }
+
+    finalize_assessment(level, env, target_name, reasons, actions)
+}
+
+/// 评估 Redis 命令风险。
+fn assess_redis(cmd: &str, env: EnvironmentTag, target_name: &str) -> RiskAssessment {
+    let tokens: Vec<&str> = cmd.split_whitespace().collect();
+    let op = tokens.first().map(|s| s.to_uppercase()).unwrap_or_default();
+
+    let mut level = RiskLevel::L0ReadOnly;
+    let mut reasons = Vec::new();
+    let actions = if op.is_empty() {
+        vec![]
+    } else {
+        vec![op.clone()]
+    };
+
+    let read_only = [
+        "GET",
+        "MGET",
+        "HGET",
+        "HMGET",
+        "HGETALL",
+        "HLEN",
+        "HKEYS",
+        "LRANGE",
+        "LLEN",
+        "SMEMBERS",
+        "SCARD",
+        "SISMEMBER",
+        "ZRANGE",
+        "ZCARD",
+        "ZSCORE",
+        "TTL",
+        "PTTL",
+        "TYPE",
+        "EXISTS",
+        "SCAN",
+        "HSCAN",
+        "SSCAN",
+        "ZSCAN",
+        "DBSIZE",
+        "INFO",
+        "PING",
+        "MEMORY",
+        "STRLEN",
+    ];
+    let destructive = [
+        "FLUSHDB",
+        "FLUSHALL",
+        "SHUTDOWN",
+        "CONFIG",
+        "DEBUG",
+        "SLAVEOF",
+        "REPLICAOF",
+    ];
+
+    if destructive.contains(&op.as_str()) {
+        bump(&mut level, RiskLevel::L2Destructive);
+        reasons.push(format!("高危 Redis 管理/清库指令：{op}"));
+    } else if op == "KEYS" {
+        bump(
+            &mut level,
+            if env.is_production() {
+                RiskLevel::L2Destructive
+            } else {
+                RiskLevel::L1WriteChange
+            },
+        );
+        reasons.push("KEYS 命令可能阻塞 Redis 主线程，建议改用 SCAN 游标扫描".to_string());
+    } else if !read_only.contains(&op.as_str()) {
+        bump(&mut level, RiskLevel::L1WriteChange);
+        reasons.push(format!("Redis 写入或状态变更命令：{op}"));
+    }
+
+    finalize_assessment(level, env, target_name, reasons, actions)
+}
+
+/// 评估 HTTP 请求方法风险。
+fn assess_http(cmd: &str, env: EnvironmentTag, target_name: &str) -> RiskAssessment {
+    let method = cmd
+        .split_whitespace()
+        .next()
+        .map(|s| s.to_uppercase())
+        .unwrap_or_else(|| "GET".to_string());
+
+    let mut level = RiskLevel::L0ReadOnly;
+    let mut reasons = Vec::new();
+    let actions = vec![method.clone()];
+
+    match method.as_str() {
+        "GET" | "HEAD" | "OPTIONS" => {}
+        "DELETE" => {
+            bump(&mut level, RiskLevel::L1WriteChange);
+            reasons.push("HTTP DELETE 请求可能删除远端业务资源".to_string());
+        }
+        _ => {
+            bump(&mut level, RiskLevel::L1WriteChange);
+            reasons.push(format!("HTTP {method} 请求可能触发服务端写入或副作用"));
+        }
+    }
+
+    finalize_assessment(level, env, target_name, reasons, actions)
+}
+
+/// 统一执行生产环境红线升级，并组装前端确认策略。
+fn finalize_assessment(
+    mut level: RiskLevel,
+    env: EnvironmentTag,
+    target_name: &str,
+    mut reasons: Vec<String>,
+    mut actions: Vec<String>,
+) -> RiskAssessment {
+    actions.dedup();
+
+    // 生产环境红线：任何 L1 写操作一律升级为 L2 高危确认
+    if env.is_production() && level >= RiskLevel::L1WriteChange {
+        level = RiskLevel::L2Destructive;
+        reasons
+            .push("生产环境（PROD）红线保护已激活：所有变更操作必须手动输入确认口令".to_string());
+    }
+
+    if reasons.is_empty() {
+        reasons.push("已通过本地静态解析，未检测到数据变更或破坏性指令".to_string());
+    }
+
+    let (summary, requires_confirmation, required_confirm_phrase) = match level {
+        RiskLevel::L0ReadOnly => ("只读安全操作".to_string(), false, None),
+        RiskLevel::L1WriteChange => ("数据变更操作（需二次确认）".to_string(), true, None),
+        RiskLevel::L2Destructive => {
+            let phrase = if target_name.trim().is_empty() {
+                "CONFIRM".to_string()
+            } else {
+                target_name.trim().to_string()
+            };
+            ("高危破坏性操作（红线拦截）".to_string(), true, Some(phrase))
+        }
+    };
+
+    RiskAssessment {
+        level,
+        summary,
+        reasons,
+        requires_confirmation,
+        required_confirm_phrase,
+        detected_actions: actions,
+    }
+}
+
+fn bump(current: &mut RiskLevel, candidate: RiskLevel) {
+    if candidate > *current {
+        *current = candidate;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sql_readonly_vs_write_vs_destructive() {
+        let r0 = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Sql,
+            command: "SELECT id, username FROM users WHERE id = 1 LIMIT 20".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "local_mysql".to_string(),
+        });
+        assert_eq!(r0.level, RiskLevel::L0ReadOnly);
+        assert!(!r0.requires_confirmation);
+
+        let r1 = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Sql,
+            command: "UPDATE users SET status = 1 WHERE id = 42".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "local_mysql".to_string(),
+        });
+        assert_eq!(r1.level, RiskLevel::L1WriteChange);
+        assert!(r1.requires_confirmation);
+        assert!(r1.required_confirm_phrase.is_none());
+
+        // 无 WHERE 的 DELETE 直接判 L2
+        let r2 = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Sql,
+            command: "DELETE FROM users".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "local_mysql".to_string(),
+        });
+        assert_eq!(r2.level, RiskLevel::L2Destructive);
+        assert_eq!(r2.required_confirm_phrase.as_deref(), Some("local_mysql"));
+
+        // 多语句拼接注入必须被揪出
+        let r_multi = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Sql,
+            command: "SELECT 1; DROP TABLE orders;".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "orders_db".to_string(),
+        });
+        assert_eq!(r_multi.level, RiskLevel::L2Destructive);
+
+        // 生产环境普通 UPDATE 自动升级 L2 红线保护
+        let r_prod = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Sql,
+            command: "UPDATE users SET username = 'mars666' WHERE id = 1".to_string(),
+            env: EnvironmentTag::Prod,
+            target_name: "prod_orders".to_string(),
+        });
+        assert_eq!(r_prod.level, RiskLevel::L2Destructive);
+        assert_eq!(
+            r_prod.required_confirm_phrase.as_deref(),
+            Some("prod_orders")
+        );
+    }
+
+    #[test]
+    fn test_shell_and_redis_risk_guard() {
+        let safe_sh = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Shell,
+            command: "df -h && docker ps | head -n 20".to_string(),
+            env: EnvironmentTag::Prod,
+            target_name: "prod-node-1".to_string(),
+        });
+        assert_eq!(safe_sh.level, RiskLevel::L0ReadOnly);
+
+        let dangerous_sh = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Shell,
+            command: "rm -rf /var/log/nginx".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "dev-node-1".to_string(),
+        });
+        assert_eq!(dangerous_sh.level, RiskLevel::L2Destructive);
+
+        let prod_keys = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Redis,
+            command: "KEYS session:*".to_string(),
+            env: EnvironmentTag::Prod,
+            target_name: "prod-redis".to_string(),
+        });
+        assert_eq!(prod_keys.level, RiskLevel::L2Destructive);
+    }
+}

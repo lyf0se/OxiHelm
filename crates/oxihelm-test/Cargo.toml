@@ -1,0 +1,12 @@
+[package]
+name = "oxihelm-test"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "OxiHelm HTTP API 调试、MITM 抓包与压测引擎契约（Phase 1/2 核心）"
+
+[dependencies]
+serde.workspace = true

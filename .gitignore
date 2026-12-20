@@ -1,0 +1,44 @@
+# Rust 编译产物
+/target/
+**/target/
+**/*.rs.bk
+*.pdb
+
+# 前端依赖与构建产物
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+.vite/
+*.tsbuildinfo
+
+# Tauri 构建产物与生成文件
+apps/src-tauri/target/
+apps/src-tauri/gen/
+
+# 本地数据、数据库与密钥（严禁提交到仓库）
+oxihelm-data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.key
+*.pem
+*.crt
+*.p12
+.env
+.env.*
+!.env.example
+
+# 操作系统与编辑器临时文件
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.swp
+*.swo
+*.log
