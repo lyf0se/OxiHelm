@@ -1,0 +1,569 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  AiConfigView,
+  ConnectionSummary,
+  RiskAssessInput,
+  RiskAssessment,
+  SavedHttpRequest,
+} from "../types/oxihelm";
+
+// 内存状态化 mock 后端（严格模拟 Rust 保险库、风控判定与所有模块响应）
+const state = vi.hoisted(() => ({
+  initialized: false,
+  unlocked: false,
+  password: "",
+  connections: [] as ConnectionSummary[],
+  httpRequests: [] as SavedHttpRequest[],
+  aiConfig: {
+    provider: "deepseek",
+    baseUrl: "https://api.deepseek.com/v1",
+    model: "deepseek-chat",
+    temperature: 0.2,
+    hasApiKey: false,
+    apiKeyMasked: null,
+  } as AiConfigView,
+}));
+
+function evalRisk(input: RiskAssessInput): RiskAssessment {
+  const upper = input.command.toUpperCase();
+  const isDestructive =
+    upper.includes("DROP ") ||
+    upper.includes("RM ") ||
+    upper.includes("FLUSHALL") ||
+    (upper.includes("DELETE ") && !upper.includes("WHERE"));
+  const isWrite =
+    isDestructive ||
+    upper.startsWith("UPDATE ") ||
+    upper.startsWith("DELETE ") ||
+    upper.startsWith("POST ") ||
+    upper.startsWith("ECHO WRITE");
+
+  const level =
+    isDestructive || (isWrite && input.env === "prod")
+      ? "l2_destructive"
+      : isWrite
+        ? "l1_write_change"
+        : "l0_read_only";
+
+  return {
+    level,
+    summary:
+      level === "l2_destructive"
+        ? "高危破坏性操作（红线拦截）"
+        : level === "l1_write_change"
+          ? "数据变更操作（需二次确认）"
+          : "只读安全操作",
+    reasons: [level === "l2_destructive" ? "命中高危或生产环境红线规则" : "已通过本地静态解析"],
+    requiresConfirmation: level !== "l0_read_only",
+    requiredConfirmPhrase: level === "l2_destructive" ? input.targetName : null,
+    detectedActions: [input.domain.toUpperCase()],
+  };
+}
+
+const mocks = vi.hoisted(() => ({
+  dbExecuteQuery: vi.fn(),
+  httpSendRequest: vi.fn(),
+  sshExecCommand: vi.fn(),
+  sftpDelete: vi.fn(),
+  aiTestConfig: vi.fn(),
+}));
+
+vi.mock("../lib/bridge", () => ({
+  isTauriRuntime: () => true,
+  oxiBridge: {
+    getOverview: vi.fn(async () => ({
+      appName: "OxiHelm（锈舵）",
+      version: "0.1.0-alpha.0",
+      vault: {
+        initialized: state.initialized,
+        unlocked: state.unlocked,
+        dataDir: "C:\\Users\\demo\\AppData\\Local\\OxiHelm",
+        connectionCount: state.connections.length,
+      },
+      modules: [
+        { id: "vault", name: "零知识加密保险库", phase: "Phase 0", ready: true, description: "加密存储" },
+        { id: "dev-db", name: "开发工作台", phase: "Phase 1.1", ready: true, description: "数据库与 Redis" },
+      ],
+    })),
+    vaultInitialize: vi.fn(async (pwd: string) => {
+      if (pwd.length < 6) throw new Error("主密码长度不能少于 6 位");
+      state.initialized = true;
+      state.unlocked = true;
+      state.password = pwd;
+      return {
+        initialized: true,
+        unlocked: true,
+        dataDir: "C:\\demo",
+        connectionCount: state.connections.length,
+      };
+    }),
+    vaultUnlock: vi.fn(async (pwd: string) => {
+      if (pwd !== state.password) throw new Error("主密码错误");
+      state.unlocked = true;
+      return {
+        initialized: true,
+        unlocked: true,
+        dataDir: "C:\\demo",
+        connectionCount: state.connections.length,
+      };
+    }),
+    vaultLock: vi.fn(async () => {
+      state.unlocked = false;
+      return {
+        initialized: state.initialized,
+        unlocked: false,
+        dataDir: "C:\\demo",
+        connectionCount: state.connections.length,
+      };
+    }),
+    listConnections: vi.fn(async () => [...state.connections]),
+    saveConnection: vi.fn(async (input) => {
+      const now = new Date().toISOString();
+      const item: ConnectionSummary = {
+        id: input.id || `conn-${state.connections.length + 1}`,
+        name: input.name,
+        kind: input.kind,
+        env: input.env,
+        host: input.host,
+        port: input.port,
+        username: input.username,
+        database: input.database,
+        color: input.color,
+        notes: input.notes,
+        hasSecret: Boolean(input.secretPayload),
+        createdAt: now,
+        updatedAt: now,
+      };
+      state.connections = [item, ...state.connections.filter((c) => c.id !== item.id)];
+      return item;
+    }),
+    deleteConnection: vi.fn(async (id: string) => {
+      state.connections = state.connections.filter((c) => c.id !== id);
+    }),
+    assessCommandRisk: vi.fn(async (input: RiskAssessInput) => evalRisk(input)),
+    dbTestConnection: vi.fn(async () => ({
+      ok: true,
+      serverVersion: "3.46.0",
+      elapsedMs: 4,
+      message: "连接成功，SQLite 版本 3.46.0",
+    })),
+    dbSchemaTree: vi.fn(async () => ({
+      databases: [
+        {
+          name: "main",
+          tables: [{ name: "users", tableType: "TABLE", rowEstimate: 2, comment: null }],
+        },
+      ],
+    })),
+    dbExecuteQuery: mocks.dbExecuteQuery,
+    redisScanKeys: vi.fn(async () => []),
+    redisKeyDetail: vi.fn(),
+    redisExecuteCommand: vi.fn(),
+    httpSendRequest: mocks.httpSendRequest,
+    httpParseCurl: vi.fn(async () => ({
+      id: null,
+      name: "demo-api",
+      method: "POST",
+      url: "https://api.example.com/v1/demo",
+      headers: [{ key: "Content-Type", value: "application/json", enabled: true }],
+      body: '{"hello":"oxi"}',
+      timeoutMs: 15000,
+      followRedirects: true,
+      env: "dev",
+      confirmed: false,
+      confirmPhrase: null,
+    })),
+    httpExportCurl: vi.fn(async () => "curl -X POST https://api.example.com/v1/demo"),
+    listHttpRequests: vi.fn(async () => [...state.httpRequests]),
+    saveHttpRequest: vi.fn(async (input) => {
+      const saved: SavedHttpRequest = {
+        id: input.id || `req-${state.httpRequests.length + 1}`,
+        folder: input.folder,
+        name: input.name,
+        method: input.method,
+        url: input.url,
+        headers: input.headers,
+        body: input.body,
+        updatedAt: new Date().toISOString(),
+      };
+      state.httpRequests = [saved, ...state.httpRequests.filter((r) => r.id !== saved.id)];
+      return saved;
+    }),
+    deleteHttpRequest: vi.fn(async (id: string) => {
+      state.httpRequests = state.httpRequests.filter((r) => r.id !== id);
+    }),
+    sshTestConnection: vi.fn(async () => ({
+      ok: true,
+      hostFingerprint: "SHA256:abc123def456",
+      remoteOs: "Linux 6.8.0",
+      elapsedMs: 12,
+      message: "SSH 认证成功：Linux 6.8.0",
+    })),
+    sshOpenTerminal: vi.fn(async () => ({
+      sessionId: "sess-1",
+      hostFingerprint: "SHA256:abc123def456",
+    })),
+    sshWriteTerminal: vi.fn(async () => {}),
+    sshResizeTerminal: vi.fn(async () => {}),
+    sshCloseTerminal: vi.fn(async () => {}),
+    subscribeSshOutput: vi.fn(async () => () => {}),
+    sshExecCommand: mocks.sshExecCommand,
+    sshHostMetrics: vi.fn(async () => ({
+      hostname: "prod-node-1",
+      kernel: "6.8.0",
+      uptime: "up 5 days",
+      loadAvg: "0.12 0.18 0.25",
+      cpuCores: 4,
+      memTotalMb: 8192,
+      memUsedMb: 2048,
+      diskSummary: "18G/100G (18%)",
+      collectedAtMs: Date.now(),
+    })),
+    sftpListDir: vi.fn(async () => ({
+      cwd: "/root",
+      entries: [
+        {
+          name: "nginx.conf",
+          path: "/root/nginx.conf",
+          isDir: false,
+          size: 1024,
+          permissions: "-rw-r--r-- (644)",
+          modifiedTs: 1700000000,
+        },
+      ],
+    })),
+    sftpReadTextFile: vi.fn(async () => "server { listen 80; }"),
+    sftpWriteTextFile: vi.fn(async () => {}),
+    sftpUploadFile: vi.fn(async () => 128),
+    sftpDownloadFile: vi.fn(async () => 128),
+    sftpMkdir: vi.fn(async () => {}),
+    sftpDelete: mocks.sftpDelete,
+    aiGetConfig: vi.fn(async () => ({ ...state.aiConfig })),
+    aiSaveConfig: vi.fn(async (input) => {
+      state.aiConfig = {
+        provider: input.provider,
+        baseUrl: input.baseUrl,
+        model: input.model,
+        temperature: input.temperature,
+        hasApiKey: Boolean(input.apiKey || state.aiConfig.hasApiKey),
+        apiKeyMasked: input.apiKey ? "sk-***9999" : state.aiConfig.apiKeyMasked,
+      };
+      return { ...state.aiConfig };
+    }),
+    aiTestConfig: mocks.aiTestConfig,
+    aiChat: vi.fn(async () => ({
+      reply: "建议先查询表数据：",
+      model: "deepseek-chat",
+      elapsedMs: 120,
+      actions: [
+        {
+          domain: "sql",
+          command: "SELECT id, name FROM users LIMIT 10;",
+          assessment: evalRisk({
+            domain: "sql",
+            command: "SELECT id, name FROM users LIMIT 10;",
+            env: "dev",
+            targetName: "本地SQLite",
+          }),
+        },
+      ],
+    })),
+  },
+}));
+
+import App from "../App";
+
+async function unlockFreshApp(user: ReturnType<typeof userEvent.setup>) {
+  render(<App />);
+  const pwdInput = await screen.findByPlaceholderText("请设置一个高强度主密码");
+  const confirmInput = screen.getByPlaceholderText("再次输入主密码");
+  await user.type(pwdInput, "OxiTest#2026");
+  await user.type(confirmInput, "OxiTest#2026");
+  await user.click(screen.getByRole("button", { name: "创建并解锁保险库" }));
+  await screen.findByText("欢迎来到 OxiHelm（锈舵）工作台");
+}
+
+describe("OxiHelm 全功能 UI 端到端交互测试", () => {
+  beforeEach(() => {
+    state.initialized = false;
+    state.unlocked = false;
+    state.password = "";
+    state.connections = [];
+    state.httpRequests = [];
+    state.aiConfig = {
+      provider: "deepseek",
+      baseUrl: "https://api.deepseek.com/v1",
+      model: "deepseek-chat",
+      temperature: 0.2,
+      hasApiKey: false,
+      apiKeyMasked: null,
+    };
+    vi.clearAllMocks();
+    mocks.dbExecuteQuery.mockResolvedValue({
+      columns: ["id", "name", "bio"],
+      rows: [
+        [1, "mars", null],
+        [2, "oxihelm", "rust"],
+      ],
+      affectedRows: 0,
+      elapsedMs: 3,
+      truncated: false,
+      message: "查询成功，返回 2 行",
+    });
+    mocks.httpSendRequest.mockResolvedValue({
+      status: 200,
+      statusText: "OK",
+      elapsedMs: 42,
+      sizeBytes: 24,
+      headers: [{ key: "content-type", value: "application/json", enabled: true }],
+      body: '{"ok":true,"from":"oxi"}',
+      contentType: "application/json",
+      isJson: true,
+    });
+    mocks.sshExecCommand.mockResolvedValue({
+      stdout: "Linux ok",
+      stderr: "",
+      exitCode: 0,
+      elapsedMs: 15,
+    });
+    mocks.sftpDelete.mockResolvedValue(undefined);
+    mocks.aiTestConfig.mockResolvedValue("连接成功！模型 qwen2.5:7b 可用（耗时 35 ms）");
+  });
+
+  it("用例1：VaultGate 主密码校验、初始化、锁定与重新解锁全流程", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    const pwdInput = await screen.findByPlaceholderText("请设置一个高强度主密码");
+    const confirmInput = screen.getByPlaceholderText("再次输入主密码");
+    const submitBtn = screen.getByRole("button", { name: "创建并解锁保险库" });
+
+    // 短密码被拦截
+    await user.type(pwdInput, "123");
+    await user.type(confirmInput, "123");
+    await user.click(submitBtn);
+    expect(await screen.findByText("主密码长度不能少于 6 位")).toBeInTheDocument();
+
+    // 两次密码不一致被拦截
+    await user.clear(pwdInput);
+    await user.clear(confirmInput);
+    await user.type(pwdInput, "Strong#111");
+    await user.type(confirmInput, "Strong#222");
+    await user.click(submitBtn);
+    expect(await screen.findByText("两次输入的主密码不一致")).toBeInTheDocument();
+
+    // 正确初始化进入主工作台
+    await user.clear(confirmInput);
+    await user.type(confirmInput, "Strong#111");
+    await user.click(submitBtn);
+    expect(await screen.findByText("欢迎来到 OxiHelm（锈舵）工作台")).toBeInTheDocument();
+
+    // 锁定后退回解锁门禁
+    await user.click(screen.getByRole("button", { name: /已解锁 · 锁定/ }));
+    const unlockInput = await screen.findByPlaceholderText("请输入主密码以解锁本地连接");
+
+    // 错密码提示错误
+    await user.type(unlockInput, "WrongPwd");
+    await user.click(screen.getByRole("button", { name: "验证主密码并解锁" }));
+    expect(await screen.findByText("主密码错误")).toBeInTheDocument();
+
+    // 正确密码重新进入
+    await user.clear(unlockInput);
+    await user.type(unlockInput, "Strong#111");
+    await user.click(screen.getByRole("button", { name: "验证主密码并解锁" }));
+    expect(await screen.findByText("欢迎来到 OxiHelm（锈舵）工作台")).toBeInTheDocument();
+  });
+
+  it("用例2：连接管理、SSH 私钥模式、PROD 红线横幅、7 大导航与 Ctrl+K 面板", async () => {
+    const user = userEvent.setup();
+    await unlockFreshApp(user);
+
+    // 新建 PROD MySQL 连接
+    await user.click(screen.getByRole("button", { name: "新建" }));
+    const modal = await screen.findByText("新建连接（本地加密保存）");
+    expect(modal).toBeInTheDocument();
+    await user.selectOptions(screen.getByDisplayValue("开发环境 (DEV)"), "prod");
+    await user.type(screen.getByPlaceholderText("例如：本地测试 MySQL / 线上香港节点"), "线上订单库");
+    await user.click(screen.getByRole("button", { name: "加密保存连接" }));
+
+    // 校验 PROD 徽标与红线横幅
+    expect(await screen.findByText("PROD GUARD ON")).toBeInTheDocument();
+
+    // 新建 SSH 私钥模式连接
+    await user.click(screen.getByRole("button", { name: "新建" }));
+    await user.selectOptions(screen.getByDisplayValue("MySQL / MariaDB"), "ssh");
+    await user.click(screen.getByRole("button", { name: "私钥 (PEM)" }));
+    expect(screen.getByPlaceholderText(/BEGIN OPENSSH PRIVATE KEY/)).toBeInTheDocument();
+    await user.type(screen.getByPlaceholderText("例如：本地测试 MySQL / 线上香港节点"), "生产节点SSH");
+    await user.click(screen.getByRole("button", { name: "加密保存连接" }));
+    expect((await screen.findAllByText("生产节点SSH")).length).toBeGreaterThanOrEqual(1);
+
+    // 依次切换 7 大模块确认零白屏报错
+    for (const label of ["开发", "运维", "测试", "服务", "工具箱", "设置", "首页"]) {
+      await user.click(screen.getByRole("button", { name: label }));
+    }
+
+    // 触发 Ctrl+K 快速跳转
+    await user.keyboard("{Control>}k{/Control}");
+    const paletteInput = await screen.findByPlaceholderText("输入模块名或连接名快速跳转...");
+    await user.type(paletteInput, "线上订单库");
+    await user.click(await screen.findByText("打开连接：线上订单库"));
+    expect(await screen.findByText("执行 SQL")).toBeInTheDocument();
+  });
+
+  it("用例3：DevWorkbench 表浏览、NULL 灰标与 L2 高危口令锁闭环", async () => {
+    const user = userEvent.setup();
+    state.connections = [
+      {
+        id: "sqlite-1",
+        name: "本地SQLite",
+        kind: "sqlite",
+        env: "dev",
+        host: "./demo.db",
+        port: 0,
+        hasSecret: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    ];
+    await unlockFreshApp(user);
+
+    await user.click(screen.getByRole("button", { name: "开发" }));
+    await user.click(await screen.findByText("本地SQLite"));
+    await user.click(screen.getByRole("button", { name: "测试连接" }));
+
+    // 校验版本徽标与对象树表名出现
+    expect(await screen.findByText(/v3\.46\.0/)).toBeInTheDocument();
+    const tableBtn = await screen.findByRole("button", { name: "users" });
+    await user.click(tableBtn);
+
+    // 校验返回行与 NULL 灰标
+    expect(await screen.findByText("mars")).toBeInTheDocument();
+    expect(screen.getByText("NULL")).toBeInTheDocument();
+
+    // 输入无 WHERE DELETE，触发 L2 红色弹窗并校验口令锁
+    const sqlBox = screen.getByPlaceholderText(/输入 SQL 语句/);
+    await user.clear(sqlBox);
+    await user.type(sqlBox, "DELETE FROM users");
+    mocks.dbExecuteQuery.mockClear();
+    await user.click(screen.getByRole("button", { name: "执行 SQL" }));
+
+    const confirmBtn = await screen.findByRole("button", { name: "确认解锁并执行高危操作" });
+    expect(confirmBtn).toBeDisabled();
+
+    const phraseInput = screen.getByPlaceholderText("请输入 本地SQLite");
+    await user.type(phraseInput, "WRONG");
+    expect(confirmBtn).toBeDisabled();
+
+    await user.clear(phraseInput);
+    await user.type(phraseInput, "本地SQLite");
+    expect(confirmBtn).not.toBeDisabled();
+
+    await user.click(confirmBtn);
+    await waitFor(() => {
+      expect(mocks.dbExecuteQuery).toHaveBeenCalledWith(
+        expect.objectContaining({
+          connectionId: "sqlite-1",
+          sql: "DELETE FROM users",
+          confirmed: true,
+          confirmPhrase: "本地SQLite",
+        }),
+      );
+    });
+  });
+
+  it("用例4：TestWorkbench cURL 导入、PROD POST 拦截与加密保存", async () => {
+    const user = userEvent.setup();
+    await unlockFreshApp(user);
+    await user.click(screen.getByRole("button", { name: "测试" }));
+
+    // 导入 cURL
+    await user.click(screen.getByRole("button", { name: "导入 cURL" }));
+    const curlBox = await screen.findByPlaceholderText(/curl -X POST/);
+    await user.type(curlBox, "curl -X POST https://api.example.com/v1/demo");
+    await user.click(screen.getByRole("button", { name: "解析并填入" }));
+    expect(await screen.findByDisplayValue("https://api.example.com/v1/demo")).toBeInTheDocument();
+
+    // 切到 PROD 发送 POST -> 必须弹出 L2 红线确认框（限定在 main 主工作区避免匹配右侧 AI 抽屉的发送按钮）
+    const mainArea = screen.getByRole("main");
+    await user.selectOptions(within(mainArea).getByDisplayValue("DEV"), "prod");
+    await user.click(within(mainArea).getByRole("button", { name: "发送" }));
+    const confirmBtn = await screen.findByRole("button", { name: "确认解锁并执行高危操作" });
+    expect(confirmBtn).toBeDisabled();
+    await user.type(screen.getByPlaceholderText("请输入 demo-api"), "demo-api");
+    await user.click(confirmBtn);
+
+    expect(await screen.findByText("200 OK")).toBeInTheDocument();
+    expect((await screen.findAllByText(/42 ms/)).length).toBeGreaterThanOrEqual(1);
+
+    // 加密保存到左侧集合
+    await user.click(screen.getByRole("button", { name: "加密保存" }));
+    expect(await screen.findByText("加密请求集合 · 1")).toBeInTheDocument();
+  });
+
+  it("用例5：OpsWorkbench 指标/SFTP 删除风控、SettingsWorkbench BYOK 与 AI 抽屉联动", async () => {
+    const user = userEvent.setup();
+    state.connections = [
+      {
+        id: "ssh-1",
+        name: "线上主机",
+        kind: "ssh",
+        env: "dev",
+        host: "10.0.0.8",
+        port: 22,
+        username: "root",
+        hasSecret: true,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      {
+        id: "sqlite-1",
+        name: "本地SQLite",
+        kind: "sqlite",
+        env: "dev",
+        host: "./demo.db",
+        port: 0,
+        hasSecret: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    ];
+    await unlockFreshApp(user);
+
+    // 运维页：测试连接 -> 展示指标与 SFTP 文件 -> 删除触发 L2 风控确认
+    await user.click(screen.getByRole("button", { name: "运维" }));
+    await user.click(await screen.findByText("线上主机"));
+    await user.click(screen.getByRole("button", { name: "测试连接" }));
+    expect(await screen.findByText(/prod-node-1/)).toBeInTheDocument();
+    expect(await screen.findByText("nginx.conf")).toBeInTheDocument();
+
+    await user.click(screen.getByTitle("删除（触发风控确认）"));
+    const delBtn = await screen.findByRole("button", { name: "确认解锁并执行高危操作" });
+    await user.type(screen.getByPlaceholderText("请输入 线上主机"), "线上主机");
+    await user.click(delBtn);
+    await waitFor(() => expect(mocks.sftpDelete).toHaveBeenCalledTimes(1));
+
+    // 设置页：切到 Ollama 本地离线 -> 保存 -> 测试连接
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    await user.click(await screen.findByRole("button", { name: "Ollama（本地离线）" }));
+    await user.click(screen.getByRole("button", { name: "保存配置" }));
+    expect(await screen.findByText("配置已加密保存至本地零知识保险库")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "测试已保存配置" }));
+    expect((await screen.findAllByText(/模型 qwen2\.5:7b 可用/)).length).toBeGreaterThanOrEqual(1);
+
+    // 切到开发页选中 SQLite，测试右侧 AI 助手对话 -> 一键执行建议 SQL -> 出现「发给 AI 分析」
+    await user.click(screen.getByRole("button", { name: "开发" }));
+    await user.click(await screen.findByText("本地SQLite"));
+    const aiPanel = screen.getByText("AI 安全助手（BYOK）").closest("aside")!;
+    const chatBox = within(aiPanel).getByPlaceholderText(/描述你的需求/);
+    await user.type(chatBox, "帮我查用户表");
+    await user.click(within(aiPanel).getByRole("button", { name: "发送" }));
+
+    const runActionBtn = await within(aiPanel).findByRole("button", { name: "执行" });
+    await user.click(runActionBtn);
+    await user.click(await screen.findByRole("button", { name: "放行执行" }));
+    expect(await within(aiPanel).findByRole("button", { name: "发给 AI 分析" })).toBeInTheDocument();
+  });
+});

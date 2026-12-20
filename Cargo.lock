@@ -3175,6 +3175,8 @@ dependencies = [
  "oxihelm-test",
  "oxihelm-types",
  "oxihelm-vault",
+ "russh",
+ "serde_json",
  "tokio",
 ]
 

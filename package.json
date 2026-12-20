@@ -9,6 +9,7 @@
     "dev": "pnpm --filter @oxihelm/desktop dev",
     "build": "pnpm --filter @oxihelm/desktop build",
     "typecheck": "pnpm --filter @oxihelm/desktop typecheck",
+    "test": "pnpm --filter @oxihelm/desktop test",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",

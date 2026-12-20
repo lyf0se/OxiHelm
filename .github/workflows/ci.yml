@@ -42,5 +42,7 @@ jobs:
           cache: pnpm
       - name: 安装前端依赖
         run: pnpm install --frozen-lockfile || pnpm install
+      - name: 前端 UI 交互自动化测试
+        run: pnpm --filter @oxihelm/desktop test
       - name: TypeScript 类型检查与构建
         run: pnpm --filter @oxihelm/desktop build
