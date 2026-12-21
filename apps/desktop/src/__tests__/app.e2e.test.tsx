@@ -91,6 +91,7 @@ function evalRisk(input: RiskAssessInput): RiskAssessment {
     upper.includes("KILL -9") ||
     upper.includes("DOCKER RM") ||
     upper.includes("DOCKER RMI") ||
+    upper.includes("RUNTIME DELETE") ||
     upper.includes("FLUSHALL") ||
     (upper.includes("DELETE ") && !upper.includes("WHERE"));
   const isWrite =
@@ -101,6 +102,9 @@ function evalRisk(input: RiskAssessInput): RiskAssessment {
     upper.startsWith("DOCKER START") ||
     upper.startsWith("DOCKER STOP") ||
     upper.startsWith("DOCKER RESTART") ||
+    upper.startsWith("RUNTIME START") ||
+    upper.startsWith("RUNTIME STOP") ||
+    upper.startsWith("RUNTIME RESTART") ||
     upper.startsWith("POST ") ||
     upper.startsWith("ECHO WRITE");
 
@@ -146,6 +150,14 @@ const mocks = vi.hoisted(() => ({
   mitmClearEntries: vi.fn(async () => 1),
   testGenerateCases: vi.fn(),
   testRunSuite: vi.fn(),
+  runtimeDetectEnvironments: vi.fn(),
+  runtimeServiceTemplates: vi.fn(),
+  runtimeListServices: vi.fn(),
+  runtimeSaveService: vi.fn(),
+  runtimeServiceAction: vi.fn(),
+  runtimeDeleteService: vi.fn(),
+  runtimeServiceLogs: vi.fn(),
+  runtimeRegisterConnection: vi.fn(),
 }));
 
 vi.mock("../lib/bridge", () => ({
@@ -464,6 +476,14 @@ vi.mock("../lib/bridge", () => ({
     mitmClearEntries: mocks.mitmClearEntries,
     testGenerateCases: mocks.testGenerateCases,
     testRunSuite: mocks.testRunSuite,
+    runtimeDetectEnvironments: mocks.runtimeDetectEnvironments,
+    runtimeServiceTemplates: mocks.runtimeServiceTemplates,
+    runtimeListServices: mocks.runtimeListServices,
+    runtimeSaveService: mocks.runtimeSaveService,
+    runtimeServiceAction: mocks.runtimeServiceAction,
+    runtimeDeleteService: mocks.runtimeDeleteService,
+    runtimeServiceLogs: mocks.runtimeServiceLogs,
+    runtimeRegisterConnection: mocks.runtimeRegisterConnection,
     aiChat: vi.fn(async () => ({
       reply: "建议先查询表数据：",
       model: "deepseek-chat",
@@ -541,6 +561,9 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     });
     mocks.sftpDelete.mockResolvedValue(undefined);
     mocks.aiTestConfig.mockResolvedValue("连接成功！模型 qwen2.5:7b 可用（耗时 35 ms）");
+    mocks.runtimeListServices.mockResolvedValue([]);
+    mocks.runtimeServiceTemplates.mockResolvedValue([]);
+    mocks.runtimeDetectEnvironments.mockResolvedValue([]);
   });
 
   it("用例1：VaultGate 主密码校验、初始化、锁定与重新解锁全流程", async () => {
@@ -1166,5 +1189,131 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
         }),
       ),
     );
+  });
+
+  it("11. 本地软件服务管理：托管服务 L1 启动/日志/L2 删除、模板自动建连与本机环境巡检", async () => {
+    const mockSvc = {
+      config: {
+        id: "svc-1",
+        name: "本地演示服务",
+        category: "Web 服务",
+        command: "python",
+        args: ["-m", "http.server", "8000"],
+        workingDir: null,
+        port: 8000,
+        envVars: [],
+        notes: null,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      running: false,
+      pid: null,
+      portOpen: false,
+      startedAt: null,
+      lastExitCode: null,
+      logLinesCount: 1,
+    };
+    mocks.runtimeListServices.mockResolvedValue([mockSvc]);
+    mocks.runtimeServiceAction.mockResolvedValue("服务 `本地演示服务` 已启动（PID 4321）");
+    mocks.runtimeDeleteService.mockResolvedValue("已删除托管服务 `本地演示服务`");
+    mocks.runtimeServiceLogs.mockResolvedValue({
+      serviceId: "svc-1",
+      lines: ["[13:40:00][OUT] Serving HTTP on 127.0.0.1 port 8000"],
+      truncated: false,
+    });
+    mocks.runtimeServiceTemplates.mockResolvedValue([
+      {
+        id: "postgres-18",
+        name: "PostgreSQL 18 (Docker)",
+        category: "数据库",
+        description: "本地隔离 PostgreSQL 18 实例",
+        defaultPort: 5432,
+        deployMode: "docker",
+        dockerCommand: "docker run -d --name oxi-postgres -p 5432:5432 postgres:18",
+        defaultCommand: null,
+        defaultArgs: [],
+        connectKind: "postgres",
+        defaultUsername: "postgres",
+        defaultDatabase: "postgres",
+      },
+    ]);
+    mocks.runtimeRegisterConnection.mockImplementation(async (input) => {
+      const created: ConnectionSummary = {
+        id: "conn-pg-tpl",
+        name: input.name,
+        kind: input.kind,
+        env: "dev",
+        host: input.host,
+        port: input.port,
+        username: input.username,
+        database: input.database,
+        color: "#E06C3A",
+        notes: "由本地软件服务管理中心一键注册",
+        hasSecret: Boolean(input.password),
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      state.connections = [created];
+      return created;
+    });
+    mocks.runtimeDetectEnvironments.mockResolvedValue([
+      {
+        id: "rustc",
+        name: "Rust (rustc)",
+        category: "语言工具链",
+        installed: true,
+        version: "rustc 1.100.1",
+        executablePath: "C:\\Users\\demo\\.cargo\\bin\\rustc.exe",
+      },
+    ]);
+
+    const user = userEvent.setup();
+    await unlockFreshApp(user);
+
+    // 1. 进入服务管理 -> L1 启动服务 -> 查看日志 -> L2 口令解锁删除
+    await user.click(screen.getByRole("button", { name: "服务" }));
+    expect(await screen.findByText("本地演示服务")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "启动" }));
+    await user.click(await screen.findByRole("button", { name: "确认执行变更" }));
+    await waitFor(() =>
+      expect(mocks.runtimeServiceAction).toHaveBeenCalledWith(
+        expect.objectContaining({ serviceId: "svc-1", action: "start", confirmed: true }),
+      ),
+    );
+
+    await user.click(screen.getByRole("button", { name: /日志 \(1\)/ }));
+    expect(await screen.findByText(/Serving HTTP on 127\.0\.0\.1 port 8000/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "删除" }));
+    const confirmDel = await screen.findByRole("button", { name: "确认解锁并执行高危操作" });
+    expect(confirmDel).toBeDisabled();
+    await user.type(screen.getByPlaceholderText("请输入 本地演示服务"), "本地演示服务");
+    await user.click(confirmDel);
+    await waitFor(() =>
+      expect(mocks.runtimeDeleteService).toHaveBeenCalledWith(
+        expect.objectContaining({
+          serviceId: "svc-1",
+          confirmed: true,
+          confirmPhrase: "本地演示服务",
+        }),
+      ),
+    );
+
+    // 2. 本机环境巡检
+    await user.click(screen.getByRole("button", { name: "本机环境巡检" }));
+    expect(await screen.findByText("Rust (rustc)")).toBeInTheDocument();
+    expect(await screen.findByText("rustc 1.100.1")).toBeInTheDocument();
+
+    // 3. 快捷服务模板 -> 一键注册 PostgreSQL 到开发工作台
+    await user.click(screen.getByRole("button", { name: "快捷服务模板" }));
+    await user.click(await screen.findByRole("button", { name: "一键注册到开发工作台" }));
+    await user.click(await screen.findByRole("button", { name: "加密注册并打开" }));
+    await waitFor(() =>
+      expect(mocks.runtimeRegisterConnection).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "postgres", port: 5432 }),
+      ),
+    );
+    expect(await screen.findByText("执行 SQL")).toBeInTheDocument();
   });
 });

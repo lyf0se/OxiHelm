@@ -17,8 +17,10 @@ use oxihelm_core::OxiHelmCore;
 use oxihelm_types::{
     ActionDomain, AiChatInput, AiChatMessage, AiProviderKind, ConnectionKind, DbQueryInput,
     EnvironmentTag, GenerateTestCasesInput, HttpHeader, HttpRequestInput, LoadTestInput,
-    LoadTestMode, MitmStartInput, RedisCommandInput, RedisScanInput, RiskLevel, RunTestSuiteInput,
-    SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput, SshExecInput,
+    LoadTestMode, MitmStartInput, RedisCommandInput, RedisScanInput,
+    RegisterServiceConnectionInput, RiskLevel, RunTestSuiteInput, RuntimeDeleteServiceInput,
+    RuntimeServiceAction, RuntimeServiceActionInput, SaveAiConfigInput, SaveConnectionInput,
+    SaveHttpRequestInput, SaveManagedServiceInput, SshExecInput,
 };
 use russh::keys::ssh_key::private::Ed25519Keypair;
 use russh::keys::ssh_key::LineEnding;
@@ -1656,5 +1658,135 @@ async fn e2e_ai_test_case_generation_assertion_runner_and_prod_guard() {
 
     ai_server.await.unwrap();
     api_server.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ===========================================================================
+// 11. 本地软件服务管理、L1/L2 风控、环境巡检与一键加密建连端到端测试
+// ===========================================================================
+
+#[tokio::test]
+async fn e2e_runtime_service_lifecycle_risk_guard_and_register_connection() {
+    let dir = unique_temp_dir("runtime");
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("RuntimeE2E#2026").unwrap();
+
+    // 1. 本机运行环境巡检与模板清单
+    let envs = core.runtime_detect_environments().await;
+    assert_eq!(envs.len(), 12);
+    assert!(envs.iter().any(|e| e.id == "rustc" && e.installed));
+    let templates = core.runtime_service_templates();
+    assert_eq!(templates.len(), 6);
+
+    // 2. 创建本地托管服务并校验 L1/L2 强制风控
+    #[cfg(target_os = "windows")]
+    let (cmd, args) = (
+        "powershell".to_string(),
+        vec![
+            "-NoProfile".to_string(),
+            "-Command".to_string(),
+            "Write-Output 'OXI_E2E_SVC_OK'; Start-Sleep -Seconds 30".to_string(),
+        ],
+    );
+    #[cfg(not(target_os = "windows"))]
+    let (cmd, args) = (
+        "sh".to_string(),
+        vec![
+            "-c".to_string(),
+            "echo OXI_E2E_SVC_OK; sleep 30".to_string(),
+        ],
+    );
+
+    let saved = core
+        .runtime_save_service(SaveManagedServiceInput {
+            id: None,
+            name: "核心测试服务".to_string(),
+            category: "研发辅助".to_string(),
+            command: cmd,
+            args,
+            working_dir: None,
+            port: None,
+            env_vars: vec![],
+            notes: None,
+        })
+        .unwrap();
+
+    // 未确认启动必须被 L1 拦截
+    assert!(core
+        .runtime_service_action(RuntimeServiceActionInput {
+            service_id: saved.id.clone(),
+            action: RuntimeServiceAction::Start,
+            confirmed: false,
+            confirm_phrase: None,
+        })
+        .await
+        .is_err());
+
+    // 确认启动成功并验证实时日志
+    core.runtime_service_action(RuntimeServiceActionInput {
+        service_id: saved.id.clone(),
+        action: RuntimeServiceAction::Start,
+        confirmed: true,
+        confirm_phrase: None,
+    })
+    .await
+    .unwrap();
+
+    let mut seen_log = false;
+    for _ in 0..20 {
+        let log_res = core.runtime_service_logs(&saved.id, 100);
+        if log_res.lines.iter().any(|l| l.contains("OXI_E2E_SVC_OK")) {
+            seen_log = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(seen_log, "未捕获托管服务输出 OXI_E2E_SVC_OK");
+
+    // 停止服务（L1）
+    core.runtime_service_action(RuntimeServiceActionInput {
+        service_id: saved.id.clone(),
+        action: RuntimeServiceAction::Stop,
+        confirmed: true,
+        confirm_phrase: None,
+    })
+    .await
+    .unwrap();
+
+    // 删除服务：无口令/错口令必须被 L2 拦截
+    assert!(core
+        .runtime_delete_service(RuntimeDeleteServiceInput {
+            service_id: saved.id.clone(),
+            confirmed: true,
+            confirm_phrase: Some("WRONG".to_string()),
+        })
+        .is_err());
+
+    core.runtime_delete_service(RuntimeDeleteServiceInput {
+        service_id: saved.id,
+        confirmed: true,
+        confirm_phrase: Some("核心测试服务".to_string()),
+    })
+    .unwrap();
+    assert!(core.runtime_list_services().await.unwrap().is_empty());
+
+    // 3. 一键注册本地数据库服务至加密保险库并验证零明文落盘
+    let pg_secret = "SuperPgSecret#999";
+    let registered = core
+        .runtime_register_connection(RegisterServiceConnectionInput {
+            name: "本地模板 PG".to_string(),
+            kind: ConnectionKind::Postgres,
+            host: "127.0.0.1".to_string(),
+            port: 5432,
+            username: Some("postgres".to_string()),
+            database: Some("postgres".to_string()),
+            password: Some(pg_secret.to_string()),
+        })
+        .unwrap();
+    assert_eq!(registered.kind, ConnectionKind::Postgres);
+    assert_eq!(core.list_connections().unwrap().len(), 1);
+    let raw_vault = std::fs::read(dir.join("oxihelm_vault.db")).unwrap();
+    assert_bytes_absent(&raw_vault, pg_secret, "模板注册 PG 密码");
+
     let _ = std::fs::remove_dir_all(&dir);
 }

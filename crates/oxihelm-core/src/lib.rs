@@ -9,6 +9,7 @@ use oxihelm_ai::{
     assess_command_risk, chat_completion, generate_ai_test_cases, test_provider_connection,
 };
 use oxihelm_ops::SshSessionManager;
+use oxihelm_runtime::RuntimeServiceManager;
 use oxihelm_test::MitmProxyManager;
 use oxihelm_types::{
     ActionDomain, AiChatInput, AiChatReply, AiConfigView, AppOverview, CapturedHttpDetail,
@@ -17,14 +18,17 @@ use oxihelm_types::{
     DockerContainerLogsResult, DockerContainerSummary, DockerImageSummary, DockerOverview,
     DockerRemoveImageInput, EnvironmentTag, GenerateTestCasesInput, GenerateTestCasesResult,
     HashDigestResult, HostMetricsSnapshot, HttpRequestInput, HttpResponseResult, JwtDecodeResult,
-    KillProcessInput, KillProcessResult, LoadTestInput, LoadTestResult, MitmCaInfo, MitmListFilter,
-    MitmProxyStatus, MitmStartInput, ModuleCapability, OxiError, OxiResult, ParsedOtpAuthUri,
-    PasswordGenOptions, PortProcessInfo, RedisCommandInput, RedisCommandResult, RedisKeyDetail,
-    RedisKeyEntry, RedisScanInput, RiskAssessInput, RiskAssessment, RiskLevel, RunTestSuiteInput,
-    SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput, SaveTotpInput, SavedHttpRequest,
-    SftpDeleteInput, SftpListResult, SftpWriteTextInput, SshExecInput, SshExecResult,
-    SshTerminalOpened, SshTestResult, TcpProbeResult, TestSuiteRunResult, TotpAccountView,
-    TotpCodeSnapshot, VaultStatus,
+    KillProcessInput, KillProcessResult, LoadTestInput, LoadTestResult, LocalRuntimeInfo,
+    ManagedServiceConfig, ManagedServiceStatus, MitmCaInfo, MitmListFilter, MitmProxyStatus,
+    MitmStartInput, ModuleCapability, OxiError, OxiResult, ParsedOtpAuthUri, PasswordGenOptions,
+    PortProcessInfo, RedisCommandInput, RedisCommandResult, RedisKeyDetail, RedisKeyEntry,
+    RedisScanInput, RegisterServiceConnectionInput, RiskAssessInput, RiskAssessment, RiskLevel,
+    RunTestSuiteInput, RuntimeDeleteServiceInput, RuntimeServiceAction, RuntimeServiceActionInput,
+    RuntimeServiceLogsResult, SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput,
+    SaveManagedServiceInput, SaveTotpInput, SavedHttpRequest, ServiceTemplateItem, SftpDeleteInput,
+    SftpListResult, SftpWriteTextInput, SshExecInput, SshExecResult, SshTerminalOpened,
+    SshTestResult, TcpProbeResult, TestSuiteRunResult, TotpAccountView, TotpCodeSnapshot,
+    VaultStatus,
 };
 use oxihelm_vault::VaultStore;
 
@@ -41,12 +45,13 @@ impl Drop for ActiveLoadTestGuard {
     }
 }
 
-/// OxiHelm 应用核心实例，持有受互斥锁保护的本地加密保险库、SSH 交互会话池、压测取消通道与 MITM 抓包代理。
+/// OxiHelm 应用核心实例，持有受互斥锁保护的本地加密保险库、SSH 交互会话池、压测取消通道、MITM 抓包代理与本地托管服务管理器。
 pub struct OxiHelmCore {
     vault: Mutex<VaultStore>,
     ssh_sessions: SshSessionManager,
     load_test_cancel: Arc<Mutex<Option<tokio::sync::watch::Sender<bool>>>>,
     mitm_proxy: MitmProxyManager,
+    runtime_manager: RuntimeServiceManager,
 }
 
 impl OxiHelmCore {
@@ -64,7 +69,8 @@ impl OxiHelmCore {
             vault: Mutex::new(store),
             ssh_sessions: SshSessionManager::new(),
             load_test_cancel: Arc::new(Mutex::new(None)),
-            mitm_proxy: MitmProxyManager::new(dir_buf),
+            mitm_proxy: MitmProxyManager::new(dir_buf.clone()),
+            runtime_manager: RuntimeServiceManager::new(dir_buf),
         })
     }
 
@@ -949,6 +955,103 @@ impl OxiHelmCore {
         )?;
         oxihelm_ops::docker::remove_image(&input.image_id, input.force).await
     }
+
+    // -----------------------------------------------------------------------
+    // 本地软件服务管理与运行环境巡检（Phase 3.1）
+    // -----------------------------------------------------------------------
+
+    /// 并发静默扫描本机 12 类常见开发运行环境与客户端版本。
+    pub async fn runtime_detect_environments(&self) -> Vec<LocalRuntimeInfo> {
+        oxihelm_runtime::detect_local_runtimes().await
+    }
+
+    /// 获取内置快捷服务模板列表。
+    pub fn runtime_service_templates(&self) -> Vec<ServiceTemplateItem> {
+        oxihelm_runtime::builtin_service_templates()
+    }
+
+    /// 列出全部托管本地服务及其实时运行状态、PID 与端口探测结果。
+    pub async fn runtime_list_services(&self) -> OxiResult<Vec<ManagedServiceStatus>> {
+        self.runtime_manager.list_services().await
+    }
+
+    /// 新增或更新托管本地服务配置。
+    pub fn runtime_save_service(
+        &self,
+        input: SaveManagedServiceInput,
+    ) -> OxiResult<ManagedServiceConfig> {
+        self.runtime_manager.save_service(input)
+    }
+
+    /// 执行托管本地服务启停或重启（强制经服务端 L1 风控校验）。
+    pub async fn runtime_service_action(
+        &self,
+        input: RuntimeServiceActionInput,
+    ) -> OxiResult<String> {
+        let cfg = self.runtime_manager.get_service_config(&input.service_id)?;
+        let verb = match input.action {
+            RuntimeServiceAction::Start => "start",
+            RuntimeServiceAction::Stop => "stop",
+            RuntimeServiceAction::Restart => "restart",
+        };
+        let pseudo_cmd = format!("runtime {verb} {}", cfg.name);
+        self.enforce_risk_guard(
+            ActionDomain::Shell,
+            &pseudo_cmd,
+            EnvironmentTag::Dev,
+            &cfg.name,
+            input.confirmed,
+            input.confirm_phrase.as_deref(),
+        )?;
+        match input.action {
+            RuntimeServiceAction::Start => self.runtime_manager.start_service(&input.service_id),
+            RuntimeServiceAction::Stop => self.runtime_manager.stop_service(&input.service_id),
+            RuntimeServiceAction::Restart => {
+                self.runtime_manager.restart_service(&input.service_id)
+            }
+        }
+    }
+
+    /// 删除托管本地服务配置并停止进程（强制 L2 高危风控，须手动输入服务名称口令）。
+    pub fn runtime_delete_service(&self, input: RuntimeDeleteServiceInput) -> OxiResult<String> {
+        let cfg = self.runtime_manager.get_service_config(&input.service_id)?;
+        let pseudo_cmd = format!("runtime delete {}", cfg.name);
+        self.enforce_risk_guard(
+            ActionDomain::Shell,
+            &pseudo_cmd,
+            EnvironmentTag::Dev,
+            &cfg.name,
+            input.confirmed,
+            input.confirm_phrase.as_deref(),
+        )?;
+        self.runtime_manager.delete_service(&input.service_id)
+    }
+
+    /// 拉取指定托管本地服务的末尾日志行。
+    pub fn runtime_service_logs(&self, service_id: &str, tail: usize) -> RuntimeServiceLogsResult {
+        self.runtime_manager.get_service_logs(service_id, tail)
+    }
+
+    /// 将本地数据库/缓存服务一键加密注册到开发工作台连接清单。
+    pub fn runtime_register_connection(
+        &self,
+        input: RegisterServiceConnectionInput,
+    ) -> OxiResult<ConnectionSummary> {
+        let conn_input = SaveConnectionInput {
+            id: None,
+            name: input.name,
+            kind: input.kind,
+            env: EnvironmentTag::Dev,
+            host: input.host,
+            port: input.port,
+            username: input.username,
+            database: input.database,
+            color: Some("#E06C3A".to_string()),
+            notes: Some("由本地软件服务管理中心一键注册".to_string()),
+            secret_payload: input.password,
+        };
+        self.save_connection(conn_input)
+    }
 }
 
 /// 决定本地数据目录：若可执行文件或工作目录旁存在 `oxihelm-data` 则启用便携模式，
@@ -1021,10 +1124,20 @@ fn default_module_capabilities() -> Vec<ModuleCapability> {
         },
         ModuleCapability {
             id: "runtime".to_string(),
-            name: "本地软件服务与生态扩展".to_string(),
-            phase: "Phase 3".to_string(),
+            name: "本地软件服务与环境中心".to_string(),
+            phase: "Phase 3.1".to_string(),
+            ready: true,
+            description:
+                "已接入 12 类运行环境巡检、快捷服务模板、静默进程守护/实时日志与一键建连"
+                    .to_string(),
+        },
+        ModuleCapability {
+            id: "cli-mcp".to_string(),
+            name: "CLI 命令行与内置 MCP Server".to_string(),
+            phase: "Phase 3.2-3.3".to_string(),
             ready: false,
-            description: "多版本本地服务管理、CLI（oxh）与内置 MCP Server".to_string(),
+            description: "统一命令行 oxh、内置本地 MCP Server 与 E2EE 加密配置导出/同步"
+                .to_string(),
         },
     ]
 }

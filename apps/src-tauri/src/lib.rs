@@ -15,13 +15,16 @@ use oxihelm_types::{
     DockerContainerSummary, DockerImageSummary, DockerOverview, DockerRemoveImageInput,
     GenerateTestCasesInput, GenerateTestCasesResult, HashDigestResult, HostMetricsSnapshot,
     HttpRequestInput, HttpResponseResult, JwtDecodeResult, KillProcessInput, KillProcessResult,
-    LoadTestInput, LoadTestResult, MitmCaInfo, MitmListFilter, MitmProxyStatus, MitmStartInput,
-    ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo, RedisCommandInput, RedisCommandResult,
-    RedisKeyDetail, RedisKeyEntry, RedisScanInput, RiskAssessInput, RiskAssessment,
-    RunTestSuiteInput, SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput, SaveTotpInput,
-    SavedHttpRequest, SftpDeleteInput, SftpListResult, SftpWriteTextInput, SshExecInput,
-    SshExecResult, SshTerminalOpened, SshTestResult, TcpProbeResult, TestSuiteRunResult,
-    TotpAccountView, TotpCodeSnapshot, VaultStatus,
+    LoadTestInput, LoadTestResult, LocalRuntimeInfo, ManagedServiceConfig, ManagedServiceStatus,
+    MitmCaInfo, MitmListFilter, MitmProxyStatus, MitmStartInput, ParsedOtpAuthUri,
+    PasswordGenOptions, PortProcessInfo, RedisCommandInput, RedisCommandResult, RedisKeyDetail,
+    RedisKeyEntry, RedisScanInput, RegisterServiceConnectionInput, RiskAssessInput, RiskAssessment,
+    RunTestSuiteInput, RuntimeDeleteServiceInput, RuntimeServiceActionInput,
+    RuntimeServiceLogsResult, SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput,
+    SaveManagedServiceInput, SaveTotpInput, SavedHttpRequest, ServiceTemplateItem, SftpDeleteInput,
+    SftpListResult, SftpWriteTextInput, SshExecInput, SshExecResult, SshTerminalOpened,
+    SshTestResult, TcpProbeResult, TestSuiteRunResult, TotpAccountView, TotpCodeSnapshot,
+    VaultStatus,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -304,6 +307,87 @@ async fn test_run_suite(
         .core
         .test_run_suite(input)
         .await
+        .map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// 本地软件服务管理与本机环境巡检 IPC 命令（Phase 3.1）
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+async fn runtime_detect_environments(
+    state: State<'_, AppState>,
+) -> Result<Vec<LocalRuntimeInfo>, String> {
+    Ok(state.core.runtime_detect_environments().await)
+}
+
+#[tauri::command]
+fn runtime_service_templates(state: State<'_, AppState>) -> Vec<ServiceTemplateItem> {
+    state.core.runtime_service_templates()
+}
+
+#[tauri::command]
+async fn runtime_list_services(
+    state: State<'_, AppState>,
+) -> Result<Vec<ManagedServiceStatus>, String> {
+    state
+        .core
+        .runtime_list_services()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn runtime_save_service(
+    state: State<'_, AppState>,
+    input: SaveManagedServiceInput,
+) -> Result<ManagedServiceConfig, String> {
+    state
+        .core
+        .runtime_save_service(input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn runtime_service_action(
+    state: State<'_, AppState>,
+    input: RuntimeServiceActionInput,
+) -> Result<String, String> {
+    state
+        .core
+        .runtime_service_action(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn runtime_delete_service(
+    state: State<'_, AppState>,
+    input: RuntimeDeleteServiceInput,
+) -> Result<String, String> {
+    state
+        .core
+        .runtime_delete_service(input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn runtime_service_logs(
+    state: State<'_, AppState>,
+    service_id: String,
+    tail: usize,
+) -> RuntimeServiceLogsResult {
+    state.core.runtime_service_logs(&service_id, tail)
+}
+
+#[tauri::command]
+fn runtime_register_connection(
+    state: State<'_, AppState>,
+    input: RegisterServiceConnectionInput,
+) -> Result<ConnectionSummary, String> {
+    state
+        .core
+        .runtime_register_connection(input)
         .map_err(|e| e.to_string())
 }
 
@@ -796,6 +880,14 @@ pub fn run() {
             docker_container_action,
             docker_list_images,
             docker_remove_image,
+            runtime_detect_environments,
+            runtime_service_templates,
+            runtime_list_services,
+            runtime_save_service,
+            runtime_service_action,
+            runtime_delete_service,
+            runtime_service_logs,
+            runtime_register_connection,
         ])
         .run(tauri::generate_context!())
         .expect("启动 OxiHelm 桌面客户端失败");

@@ -186,6 +186,7 @@ fn assess_shell(cmd: &str, env: EnvironmentTag, target_name: &str) -> RiskAssess
         ("chmod 777", "过度放开文件权限"),
         ("docker rm", "删除 Docker 容器"),
         ("docker rmi", "删除 Docker 镜像"),
+        ("runtime delete", "删除本地托管服务配置并终止进程"),
         ("| sh", "远程脚本管道直接执行"),
         ("| bash", "远程脚本管道直接执行"),
     ];
@@ -630,6 +631,31 @@ mod tests {
             target_name: "redis:8".to_string(),
         });
         assert_eq!(docker_rmi.level, RiskLevel::L2Destructive);
+
+        let rt_start = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Shell,
+            command: "runtime start mock-svc".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "mock-svc".to_string(),
+        });
+        assert_eq!(rt_start.level, RiskLevel::L1WriteChange);
+
+        let rt_stop = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Shell,
+            command: "runtime stop mock-svc".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "mock-svc".to_string(),
+        });
+        assert_eq!(rt_stop.level, RiskLevel::L1WriteChange);
+
+        let rt_del = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Shell,
+            command: "runtime delete mock-svc".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "mock-svc".to_string(),
+        });
+        assert_eq!(rt_del.level, RiskLevel::L2Destructive);
+        assert_eq!(rt_del.required_confirm_phrase.as_deref(), Some("mock-svc"));
     }
 
     #[test]

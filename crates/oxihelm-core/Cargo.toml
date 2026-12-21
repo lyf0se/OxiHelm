@@ -16,6 +16,7 @@ oxihelm-db.workspace = true
 oxihelm-ops.workspace = true
 oxihelm-test.workspace = true
 oxihelm-toolbox.workspace = true
+oxihelm-runtime.workspace = true
 dirs.workspace = true
 tokio.workspace = true
 

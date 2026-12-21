@@ -3372,6 +3372,7 @@ dependencies = [
  "oxihelm-ai",
  "oxihelm-db",
  "oxihelm-ops",
+ "oxihelm-runtime",
  "oxihelm-test",
  "oxihelm-toolbox",
  "oxihelm-types",
@@ -3420,6 +3421,18 @@ dependencies = [
  "oxihelm-types",
  "russh",
  "russh-sftp",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "oxihelm-runtime"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "chrono",
+ "oxihelm-types",
  "serde",
  "serde_json",
  "tokio",

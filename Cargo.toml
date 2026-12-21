@@ -8,6 +8,7 @@ members = [
     "crates/oxihelm-ops",
     "crates/oxihelm-test",
     "crates/oxihelm-toolbox",
+    "crates/oxihelm-runtime",
     "crates/oxihelm-core",
     "apps/src-tauri",
 ]
@@ -80,6 +81,7 @@ oxihelm-db = { path = "crates/oxihelm-db" }
 oxihelm-ops = { path = "crates/oxihelm-ops" }
 oxihelm-test = { path = "crates/oxihelm-test" }
 oxihelm-toolbox = { path = "crates/oxihelm-toolbox" }
+oxihelm-runtime = { path = "crates/oxihelm-runtime" }
 oxihelm-core = { path = "crates/oxihelm-core" }
 
 [profile.dev]

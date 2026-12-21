@@ -30,6 +30,9 @@ import type {
   KillProcessResult,
   LoadTestInput,
   LoadTestResult,
+  LocalRuntimeInfo,
+  ManagedServiceConfig,
+  ManagedServiceStatus,
   MitmCaInfo,
   MitmListFilter,
   MitmProxyStatus,
@@ -42,14 +45,20 @@ import type {
   RedisKeyDetail,
   RedisKeyEntry,
   RedisScanInput,
+  RegisterServiceConnectionInput,
   RiskAssessInput,
   RiskAssessment,
   RunTestSuiteInput,
+  RuntimeDeleteServiceInput,
+  RuntimeServiceActionInput,
+  RuntimeServiceLogsResult,
   SaveAiConfigInput,
   SaveConnectionInput,
   SaveHttpRequestInput,
+  SaveManagedServiceInput,
   SaveTotpInput,
   SavedHttpRequest,
+  ServiceTemplateItem,
   SftpDeleteInput,
   SftpListResult,
   SftpWriteTextInput,
@@ -182,6 +191,7 @@ function mockAssessRisk(input: RiskAssessInput): RiskAssessment {
     upper.includes("KILL -9") ||
     upper.includes("DOCKER RM") ||
     upper.includes("DOCKER RMI") ||
+    upper.includes("RUNTIME DELETE") ||
     upper.includes("FLUSHALL") ||
     (upper.includes("DELETE ") && !upper.includes("WHERE")) ||
     (upper.includes("UPDATE ") && !upper.includes("WHERE"));
@@ -194,6 +204,9 @@ function mockAssessRisk(input: RiskAssessInput): RiskAssessment {
     upper.startsWith("DOCKER START") ||
     upper.startsWith("DOCKER STOP") ||
     upper.startsWith("DOCKER RESTART") ||
+    upper.startsWith("RUNTIME START") ||
+    upper.startsWith("RUNTIME STOP") ||
+    upper.startsWith("RUNTIME RESTART") ||
     upper.startsWith("POST ") ||
     upper.startsWith("PUT ") ||
     upper.startsWith("SET ");
@@ -284,10 +297,18 @@ export const oxiBridge = {
         },
         {
           id: "runtime",
-          name: "本地软件服务与生态扩展",
-          phase: "Phase 3",
+          name: "本地软件服务与环境中心",
+          phase: "Phase 3.1",
+          ready: true,
+          description:
+            "已接入 12 类运行环境巡检、快捷服务模板、静默进程守护/实时日志与一键建连",
+        },
+        {
+          id: "cli-mcp",
+          name: "CLI 命令行与内置 MCP Server",
+          phase: "Phase 3.2-3.3",
           ready: false,
-          description: "多版本本地服务管理、CLI（oxh）与内置 MCP Server",
+          description: "统一命令行 oxh、内置本地 MCP Server 与 E2EE 加密配置导出/同步",
         },
       ],
     };
@@ -771,5 +792,50 @@ export const oxiBridge = {
   async testRunSuite(input: RunTestSuiteInput): Promise<TestSuiteRunResult> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
     return invoke<TestSuiteRunResult>("test_run_suite", { input });
+  },
+
+  // -------------------------------------------------------------------------
+  // 本地软件服务管理与本机环境巡检（Phase 3.1）
+  // -------------------------------------------------------------------------
+  async runtimeDetectEnvironments(): Promise<LocalRuntimeInfo[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<LocalRuntimeInfo[]>("runtime_detect_environments");
+  },
+
+  async runtimeServiceTemplates(): Promise<ServiceTemplateItem[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<ServiceTemplateItem[]>("runtime_service_templates");
+  },
+
+  async runtimeListServices(): Promise<ManagedServiceStatus[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<ManagedServiceStatus[]>("runtime_list_services");
+  },
+
+  async runtimeSaveService(input: SaveManagedServiceInput): Promise<ManagedServiceConfig> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<ManagedServiceConfig>("runtime_save_service", { input });
+  },
+
+  async runtimeServiceAction(input: RuntimeServiceActionInput): Promise<string> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<string>("runtime_service_action", { input });
+  },
+
+  async runtimeDeleteService(input: RuntimeDeleteServiceInput): Promise<string> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<string>("runtime_delete_service", { input });
+  },
+
+  async runtimeServiceLogs(serviceId: string, tail = 200): Promise<RuntimeServiceLogsResult> {
+    if (!isTauriRuntime()) return { serviceId, lines: [], truncated: false };
+    return invoke<RuntimeServiceLogsResult>("runtime_service_logs", { serviceId, tail });
+  },
+
+  async runtimeRegisterConnection(
+    input: RegisterServiceConnectionInput,
+  ): Promise<ConnectionSummary> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<ConnectionSummary>("runtime_register_connection", { input });
   },
 };

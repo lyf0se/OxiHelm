@@ -10,7 +10,6 @@ import {
   Pencil,
   Plus,
   Search,
-  Server,
   Settings,
   Shield,
   Terminal,
@@ -24,6 +23,7 @@ import { VaultGate } from "./components/VaultGate";
 import { isTauriRuntime, oxiBridge } from "./lib/bridge";
 import { DevWorkbench } from "./modules/DevWorkbench";
 import { OpsWorkbench } from "./modules/OpsWorkbench";
+import { ServicesWorkbench } from "./modules/ServicesWorkbench";
 import { SettingsWorkbench } from "./modules/SettingsWorkbench";
 import { TestWorkbench } from "./modules/TestWorkbench";
 import { ToolboxWorkbench } from "./modules/ToolboxWorkbench";
@@ -487,6 +487,17 @@ export function App() {
 
               {activeNav === "test" && <TestWorkbench onNotify={showToast} />}
 
+              {activeNav === "services" && (
+                <ServicesWorkbench
+                  onNotify={showToast}
+                  onConnectionRegistered={(conn) => {
+                    void refreshState();
+                    setSelectedConnId(conn.id);
+                    setActiveNav("dev");
+                  }}
+                />
+              )}
+
               {activeNav === "toolbox" && <ToolboxWorkbench onNotify={showToast} />}
 
               {activeNav === "settings" && (
@@ -495,55 +506,6 @@ export function App() {
                   onNotify={showToast}
                   onAiConfigUpdated={() => setAiConfigTick((n) => n + 1)}
                 />
-              )}
-
-              {activeNav !== "home" &&
-                activeNav !== "dev" &&
-                activeNav !== "ops" &&
-                activeNav !== "test" &&
-                activeNav !== "toolbox" &&
-                activeNav !== "settings" && (
-                <div className="mx-auto w-full max-w-4xl space-y-5">
-                  <div className="rounded-2xl border border-slate-800 bg-[#161920] p-6">
-                    <div className="flex items-center gap-3">
-                      <Server className="h-6 w-6 text-[#E06C3A]" />
-                      <div>
-                        <h2 className="text-lg font-semibold text-slate-100">
-                          {NAV_ITEMS.find((n) => n.id === activeNav)?.label}工作区
-                        </h2>
-                        <p className="text-xs text-slate-400">
-                          {activeNav === "services" &&
-                            "Phase 3 规划：本地多版本 MySQL / Redis / Nginx / Java / Node / Python 一键隔离安装与自动建连。"}
-                        </p>
-                      </div>
-                    </div>
-
-                    {selectedConn ? (
-                      <div className="mt-5 rounded-xl border border-slate-800 bg-[#0F1115] p-4 text-xs">
-                        <div className="mb-2 font-semibold text-slate-200">
-                          当前选中连接详情（敏感凭证已脱敏加密存储）
-                        </div>
-                        <div className="grid grid-cols-2 gap-2 text-slate-400">
-                          <div>名称：{selectedConn.name}</div>
-                          <div>类型：{KIND_BADGE[selectedConn.kind]}</div>
-                          <div className="font-mono">
-                            地址：{selectedConn.host}
-                            {selectedConn.port > 0 ? `:${selectedConn.port}` : ""}
-                          </div>
-                          <div>环境：{selectedConn.env.toUpperCase()}</div>
-                          <div>用户名：{selectedConn.username || "—"}</div>
-                          <div>
-                            加密凭证：{selectedConn.hasSecret ? "已通过 AES-256-GCM 保护" : "未设置"}
-                          </div>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="mt-5 rounded-xl border border-dashed border-slate-800 p-5 text-center text-xs text-slate-500">
-                        本模块将在下一阶段（Phase 2 / Phase 3）陆续交付，敬请期待。
-                      </div>
-                    )}
-                  </div>
-                </div>
               )}
             </main>
 

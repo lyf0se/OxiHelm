@@ -1,0 +1,17 @@
+[package]
+name = "oxihelm-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "OxiHelm 本地软件服务管理、托管进程日志守护与开发运行环境巡检引擎"
+
+[dependencies]
+oxihelm-types.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true

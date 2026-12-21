@@ -755,3 +755,103 @@ export interface TestSuiteRunResult {
   results: TestCaseRunResult[];
   markdownReport: string;
 }
+
+// ===========================================================================
+// 本地软件服务管理与本机环境巡检共享类型（Phase 3.1）
+// ===========================================================================
+
+export interface LocalRuntimeInfo {
+  id: string;
+  name: string;
+  category: string;
+  installed: boolean;
+  version: string;
+  executablePath?: string | null;
+}
+
+export interface ServiceTemplateItem {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  defaultPort: number;
+  deployMode: string;
+  dockerCommand?: string | null;
+  defaultCommand?: string | null;
+  defaultArgs: string[];
+  connectKind?: ConnectionKind | null;
+  defaultUsername?: string | null;
+  defaultDatabase?: string | null;
+}
+
+export interface ServiceEnvVar {
+  key: string;
+  value: string;
+}
+
+export interface ManagedServiceConfig {
+  id: string;
+  name: string;
+  category: string;
+  command: string;
+  args: string[];
+  workingDir?: string | null;
+  port?: number | null;
+  envVars: ServiceEnvVar[];
+  notes?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SaveManagedServiceInput {
+  id?: string | null;
+  name: string;
+  category: string;
+  command: string;
+  args: string[];
+  workingDir?: string | null;
+  port?: number | null;
+  envVars: ServiceEnvVar[];
+  notes?: string | null;
+}
+
+export interface ManagedServiceStatus {
+  config: ManagedServiceConfig;
+  running: boolean;
+  pid?: number | null;
+  portOpen: boolean;
+  startedAt?: string | null;
+  lastExitCode?: number | null;
+  logLinesCount: number;
+}
+
+export type RuntimeServiceAction = "start" | "stop" | "restart";
+
+export interface RuntimeServiceActionInput {
+  serviceId: string;
+  action: RuntimeServiceAction;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}
+
+export interface RuntimeDeleteServiceInput {
+  serviceId: string;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}
+
+export interface RuntimeServiceLogsResult {
+  serviceId: string;
+  lines: string[];
+  truncated: boolean;
+}
+
+export interface RegisterServiceConnectionInput {
+  name: string;
+  kind: ConnectionKind;
+  host: string;
+  port: number;
+  username?: string | null;
+  database?: string | null;
+  password?: string | null;
+}
