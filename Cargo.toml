@@ -93,8 +93,8 @@ oxihelm-core = { path = "crates/oxihelm-core" }
 debug = "line-tables-only"
 
 [profile.release]
+# 多核 ThinLTO 搭配体积优化与符号剥离，兼顾桌面/CI 构建速度与极小二进制体积
 panic = "abort"
 strip = true
-lto = true
-codegen-units = 1
+lto = "thin"
 opt-level = "s"

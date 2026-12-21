@@ -28,11 +28,31 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "publisher": "OxiHelm Contributors",
+    "homepage": "https://github.com/lyf0se/OxiHelm",
+    "copyright": "Copyright (c) 2026 OxiHelm Contributors",
+    "license": "Apache-2.0",
+    "licenseFile": "../../LICENSE",
+    "category": "DeveloperTool",
+    "shortDescription": "OxiHelm open-source local-first Dev/Ops/Test workbench",
+    "longDescription": "OxiHelm is an open-source, local-first, zero-knowledge encrypted Rust workbench integrating Database, SSH/SFTP, Docker, MITM Capture, API/Load/Suite Testing, Local Services, CLI (oxh), and built-in MCP Server.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
+      "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": false,
+        "compression": "lzma"
+      },
+      "wix": {
+        "language": "zh-CN"
+      }
+    }
   }
 }

@@ -1257,12 +1257,29 @@ impl OxiHelmCore {
     }
 }
 
-/// 决定本地数据目录：若可执行文件或工作目录旁存在 `oxihelm-data` 则启用便携模式，
-/// 否则使用系统标准应用数据目录。
+/// 决定本地数据目录：优先检测可执行文件同级 `oxihelm-data` 目录（确保桌面快捷方式启动仍生效），
+/// 其次检测当前工作目录 `oxihelm-data`，否则回退系统标准应用数据目录。
 fn resolve_default_data_dir() -> PathBuf {
-    let portable = PathBuf::from("oxihelm-data");
-    if portable.exists() {
-        return portable;
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let cwd = std::env::current_dir().ok();
+    resolve_data_dir_with(exe_dir.as_deref(), cwd.as_deref())
+}
+
+/// 可测试的便携模式数据目录解析函数（exe 同级 > cwd > 系统标准数据目录）。
+fn resolve_data_dir_with(exe_dir: Option<&Path>, cwd: Option<&Path>) -> PathBuf {
+    if let Some(dir) = exe_dir {
+        let candidate = dir.join("oxihelm-data");
+        if candidate.is_dir() {
+            return candidate;
+        }
+    }
+    if let Some(dir) = cwd {
+        let candidate = dir.join("oxihelm-data");
+        if candidate.is_dir() {
+            return candidate;
+        }
     }
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -1549,5 +1566,41 @@ mod tests {
         assert!(matches!(res2, Err(OxiError::RiskBlocked(_))));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_resolve_data_dir_portable_precedence() {
+        let root = std::env::temp_dir().join(format!(
+            "oxihelm_portable_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let exe_dir = root.join("exe_dir");
+        let cwd_dir = root.join("cwd_dir");
+        std::fs::create_dir_all(exe_dir.join("oxihelm-data")).unwrap();
+        std::fs::create_dir_all(cwd_dir.join("oxihelm-data")).unwrap();
+
+        // 1. exe 同级与 cwd 同时存在时，优先 exe 同级
+        assert_eq!(
+            resolve_data_dir_with(Some(&exe_dir), Some(&cwd_dir)),
+            exe_dir.join("oxihelm-data")
+        );
+
+        // 2. 仅 cwd 存在时使用 cwd
+        std::fs::remove_dir_all(exe_dir.join("oxihelm-data")).unwrap();
+        assert_eq!(
+            resolve_data_dir_with(Some(&exe_dir), Some(&cwd_dir)),
+            cwd_dir.join("oxihelm-data")
+        );
+
+        // 3. 都不存在时回退系统标准应用数据目录
+        std::fs::remove_dir_all(cwd_dir.join("oxihelm-data")).unwrap();
+        let fallback = resolve_data_dir_with(Some(&exe_dir), Some(&cwd_dir));
+        assert!(fallback.ends_with("OxiHelm"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

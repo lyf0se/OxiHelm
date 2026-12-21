@@ -10,7 +10,8 @@ description = "OxiHelm Tauri 2 桌面客户端原生外壳"
 
 [lib]
 name = "oxihelm_desktop_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# 仅桌面目标使用 rlib，避免为无用的 cdylib/staticlib 重复执行 LTO 链接
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build.workspace = true
