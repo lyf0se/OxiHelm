@@ -135,11 +135,11 @@ export function NetworkCheckPanel(_props: NetworkCheckPanelProps) {
   return (
     <div className="space-y-4">
       <div>
-        <h2 className="flex items-center gap-2 text-lg font-bold text-slate-100">
-          <Activity className="h-5 w-5 text-accent" />
+        <h2 className="flex items-center gap-2 text-2xl font-bold tracking-tight text-slate-100">
+          <Activity className="h-6 w-6 text-accent" />
           网络检测
         </h2>
-        <p className="mt-0.5 text-xs text-slate-500">
+        <p className="mt-0.5 text-sm text-slate-500">
           服务器能 ping 通、某个地区打不开时，用多地结果区分是机器故障还是局部线路。NAT 填映射后的公网端口，网站不通时同时看 80 和 443。
         </p>
       </div>
@@ -148,26 +148,26 @@ export function NetworkCheckPanel(_props: NetworkCheckPanelProps) {
       <div className="rounded-2xl border border-slate-800 bg-surface p-5">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="min-w-0 space-y-2">
-            <div className="text-xs font-medium text-slate-500">当前出口</div>
+            <div className="text-sm font-medium text-slate-500">当前出口</div>
 
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-mono text-base font-bold text-slate-100">
                 {egress ? egress.ip : "—"}
               </span>
-              <span className="rounded-full border border-slate-800 bg-panel px-2.5 py-0.5 text-[11px] text-slate-400">
+              <span className="rounded-full border border-slate-800 bg-panel px-2.5 py-0.5 text-xs text-slate-400">
                 {egress?.asn || "ASN"}
               </span>
-              <span className="rounded-full border border-slate-800 bg-panel px-2.5 py-0.5 text-[11px] text-slate-400">
+              <span className="rounded-full border border-slate-800 bg-panel px-2.5 py-0.5 text-xs text-slate-400">
                 {egress?.lineType || "线路类型"}
               </span>
-              <span className="rounded-full border border-slate-800 bg-panel px-2.5 py-0.5 text-[11px] text-slate-400">
+              <span className="rounded-full border border-slate-800 bg-panel px-2.5 py-0.5 text-xs text-slate-400">
                 {egress?.isNativeIp === true
                   ? "原生 IP"
                   : egress?.isNativeIp === false
                     ? "非原生/机房"
                     : "原生 IP"}
               </span>
-              <span className="rounded-full border border-slate-800 bg-panel px-2.5 py-0.5 text-[11px] text-slate-400">
+              <span className="rounded-full border border-slate-800 bg-panel px-2.5 py-0.5 text-xs text-slate-400">
                 {egress?.isShared === true
                   ? "可能共享"
                   : egress?.isShared === false
@@ -176,7 +176,7 @@ export function NetworkCheckPanel(_props: NetworkCheckPanelProps) {
               </span>
             </div>
 
-            <div className="text-xs text-slate-500">
+            <div className="text-sm text-slate-500">
               {egressLoading
                 ? "正在检测出口..."
                 : egress
@@ -189,7 +189,7 @@ export function NetworkCheckPanel(_props: NetworkCheckPanelProps) {
 
           {/* 6 段纯净度风险条 */}
           <div className="w-full max-w-xs space-y-1.5">
-            <div className="flex items-center justify-between text-xs">
+            <div className="flex items-center justify-between text-sm">
               <span className="font-semibold text-slate-200">
                 风控值 {egress ? egress.riskScore : "—"}
               </span>
@@ -211,7 +211,7 @@ export function NetworkCheckPanel(_props: NetworkCheckPanelProps) {
                 />
               ))}
             </div>
-            <div className="grid grid-cols-6 text-center text-[10px] text-slate-500">
+            <div className="grid grid-cols-6 text-center text-xs text-slate-500">
               {RISK_SEGMENTS.map((seg, idx) => (
                 <span key={seg.label} className={idx === activeSegmentIdx ? "font-bold text-slate-100" : ""}>
                   {seg.label}
@@ -230,20 +230,20 @@ export function NetworkCheckPanel(_props: NetworkCheckPanelProps) {
           onChange={(e) => setHostInput(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && void handleDiagnose()}
           placeholder="域名或 IP，例如 example.com"
-          className="min-w-60 flex-1 rounded-xl border border-slate-700 bg-surface px-3.5 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+          className="min-w-60 flex-1 rounded-xl border border-slate-700 bg-surface px-3.5 py-2 font-mono text-sm text-slate-100 outline-none focus:border-accent"
         />
         <input
           type="text"
           value={portInput}
           onChange={(e) => setPortInput(e.target.value)}
           placeholder="公网端口"
-          className="w-28 rounded-xl border border-slate-700 bg-surface px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+          className="w-28 rounded-xl border border-slate-700 bg-surface px-3 py-2 font-mono text-sm text-slate-100 outline-none focus:border-accent"
         />
         <button
           type="button"
           onClick={() => void handleDiagnose()}
           disabled={diagLoading}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-5 py-2 text-xs font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-5 py-2 text-sm font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-50"
         >
           <Globe2 className="h-3.5 w-3.5" />
           {diagLoading ? "检测中..." : "开始检测"}
@@ -252,7 +252,7 @@ export function NetworkCheckPanel(_props: NetworkCheckPanelProps) {
           type="button"
           onClick={() => void handleSpeedTest()}
           disabled={speedLoading}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-surface px-4 py-2 text-xs font-medium text-slate-200 hover:bg-elevated disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-surface px-4 py-2 text-sm font-medium text-slate-200 hover:bg-elevated disabled:opacity-50"
         >
           <Gauge className="h-3.5 w-3.5" />
           {speedLoading ? "测速中..." : "网页测速"}
@@ -261,7 +261,7 @@ export function NetworkCheckPanel(_props: NetworkCheckPanelProps) {
 
       {/* 结论横幅 */}
       <div
-        className={`rounded-xl border px-4 py-3 text-xs ${
+        className={`rounded-xl border px-4 py-3 text-sm ${
           diagError
             ? "border-red-500/35 bg-red-500/10 text-red-500"
             : !diagResult
@@ -281,7 +281,7 @@ export function NetworkCheckPanel(_props: NetworkCheckPanelProps) {
               : "还没有检测结论"}
         </div>
         {diagResult && diagResult.resolvedIps.length > 0 && (
-          <div className="mt-1 font-mono text-[11px] opacity-85">
+          <div className="mt-1 font-mono text-xs opacity-85">
             DNS 解析：{diagResult.resolvedIps.join("、")}
           </div>
         )}
@@ -290,7 +290,7 @@ export function NetworkCheckPanel(_props: NetworkCheckPanelProps) {
       {/* 网页测速摘要（触发后展示） */}
       {(speedResult || speedError) && (
         <div
-          className={`rounded-xl border px-4 py-2.5 text-xs ${
+          className={`rounded-xl border px-4 py-2.5 text-sm ${
             speedError
               ? "border-red-500/35 bg-red-500/10 text-red-500"
               : "border-accent-border bg-accent-soft text-slate-100"
@@ -301,7 +301,7 @@ export function NetworkCheckPanel(_props: NetworkCheckPanelProps) {
             : speedResult && (
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-semibold">网页测速：{speedResult.message}</span>
-                  <span className="font-mono text-[11px] text-slate-400">
+                  <span className="font-mono text-xs text-slate-400">
                     {speedResult.url} · {(speedResult.sizeBytes / 1024).toFixed(1)} KB
                   </span>
                 </div>
@@ -315,7 +315,7 @@ export function NetworkCheckPanel(_props: NetworkCheckPanelProps) {
           <div className="font-mono text-xl font-bold text-slate-100">
             {diagResult ? `${reachableNodes} / ${totalNodes}` : "—"}
           </div>
-          <div className="mt-1 text-xs text-slate-500">多地 Ping / TCP 通</div>
+          <div className="mt-1 text-sm text-slate-500">多地 Ping / TCP 通</div>
         </div>
         <div className="rounded-2xl border border-slate-800 bg-surface px-5 py-4">
           <div className="font-mono text-xl font-bold text-slate-100">
@@ -323,7 +323,7 @@ export function NetworkCheckPanel(_props: NetworkCheckPanelProps) {
               ? `${diagResult.domesticAvgMs} ms`
               : "—"}
           </div>
-          <div className="mt-1 text-xs text-slate-500">国内平均 ms</div>
+          <div className="mt-1 text-sm text-slate-500">国内平均 ms</div>
         </div>
         <div className="rounded-2xl border border-slate-800 bg-surface px-5 py-4">
           <div className="font-mono text-xl font-bold text-slate-100">
@@ -331,15 +331,15 @@ export function NetworkCheckPanel(_props: NetworkCheckPanelProps) {
               ? `${diagResult.overseasAvgMs} ms`
               : "—"}
           </div>
-          <div className="mt-1 text-xs text-slate-500">海外平均 ms</div>
+          <div className="mt-1 text-sm text-slate-500">海外平均 ms</div>
         </div>
       </div>
 
       {/* 多地延迟可视化 */}
       <div className="rounded-2xl border border-slate-800 bg-surface p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <span className="text-sm font-bold text-slate-100">多地延迟</span>
-          <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
+          <span className="text-base font-bold text-slate-100">多地延迟</span>
+          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
             <span className="inline-flex items-center gap-1">
               <i className="h-2 w-2 rounded-full bg-emerald-500" />
               {"< 80ms"}
@@ -371,20 +371,20 @@ export function NetworkCheckPanel(_props: NetworkCheckPanelProps) {
                 {list.length === 0 ? (
                   <div className="flex items-center gap-4">
                     <div className="w-28 shrink-0">
-                      <div className="text-xs font-medium text-slate-200">{region}</div>
-                      <div className="text-[11px] text-slate-500">等待检测</div>
+                      <div className="text-sm font-medium text-slate-200">{region}</div>
+                      <div className="text-xs text-slate-500">等待检测</div>
                     </div>
                     <div className="h-2 flex-1 rounded-full bg-elevated" />
-                    <span className="w-16 shrink-0 text-right font-mono text-xs text-slate-500">—</span>
+                    <span className="w-16 shrink-0 text-right font-mono text-sm text-slate-500">—</span>
                   </div>
                 ) : (
                   list.map((node) => (
                     <div key={`${region}-${node.label}-${node.target}`} className="flex items-center gap-4">
                       <div className="w-28 shrink-0">
-                        <div className="text-xs font-medium text-slate-200">
+                        <div className="text-sm font-medium text-slate-200">
                           {region} · {node.label}
                         </div>
-                        <div className="truncate font-mono text-[10px] text-slate-500" title={node.message}>
+                        <div className="truncate font-mono text-xs text-slate-500" title={node.message}>
                           {node.target}
                         </div>
                       </div>
@@ -398,7 +398,7 @@ export function NetworkCheckPanel(_props: NetworkCheckPanelProps) {
                         />
                       </div>
                       <span
-                        className={`w-16 shrink-0 text-right font-mono text-xs ${
+                        className={`w-16 shrink-0 text-right font-mono text-sm ${
                           node.reachable ? "text-slate-200" : "text-rose-500"
                         }`}
                       >
