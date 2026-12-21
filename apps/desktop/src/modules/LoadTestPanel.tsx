@@ -137,7 +137,7 @@ function TimelineChart({ points }: { points: LoadTestResult["timeline"] }) {
                 width={barW}
                 height={barH}
                 rx="3"
-                fill={p.errors > 0 ? "rgba(248,113,113,0.45)" : "rgba(224,108,58,0.48)"}
+                fill={p.errors > 0 ? "rgba(248,113,113,0.55)" : "rgba(22,163,74,0.48)"}
               >
                 <title>
                   第 {p.sec}s：{p.rps} RPS · 平均 {p.avgMs} ms · 错误 {p.errors}
@@ -376,6 +376,37 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
             {showAdvanced ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
             请求头 / 请求体 ({headers.filter((h) => h.enabled && h.key.trim()).length})
           </button>
+        </div>
+
+        {/* 快捷测试场景预设胶囊 */}
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <span className="text-slate-500">测试场景：</span>
+          {[
+            { label: "冒烟 1×10", vu: 1, total: 10 },
+            { label: "轻量 5×50", vu: 5, total: 50 },
+            { label: "标准 20×100", vu: 20, total: 100 },
+            { label: "压力 50×300", vu: 50, total: 300 },
+          ].map((preset) => {
+            const active = mode === "total_requests" && concurrency === preset.vu && totalRequests === preset.total;
+            return (
+              <button
+                key={preset.label}
+                type="button"
+                onClick={() => {
+                  setMode("total_requests");
+                  setConcurrency(preset.vu);
+                  setTotalRequests(preset.total);
+                }}
+                className={`rounded-full border px-2.5 py-0.5 font-mono transition ${
+                  active
+                    ? "border-accent-border bg-accent-soft font-semibold text-accent"
+                    : "border-slate-800 bg-panel text-slate-400 hover:border-slate-700 hover:text-slate-100"
+                }`}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
         </div>
 
         {/* 目标 URL 与启停按钮 */}
@@ -739,7 +770,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
                     <span className="w-28 shrink-0 font-mono text-slate-400">{bucket.label}</span>
                     <div className="h-4 flex-1 overflow-hidden rounded bg-code">
                       <div
-                        className="h-full rounded bg-linear-to-r from-accent to-amber-400/80 transition-all"
+                        className="h-full rounded bg-linear-to-r from-accent to-emerald-400 transition-all"
                         style={{
                           width: `${Math.max(bucket.count > 0 ? 3 : 0, (bucket.count / maxBucketCount) * 100)}%`,
                         }}

@@ -1,26 +1,53 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Bot,
+  Archive,
+  Check,
   CheckCircle2,
+  CloudDownload,
   Copy,
+  Database,
   Download,
+  ExternalLink,
+  Eye,
+  EyeOff,
   History,
+  Info,
   KeyRound,
   Lock,
+  Monitor,
+  Moon,
   Palette,
   RefreshCw,
   Save,
+  Search,
+  Settings,
   ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Sun,
   Terminal,
   Upload,
 } from "lucide-react";
 import { RiskConfirmModal } from "../components/RiskConfirmModal";
 import { oxiBridge } from "../lib/bridge";
-import { APP_THEMES, type ThemeId } from "../lib/theme";
+import {
+  ACCENT_PRESETS,
+  getAccentDisplayName,
+  loadDbPreferences,
+  saveDbPreferences,
+  type AccentSpec,
+  type DbPreferences,
+  type NavLayout,
+  type SqlKeywordCase,
+  type ThemeAppearanceMode,
+  type ThemeId,
+} from "../lib/theme";
 import type {
   AiConfigView,
   AiProviderKind,
+  AppUpdateCheckResult,
   AuditLogEntry,
+  DesktopSettings,
   McpClientConfigInfo,
   RiskAssessInput,
   RiskAssessment,
@@ -28,8 +55,20 @@ import type {
   VaultStatus,
 } from "../types/oxihelm";
 
+export type SettingsSection =
+  | "appearance"
+  | "general"
+  | "database"
+  | "ai"
+  | "security"
+  | "backup"
+  | "mcp"
+  | "update"
+  | "about";
+
 interface SettingsWorkbenchProps {
   vault: VaultStatus;
+  appVersion?: string;
   onNotify: (msg: string) => void;
   onAiConfigUpdated?: (cfg: AiConfigView) => void;
   onVaultRestored?: () => void;
@@ -37,7 +76,37 @@ interface SettingsWorkbenchProps {
   onChangeAutoLockMinutes?: (minutes: number) => void;
   themeId?: ThemeId;
   onChangeTheme?: (id: ThemeId) => void;
+  appearanceMode?: ThemeAppearanceMode;
+  onChangeAppearanceMode?: (mode: ThemeAppearanceMode) => void;
+  accentSpec?: AccentSpec;
+  onChangeAccent?: (spec: AccentSpec) => void;
+  navLayout?: NavLayout;
+  onChangeNavLayout?: (layout: NavLayout) => void;
+  onRestartTour?: () => void;
+  sectionRequest?: { section: SettingsSection; tick: number } | null;
 }
+
+const SECTION_ITEMS: {
+  id: SettingsSection;
+  label: string;
+  icon: typeof Palette;
+  keywords: string;
+}[] = [
+  { id: "appearance", label: "外观主题", icon: Palette, keywords: "外观 主题 浅色 深色 跟随系统 强调色 配色 布局 侧边 顶部" },
+  { id: "general", label: "常规与托盘", icon: SlidersHorizontal, keywords: "常规 托盘 新手引导 引导 快捷键" },
+  {
+    id: "database",
+    label: "数据库",
+    icon: Database,
+    keywords: "数据库 表注释 字段类型 二次确认 redis 自动执行 sql 编辑器 字号 行号 高亮当前行 自动换行 自动补全 格式化 关键字大小写 缩进",
+  },
+  { id: "ai", label: "AI 助手", icon: Sparkles, keywords: "ai deepseek openai qwen ollama key 模型 base url" },
+  { id: "security", label: "安全与保险库", icon: Lock, keywords: "密码 主密码 自动锁定 审计 日志 安全" },
+  { id: "backup", label: "加密备份与恢复", icon: Archive, keywords: "备份 恢复 oxhvault 导入 导出 e2ee" },
+  { id: "mcp", label: "内置 MCP Server", icon: Terminal, keywords: "mcp claude cursor stdio 工具 配置" },
+  { id: "update", label: "更新管理", icon: CloudDownload, keywords: "更新 检查更新 版本 升级 release 下载 安装包" },
+  { id: "about", label: "关于我们", icon: Info, keywords: "关于 开源 apache 版本 数据目录 便携 零遥测" },
+];
 
 const PROVIDER_PRESETS: {
   kind: AiProviderKind;
@@ -76,31 +145,159 @@ const PROVIDER_PRESETS: {
   },
   {
     kind: "custom",
-    label: "自定义兼容接口",
+    label: "自定义",
     baseUrl: "",
     model: "",
     needsKey: true,
   },
 ];
 
+function SettingsToggle({
+  checked,
+  disabled = false,
+  ariaLabel,
+  onToggle,
+}: {
+  checked: boolean;
+  disabled?: boolean;
+  ariaLabel: string;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={ariaLabel}
+      disabled={disabled}
+      onClick={onToggle}
+      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+        checked ? "bg-accent" : "bg-slate-600/35"
+      }`}
+    >
+      <span
+        className={`pointer-events-none inline-block h-5 w-5 rounded-full bg-white shadow-xs transition-transform ${
+          checked ? "translate-x-5" : "translate-x-0"
+        }`}
+      />
+    </button>
+  );
+}
+
 /**
- * 系统设置工作台：BYOK AI 服务商配置、E2EE `.oxhvault` 备份恢复与内置 MCP Server 接入配置。
+ * 系统设置工作台：左侧垂直导航 + 右侧聚焦白卡表单与跨分组搜索。
  */
 export function SettingsWorkbench({
   vault,
+  appVersion = "0.1.0-alpha.0",
   onNotify,
   onAiConfigUpdated,
   onVaultRestored,
   autoLockMinutes = 15,
   onChangeAutoLockMinutes,
-  themeId = "clean-light",
-  onChangeTheme,
+  themeId: _themeId = "clean-light",
+  onChangeTheme: _onChangeTheme,
+  appearanceMode = "light",
+  onChangeAppearanceMode,
+  accentSpec = { id: "emerald" },
+  onChangeAccent,
+  navLayout = "top",
+  onChangeNavLayout,
+  onRestartTour,
+  sectionRequest,
 }: SettingsWorkbenchProps) {
+  const [activeSection, setActiveSection] = useState<SettingsSection>("appearance");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [dbPrefs, setDbPrefs] = useState<DbPreferences>(() => loadDbPreferences());
+  const [desktopSettings, setDesktopSettings] = useState<DesktopSettings>({
+    trayEnabled: true,
+    closeToTray: true,
+    autoStart: false,
+  });
+  const [desktopSaving, setDesktopSaving] = useState(false);
+  const [desktopError, setDesktopError] = useState<string | null>(null);
+
+  // 应用更新检查状态（严格由用户手动点击触发，遵循零遥测原则）
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateResult, setUpdateResult] = useState<AppUpdateCheckResult | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const normalizedAppVersion = appVersion.replace(/^v/i, "");
+
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    setUpdateResult(null);
+    try {
+      const res = await oxiBridge.checkAppUpdate();
+      setUpdateResult(res);
+      if (res.hasUpdate) {
+        onNotify(`发现新版本 v${res.latestVersion}`);
+      } else {
+        onNotify("当前已是最新版本");
+      }
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleOpenExternal = async (url: string, label: string) => {
+    try {
+      await oxiBridge.openExternalUrl(url);
+      onNotify(`已在浏览器打开${label}`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  useEffect(() => {
+    void oxiBridge
+      .getDesktopSettings()
+      .then((cfg) => setDesktopSettings(cfg))
+      .catch(() => {});
+  }, []);
+
+  const updateDesktopSetting = async (patch: Partial<DesktopSettings>, successMsg: string) => {
+    const prev = desktopSettings;
+    const next: DesktopSettings = { ...prev, ...patch };
+    setDesktopSettings(next);
+    setDesktopError(null);
+    setDesktopSaving(true);
+    try {
+      const saved = await oxiBridge.saveDesktopSettings(next);
+      setDesktopSettings(saved);
+      onNotify(successMsg);
+    } catch (err) {
+      setDesktopSettings(prev);
+      setDesktopError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDesktopSaving(false);
+    }
+  };
+
+  useEffect(() => {
+    if (sectionRequest) {
+      setActiveSection(sectionRequest.section);
+      setSearchQuery("");
+    }
+  }, [sectionRequest]);
+
+  const updateDbPrefs = (patch: Partial<DbPreferences>) => {
+    setDbPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveDbPreferences(next);
+      return next;
+    });
+  };
+
+  // AI 配置状态
   const [provider, setProvider] = useState<AiProviderKind>("deepseek");
   const [baseUrl, setBaseUrl] = useState("https://api.deepseek.com/v1");
   const [model, setModel] = useState("deepseek-chat");
   const [temperature, setTemperature] = useState(0.2);
   const [apiKeyInput, setApiKeyInput] = useState("");
+  const [showApiKey, setShowApiKey] = useState(false);
   const [hasKey, setHasKey] = useState(false);
   const [maskedKey, setMaskedKey] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -113,7 +310,6 @@ export function SettingsWorkbench({
   const [exporting, setExporting] = useState(false);
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const [backupError, setBackupError] = useState<string | null>(null);
-
   const [importBundle, setImportBundle] = useState("");
   const [importPassword, setImportPassword] = useState("");
   const [importMode, setImportMode] = useState<VaultImportMode>("merge");
@@ -235,7 +431,6 @@ export function SettingsWorkbench({
     setExporting(true);
     try {
       const exported = await oxiBridge.vaultExportBundle(exportPassword);
-      // 兼容 jsdom 测试环境：仅在支持 createObjectURL 时触发浏览器文件下载
       if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
         const blob = new Blob([exported.bundleJson], { type: "application/json;charset=utf-8" });
         const url = URL.createObjectURL(blob);
@@ -358,561 +553,1400 @@ export function SettingsWorkbench({
     }
   };
 
+  const q = searchQuery.trim().toLowerCase();
+  const isSearching = q.length > 0;
+  const shouldShow = (id: SettingsSection) => {
+    if (!isSearching) return activeSection === id;
+    const item = SECTION_ITEMS.find((s) => s.id === id);
+    return Boolean(
+      item && (item.label.toLowerCase().includes(q) || item.keywords.includes(q)),
+    );
+  };
+
+  const activeMeta = SECTION_ITEMS.find((s) => s.id === activeSection) ?? SECTION_ITEMS[0];
+
   return (
-    <div className="mx-auto w-full max-w-3xl space-y-6">
-      {/* 界面外观与多主题配色切换 */}
-      <div className="rounded-2xl border border-slate-800 bg-surface p-6 space-y-4">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent/15 text-accent">
-            <Palette className="h-5 w-5" />
-          </div>
-          <div>
-            <h2 className="text-base font-semibold text-slate-100">
-              界面外观与主题配色
-            </h2>
-            <p className="text-xs text-slate-400">
-              默认启用高对比「清爽浅色」主题，切换时同步更新 xterm.js 终端与原生窗口标题栏配色
-            </p>
-          </div>
+    <div className="flex min-h-0 flex-1 overflow-hidden bg-panel">
+      {/* 左侧垂直设置菜单 */}
+      <aside className="flex w-56 shrink-0 flex-col border-r border-slate-800 bg-panel p-3.5">
+        <div className="mb-3 flex items-center gap-2 px-2.5 pt-1">
+          <Settings className="h-4.5 w-4.5 text-accent" />
+          <h2 className="text-base font-bold text-slate-100">设置</h2>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          {APP_THEMES.map((t) => {
-            const active = t.id === themeId;
+        <nav className="space-y-1">
+          {SECTION_ITEMS.map(({ id, label, icon: Icon }) => {
+            const active = !isSearching && activeSection === id;
             return (
               <button
-                key={t.id}
+                key={id}
                 type="button"
-                aria-pressed={active}
-                onClick={() => onChangeTheme?.(t.id)}
-                className={`flex flex-col gap-2 rounded-xl border p-3.5 text-left transition ${
+                onClick={() => {
+                  setSearchQuery("");
+                  setActiveSection(id);
+                }}
+                className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm transition ${
                   active
-                    ? "border-accent bg-accent/10"
-                    : "border-slate-800 bg-canvas hover:border-slate-700"
+                    ? "bg-elevated font-semibold text-slate-100"
+                    : "font-medium text-slate-400 hover:bg-elevated/60 hover:text-slate-100"
                 }`}
               >
-                <div className="flex w-full items-center justify-between">
-                  <span className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-                    <span>{t.name}</span>
-                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-normal text-slate-400">
-                      {t.mode === "light" ? "浅色" : "深色"}
-                    </span>
-                  </span>
-                  {active ? (
-                    <span className="text-[11px] font-medium text-accent">当前使用</span>
-                  ) : null}
-                </div>
-                <div className="flex items-center gap-1.5">
-                  {t.previewColors.map((hex, i) => (
-                    <span
-                      key={i}
-                      className="h-5 flex-1 rounded-md border border-slate-500/30"
-                      style={{ backgroundColor: hex }}
-                    />
-                  ))}
-                </div>
-                <p className="text-[11px] leading-relaxed text-slate-400">{t.description}</p>
+                <Icon className={`h-4 w-4 shrink-0 ${active ? "text-accent" : ""}`} />
+                <span>{label}</span>
               </button>
             );
           })}
-        </div>
-      </div>
+        </nav>
+      </aside>
 
-      <div className="rounded-2xl border border-slate-800 bg-surface p-6">
-        <div className="mb-5 flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent/15 text-accent">
-            <Bot className="h-5 w-5" />
-          </div>
-          <div>
-            <h2 className="text-base font-semibold text-slate-100">
-              BYOK AI 助手配置（自带 Key · 零中转隐私）
-            </h2>
-            <p className="text-xs text-slate-400">
-              直连你配置的 OpenAI 兼容接口或本地 Ollama；API Key 经 AES-256-GCM 加密保存在本机
-            </p>
-          </div>
-        </div>
-
-        <div className="mb-4 flex flex-wrap gap-2">
-          {PROVIDER_PRESETS.map((preset) => (
-            <button
-              key={preset.kind}
-              type="button"
-              onClick={() => handleSelectPreset(preset.kind)}
-              className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
-                provider === preset.kind
-                  ? "border-accent bg-accent/15 text-accent"
-                  : "border-slate-700 bg-canvas text-slate-300 hover:border-slate-600"
-              }`}
-            >
-              {preset.label}
-            </button>
-          ))}
-        </div>
-
-        <form onSubmit={handleSave} className="space-y-4">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-xs text-slate-400">接口 Base URL *</label>
+      {/* 右侧聚焦配置画布 */}
+      <div className="flex-1 overflow-y-auto bg-canvas/45 p-7">
+        <div className="mx-auto max-w-4xl space-y-5">
+          {/* 顶栏标题 + 搜索框 */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h1 className="text-2xl font-bold tracking-tight text-slate-100">
+              {isSearching ? `搜索设置：${searchQuery}` : activeMeta.label}
+            </h1>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
               <input
                 type="text"
-                required
-                value={baseUrl}
-                onChange={(e) => setBaseUrl(e.target.value)}
-                placeholder="https://api.deepseek.com/v1"
-                className="w-full rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs text-slate-400">模型名称 *</label>
-              <input
-                type="text"
-                required
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-                placeholder="deepseek-chat"
-                className="w-full rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="搜索设置项..."
+                className="w-60 rounded-lg border border-slate-700 bg-panel py-2 pl-9 pr-3 text-sm text-slate-100 outline-none focus:border-accent"
               />
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <div className="sm:col-span-2">
-              <label className="mb-1 flex items-center justify-between text-xs text-slate-400">
-                <span className="flex items-center gap-1">
-                  <KeyRound className="h-3.5 w-3.5 text-accent" />
-                  API Key（{provider === "ollama" ? "本地模型可留空" : "加密存储"}）
-                </span>
-                {hasKey && maskedKey && (
-                  <span className="font-mono text-[10px] text-emerald-400">
-                    已加密保存：{maskedKey}
-                  </span>
-                )}
-              </label>
-              <input
-                type="password"
-                value={apiKeyInput}
-                onChange={(e) => setApiKeyInput(e.target.value)}
-                placeholder={
-                  provider === "ollama"
-                    ? "本地 Ollama 无需填写"
-                    : hasKey
-                      ? "留空则保留当前已加密 Key 不变"
-                      : "粘贴你的 API Key，绝不以明文落盘"
-                }
-                className="w-full rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs text-slate-400">
-                温度 Temperature ({temperature})
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={2}
-                step={0.1}
-                value={temperature}
-                onChange={(e) => setTemperature(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
-              />
-            </div>
-          </div>
-
-          {error && (
-            <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
-              {error}
-            </div>
-          )}
-          {statusMsg && (
-            <div className="flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
-              <CheckCircle2 className="h-4 w-4" />
-              {statusMsg}
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            <button
-              type="submit"
-              disabled={saving}
-              className="flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-medium text-white hover:bg-accent-hover disabled:opacity-50"
-            >
-              <Save className="h-3.5 w-3.5" />
-              {saving ? "加密保存中..." : "保存配置"}
-            </button>
-            <button
-              type="button"
-              disabled={testing}
-              onClick={() => void handleTest()}
-              className="rounded-lg border border-slate-700 px-4 py-2 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-50"
-            >
-              {testing ? "测试连接中..." : "测试已保存配置"}
-            </button>
-          </div>
-        </form>
-      </div>
-
-      {/* E2EE 加密保险库备份与恢复（.oxhvault） */}
-      <div className="rounded-2xl border border-slate-800 bg-surface p-6 space-y-5">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400">
-            <ShieldCheck className="h-5 w-5" />
-          </div>
-          <div>
-            <h2 className="text-base font-semibold text-slate-100">
-              E2EE 加密保险库备份与恢复（.oxhvault）
-            </h2>
-            <p className="text-xs text-slate-400">
-              使用独立口令经 Argon2id + AES-256-GCM 端到端加密导出连接、HTTP 集合、AI 配置与 2FA 密钥；恢复时自动用本机主密钥重新加密
-            </p>
-          </div>
-        </div>
-
-        {/* 导出区 */}
-        <div className="rounded-xl border border-slate-800 bg-canvas p-4 space-y-3">
-          <div className="text-xs font-medium text-slate-200">导出加密备份文件</div>
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <input
-              type="password"
-              value={exportPassword}
-              onChange={(e) => setExportPassword(e.target.value)}
-              placeholder="设置独立备份加密口令（至少 8 位）"
-              className="flex-1 rounded-lg border border-slate-700 bg-surface px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-emerald-500"
-            />
-            <button
-              type="button"
-              disabled={exporting}
-              onClick={() => void handleExportVault()}
-              className="flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
-            >
-              <Download className="h-3.5 w-3.5" />
-              {exporting ? "加密打包中..." : "导出加密备份"}
-            </button>
-          </div>
-        </div>
-
-        {/* 导入恢复区 */}
-        <div className="rounded-xl border border-slate-800 bg-canvas p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs font-medium text-slate-200">从 .oxhvault 文件恢复</div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setImportMode("merge")}
-                className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition ${
-                  importMode === "merge"
-                    ? "border-amber-500/60 bg-amber-500/15 text-amber-300"
-                    : "border-slate-700 text-slate-400 hover:border-slate-600"
-                }`}
-              >
-                合并导入 (Merge)
-              </button>
-              <button
-                type="button"
-                onClick={() => setImportMode("replace")}
-                className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition ${
-                  importMode === "replace"
-                    ? "border-red-500/60 bg-red-500/15 text-red-300"
-                    : "border-slate-700 text-slate-400 hover:border-slate-600"
-                }`}
-              >
-                覆盖恢复 (Replace)
-              </button>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".oxhvault,.json"
-              onChange={(e) => void handleSelectBackupFile(e)}
-              className="hidden"
-            />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
-            >
-              选择 .oxhvault 文件
-            </button>
-            <span className="text-[11px] text-slate-500">或直接粘贴密文信封 JSON 到下方</span>
-          </div>
-
-          <textarea
-            rows={4}
-            value={importBundle}
-            onChange={(e) => setImportBundle(e.target.value)}
-            placeholder='{"format":"oxihelm-vault-backup","version":1,...}'
-            className="w-full rounded-lg border border-slate-700 bg-surface px-3 py-2 font-mono text-[11px] text-slate-200 outline-none focus:border-accent"
-          />
-
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <input
-              type="password"
-              value={importPassword}
-              onChange={(e) => setImportPassword(e.target.value)}
-              placeholder="输入备份解密口令"
-              className="flex-1 rounded-lg border border-slate-700 bg-surface px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
-            />
-            <button
-              type="button"
-              disabled={importing}
-              onClick={() => void handleRequestImport()}
-              className={`flex items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium text-white disabled:opacity-50 ${
-                importMode === "replace"
-                  ? "bg-red-600 hover:bg-red-500"
-                  : "bg-accent hover:bg-accent-hover"
-              }`}
-            >
-              <Upload className="h-3.5 w-3.5" />
-              {importing ? "校验恢复中..." : "导入并恢复备份"}
-            </button>
-          </div>
-        </div>
-
-        {backupError && (
-          <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
-            {backupError}
-          </div>
-        )}
-        {backupNotice && (
-          <div className="flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
-            <span>{backupNotice}</span>
-          </div>
-        )}
-      </div>
-
-      {/* 内置本地 MCP Server 接入配置 */}
-      <div className="rounded-2xl border border-slate-800 bg-surface p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-500/15 text-sky-400">
-              <Terminal className="h-5 w-5" />
-            </div>
-            <div>
-              <h2 className="text-base font-semibold text-slate-100">
-                内置本地 MCP Server（对接 Claude / Cursor / Antigravity）
-              </h2>
-              <p className="text-xs text-slate-400">
-                通过 stdio 协议直连本机内核，默认运行于只读安全模式（除非显式附加 <code className="font-mono text-slate-300">--allow-write</code>）
-              </p>
-            </div>
-          </div>
-          {mcpInfo && (
-            <button
-              type="button"
-              onClick={() => void handleCopyMcpConfig()}
-              className="flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
-            >
-              <Copy className="h-3.5 w-3.5" />
-              复制 MCP 配置
-            </button>
-          )}
-        </div>
-
-        {mcpInfo ? (
-          <>
-            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
-              <span className="rounded border border-slate-700 bg-canvas px-2 py-0.5 font-mono text-slate-200">
-                二进制：{mcpInfo.binaryName}
-              </span>
-              <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-emerald-300">
-                {mcpInfo.defaultReadOnly ? "默认只读安全模式" : "读写模式"}
-              </span>
-              <span>已注册 {mcpInfo.tools.length} 个工具 · 3 个只读资源</span>
-            </div>
-
-            <pre className="overflow-auto rounded-xl border border-slate-800 bg-code p-3.5 font-mono text-[11px] leading-relaxed text-slate-200">
-              {mcpInfo.configJson}
-            </pre>
-
-            <div className="flex flex-wrap gap-1.5">
-              {mcpInfo.tools.map((tool) => (
-                <span
-                  key={tool.name}
-                  title={tool.description}
-                  className={`rounded-md border px-2 py-0.5 font-mono text-[10px] ${
-                    tool.readOnly
-                      ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-300"
-                      : "border-amber-500/25 bg-amber-500/10 text-amber-300"
-                  }`}
-                >
-                  {tool.name}
-                </span>
-              ))}
-            </div>
-          </>
-        ) : (
-          <div className="text-xs text-slate-500">正在读取 MCP Server 配置...</div>
-        )}
-      </div>
-
-      {/* 主密码管理与闲置自动锁定 */}
-      <div className="rounded-2xl border border-slate-800 bg-surface p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400">
-              <Lock className="h-5 w-5" />
-            </div>
-            <div>
-              <h2 className="text-base font-semibold text-slate-100">
-                主密码管理与闲置自动锁定
-              </h2>
-              <p className="text-xs text-slate-400">
-                修改主密码时在 SQLite 事务内原子重加密全部凭证与密钥；无操作超时自动擦除内存密钥
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 text-xs text-slate-300">
-            <span>闲置自动锁定</span>
-            <select
-              aria-label="闲置自动锁定"
-              value={autoLockMinutes}
-              onChange={(e) => onChangeAutoLockMinutes?.(Number(e.target.value))}
-              className="rounded-lg border border-slate-700 bg-canvas px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-amber-500"
-            >
-              <option value={0}>关闭自动锁定</option>
-              <option value={5}>5 分钟</option>
-              <option value={15}>15 分钟</option>
-              <option value={30}>30 分钟</option>
-            </select>
-          </div>
-        </div>
-
-        <form onSubmit={(e) => void handleChangeMasterPassword(e)} className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <input
-            type="password"
-            required
-            value={oldPwd}
-            onChange={(e) => setOldPwd(e.target.value)}
-            placeholder="输入当前主密码"
-            className="rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-amber-500"
-          />
-          <input
-            type="password"
-            required
-            value={newPwd}
-            onChange={(e) => setNewPwd(e.target.value)}
-            placeholder="输入新主密码（至少 6 位）"
-            className="rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-amber-500"
-          />
-          <input
-            type="password"
-            required
-            value={confirmNewPwd}
-            onChange={(e) => setConfirmNewPwd(e.target.value)}
-            placeholder="再次输入新主密码"
-            className="rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-amber-500"
-          />
-          <div className="flex flex-wrap items-center gap-3 sm:col-span-3">
-            <button
-              type="submit"
-              disabled={changingPwd}
-              className="flex items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-2 text-xs font-medium text-white hover:bg-amber-500 disabled:opacity-50"
-            >
-              <KeyRound className="h-3.5 w-3.5" />
-              {changingPwd ? "事务重加密中..." : "修改主密码"}
-            </button>
-            {pwdError && <span className="text-xs text-red-300">{pwdError}</span>}
-            {pwdNotice && <span className="text-xs text-emerald-300">{pwdNotice}</span>}
-          </div>
-        </form>
-      </div>
-
-      {/* 本地安全审计日志 */}
-      <div className="rounded-2xl border border-slate-800 bg-surface p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-purple-500/15 text-purple-300">
-              <History className="h-5 w-5" />
-            </div>
-            <div>
-              <h2 className="text-base font-semibold text-slate-100">本地安全审计日志</h2>
-              <p className="text-xs text-slate-400">
-                自动记录最近 500 条 L1/L2 放行与拦截事件（已脱敏 Bearer/Token/Password，仅解锁态可见）
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={loadingAudit}
-            onClick={() => void loadAuditLogs()}
-            className="flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loadingAudit ? "animate-spin" : ""}`} />
-            刷新审计日志
-          </button>
-        </div>
-
-        {auditLogs.length === 0 ? (
-          <div className="rounded-lg border border-slate-800 bg-canvas px-4 py-6 text-center text-xs text-slate-500">
-            暂无 L1/L2 风控审计记录
-          </div>
-        ) : (
-          <div className="max-h-72 overflow-auto rounded-xl border border-slate-800">
-            <table className="w-full text-left text-[11px]">
-              <thead className="sticky top-0 bg-canvas text-slate-400">
-                <tr>
-                  <th className="px-3 py-2 font-medium">时间</th>
-                  <th className="px-3 py-2 font-medium">等级 / 结果</th>
-                  <th className="px-3 py-2 font-medium">领域 / 目标</th>
-                  <th className="px-3 py-2 font-medium">脱敏摘要</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/80 text-slate-300">
-                {auditLogs.map((log) => (
-                  <tr key={log.id} className="hover:bg-slate-800/40">
-                    <td className="whitespace-nowrap px-3 py-2 font-mono text-slate-400">
-                      {new Date(log.timestamp).toLocaleString()}
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-2">
-                      <span
-                        className={`mr-1.5 rounded border px-1.5 py-0.5 text-[10px] ${
-                          log.riskLevel === "l2_destructive"
-                            ? "border-red-500/40 bg-red-500/15 text-red-300"
-                            : "border-amber-500/40 bg-amber-500/15 text-amber-300"
+          {/* 1. 外观主题（亮/暗/跟随系统 + 独立强调色色卡 + 顶部/侧边导航） */}
+          {shouldShow("appearance") && (
+            <div className="space-y-6 rounded-2xl border border-slate-800 bg-surface p-6">
+              {/* 主题模式拟物缩略图三选一 */}
+              <div className="space-y-3">
+                <div className="text-sm font-bold text-slate-100">主题</div>
+                <div className="grid grid-cols-3 gap-4">
+                  {(
+                    [
+                      { id: "light", label: "亮色", icon: Sun },
+                      { id: "dark", label: "暗色", icon: Moon },
+                      { id: "system", label: "跟随系统", icon: Monitor },
+                    ] as const
+                  ).map((opt) => {
+                    const active = appearanceMode === opt.id;
+                    const ModeIcon = opt.icon;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => onChangeAppearanceMode?.(opt.id)}
+                        className={`relative flex flex-col overflow-hidden rounded-xl border-2 text-left transition ${
+                          active
+                            ? "border-accent shadow-xs"
+                            : "border-slate-800 hover:border-slate-700"
                         }`}
                       >
-                        {log.riskLevel === "l2_destructive" ? "L2 高危" : "L1 变更"}
-                      </span>
-                      <span
-                        className={log.allowed ? "text-emerald-400" : "text-red-400"}
-                      >
-                        {log.allowed ? "放行" : "拦截"}
-                      </span>
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-2 font-mono">
-                      <span className="uppercase text-slate-400">{log.domain}</span> · {log.target}
-                    </td>
-                    <td className="px-3 py-2 font-mono text-slate-200" title={log.message}>
-                      {log.commandPreview}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+                        <div className="relative h-24 w-full overflow-hidden border-b border-slate-800/80">
+                          {opt.id === "light" && (
+                            <div className="flex h-full items-center justify-center bg-[#ECEFF3] p-3 pb-0">
+                              <div className="flex h-full w-full flex-col overflow-hidden rounded-t-lg border border-b-0 border-[#DCE0E6] bg-white shadow-xs">
+                                <div className="flex h-4 items-center gap-1 border-b border-[#EEF0F3] px-2">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-[#FF5F56]" />
+                                  <span className="h-1.5 w-1.5 rounded-full bg-[#FFBD2E]" />
+                                  <span className="h-1.5 w-1.5 rounded-full bg-[#27C93F]" />
+                                </div>
+                                <div className="flex flex-1 gap-2 p-2">
+                                  <div className="w-10 space-y-1 rounded bg-[#F5F6F8] p-1">
+                                    <div className="h-1.5 rounded bg-[#1F2937]" />
+                                    <div className="h-1 w-4/5 rounded bg-[#D1D5DB]" />
+                                    <div className="h-1 w-3/5 rounded bg-[#D1D5DB]" />
+                                  </div>
+                                  <div className="flex flex-1 flex-col gap-1.5 pt-0.5">
+                                    <div className="h-1.5 w-1/3 rounded bg-[#D1D5DB]" />
+                                    <div className="flex-1 rounded bg-[#F3F4F6]" />
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                          {opt.id === "dark" && (
+                            <div className="flex h-full items-center justify-center bg-[#1A1C20] p-3 pb-0">
+                              <div className="flex h-full w-full flex-col overflow-hidden rounded-t-lg border border-b-0 border-[#2D3138] bg-[#22252A]">
+                                <div className="flex h-4 items-center gap-1 border-b border-[#2D3138] px-2">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-[#FF5F56]" />
+                                  <span className="h-1.5 w-1.5 rounded-full bg-[#FFBD2E]" />
+                                  <span className="h-1.5 w-1.5 rounded-full bg-[#27C93F]" />
+                                </div>
+                                <div className="flex flex-1 gap-2 p-2">
+                                  <div className="w-10 space-y-1 rounded bg-[#181A1E] p-1">
+                                    <div className="h-1.5 rounded bg-[#4B5563]" />
+                                    <div className="h-1 w-4/5 rounded bg-[#374151]" />
+                                    <div className="h-1 w-3/5 rounded bg-[#374151]" />
+                                  </div>
+                                  <div className="flex flex-1 flex-col gap-1.5 pt-0.5">
+                                    <div className="h-1.5 w-1/3 rounded bg-[#4B5563]" />
+                                    <div className="flex-1 rounded bg-[#2B2F36]" />
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                          {opt.id === "system" && (
+                            <div className="relative h-full w-full">
+                              <div className="absolute inset-0 flex items-center justify-center bg-[#ECEFF3] p-3 pb-0">
+                                <div className="flex h-full w-full flex-col overflow-hidden rounded-t-lg border border-b-0 border-[#DCE0E6] bg-white">
+                                  <div className="flex h-4 items-center gap-1 border-b border-[#EEF0F3] px-2">
+                                    <span className="h-1.5 w-1.5 rounded-full bg-[#FF5F56]" />
+                                    <span className="h-1.5 w-1.5 rounded-full bg-[#FFBD2E]" />
+                                    <span className="h-1.5 w-1.5 rounded-full bg-[#27C93F]" />
+                                  </div>
+                                  <div className="flex flex-1 gap-2 p-2">
+                                    <div className="w-10 space-y-1 rounded bg-[#F5F6F8] p-1">
+                                      <div className="h-1.5 rounded bg-[#1F2937]" />
+                                      <div className="h-1 w-4/5 rounded bg-[#D1D5DB]" />
+                                    </div>
+                                    <div className="flex-1 rounded bg-[#F3F4F6]" />
+                                  </div>
+                                </div>
+                              </div>
+                              <div
+                                className="absolute inset-0 flex items-center justify-center bg-[#1A1C20] p-3 pb-0"
+                                style={{ clipPath: "polygon(62% 0, 100% 0, 100% 100%, 42% 100%)" }}
+                              >
+                                <div className="flex h-full w-full flex-col overflow-hidden rounded-t-lg border border-b-0 border-[#2D3138] bg-[#22252A]">
+                                  <div className="h-4 border-b border-[#2D3138]" />
+                                  <div className="flex flex-1 gap-2 p-2">
+                                    <div className="w-10 rounded bg-[#181A1E]" />
+                                    <div className="flex-1 rounded bg-[#2B2F36]" />
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex items-center justify-between px-3 py-2.5 text-sm font-medium text-slate-100">
+                          <span className="inline-flex items-center gap-2">
+                            <ModeIcon className="h-4 w-4 text-slate-400" />
+                            <span>{opt.label}</span>
+                          </span>
+                          {active && (
+                            <span className="flex h-4.5 w-4.5 items-center justify-center rounded-full bg-accent text-accent-fg">
+                              <Check className="h-3 w-3" />
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-      <div className="rounded-2xl border border-slate-800 bg-surface p-6 text-xs leading-relaxed text-slate-400">
-        <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-slate-100">
-          <ShieldCheck className="h-4 w-4 text-emerald-400" />
-          本地零知识存储与安全边界
+              {/* 11 种独立强调色色卡 + 自定义取色器 */}
+              <div className="space-y-2.5 border-t border-slate-800/80 pt-5">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-bold text-slate-100">配色主题</span>
+                  <span className="text-xs text-slate-500">{getAccentDisplayName(accentSpec)}</span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-panel px-4 py-3">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {ACCENT_PRESETS.map((preset) => {
+                      const selected = accentSpec.id === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          aria-label={preset.name}
+                          title={preset.name}
+                          aria-pressed={selected}
+                          onClick={() => onChangeAccent?.({ id: preset.id })}
+                          style={{ backgroundColor: preset.hex }}
+                          className={`flex h-7 w-7 items-center justify-center rounded-full border-2 border-panel transition ${
+                            selected ? "scale-110 ring-2 ring-slate-300" : "hover:scale-105"
+                          }`}
+                        >
+                          {selected && <Check className="h-3.5 w-3.5 text-white" />}
+                        </button>
+                      );
+                    })}
+                    <label
+                      title="自定义配色"
+                      className="relative flex h-7 w-7 cursor-pointer items-center justify-center overflow-hidden rounded-full border border-slate-600 transition hover:scale-105"
+                      style={{
+                        background:
+                          "conic-gradient(#ef4444, #eab308, #22c55e, #06b6d4, #3b82f6, #a855f7, #ef4444)",
+                      }}
+                    >
+                      <input
+                        type="color"
+                        aria-label="自定义配色"
+                        value={accentSpec.customHex ?? "#16A34A"}
+                        onChange={(e) =>
+                          onChangeAccent?.({ id: "custom", customHex: e.target.value })
+                        }
+                        className="absolute inset-0 cursor-pointer opacity-0"
+                      />
+                    </label>
+                  </div>
+                  <span className="text-xs text-slate-500">用于按钮、开关和选中高亮的强调色</span>
+                </div>
+              </div>
+
+              {/* 界面布局：顶部导航 / 侧边导航 */}
+              <div className="space-y-3 border-t border-slate-800/80 pt-5">
+                <div className="text-sm font-bold text-slate-100">界面布局</div>
+                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    aria-pressed={navLayout === "top"}
+                    onClick={() => onChangeNavLayout?.("top")}
+                    className={`flex items-center justify-between gap-3 rounded-xl border-2 p-4 text-left transition ${
+                      navLayout === "top"
+                        ? "border-accent bg-elevated/35"
+                        : "border-slate-800 bg-panel hover:border-slate-700"
+                    }`}
+                  >
+                    <div className="flex items-center gap-3.5">
+                      <div className="flex h-12 w-16 shrink-0 flex-col overflow-hidden rounded-lg border border-slate-700 bg-elevated">
+                        <div className="h-3 bg-slate-200/80 dark:bg-slate-400" />
+                        <div className="flex-1 p-1.5">
+                          <div className="h-full rounded-sm bg-panel" />
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-sm font-semibold text-slate-100">顶部导航</div>
+                        <div className="mt-0.5 text-xs text-slate-500">
+                          为表格和编辑器留出更多宽度
+                        </div>
+                      </div>
+                    </div>
+                    {navLayout === "top" && (
+                      <span className="flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg">
+                        <Check className="h-3 w-3" />
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={navLayout === "sidebar"}
+                    onClick={() => onChangeNavLayout?.("sidebar")}
+                    className={`flex items-center justify-between gap-3 rounded-xl border-2 p-4 text-left transition ${
+                      navLayout === "sidebar"
+                        ? "border-accent bg-elevated/35"
+                        : "border-slate-800 bg-panel hover:border-slate-700"
+                    }`}
+                  >
+                    <div className="flex items-center gap-3.5">
+                      <div className="flex h-12 w-16 shrink-0 overflow-hidden rounded-lg border border-slate-700 bg-elevated">
+                        <div className="w-4 bg-slate-200/80 dark:bg-slate-400" />
+                        <div className="flex-1 p-1.5">
+                          <div className="h-full rounded-sm bg-panel" />
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-sm font-semibold text-slate-100">侧边导航</div>
+                        <div className="mt-0.5 text-xs text-slate-500">
+                          从左侧快速切换工作模块
+                        </div>
+                      </div>
+                    </div>
+                    {navLayout === "sidebar" && (
+                      <span className="flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg">
+                        <Check className="h-3 w-3" />
+                      </span>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 1.2 常规与托盘 */}
+          {shouldShow("general") && (
+            <div className="space-y-4">
+              <div className="space-y-3 rounded-2xl border border-slate-800 bg-surface p-6">
+                <div className="flex items-center justify-between gap-4 rounded-xl border border-slate-800 bg-panel px-4 py-3.5">
+                  <div>
+                    <div className="text-sm font-semibold text-slate-100">启用系统托盘</div>
+                    <p className="mt-0.5 text-[13px] text-slate-400">
+                      在菜单栏 / 任务栏显示图标，关闭窗口后可随时唤回。
+                    </p>
+                  </div>
+                  <SettingsToggle
+                    ariaLabel="启用系统托盘"
+                    checked={desktopSettings.trayEnabled}
+                    disabled={desktopSaving}
+                    onToggle={() =>
+                      void updateDesktopSetting(
+                        { trayEnabled: !desktopSettings.trayEnabled },
+                        !desktopSettings.trayEnabled ? "已启用系统托盘" : "已隐藏系统托盘",
+                      )
+                    }
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-4 rounded-xl border border-slate-800 bg-panel px-4 py-3.5">
+                  <div>
+                    <div className="text-sm font-semibold text-slate-100">关闭时最小化到托盘</div>
+                    <p className="mt-0.5 text-[13px] text-slate-400">
+                      点击窗口关闭按钮时隐藏到托盘而非退出应用。
+                    </p>
+                  </div>
+                  <SettingsToggle
+                    ariaLabel="关闭时最小化到托盘"
+                    checked={desktopSettings.closeToTray}
+                    disabled={desktopSaving || !desktopSettings.trayEnabled}
+                    onToggle={() =>
+                      void updateDesktopSetting(
+                        { closeToTray: !desktopSettings.closeToTray },
+                        !desktopSettings.closeToTray
+                          ? "已开启关闭时最小化到托盘"
+                          : "已设为关闭窗口时直接退出",
+                      )
+                    }
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-4 rounded-xl border border-slate-800 bg-panel px-4 py-3.5">
+                  <div>
+                    <div className="text-sm font-semibold text-slate-100">开机自启动</div>
+                    <p className="mt-0.5 text-[13px] text-slate-400">
+                      登录操作系统后自动启动 OxiHelm。
+                    </p>
+                  </div>
+                  <SettingsToggle
+                    ariaLabel="开机自启动"
+                    checked={desktopSettings.autoStart}
+                    disabled={desktopSaving}
+                    onToggle={() =>
+                      void updateDesktopSetting(
+                        { autoStart: !desktopSettings.autoStart },
+                        !desktopSettings.autoStart ? "已启用开机自启动" : "已关闭开机自启动",
+                      )
+                    }
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-4 rounded-xl border border-slate-800 bg-panel px-4 py-3.5">
+                  <div>
+                    <div className="text-sm font-semibold text-slate-100">新手引导</div>
+                    <p className="mt-0.5 text-[13px] text-slate-400">
+                      分步演示如何新建连接、切换工作区与使用 AI 助手。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onRestartTour?.()}
+                    className="shrink-0 rounded-lg border border-slate-700 bg-elevated/60 px-3.5 py-1.5 text-sm font-medium text-slate-100 transition hover:bg-elevated"
+                  >
+                    重新开始引导
+                  </button>
+                </div>
+
+                {desktopError && (
+                  <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3.5 py-2 text-xs text-red-400">
+                    {desktopError}
+                  </div>
+                )}
+
+                <p className="px-1 pt-1 text-xs leading-relaxed text-slate-500">
+                  左键单击托盘图标恢复窗口，右键打开快捷菜单。最小化到托盘后应用仍在后台运行，可从托盘重新打开。
+                </p>
+              </div>
+
+              <div className="rounded-2xl border border-slate-800 bg-surface p-6">
+                <div className="mb-3 text-sm font-semibold text-slate-100">常用快捷键</div>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 text-sm">
+                  {[
+                    { k: "Ctrl + K", desc: "全局搜索跳转" },
+                    { k: "Ctrl + Enter", desc: "执行 SQL 片段" },
+                    { k: "Esc", desc: "关闭弹窗引导" },
+                  ].map((sc) => (
+                    <div
+                      key={sc.k}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-elevated/35 px-3.5 py-2.5"
+                    >
+                      <span className="text-slate-400">{sc.desc}</span>
+                      <kbd className="rounded border border-slate-700 bg-panel px-2 py-0.5 font-mono text-xs text-slate-200">
+                        {sc.k}
+                      </kbd>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 1.3 数据库（1:1 对齐 Xboard 五大分组设置） */}
+          {shouldShow("database") && (
+            <div className="space-y-6 rounded-2xl border border-slate-800 bg-surface p-6">
+              {/* 表与查询结果 */}
+              <div className="space-y-2.5">
+                <div className="text-sm font-bold text-slate-100">表与查询结果</div>
+                <div className="divide-y divide-slate-800/80 overflow-hidden rounded-xl border border-slate-800 bg-panel">
+                  <div className="flex items-center justify-between gap-4 px-5 py-4">
+                    <div>
+                      <div className="text-sm font-semibold text-slate-100">显示表注释</div>
+                      <p className="mt-0.5 text-[13px] text-slate-400">
+                        在左侧表名旁显示注释，支持按注释搜索，悬停可查看完整内容。
+                      </p>
+                    </div>
+                    <SettingsToggle
+                      ariaLabel="显示表注释"
+                      checked={dbPrefs.showTableComments}
+                      onToggle={() =>
+                        updateDbPrefs({ showTableComments: !dbPrefs.showTableComments })
+                      }
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-4 px-5 py-4">
+                    <div>
+                      <div className="text-sm font-semibold text-slate-100">显示字段类型</div>
+                      <p className="mt-0.5 text-[13px] text-slate-400">
+                        在结果表头显示字段类型，关闭后仍可悬停查看。
+                      </p>
+                    </div>
+                    <SettingsToggle
+                      ariaLabel="显示字段类型"
+                      checked={dbPrefs.showColumnTypes}
+                      onToggle={() =>
+                        updateDbPrefs({ showColumnTypes: !dbPrefs.showColumnTypes })
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* AI SQL 二次确认 */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-bold text-slate-100">AI SQL 二次确认</span>
+                  <span className="text-xs text-slate-500">开启后，执行前弹窗确认</span>
+                </div>
+                <div className="divide-y divide-slate-800/80 overflow-hidden rounded-xl border border-slate-800 bg-panel">
+                  <div className="flex items-center justify-between gap-4 px-5 py-4">
+                    <div>
+                      <div className="text-sm font-semibold text-slate-100">查询</div>
+                      <p className="mt-0.5 text-[13px] text-slate-400">
+                        SELECT、SHOW、DESC 等只读语句
+                      </p>
+                    </div>
+                    <SettingsToggle
+                      ariaLabel="查询前确认"
+                      checked={dbPrefs.aiSqlConfirmSelect}
+                      onToggle={() =>
+                        updateDbPrefs({ aiSqlConfirmSelect: !dbPrefs.aiSqlConfirmSelect })
+                      }
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-4 px-5 py-4">
+                    <div>
+                      <div className="text-sm font-semibold text-slate-100">新增</div>
+                      <p className="mt-0.5 text-[13px] text-slate-400">INSERT INTO 插入新记录</p>
+                    </div>
+                    <SettingsToggle
+                      ariaLabel="新增前确认"
+                      checked={dbPrefs.aiSqlConfirmInsert}
+                      onToggle={() =>
+                        updateDbPrefs({ aiSqlConfirmInsert: !dbPrefs.aiSqlConfirmInsert })
+                      }
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-4 px-5 py-4">
+                    <div>
+                      <div className="text-sm font-semibold text-slate-100">修改</div>
+                      <p className="mt-0.5 text-[13px] text-slate-400">UPDATE 更新已有记录</p>
+                    </div>
+                    <SettingsToggle
+                      ariaLabel="修改前确认"
+                      checked={dbPrefs.aiSqlConfirmUpdate}
+                      onToggle={() =>
+                        updateDbPrefs({ aiSqlConfirmUpdate: !dbPrefs.aiSqlConfirmUpdate })
+                      }
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-4 px-5 py-4">
+                    <div>
+                      <div className="text-sm font-semibold text-slate-100">删除</div>
+                      <p className="mt-0.5 text-[13px] text-slate-400">DELETE FROM 删除记录</p>
+                    </div>
+                    <SettingsToggle
+                      ariaLabel="删除前确认"
+                      checked={dbPrefs.aiSqlConfirmDelete}
+                      onToggle={() =>
+                        updateDbPrefs({ aiSqlConfirmDelete: !dbPrefs.aiSqlConfirmDelete })
+                      }
+                    />
+                  </div>
+                </div>
+                <p className="px-1 text-xs leading-relaxed text-slate-500">
+                  查询设置适用于自然语言、SQL 卡片、助手自主查询和只读重试。查询结果摘要可能发送给 AI 服务。写入设置仅适用于手动点击执行，关闭后将直接写入数据库。结构变更、多条语句和无法识别的操作仍需确认。
+                </p>
+              </div>
+
+              {/* Redis 自动执行 */}
+              <div className="space-y-2.5">
+                <div className="text-sm font-bold text-slate-100">Redis 自动执行</div>
+                <div className="overflow-hidden rounded-xl border border-slate-800 bg-panel">
+                  <div className="flex items-center justify-between gap-4 px-5 py-4">
+                    <div>
+                      <div className="text-sm font-semibold text-slate-100">Redis 只读命令</div>
+                      <p className="mt-0.5 text-[13px] text-slate-400">
+                        允许助手直接执行 GET、TTL 等读取命令，结果可能发送给 AI 服务。
+                      </p>
+                    </div>
+                    <SettingsToggle
+                      ariaLabel="Redis 只读命令"
+                      checked={dbPrefs.redisAutoReadOnly}
+                      onToggle={() =>
+                        updateDbPrefs({ redisAutoReadOnly: !dbPrefs.redisAutoReadOnly })
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* SQL 编辑器 */}
+              <div className="space-y-2.5">
+                <div className="text-sm font-bold text-slate-100">SQL 编辑器</div>
+                <div className="divide-y divide-slate-800/80 overflow-hidden rounded-xl border border-slate-800 bg-panel">
+                  <div className="flex items-center justify-between gap-4 px-5 py-4">
+                    <div>
+                      <div className="text-sm font-semibold text-slate-100">编辑器字号</div>
+                      <p className="mt-0.5 text-[13px] text-slate-400">
+                        与编辑器内的缩放同步，默认 13 px。
+                      </p>
+                    </div>
+                    <select
+                      aria-label="编辑器字号"
+                      value={dbPrefs.fontSize}
+                      onChange={(e) => updateDbPrefs({ fontSize: Number(e.target.value) })}
+                      className="w-36 rounded-lg border border-slate-700 bg-panel px-3 py-1.5 font-mono text-sm text-slate-100 outline-none focus:border-accent"
+                    >
+                      {[12, 13, 14, 15, 16].map((sz) => (
+                        <option key={sz} value={sz}>
+                          {sz} px
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="flex items-center justify-between gap-4 px-5 py-4">
+                    <div>
+                      <div className="text-sm font-semibold text-slate-100">显示行号</div>
+                      <p className="mt-0.5 text-[13px] text-slate-400">
+                        在编辑器左侧显示行号，方便定位报错。
+                      </p>
+                    </div>
+                    <SettingsToggle
+                      ariaLabel="显示行号"
+                      checked={dbPrefs.showLineNumbers}
+                      onToggle={() =>
+                        updateDbPrefs({ showLineNumbers: !dbPrefs.showLineNumbers })
+                      }
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-4 px-5 py-4">
+                    <div>
+                      <div className="text-sm font-semibold text-slate-100">高亮当前行</div>
+                      <p className="mt-0.5 text-[13px] text-slate-400">
+                        用浅色背景标记光标所在行。
+                      </p>
+                    </div>
+                    <SettingsToggle
+                      ariaLabel="高亮当前行"
+                      checked={dbPrefs.highlightCurrentLine}
+                      onToggle={() =>
+                        updateDbPrefs({ highlightCurrentLine: !dbPrefs.highlightCurrentLine })
+                      }
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-4 px-5 py-4">
+                    <div>
+                      <div className="text-sm font-semibold text-slate-100">自动换行</div>
+                      <p className="mt-0.5 text-[13px] text-slate-400">
+                        长语句随编辑区宽度折行，不改变 SQL 内容。
+                      </p>
+                    </div>
+                    <SettingsToggle
+                      ariaLabel="自动换行"
+                      checked={dbPrefs.wordWrap}
+                      onToggle={() => updateDbPrefs({ wordWrap: !dbPrefs.wordWrap })}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-4 px-5 py-4">
+                    <div>
+                      <div className="text-sm font-semibold text-slate-100">自动补全</div>
+                      <p className="mt-0.5 text-[13px] text-slate-400">
+                        输入时提示表名、字段和关键字。关闭后仍可手动触发。
+                      </p>
+                    </div>
+                    <SettingsToggle
+                      ariaLabel="自动补全"
+                      checked={dbPrefs.autoComplete}
+                      onToggle={() => updateDbPrefs({ autoComplete: !dbPrefs.autoComplete })}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* SQL 格式化 */}
+              <div className="space-y-2.5">
+                <div className="text-sm font-bold text-slate-100">SQL 格式化</div>
+                <div className="divide-y divide-slate-800/80 overflow-hidden rounded-xl border border-slate-800 bg-panel">
+                  <div className="flex items-center justify-between gap-4 px-5 py-4">
+                    <div>
+                      <div className="text-sm font-semibold text-slate-100">关键字大小写</div>
+                      <p className="mt-0.5 text-[13px] text-slate-400">
+                        点击「格式化」时应用，保留表名和字段名的大小写。
+                      </p>
+                    </div>
+                    <select
+                      aria-label="关键字大小写"
+                      value={dbPrefs.formatKeywordCase}
+                      onChange={(e) =>
+                        updateDbPrefs({ formatKeywordCase: e.target.value as SqlKeywordCase })
+                      }
+                      className="w-36 rounded-lg border border-slate-700 bg-panel px-3 py-1.5 text-sm text-slate-100 outline-none focus:border-accent"
+                    >
+                      <option value="upper">大写 SELECT</option>
+                      <option value="lower">小写 select</option>
+                      <option value="preserve">保持原样</option>
+                    </select>
+                  </div>
+                  <div className="flex items-center justify-between gap-4 px-5 py-4">
+                    <div>
+                      <div className="text-sm font-semibold text-slate-100">缩进宽度</div>
+                      <p className="mt-0.5 text-[13px] text-slate-400">
+                        用于编辑器缩进和 SQL 格式化。
+                      </p>
+                    </div>
+                    <select
+                      aria-label="缩进宽度"
+                      value={dbPrefs.indentSpaces}
+                      onChange={(e) =>
+                        updateDbPrefs({ indentSpaces: Number(e.target.value) === 4 ? 4 : 2 })
+                      }
+                      className="w-36 rounded-lg border border-slate-700 bg-panel px-3 py-1.5 text-sm text-slate-100 outline-none focus:border-accent"
+                    >
+                      <option value={2}>2 个空格</option>
+                      <option value={4}>4 个空格</option>
+                    </select>
+                  </div>
+                  <div className="px-5 py-4">
+                    <div className="mb-2 text-xs text-slate-500">格式化预览</div>
+                    <pre
+                      style={{ fontSize: `${dbPrefs.fontSize}px`, lineHeight: 1.65 }}
+                      className="overflow-x-auto bg-transparent font-mono text-slate-100"
+                    >
+                      {(() => {
+                        const pad = " ".repeat(dbPrefs.indentSpaces);
+                        const kw = (word: string) =>
+                          dbPrefs.formatKeywordCase === "upper"
+                            ? word.toUpperCase()
+                            : dbPrefs.formatKeywordCase === "lower"
+                              ? word.toLowerCase()
+                              : word;
+                        return `${kw("Select")}\n${pad}id,\n${pad}name\n${kw("From")}\n${pad}users\n${kw("Where")}\n${pad}active = 1`;
+                      })()}
+                    </pre>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 2. AI 助手配置 */}
+          {shouldShow("ai") && (
+            <div className="space-y-5 rounded-2xl border border-slate-800 bg-surface p-6">
+              <div>
+                <h2 className="text-sm font-bold text-slate-100">
+                  BYOK AI 助手配置（自带 Key · 零中转隐私）
+                </h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  直连 OpenAI 兼容接口或本地 Ollama；API Key 经 AES-256-GCM 加密保存在本机
+                </p>
+              </div>
+
+              {/* 服务商分段控制器 */}
+              <div className="space-y-1.5">
+                <div className="text-xs font-semibold text-slate-200">服务商</div>
+                <div className="flex flex-wrap gap-1 rounded-xl bg-elevated p-1">
+                  {PROVIDER_PRESETS.map((preset) => (
+                    <button
+                      key={preset.kind}
+                      type="button"
+                      onClick={() => handleSelectPreset(preset.kind)}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                        provider === preset.kind
+                          ? "bg-panel font-semibold text-slate-100 shadow-xs"
+                          : "text-slate-400 hover:text-slate-100"
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <form onSubmit={handleSave} className="space-y-4">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-300">
+                      Base URL *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={baseUrl}
+                      onChange={(e) => setBaseUrl(e.target.value)}
+                      placeholder="https://api.deepseek.com/v1"
+                      className="w-full rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-300">
+                      模型 *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={model}
+                      onChange={(e) => setModel(e.target.value)}
+                      placeholder="deepseek-chat"
+                      className="w-full rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 flex items-center justify-between text-xs font-medium text-slate-300">
+                    <span className="flex items-center gap-1">
+                      <KeyRound className="h-3.5 w-3.5 text-accent" />
+                      API Key（{provider === "ollama" ? "本地免填" : "加密存储"}）
+                    </span>
+                    {hasKey && maskedKey && (
+                      <span className="font-mono text-[10px] text-accent">
+                        已加密：{maskedKey}
+                      </span>
+                    )}
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showApiKey ? "text" : "password"}
+                      value={apiKeyInput}
+                      onChange={(e) => setApiKeyInput(e.target.value)}
+                      placeholder={
+                        provider === "ollama"
+                          ? "本地 Ollama 无需填写"
+                          : hasKey
+                            ? "留空则保留当前已加密 Key 不变"
+                            : "选填，仅保存在本机，不会上传（本地模型可留空）"
+                      }
+                      className="w-full rounded-lg border border-slate-700 bg-panel py-2 pl-3 pr-9 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                    />
+                    <button
+                      type="button"
+                      aria-label={showApiKey ? "隐藏 API Key" : "显示 API Key"}
+                      onClick={() => setShowApiKey((v) => !v)}
+                      className="absolute right-2.5 top-2 rounded p-0.5 text-slate-500 hover:text-slate-200"
+                    >
+                      {showApiKey ? (
+                        <EyeOff className="h-3.5 w-3.5" />
+                      ) : (
+                        <Eye className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {error && (
+                  <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-400">
+                    {error}
+                  </div>
+                )}
+                {statusMsg && (
+                  <div className="flex items-center gap-1.5 rounded-lg border border-accent-border bg-accent-soft px-3 py-2 text-xs text-accent">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    {statusMsg}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-50"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    {saving ? "加密保存中..." : "保存配置"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={testing}
+                    onClick={() => void handleTest()}
+                    className="rounded-lg border border-slate-700 bg-panel px-4 py-2 text-xs font-medium text-slate-200 hover:bg-elevated disabled:opacity-50"
+                  >
+                    {testing ? "测试连接中..." : "测试已保存配置"}
+                  </button>
+                </div>
+
+                <p className="text-[11px] text-slate-500">
+                  安全提示：所有 AI 生成的 SQL、SSH 命令与变更请求仍须经本地风控弹窗人工确认后执行。
+                </p>
+              </form>
+            </div>
+          )}
+
+          {/* 3. 安全与保险库 */}
+          {shouldShow("security") && (
+            <div className="space-y-5">
+              <div className="space-y-4 rounded-2xl border border-slate-800 bg-surface p-6">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-100">主密码管理与闲置自动锁定</h2>
+                    <p className="mt-1 text-xs text-slate-500">
+                      修改主密码时在 SQLite 事务内原子重加密全部凭证与密钥；超时自动擦除内存密钥
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 text-xs text-slate-300">
+                    <span>闲置自动锁定</span>
+                    <select
+                      aria-label="闲置自动锁定"
+                      value={autoLockMinutes}
+                      onChange={(e) => onChangeAutoLockMinutes?.(Number(e.target.value))}
+                      className="rounded-lg border border-slate-700 bg-panel px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-accent"
+                    >
+                      <option value={0}>关闭自动锁定</option>
+                      <option value={5}>5 分钟</option>
+                      <option value={15}>15 分钟</option>
+                      <option value={30}>30 分钟</option>
+                    </select>
+                  </div>
+                </div>
+
+                <form
+                  onSubmit={(e) => void handleChangeMasterPassword(e)}
+                  className="grid grid-cols-1 gap-3 sm:grid-cols-3"
+                >
+                  <input
+                    type="password"
+                    required
+                    value={oldPwd}
+                    onChange={(e) => setOldPwd(e.target.value)}
+                    placeholder="输入当前主密码"
+                    className="rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                  />
+                  <input
+                    type="password"
+                    required
+                    value={newPwd}
+                    onChange={(e) => setNewPwd(e.target.value)}
+                    placeholder="输入新主密码（至少 6 位）"
+                    className="rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                  />
+                  <input
+                    type="password"
+                    required
+                    value={confirmNewPwd}
+                    onChange={(e) => setConfirmNewPwd(e.target.value)}
+                    placeholder="再次输入新主密码"
+                    className="rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                  />
+                  <div className="flex flex-wrap items-center gap-3 sm:col-span-3">
+                    <button
+                      type="submit"
+                      disabled={changingPwd}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      {changingPwd ? "事务重加密中..." : "修改主密码"}
+                    </button>
+                    {pwdError && <span className="text-xs text-red-400">{pwdError}</span>}
+                    {pwdNotice && <span className="text-xs text-accent">{pwdNotice}</span>}
+                  </div>
+                </form>
+              </div>
+
+              <div className="space-y-4 rounded-2xl border border-slate-800 bg-surface p-6">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <History className="h-4.5 w-4.5 text-accent" />
+                    <div>
+                      <h2 className="text-sm font-bold text-slate-100">本地安全审计日志</h2>
+                      <p className="text-xs text-slate-500">
+                        自动记录最近 500 条 L1/L2 放行与拦截事件（已脱敏敏感字段）
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={loadingAudit}
+                    onClick={() => void loadAuditLogs()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-panel px-3 py-1.5 text-xs text-slate-200 hover:bg-elevated disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${loadingAudit ? "animate-spin" : ""}`} />
+                    刷新审计日志
+                  </button>
+                </div>
+
+                {auditLogs.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-800 bg-elevated/35 px-4 py-6 text-center text-xs text-slate-500">
+                    暂无 L1/L2 风控审计记录
+                  </div>
+                ) : (
+                  <div className="max-h-72 overflow-auto rounded-xl border border-slate-800">
+                    <table className="w-full text-left text-[11px]">
+                      <thead className="sticky top-0 bg-elevated/80 text-slate-500">
+                        <tr>
+                          <th className="px-3 py-2 font-medium">时间</th>
+                          <th className="px-3 py-2 font-medium">等级 / 结果</th>
+                          <th className="px-3 py-2 font-medium">领域 / 目标</th>
+                          <th className="px-3 py-2 font-medium">脱敏摘要</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/70 text-slate-200">
+                        {auditLogs.map((log) => (
+                          <tr key={log.id} className="hover:bg-accent-soft/25">
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-slate-500">
+                              {new Date(log.timestamp).toLocaleString()}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2">
+                              <span
+                                className={`mr-1.5 rounded border px-1.5 py-0.5 text-[10px] font-medium ${
+                                  log.riskLevel === "l2_destructive"
+                                    ? "border-red-500/35 bg-red-500/10 text-red-400"
+                                    : "border-amber-500/35 bg-amber-500/10 text-amber-400"
+                                }`}
+                              >
+                                {log.riskLevel === "l2_destructive" ? "L2 高危" : "L1 变更"}
+                              </span>
+                              <span className={log.allowed ? "text-accent" : "text-red-400"}>
+                                {log.allowed ? "放行" : "拦截"}
+                              </span>
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono">
+                              <span className="uppercase text-slate-500">{log.domain}</span> ·{" "}
+                              {log.target}
+                            </td>
+                            <td className="px-3 py-2 font-mono" title={log.message}>
+                              {log.commandPreview}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 4. 加密备份与恢复 */}
+          {shouldShow("backup") && (
+            <div className="space-y-4 rounded-2xl border border-slate-800 bg-surface p-6">
+              <div>
+                <h2 className="text-sm font-bold text-slate-100">
+                  E2EE 加密保险库备份与恢复（.oxhvault）
+                </h2>
+                <p className="mt-1 text-xs text-slate-500">
+                  使用独立口令经 Argon2id + AES-256-GCM 端到端加密导出与跨设备安全恢复
+                </p>
+              </div>
+
+              <div className="space-y-3 rounded-xl border border-slate-800 bg-elevated/40 p-4">
+                <div className="text-xs font-semibold text-slate-200">导出加密备份文件</div>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <input
+                    type="password"
+                    value={exportPassword}
+                    onChange={(e) => setExportPassword(e.target.value)}
+                    placeholder="设置独立备份加密口令（至少 8 位）"
+                    className="flex-1 rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                  />
+                  <button
+                    type="button"
+                    disabled={exporting}
+                    onClick={() => void handleExportVault()}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {exporting ? "加密打包中..." : "导出加密备份"}
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-3 rounded-xl border border-slate-800 bg-elevated/40 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-slate-200">从 .oxhvault 文件恢复</div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setImportMode("merge")}
+                      className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                        importMode === "merge"
+                          ? "border-amber-500/45 bg-amber-500/15 text-amber-400"
+                          : "border-slate-700 bg-panel text-slate-400"
+                      }`}
+                    >
+                      合并导入 (Merge)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setImportMode("replace")}
+                      className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                        importMode === "replace"
+                          ? "border-red-500/45 bg-red-500/15 text-red-400"
+                          : "border-slate-700 bg-panel text-slate-400"
+                      }`}
+                    >
+                      覆盖恢复 (Replace)
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".oxhvault,.json"
+                    onChange={(e) => void handleSelectBackupFile(e)}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="rounded-lg border border-slate-700 bg-panel px-3 py-1.5 text-xs text-slate-200 hover:bg-elevated"
+                  >
+                    选择 .oxhvault 文件
+                  </button>
+                  <span className="text-[11px] text-slate-500">或直接粘贴密文信封 JSON 到下方</span>
+                </div>
+
+                <textarea
+                  rows={4}
+                  value={importBundle}
+                  onChange={(e) => setImportBundle(e.target.value)}
+                  placeholder='{"format":"oxihelm-vault-backup","version":1,...}'
+                  className="w-full rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-[11px] text-slate-100 outline-none focus:border-accent"
+                />
+
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <input
+                    type="password"
+                    value={importPassword}
+                    onChange={(e) => setImportPassword(e.target.value)}
+                    placeholder="输入备份解密口令"
+                    className="flex-1 rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                  />
+                  <button
+                    type="button"
+                    disabled={importing}
+                    onClick={() => void handleRequestImport()}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold text-white disabled:opacity-50 ${
+                      importMode === "replace"
+                        ? "bg-red-600 hover:bg-red-500"
+                        : "bg-accent hover:bg-accent-hover"
+                    }`}
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    {importing ? "校验恢复中..." : "导入并恢复备份"}
+                  </button>
+                </div>
+              </div>
+
+              {backupError && (
+                <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-400">
+                  {backupError}
+                </div>
+              )}
+              {backupNotice && (
+                <div className="flex items-center gap-1.5 rounded-lg border border-accent-border bg-accent-soft px-3 py-2 text-xs text-accent">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  <span>{backupNotice}</span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 5. 内置 MCP Server */}
+          {shouldShow("mcp") && (
+            <div className="space-y-4 rounded-2xl border border-slate-800 bg-surface p-6">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-100">
+                    内置本地 MCP Server（对接 Claude / Cursor / Antigravity）
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-500">
+                    通过 stdio 协议直连本机内核，默认只读安全模式（除非显式附加{" "}
+                    <code className="font-mono">--allow-write</code>）
+                  </p>
+                </div>
+                {mcpInfo && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyMcpConfig()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-hover"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    复制 MCP 配置
+                  </button>
+                )}
+              </div>
+
+              {mcpInfo ? (
+                <>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                    <span className="rounded border border-slate-800 bg-elevated px-2 py-0.5 font-mono text-slate-200">
+                      二进制：{mcpInfo.binaryName}
+                    </span>
+                    <span className="rounded-full border border-accent-border bg-accent-soft px-2.5 py-0.5 font-semibold text-accent">
+                      {mcpInfo.defaultReadOnly ? "默认只读安全模式" : "读写模式"}
+                    </span>
+                    <span>已注册 {mcpInfo.tools.length} 个工具 · 3 个只读资源</span>
+                  </div>
+
+                  <pre className="overflow-auto rounded-xl border border-slate-800 bg-code p-4 font-mono text-[11px] leading-relaxed text-slate-100">
+                    {mcpInfo.configJson}
+                  </pre>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {mcpInfo.tools.map((tool) => (
+                      <span
+                        key={tool.name}
+                        title={tool.description}
+                        className={`rounded-md border px-2 py-0.5 font-mono text-[10px] ${
+                          tool.readOnly
+                            ? "border-accent-border bg-accent-soft text-accent"
+                            : "border-amber-500/30 bg-amber-500/10 text-amber-400"
+                        }`}
+                      >
+                        {tool.name}
+                      </span>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <div className="text-xs text-slate-500">正在读取 MCP Server 配置...</div>
+              )}
+            </div>
+          )}
+
+          {/* 6. 更新管理 */}
+          {shouldShow("update") && (
+            <div className="space-y-4 rounded-2xl border border-slate-800 bg-surface p-6">
+              <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-800 bg-panel px-5 py-4">
+                <div className="flex items-center gap-3.5">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-accent text-accent-fg shadow-xs">
+                    <svg viewBox="0 0 128 128" aria-hidden="true" className="h-6 w-6">
+                      <g stroke="currentColor" strokeWidth="10" strokeLinecap="round">
+                        <line x1="64" y1="18" x2="64" y2="110" />
+                        <line x1="24" y1="41" x2="104" y2="87" />
+                        <line x1="104" y1="41" x2="24" y2="87" />
+                      </g>
+                      <circle cx="64" cy="64" r="31" fill="none" stroke="currentColor" strokeWidth="10" />
+                      <circle cx="64" cy="64" r="11" className="fill-accent stroke-current" strokeWidth="7" />
+                    </svg>
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold text-slate-100">OxiHelm</div>
+                    <div className="mt-0.5 text-xs text-slate-500">
+                      当前版本：v{normalizedAppVersion}
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={checkingUpdate}
+                  onClick={() => void handleCheckUpdate()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-fg transition hover:bg-accent-hover disabled:opacity-55"
+                >
+                  {checkingUpdate && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
+                  {checkingUpdate ? "检查中..." : "检查更新"}
+                </button>
+              </div>
+
+              <p className="text-xs text-slate-500">
+                点击「检查更新」将检测 GitHub Releases 最新桌面端发布版本并支持一键前往下载。
+              </p>
+
+              {updateError && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-xs text-red-400">
+                  <span>{updateError}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleOpenExternal(
+                        "https://github.com/lyf0se/OxiHelm/releases",
+                        "GitHub Releases",
+                      )
+                    }
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-red-500/40 bg-panel px-3 py-1.5 text-xs font-medium text-red-400 hover:bg-elevated"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    前往 GitHub Releases
+                  </button>
+                </div>
+              )}
+
+              {updateResult && updateResult.hasUpdate && (
+                <div className="space-y-3 rounded-xl border border-accent-border bg-accent-soft/50 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded-full bg-accent px-2.5 py-0.5 text-xs font-semibold text-accent-fg">
+                        发现新版本 v{updateResult.latestVersion}
+                      </span>
+                      {updateResult.releaseName && (
+                        <span className="text-xs font-medium text-slate-200">
+                          {updateResult.releaseName}
+                        </span>
+                      )}
+                    </div>
+                    {updateResult.publishedAt && (
+                      <span className="text-xs text-slate-500">
+                        发布于 {updateResult.publishedAt.slice(0, 10)}
+                      </span>
+                    )}
+                  </div>
+
+                  {updateResult.releaseNotes && (
+                    <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-lg border border-slate-800 bg-panel p-3 font-mono text-xs leading-relaxed text-slate-200">
+                      {updateResult.releaseNotes}
+                    </pre>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {updateResult.installerUrl ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleOpenExternal(updateResult.installerUrl!, "安装包下载链接")
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:bg-accent-hover"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          下载安装包
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleOpenExternal(updateResult.downloadUrl, "Release 说明")
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-panel px-4 py-2 text-xs font-medium text-slate-200 hover:bg-elevated"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          查看 Release 说明
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleOpenExternal(updateResult.downloadUrl, "最新版本下载页")
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:bg-accent-hover"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        前往下载最新版本
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {updateResult && !updateResult.hasUpdate && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent-border bg-accent-soft px-4 py-3 text-xs text-accent">
+                  <div className="flex items-center gap-2 font-medium">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    <span>{updateResult.message}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleOpenExternal(updateResult.downloadUrl, "GitHub Releases")
+                    }
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-panel px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-elevated"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    查看 GitHub Releases
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 7. 关于我们 */}
+          {shouldShow("about") && (
+            <div className="space-y-4 rounded-2xl border border-slate-800 bg-surface p-6">
+              <div className="flex items-start gap-4 rounded-xl border border-slate-800 bg-panel p-5">
+                <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-accent text-white shadow-sm">
+                  <svg viewBox="0 0 128 128" aria-hidden="true" className="h-8 w-8">
+                    <g stroke="currentColor" strokeWidth="10" strokeLinecap="round">
+                      <line x1="64" y1="18" x2="64" y2="110" />
+                      <line x1="24" y1="41" x2="104" y2="87" />
+                      <line x1="104" y1="41" x2="24" y2="87" />
+                    </g>
+                    <circle cx="64" cy="64" r="31" fill="none" stroke="currentColor" strokeWidth="10" />
+                    <circle cx="64" cy="64" r="11" className="fill-accent stroke-current" strokeWidth="7" />
+                  </svg>
+                </div>
+                <div className="space-y-1">
+                  <h2 className="text-lg font-bold text-slate-100">OxiHelm（锈舵）</h2>
+                  <div className="text-xs font-medium text-slate-300">
+                    开源、本地优先、零知识加密的 Rust 开发·运维·测试一体化工作台
+                  </div>
+                  <p className="text-xs leading-relaxed text-slate-500">
+                    集成 MySQL / PostgreSQL / SQLite / Redis、SSH / SFTP / Docker、MITM 抓包 / API 调试 /
+                    并发压测 / 自动化用例、本地软件服务、离线工具箱、BYOK AI 三级风控与内置 CLI / MCP Server，
+                    无连接数限制、无需云端订阅。
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-2 rounded-xl border border-slate-800 bg-elevated/45 p-4 text-xs">
+                  <div className="font-bold text-slate-100">开源与隐私边界</div>
+                  <ul className="list-disc space-y-1 pl-4 text-slate-400">
+                    <li>开源协议：Apache-2.0（完全本地优先，零遥测）</li>
+                    <li>向大模型提问时仅传递连接元信息，绝不上传密码或私钥</li>
+                    <li>所有非只读建议强制经 Rust AST 与规则引擎复核确认</li>
+                  </ul>
+                </div>
+                <div className="space-y-2 rounded-xl border border-slate-800 bg-elevated/45 p-4 text-xs">
+                  <div className="font-bold text-slate-100">本地数据目录与便携模式</div>
+                  <div className="break-all rounded-lg border border-slate-800 bg-panel p-2.5 font-mono text-[11px] text-slate-300">
+                    {vault.dataDir}
+                  </div>
+                  <p className="text-slate-400">
+                    在程序同级目录新建 <code className="font-mono">oxihelm-data</code> 即可启用便携模式，数据随身携带。
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {["Rust Workspace", "Tauri 2", "React 19", "Apache-2.0", "零知识加密", "本地离线优先"].map(
+                  (tag) => (
+                    <span
+                      key={tag}
+                      className="inline-flex items-center gap-1 rounded-full bg-elevated px-3 py-1 text-[11px] font-medium text-slate-400"
+                    >
+                      <ShieldCheck className="h-3 w-3 text-accent" />
+                      {tag}
+                    </span>
+                  ),
+                )}
+              </div>
+            </div>
+          )}
+
+          {isSearching &&
+            !SECTION_ITEMS.some((s) => shouldShow(s.id)) && (
+              <div className="rounded-2xl border border-dashed border-slate-800 bg-surface py-12 text-center text-xs text-slate-500">
+                未找到匹配「{searchQuery}」的设置项
+              </div>
+            )}
         </div>
-        <div className="rounded-lg border border-slate-800 bg-canvas p-3 font-mono text-slate-300">
-          {vault.dataDir}
-        </div>
-        <ul className="mt-3 list-disc space-y-1 pl-4 text-slate-400">
-          <li>向大模型发起对话时，仅附带连接名称、类型、地址与环境级别，绝不上传密码、SSH 私钥或 Token。</li>
-          <li>AI 给出的所有 SQL / Shell / Redis 建议均须经过 Rust 本地风控评级与二次确认弹窗后才能执行。</li>
-          <li>
-            在程序同级目录新建 <code className="font-mono text-slate-200">oxihelm-data</code>{" "}
-            文件夹即可启用便携模式，数据随身携带。
-          </li>
-        </ul>
       </div>
 
       {pendingRisk && (

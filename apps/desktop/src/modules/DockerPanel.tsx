@@ -71,22 +71,26 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
   const [logData, setLogData] = useState<DockerContainerLogsResult | null>(null);
   const [logLoading, setLogLoading] = useState(false);
 
-  // 风控确认状态（容器启停/重启/删除 或 删除镜像）
-  const [pendingAction, setPendingAction] = useState<{
-    kind: "container";
-    container: DockerContainerSummary;
-    action: DockerContainerAction;
-    force: boolean;
-    request: RiskAssessInput;
-    assessment: RiskAssessment;
-  } | {
-    kind: "image";
-    image: DockerImageSummary;
-    imageTag: string;
-    force: boolean;
-    request: RiskAssessInput;
-    assessment: RiskAssessment;
-  } | null>(null);
+  // 风控确认状态
+  const [pendingAction, setPendingAction] = useState<
+    | {
+        kind: "container";
+        container: DockerContainerSummary;
+        action: DockerContainerAction;
+        force: boolean;
+        request: RiskAssessInput;
+        assessment: RiskAssessment;
+      }
+    | {
+        kind: "image";
+        image: DockerImageSummary;
+        imageTag: string;
+        force: boolean;
+        request: RiskAssessInput;
+        assessment: RiskAssessment;
+      }
+    | null
+  >(null);
 
   const refreshAll = useCallback(async () => {
     setLoading(true);
@@ -216,31 +220,28 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-canvas">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-panel">
       {/* 引擎状态与概览栏 */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-panel px-4 py-2.5 text-xs">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-elevated/35 px-4 py-2 text-xs">
         {overview?.available ? (
           <div className="flex flex-wrap items-center gap-4">
-            <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-300">
-              <span className="h-2 w-2 rounded-full bg-emerald-400" />
+            <span className="inline-flex items-center gap-1.5 font-semibold text-accent">
+              <span className="h-2 w-2 rounded-full bg-accent" />
               Docker {overview.serverVersion}
             </span>
-            <span className="text-slate-400">
+            <span className="text-slate-500">
               {overview.osInfo} · {overview.arch}
             </span>
             <span className="text-slate-300">
-              运行中 <strong className="text-emerald-300">{overview.containersRunning}</strong> /
-              已停止 <strong className="text-slate-400">{overview.containersStopped}</strong>
+              运行中 <strong className="text-accent">{overview.containersRunning}</strong> / 已停止{" "}
+              <strong className="text-slate-400">{overview.containersStopped}</strong>
             </span>
             <span className="text-slate-300">
-              本地镜像 <strong className="text-accent">{overview.imagesCount}</strong>
-            </span>
-            <span className="hidden truncate font-mono text-[11px] text-slate-500 xl:inline">
-              {overview.endpoint}
+              本地镜像 <strong className="text-slate-100">{overview.imagesCount}</strong>
             </span>
           </div>
         ) : (
-          <span className="text-amber-300">
+          <span className="text-amber-400">
             {overview?.message || "正在探测本地 Docker 引擎..."}
           </span>
         )}
@@ -249,23 +250,23 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
           type="button"
           onClick={() => void refreshAll()}
           disabled={loading}
-          className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1 text-xs text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-panel px-3 py-1 text-xs text-slate-200 hover:bg-elevated disabled:opacity-50"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           {overview?.available ? "刷新" : "重新检测"}
         </button>
       </div>
 
-      {/* 工具栏与子标签 */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-panel px-4 py-2">
-        <div className="flex items-center gap-1.5">
+      {/* 工具栏与子分段控制器 */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-2.5">
+        <div className="inline-flex items-center gap-1 rounded-lg bg-elevated p-0.5 text-xs">
           <button
             type="button"
             onClick={() => setActiveTab("containers")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition ${
               activeTab === "containers"
-                ? "bg-accent/15 text-accent"
-                : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+                ? "bg-panel text-accent shadow-xs"
+                : "text-slate-400 hover:text-slate-100"
             }`}
           >
             <Box className="h-3.5 w-3.5" />
@@ -274,10 +275,10 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
           <button
             type="button"
             onClick={() => setActiveTab("images")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition ${
               activeTab === "images"
-                ? "bg-accent/15 text-accent"
-                : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+                ? "bg-panel text-accent shadow-xs"
+                : "text-slate-400 hover:text-slate-100"
             }`}
           >
             <Layers className="h-3.5 w-3.5" />
@@ -285,13 +286,14 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
           </button>
         </div>
 
-        <div className="flex items-center gap-2.5 text-xs">
+        <div className="flex items-center gap-3 text-xs">
           {activeTab === "containers" && (
             <label className="flex cursor-pointer items-center gap-1.5 text-slate-400">
               <input
                 type="checkbox"
                 checked={includeAll}
                 onChange={(e) => setIncludeAll(e.target.checked)}
+                className="accent-accent"
               />
               包含已停止容器
             </label>
@@ -301,23 +303,23 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={activeTab === "containers" ? "过滤容器名 / 镜像..." : "过滤镜像标签 / ID..."}
-            className="w-52 rounded-lg border border-slate-700 bg-canvas px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-accent"
+            className="w-52 rounded-lg border border-slate-700 bg-elevated/40 px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-accent focus:bg-panel"
           />
         </div>
       </div>
 
       {error && (
-        <div className="shrink-0 border-b border-red-500/30 bg-red-500/10 px-4 py-2 text-xs text-red-200">
+        <div className="shrink-0 border-b border-red-500/30 bg-red-500/10 px-4 py-2 text-xs text-red-400">
           {error}
         </div>
       )}
 
       {/* 主表格区 */}
-      <div className="min-h-0 flex-1 overflow-auto p-4">
+      <div className="min-h-0 flex-1 overflow-auto bg-canvas/45 p-4">
         {!overview?.available ? (
-          <div className="mx-auto mt-10 max-w-md rounded-2xl border border-dashed border-slate-800 bg-surface/70 p-8 text-center">
-            <Box className="mx-auto mb-3 h-10 w-10 text-amber-400/80" />
-            <h3 className="text-sm font-semibold text-slate-100">本地 Docker 引擎暂未启动</h3>
+          <div className="oxi-hero-glow mx-auto mt-10 max-w-md rounded-2xl border border-dashed border-slate-800 bg-surface p-8 text-center">
+            <Box className="mx-auto mb-3 h-10 w-10 text-amber-400" />
+            <h3 className="text-sm font-bold text-slate-100">本地 Docker 引擎暂未启动</h3>
             <p className="mt-2 text-xs leading-relaxed text-slate-400">
               启动 Docker Desktop 或本地 <code className="font-mono">dockerd</code> 服务后，点击右上角「重新检测」即可零配置管理容器、镜像与日志。
             </p>
@@ -325,7 +327,7 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
         ) : activeTab === "containers" ? (
           <div className="overflow-hidden rounded-xl border border-slate-800 bg-surface">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-800 bg-panel text-slate-400">
+              <thead className="border-b border-slate-800 bg-elevated/60 text-slate-500">
                 <tr>
                   <th className="px-4 py-2.5 font-medium">容器名称</th>
                   <th className="px-4 py-2.5 font-medium">镜像</th>
@@ -345,12 +347,12 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
                   containers.map((c) => {
                     const running = c.state === "running";
                     return (
-                      <tr key={c.id} className="hover:bg-slate-800/40">
+                      <tr key={c.id} className="transition hover:bg-accent-soft/30">
                         <td className="px-4 py-2.5">
                           <div className="flex items-center gap-2">
                             <span
                               className={`h-2 w-2 rounded-full ${
-                                running ? "bg-emerald-400" : "bg-slate-500"
+                                running ? "bg-accent" : "bg-slate-500"
                               }`}
                             />
                             <span className="font-semibold text-slate-100">{c.name}</span>
@@ -359,7 +361,7 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
                         </td>
                         <td className="px-4 py-2.5 font-mono text-slate-300">{c.image}</td>
                         <td className="px-4 py-2.5 text-slate-300">{c.status}</td>
-                        <td className="px-4 py-2.5 font-mono text-[11px] text-slate-400">
+                        <td className="px-4 py-2.5 font-mono text-[11px] text-slate-500">
                           {formatPorts(c)}
                         </td>
                         <td className="px-4 py-2.5 text-right">
@@ -367,7 +369,7 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
                             <button
                               type="button"
                               onClick={() => void loadLogs(c)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-[11px] text-slate-200 hover:bg-elevated"
                             >
                               <ScrollText className="h-3 w-3" />
                               日志
@@ -376,7 +378,7 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
                               <button
                                 type="button"
                                 onClick={() => void requestContainerAction(c, "stop")}
-                                className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-300 hover:bg-amber-500/20"
+                                className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[11px] font-medium text-amber-400 hover:bg-amber-500/20"
                               >
                                 <Square className="h-3 w-3" />
                                 停止
@@ -385,7 +387,7 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
                               <button
                                 type="button"
                                 onClick={() => void requestContainerAction(c, "start")}
-                                className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-300 hover:bg-emerald-500/20"
+                                className="inline-flex items-center gap-1 rounded-lg border border-accent-border bg-accent-soft px-2 py-1 text-[11px] font-medium text-accent hover:brightness-95"
                               >
                                 <Play className="h-3 w-3" />
                                 启动
@@ -394,7 +396,7 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
                             <button
                               type="button"
                               onClick={() => void requestContainerAction(c, "restart")}
-                              className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[11px] text-sky-300 hover:bg-sky-500/20"
+                              className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2 py-1 text-[11px] font-medium text-sky-400 hover:bg-sky-500/20"
                             >
                               <RotateCw className="h-3 w-3" />
                               重启
@@ -402,7 +404,7 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
                             <button
                               type="button"
                               onClick={() => void requestContainerAction(c, "remove")}
-                              className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/10 px-2 py-1 text-[11px] text-red-300 hover:bg-red-500/20"
+                              className="inline-flex items-center gap-1 rounded-lg border border-red-500/35 bg-red-500/10 px-2 py-1 text-[11px] font-medium text-red-400 hover:bg-red-500/20"
                             >
                               <Trash2 className="h-3 w-3" />
                               删除
@@ -419,7 +421,7 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
         ) : (
           <div className="overflow-hidden rounded-xl border border-slate-800 bg-surface">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-800 bg-panel text-slate-400">
+              <thead className="border-b border-slate-800 bg-elevated/60 text-slate-500">
                 <tr>
                   <th className="px-4 py-2.5 font-medium">镜像标签</th>
                   <th className="px-4 py-2.5 font-medium">短 ID</th>
@@ -437,11 +439,11 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
                   </tr>
                 ) : (
                   images.map((img) => (
-                    <tr key={img.id} className="hover:bg-slate-800/40">
-                      <td className="px-4 py-2.5 font-mono text-slate-100">
+                    <tr key={img.id} className="transition hover:bg-accent-soft/30">
+                      <td className="px-4 py-2.5 font-mono font-medium text-slate-100">
                         {img.repoTags.join(", ")}
                       </td>
-                      <td className="px-4 py-2.5 font-mono text-slate-400">{img.shortId}</td>
+                      <td className="px-4 py-2.5 font-mono text-slate-500">{img.shortId}</td>
                       <td className="px-4 py-2.5 font-mono text-slate-300">
                         {formatBytes(img.sizeBytes)}
                       </td>
@@ -450,7 +452,7 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
                         <button
                           type="button"
                           onClick={() => void requestRemoveImage(img)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 py-1 text-[11px] text-red-300 hover:bg-red-500/20"
+                          className="inline-flex items-center gap-1 rounded-lg border border-red-500/35 bg-red-500/10 px-2.5 py-1 text-[11px] font-medium text-red-400 hover:bg-red-500/20"
                         >
                           <Trash2 className="h-3 w-3" />
                           删除镜像
@@ -465,16 +467,14 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
         )}
       </div>
 
-      {/* 底部只读日志面板 */}
+      {/* 底部暗色日志抽屉 */}
       {logTarget && (
-        <div className="flex h-64 shrink-0 flex-col border-t border-slate-800 bg-code">
-          <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-panel px-4 py-1.5 text-xs">
+        <div className="flex h-64 shrink-0 flex-col border-t border-slate-800 bg-[#0B0F0D] text-emerald-100">
+          <div className="flex shrink-0 items-center justify-between border-b border-white/10 bg-[#121815] px-4 py-1.5 text-xs">
             <div className="flex items-center gap-3">
-              <span className="font-semibold text-slate-100">
-                日志：{logTarget.name}
-              </span>
+              <span className="font-semibold text-white">日志：{logTarget.name}</span>
               {logData && (
-                <span className="text-[11px] text-slate-400">
+                <span className="text-[11px] text-white/50">
                   {logData.lines.length} 行 · {logData.elapsedMs} ms
                   {logData.truncated ? "（已达 512KB 安全上限截断）" : ""}
                 </span>
@@ -488,13 +488,13 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
                   setLogTail(next);
                   void loadLogs(logTarget, next, logTimestamps);
                 }}
-                className="rounded border border-slate-700 bg-canvas px-2 py-0.5 text-[11px] text-slate-200"
+                className="rounded border border-white/15 bg-black/40 px-2 py-0.5 text-[11px] text-white"
               >
                 <option value={100}>末尾 100 行</option>
                 <option value={200}>末尾 200 行</option>
                 <option value={500}>末尾 500 行</option>
               </select>
-              <label className="flex items-center gap-1 text-[11px] text-slate-400">
+              <label className="flex items-center gap-1 text-[11px] text-white/70">
                 <input
                   type="checkbox"
                   checked={logTimestamps}
@@ -509,7 +509,7 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
               <button
                 type="button"
                 onClick={() => void loadLogs(logTarget)}
-                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                className="rounded p-1 text-white/60 hover:bg-white/10 hover:text-white"
                 title="刷新日志"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${logLoading ? "animate-spin" : ""}`} />
@@ -517,7 +517,7 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
               <button
                 type="button"
                 onClick={() => void copyLogs()}
-                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                className="rounded p-1 text-white/60 hover:bg-white/10 hover:text-white"
                 title="复制日志"
               >
                 <Copy className="h-3.5 w-3.5" />
@@ -528,14 +528,14 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
                   setLogTarget(null);
                   setLogData(null);
                 }}
-                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                className="rounded p-1 text-white/60 hover:bg-white/10 hover:text-white"
                 title="关闭日志面板"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>
-          <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-relaxed text-slate-200">
+          <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-relaxed text-emerald-100/90">
             {logLoading
               ? "正在拉取容器日志..."
               : logData && logData.lines.length > 0

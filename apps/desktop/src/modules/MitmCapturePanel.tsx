@@ -36,22 +36,22 @@ const STATUS_GROUPS: { id: string; label: string }[] = [
   { id: "err", label: "异常" },
 ];
 
-const METHOD_COLOR: Record<string, string> = {
-  GET: "text-emerald-400",
-  POST: "text-amber-400",
-  PUT: "text-blue-400",
-  PATCH: "text-purple-400",
-  DELETE: "text-red-400",
-  HEAD: "text-slate-300",
-  OPTIONS: "text-cyan-400",
+const METHOD_BADGE: Record<string, string> = {
+  GET: "bg-accent-soft text-accent",
+  POST: "bg-amber-500/15 text-amber-400",
+  PUT: "bg-blue-500/15 text-blue-400",
+  PATCH: "bg-purple-500/15 text-purple-400",
+  DELETE: "bg-red-500/15 text-red-400",
+  HEAD: "bg-elevated text-slate-400",
+  OPTIONS: "bg-elevated text-slate-400",
 };
 
 function statusBadgeClass(status: number): string {
-  if (status === 0) return "bg-red-500/20 text-red-300 border-red-500/30";
-  if (status >= 200 && status < 300) return "bg-emerald-500/15 text-emerald-300 border-emerald-500/30";
-  if (status >= 300 && status < 400) return "bg-cyan-500/15 text-cyan-300 border-cyan-500/30";
-  if (status >= 400 && status < 500) return "bg-amber-500/15 text-amber-300 border-amber-500/30";
-  return "bg-red-500/15 text-red-300 border-red-500/30";
+  if (status === 0) return "bg-red-500/15 text-red-400 border-red-500/30";
+  if (status >= 200 && status < 300) return "bg-accent-soft text-accent border-accent-border";
+  if (status >= 300 && status < 400) return "bg-cyan-500/15 text-cyan-400 border-cyan-500/30";
+  if (status >= 400 && status < 500) return "bg-amber-500/15 text-amber-400 border-amber-500/30";
+  return "bg-red-500/15 text-red-400 border-red-500/30";
 }
 
 function formatBytes(bytes: number): string {
@@ -76,7 +76,7 @@ function formatMaybeJson(text: string | null | undefined, isJson: boolean): stri
 }
 
 /**
- * 本地 MITM HTTPS 抓包调试面板（纯 Rust + ring，不自动修改系统代理，支持一键回放 API / 压测）。
+ * 本地 MITM HTTPS 抓包调试面板（全宽 7 列请求表 + 底部抽屉详情检视器）。
  */
 export function MitmCapturePanel({
   onReplayToApi,
@@ -91,11 +91,12 @@ export function MitmCapturePanel({
   const [query, setQuery] = useState("");
   const [methodFilter, setMethodFilter] = useState("ALL");
   const [statusGroup, setStatusGroup] = useState("ALL");
+  const [contentFilter, setContentFilter] = useState<"all" | "json" | "text">("all");
 
   const [entries, setEntries] = useState<CapturedHttpSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<CapturedHttpDetail | null>(null);
-  const [detailTab, setDetailTab] = useState<"req" | "resp" | "headers">("resp");
+  const [detailTab, setDetailTab] = useState<"resp" | "req" | "headers">("resp");
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -125,7 +126,6 @@ export function MitmCapturePanel({
     void refreshStatusAndList();
   }, [refreshStatusAndList]);
 
-  // 代理运行态每 2 秒自动拉取一次最新抓包列表与统计
   useEffect(() => {
     if (!status?.running) return;
     const timer = window.setInterval(() => {
@@ -249,27 +249,27 @@ export function MitmCapturePanel({
   const psGuide = `$env:HTTP_PROXY="http://127.0.0.1:${activePort}"; $env:HTTPS_PROXY="http://127.0.0.1:${activePort}"`;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-canvas">
-      {/* 顶部控制栏 */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-panel px-4 py-2.5">
-        <div className="flex flex-wrap items-center gap-2.5">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-panel">
+      {/* 顶部代理控制栏 */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-2.5">
+        <div className="flex flex-wrap items-center gap-3">
           <span
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
               status?.running
-                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                : "border-slate-700 bg-slate-800/70 text-slate-400"
+                ? "border-accent-border bg-accent-soft text-accent"
+                : "border-slate-800 bg-elevated text-slate-400"
             }`}
           >
             <span
               className={`h-1.5 w-1.5 rounded-full ${
-                status?.running ? "animate-pulse bg-emerald-400" : "bg-slate-500"
+                status?.running ? "animate-pulse bg-accent" : "bg-slate-500"
               }`}
             />
             {status?.running ? `代理运行中 ${status.listenAddr}` : "抓包未启动"}
           </span>
 
-          <label className="flex items-center gap-1.5 text-xs text-slate-300">
-            <span className="text-slate-400">端口：</span>
+          <label className="flex items-center gap-1.5 text-xs text-slate-400">
+            <span>端口</span>
             <input
               type="number"
               min={1024}
@@ -277,11 +277,11 @@ export function MitmCapturePanel({
               disabled={status?.running}
               value={port}
               onChange={(e) => setPort(Number(e.target.value))}
-              className="w-20 rounded border border-slate-700 bg-code px-2 py-1 font-mono text-xs text-slate-100 outline-none focus:border-accent disabled:opacity-60"
+              className="w-20 rounded-lg border border-slate-700 bg-code px-2 py-1 font-mono text-xs text-slate-100 outline-none focus:border-accent disabled:opacity-60"
             />
           </label>
 
-          <label className="flex items-center gap-1.5 text-[11px] text-slate-400">
+          <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-400">
             <input
               type="checkbox"
               disabled={status?.running}
@@ -291,13 +291,43 @@ export function MitmCapturePanel({
             />
             允许上游自签名证书
           </label>
+        </div>
 
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setShowCaPanel((v) => !v)}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+              showCaPanel
+                ? "border-accent-border bg-accent-soft text-accent"
+                : "border-accent-border/60 bg-accent-soft/50 text-accent hover:bg-accent-soft"
+            }`}
+          >
+            <ShieldCheck className="h-3.5 w-3.5" />
+            CA 证书与接入指南
+          </button>
+          <button
+            type="button"
+            onClick={() => void refreshStatusAndList()}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1.5 text-xs text-slate-200 hover:bg-elevated"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            刷新
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleClear()}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1.5 text-xs text-slate-300 hover:border-red-500/40 hover:text-red-400"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            清空记录
+          </button>
           {status?.running ? (
             <button
               type="button"
               disabled={busy}
               onClick={() => void handleStop()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-500 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-500 disabled:opacity-50"
             >
               <Square className="h-3.5 w-3.5 fill-current" />
               停止代理
@@ -307,49 +337,18 @@ export function MitmCapturePanel({
               type="button"
               disabled={busy}
               onClick={() => void handleStart()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
             >
               <Play className="h-3.5 w-3.5 fill-current" />
               启动抓包代理
             </button>
           )}
         </div>
-
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setShowCaPanel((v) => !v)}
-            className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs transition ${
-              showCaPanel
-                ? "border-accent/50 bg-accent/15 text-accent"
-                : "border-slate-700 text-slate-200 hover:bg-slate-800"
-            }`}
-          >
-            <ShieldCheck className="h-3.5 w-3.5" />
-            CA 证书与接入指南
-          </button>
-          <button
-            type="button"
-            onClick={() => void refreshStatusAndList()}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-800"
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-            刷新
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleClear()}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2.5 py-1 text-xs text-slate-300 hover:border-red-500/40 hover:text-red-300"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            清空记录
-          </button>
-        </div>
       </div>
 
       {/* CA 证书与显式接入指南 */}
       {showCaPanel && status && (
-        <div className="shrink-0 space-y-2.5 border-b border-slate-800 bg-[#11151D] px-4 py-3 text-xs">
+        <div className="shrink-0 space-y-2.5 border-b border-slate-800 bg-canvas px-4 py-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="font-semibold text-slate-100">{status.ca.subjectCn}</div>
@@ -365,7 +364,7 @@ export function MitmCapturePanel({
               <button
                 type="button"
                 onClick={() => void handleCopyText(status.ca.certPem, "已复制根 CA PEM 证书")}
-                className="inline-flex items-center gap-1 rounded border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-[11px] text-slate-200 hover:bg-elevated"
               >
                 <ClipboardCopy className="h-3 w-3" />
                 复制 PEM
@@ -373,7 +372,7 @@ export function MitmCapturePanel({
               <button
                 type="button"
                 onClick={handleDownloadCa}
-                className="inline-flex items-center gap-1 rounded border border-accent/40 bg-accent/15 px-2.5 py-1 text-[11px] text-accent hover:bg-accent/25"
+                className="inline-flex items-center gap-1 rounded-lg border border-accent-border bg-accent-soft px-2.5 py-1 text-[11px] font-medium text-accent hover:brightness-95"
               >
                 <Download className="h-3 w-3" />
                 下载 .crt 证书
@@ -382,8 +381,7 @@ export function MitmCapturePanel({
                 type="button"
                 disabled={status.running}
                 onClick={() => void handleRegenerateCa()}
-                className="rounded border border-slate-700 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800 disabled:opacity-40"
-                title={status.running ? "请先停止代理后再重新生成 CA" : "重新生成根证书"}
+                className="rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-[11px] text-slate-300 hover:bg-elevated disabled:opacity-40"
               >
                 重新生成 CA
               </button>
@@ -391,48 +389,83 @@ export function MitmCapturePanel({
           </div>
 
           <div className="grid gap-2 md:grid-cols-2">
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-code px-2.5 py-1.5 font-mono text-[10px] text-slate-300">
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-panel px-2.5 py-1.5 font-mono text-[10px] text-slate-300">
               <span className="truncate">{curlGuide}</span>
               <button
                 type="button"
                 onClick={() => void handleCopyText(curlGuide, "已复制 cURL 抓包测试命令")}
-                className="shrink-0 text-accent hover:underline"
+                className="shrink-0 font-semibold text-accent hover:underline"
               >
                 复制
               </button>
             </div>
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-code px-2.5 py-1.5 font-mono text-[10px] text-slate-300">
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-panel px-2.5 py-1.5 font-mono text-[10px] text-slate-300">
               <span className="truncate">{psGuide}</span>
               <button
                 type="button"
                 onClick={() => void handleCopyText(psGuide, "已复制 PowerShell 代理变量命令")}
-                className="shrink-0 text-accent hover:underline"
+                className="shrink-0 font-semibold text-accent hover:underline"
               >
                 复制
               </button>
             </div>
           </div>
           <div className="text-[10px] text-slate-500">
-            安全原则：OxiHelm 固定只监听本机 `127.0.0.1` 且不会自动修改系统全局代理，避免异常退出导致断网。
+            安全原则：固定只监听本机 127.0.0.1 且不自动修改系统全局代理，避免异常退出断网。
           </div>
         </div>
       )}
 
       {/* 过滤栏 */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-panel/60 px-4 py-2 text-xs">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-elevated/35 px-4 py-2 text-xs">
         <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="过滤 URL / Host / Path..."
-            className="w-56 rounded-md border border-slate-700 bg-code px-2.5 py-1 text-xs text-slate-100 outline-none focus:border-accent"
-          />
+          <span className="font-semibold text-slate-200">请求列表</span>
+          <span className="rounded-full bg-accent-soft px-2 py-0.5 font-mono text-[10px] font-semibold text-accent">
+            {entries.length}
+          </span>
+          <div className="flex items-center gap-1 rounded-lg bg-panel p-0.5 ring-1 ring-slate-800 text-[11px]">
+            {STATUS_GROUPS.map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                onClick={() => setStatusGroup(g.id)}
+                className={`rounded-md px-2 py-0.5 font-medium transition ${
+                  statusGroup === g.id
+                    ? "bg-accent-soft text-accent"
+                    : "text-slate-400 hover:text-slate-100"
+                }`}
+              >
+                {g.label}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-1 rounded-lg bg-panel p-0.5 ring-1 ring-slate-800 text-[11px]">
+            {(
+              [
+                ["all", "全部格式"],
+                ["json", "JSON"],
+                ["text", "HTML/文本"],
+              ] as const
+            ).map(([cid, clabel]) => (
+              <button
+                key={cid}
+                type="button"
+                onClick={() => setContentFilter(cid)}
+                className={`rounded-md px-2 py-0.5 font-medium transition ${
+                  contentFilter === cid
+                    ? "bg-elevated font-semibold text-slate-100"
+                    : "text-slate-400 hover:text-slate-100"
+                }`}
+              >
+                {clabel}
+              </button>
+            ))}
+          </div>
           <select
             value={methodFilter}
             onChange={(e) => setMethodFilter(e.target.value)}
             aria-label="抓包方法筛选"
-            className="rounded-md border border-slate-700 bg-code px-2 py-1 text-xs text-slate-200 outline-none"
+            className="rounded-lg border border-slate-700 bg-panel px-2 py-1 text-xs text-slate-200 outline-none focus:border-accent"
           >
             {METHOD_OPTIONS.map((m) => (
               <option key={m} value={m}>
@@ -440,243 +473,252 @@ export function MitmCapturePanel({
               </option>
             ))}
           </select>
-          <div className="flex items-center gap-1 rounded-md border border-slate-800 bg-code p-0.5 text-[11px]">
-            {STATUS_GROUPS.map((g) => (
-              <button
-                key={g.id}
-                type="button"
-                onClick={() => setStatusGroup(g.id)}
-                className={`rounded px-2 py-0.5 transition ${
-                  statusGroup === g.id
-                    ? "bg-accent/20 font-medium text-accent"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                {g.label}
-              </button>
-            ))}
-          </div>
         </div>
-        <span className="font-mono text-[11px] text-slate-400">
-          当前 {entries.length} 条（累计 {status?.totalSeen ?? 0}）
-        </span>
+
+        <div className="flex items-center gap-2">
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="过滤 URL / Host / Path..."
+            className="w-56 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-xs text-slate-100 outline-none focus:border-accent"
+          />
+          <span className="hidden font-mono text-[11px] text-slate-500 sm:inline">
+            累计 {status?.totalSeen ?? 0}
+          </span>
+        </div>
       </div>
 
       {error && (
-        <div className="shrink-0 border-b border-red-500/30 bg-red-500/10 px-4 py-2 text-xs text-red-300">
+        <div className="shrink-0 border-b border-red-500/30 bg-red-500/10 px-4 py-2 text-xs text-red-400">
           {error}
         </div>
       )}
 
-      {/* 主分栏：左侧捕获列表 + 右侧请求/响应检视器 */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* 捕获列表 */}
-        <div className="flex w-[44%] min-w-[300px] shrink-0 flex-col border-r border-slate-800 bg-panel">
-          <div className="flex-1 overflow-y-auto divide-y divide-slate-800/60">
-            {entries.length === 0 ? (
-              <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-xs text-slate-500">
-                <Radar className="h-8 w-8 text-slate-700" />
-                <p>暂无捕获请求</p>
-                <p className="text-[11px] text-slate-600">
-                  点击「启动抓包代理」后，将客户端或 cURL 代理指向 127.0.0.1:{activePort}
-                </p>
-              </div>
-            ) : (
-              entries.map((item) => (
-                <div
-                  key={item.id}
-                  onClick={() => void handleSelectEntry(item)}
-                  className={`cursor-pointer px-3 py-2 text-xs transition ${
-                    selectedId === item.id
-                      ? "bg-accent/15 text-white"
-                      : "text-slate-300 hover:bg-slate-800/60"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <span className="font-mono text-[10px] text-slate-500">#{item.seq}</span>
-                      {item.scheme === "https" && (
-                        <span
-                          className="inline-flex items-center rounded bg-emerald-500/15 px-1 py-0.5 text-[9px] text-emerald-300"
-                          title="HTTPS 已本地解密"
-                        >
+      {/* 全宽 7 列请求表 */}
+      <div className="min-h-0 flex-1 overflow-auto bg-panel">
+        {entries.filter((item) => {
+          if (contentFilter === "json") return (item.contentType || "").toLowerCase().includes("json");
+          if (contentFilter === "text") {
+            const ct = (item.contentType || "").toLowerCase();
+            return ct.includes("html") || ct.includes("text") || ct.includes("xml");
+          }
+          return true;
+        }).length === 0 ? (
+          <div className="flex h-full flex-col items-center justify-center gap-2 p-8 text-center">
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-accent-border bg-accent-soft text-accent">
+              <Radar className="h-6 w-6" />
+            </div>
+            <p className="text-sm font-semibold text-slate-200">
+              {status?.running ? "等待网络请求" : "准备抓包"}
+            </p>
+            <p className="text-xs text-slate-500">
+              {status?.running
+                ? `将客户端或 cURL 代理指向 127.0.0.1:${activePort}，请求将实时出现在这里`
+                : "点击右上角「启动抓包代理」，在这里查看请求与响应详情"}
+            </p>
+          </div>
+        ) : (
+          <table className="w-full text-left text-xs">
+            <thead className="sticky top-0 border-b border-slate-800 bg-elevated/70 text-[11px] text-slate-500">
+              <tr>
+                <th className="w-12 px-3 py-2 font-medium">#</th>
+                <th className="w-16 px-2 py-2 font-medium">协议</th>
+                <th className="w-20 px-2 py-2 font-medium">方法</th>
+                <th className="px-3 py-2 font-medium">路径</th>
+                <th className="w-44 px-3 py-2 font-medium">主机</th>
+                <th className="w-20 px-2 py-2 font-medium">状态码</th>
+                <th className="w-28 px-3 py-2 text-right font-medium">耗时 / 体积</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/70">
+              {entries
+                .filter((item) => {
+                  if (contentFilter === "json") {
+                    return (item.contentType || "").toLowerCase().includes("json");
+                  }
+                  if (contentFilter === "text") {
+                    const ct = (item.contentType || "").toLowerCase();
+                    return ct.includes("html") || ct.includes("text") || ct.includes("xml");
+                  }
+                  return true;
+                })
+                .map((item) => {
+                const selected = selectedId === item.id;
+                return (
+                  <tr
+                    key={item.id}
+                    onClick={() => void handleSelectEntry(item)}
+                    className={`cursor-pointer transition ${
+                      selected ? "bg-accent-soft" : "hover:bg-elevated/50"
+                    }`}
+                  >
+                    <td className="px-3 py-2 font-mono tabular-nums text-[11px] text-slate-500">
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="h-1.5 w-1.5 rounded-full bg-accent" />
+                        {item.seq}
+                      </span>
+                    </td>
+                    <td className="px-2 py-2 font-mono text-[10px]">
+                      {item.scheme === "https" ? (
+                        <span className="inline-flex items-center gap-0.5 rounded bg-accent-soft px-1.5 py-0.5 font-semibold text-accent">
                           <Lock className="h-2.5 w-2.5" />
+                          TLS
+                        </span>
+                      ) : (
+                        <span className="rounded bg-elevated px-1.5 py-0.5 text-slate-500">
+                          HTTP
                         </span>
                       )}
+                    </td>
+                    <td className="px-2 py-2">
                       <span
-                        className={`shrink-0 font-mono text-[10px] font-bold ${
-                          METHOD_COLOR[item.method] ?? "text-slate-300"
+                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                          METHOD_BADGE[item.method] ?? "bg-elevated text-slate-400"
                         }`}
                       >
                         {item.method}
                       </span>
+                    </td>
+                    <td className="max-w-md truncate px-3 py-2 font-mono text-[11px] text-slate-100">
+                      {item.path}
+                    </td>
+                    <td className="max-w-[180px] truncate px-3 py-2 font-mono text-[11px] text-slate-500">
+                      {item.host}
+                    </td>
+                    <td className="px-2 py-2">
                       <span
-                        className={`shrink-0 rounded border px-1.5 py-0 font-mono text-[10px] ${statusBadgeClass(
+                        className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold ${statusBadgeClass(
                           item.status,
                         )}`}
                       >
                         {item.status === 0 ? "ERR" : item.status}
                       </span>
-                      <span className="truncate font-mono text-[11px] text-slate-200">
-                        {item.path}
-                      </span>
+                    </td>
+                    <td className="px-3 py-2 text-right font-mono text-[10px] text-slate-500">
+                      {item.elapsedMs} ms · {formatBytes(item.respSizeBytes)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      {/* 底部抽屉式详情检视器 */}
+      {detail && (
+        <div className="flex h-64 shrink-0 flex-col border-t-2 border-accent-border bg-panel">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-elevated/40 px-4 py-2">
+            <div className="flex min-w-0 flex-1 items-center gap-2 font-mono text-xs">
+              <span
+                className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                  METHOD_BADGE[detail.summary.method] ?? "bg-elevated text-slate-400"
+                }`}
+              >
+                {detail.summary.method}
+              </span>
+              <span className="truncate text-slate-100">{detail.summary.url}</span>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void handleCopyCurl()}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-xs text-slate-200 hover:bg-elevated"
+              >
+                <ClipboardCopy className="h-3.5 w-3.5" />
+                复制 cURL
+              </button>
+              <button
+                type="button"
+                onClick={() => onReplayToLoadTest(detail)}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-xs text-slate-200 hover:bg-elevated"
+              >
+                <Gauge className="h-3.5 w-3.5 text-accent" />
+                加入压测
+              </button>
+              <button
+                type="button"
+                onClick={() => onReplayToApi(detail)}
+                className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1 text-xs font-semibold text-white hover:bg-accent-hover"
+              >
+                <ArrowRightLeft className="h-3.5 w-3.5" />
+                回放到 API
+              </button>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 gap-5 border-b border-slate-800 px-4 text-xs">
+            {(
+              [
+                ["resp", "响应详情"],
+                ["req", "请求详情"],
+                ["headers", "Headers"],
+              ] as const
+            ).map(([tabId, label]) => (
+              <button
+                key={tabId}
+                type="button"
+                onClick={() => setDetailTab(tabId)}
+                className={`border-b-2 py-1.5 font-medium transition ${
+                  detailTab === tabId
+                    ? "border-accent font-semibold text-accent"
+                    : "border-transparent text-slate-400 hover:text-slate-100"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex-1 overflow-auto p-3">
+            {detail.summary.error && (
+              <div className="mb-2 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-[11px] text-red-400">
+                转发错误：{detail.summary.error}
+              </div>
+            )}
+            {detailTab === "resp" && (
+              <pre className="whitespace-pre-wrap break-words rounded-xl border border-slate-800 bg-code p-3 font-mono text-xs leading-relaxed text-slate-100">
+                {detail.respBody
+                  ? formatMaybeJson(detail.respBody, detail.respIsJson)
+                  : "<空响应体>"}
+              </pre>
+            )}
+            {detailTab === "req" && (
+              <pre className="whitespace-pre-wrap break-words rounded-xl border border-slate-800 bg-code p-3 font-mono text-xs leading-relaxed text-slate-100">
+                {detail.reqBody ? detail.reqBody : "<无请求体>"}
+              </pre>
+            )}
+            {detailTab === "headers" && (
+              <div className="grid gap-3 lg:grid-cols-2">
+                <div className="rounded-xl border border-slate-800 bg-code p-2.5 font-mono text-[11px]">
+                  <div className="mb-1.5 font-sans text-[11px] font-semibold text-slate-300">
+                    请求头 ({detail.reqHeaders.length})
+                  </div>
+                  {detail.reqHeaders.map((h, i) => (
+                    <div key={i} className="flex gap-2 border-b border-slate-800/50 py-0.5">
+                      <span className="w-36 shrink-0 text-slate-400">{h.key}</span>
+                      <span className="break-all text-slate-100">{h.value}</span>
                     </div>
-                    <span className="shrink-0 font-mono text-[10px] text-slate-500">
-                      {item.elapsedMs} ms
-                    </span>
-                  </div>
-                  <div className="mt-1 flex items-center justify-between text-[10px] text-slate-500">
-                    <span className="truncate font-mono">{item.host}</span>
-                    <span className="shrink-0 font-mono">{formatBytes(item.respSizeBytes)}</span>
-                  </div>
+                  ))}
                 </div>
-              ))
+                <div className="rounded-xl border border-slate-800 bg-code p-2.5 font-mono text-[11px]">
+                  <div className="mb-1.5 font-sans text-[11px] font-semibold text-slate-300">
+                    响应头 ({detail.respHeaders.length})
+                  </div>
+                  {detail.respHeaders.map((h, i) => (
+                    <div key={i} className="flex gap-2 border-b border-slate-800/50 py-0.5">
+                      <span className="w-36 shrink-0 text-slate-400">{h.key}</span>
+                      <span className="break-all text-slate-100">{h.value}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
             )}
           </div>
         </div>
-
-        {/* 右侧明细与一键回放 */}
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          {detail ? (
-            <>
-              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-panel/80 px-4 py-2.5">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2 font-mono text-xs">
-                    <span
-                      className={`font-bold ${
-                        METHOD_COLOR[detail.summary.method] ?? "text-slate-200"
-                      }`}
-                    >
-                      {detail.summary.method}
-                    </span>
-                    <span className="truncate text-slate-100">{detail.summary.url}</span>
-                  </div>
-                  {detail.summary.error && (
-                    <div className="mt-1 text-[11px] text-red-300">
-                      转发错误：{detail.summary.error}
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => onReplayToApi(detail)}
-                    className="inline-flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-white hover:bg-accent-hover"
-                  >
-                    <ArrowRightLeft className="h-3.5 w-3.5" />
-                    回放到 API
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onReplayToLoadTest(detail)}
-                    className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-800"
-                  >
-                    <Gauge className="h-3.5 w-3.5 text-accent" />
-                    加入压测
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyCurl()}
-                    className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-800"
-                  >
-                    <ClipboardCopy className="h-3.5 w-3.5" />
-                    复制 cURL
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex shrink-0 gap-4 border-b border-slate-800 px-4 text-xs">
-                {(
-                  [
-                    ["resp", "响应详情"],
-                    ["req", "请求详情"],
-                    ["headers", "Headers"],
-                  ] as const
-                ).map(([tabId, label]) => (
-                  <button
-                    key={tabId}
-                    type="button"
-                    onClick={() => setDetailTab(tabId)}
-                    className={`border-b-2 py-2 font-medium transition ${
-                      detailTab === tabId
-                        ? "border-accent text-accent"
-                        : "border-transparent text-slate-400 hover:text-slate-200"
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex-1 overflow-auto p-3">
-                {detailTab === "resp" && (
-                  <div className="space-y-2">
-                    {detail.respBodyTruncated && (
-                      <div className="rounded border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-300">
-                        响应体超出 256KB 预览上限或为二进制内容，已截断显示
-                      </div>
-                    )}
-                    <pre className="whitespace-pre-wrap break-words rounded-lg border border-slate-800 bg-code p-3 font-mono text-xs leading-relaxed text-slate-100">
-                      {detail.respBody
-                        ? formatMaybeJson(detail.respBody, detail.respIsJson)
-                        : "<空响应体>"}
-                    </pre>
-                  </div>
-                )}
-
-                {detailTab === "req" && (
-                  <div className="space-y-2">
-                    {detail.reqBodyTruncated && (
-                      <div className="rounded border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-300">
-                        请求体超出 256KB 预览上限或为二进制内容，已截断显示
-                      </div>
-                    )}
-                    <pre className="whitespace-pre-wrap break-words rounded-lg border border-slate-800 bg-code p-3 font-mono text-xs leading-relaxed text-slate-100">
-                      {detail.reqBody ? detail.reqBody : "<无请求体>"}
-                    </pre>
-                  </div>
-                )}
-
-                {detailTab === "headers" && (
-                  <div className="grid gap-4 lg:grid-cols-2">
-                    <div>
-                      <div className="mb-1.5 text-[11px] font-semibold text-slate-300">
-                        请求头 ({detail.reqHeaders.length})
-                      </div>
-                      <div className="space-y-1 rounded-lg border border-slate-800 bg-code p-2.5 font-mono text-[11px]">
-                        {detail.reqHeaders.map((h, i) => (
-                          <div key={i} className="flex gap-2 border-b border-slate-800/50 py-0.5">
-                            <span className="w-36 shrink-0 text-slate-300">{h.key}</span>
-                            <span className="break-all text-slate-400">{h.value}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="mb-1.5 text-[11px] font-semibold text-slate-300">
-                        响应头 ({detail.respHeaders.length})
-                      </div>
-                      <div className="space-y-1 rounded-lg border border-slate-800 bg-code p-2.5 font-mono text-[11px]">
-                        {detail.respHeaders.map((h, i) => (
-                          <div key={i} className="flex gap-2 border-b border-slate-800/50 py-0.5">
-                            <span className="w-36 shrink-0 text-slate-300">{h.key}</span>
-                            <span className="break-all text-slate-400">{h.value}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </>
-          ) : (
-            <div className="flex flex-1 items-center justify-center text-xs text-slate-500">
-              点击左侧任意捕获请求查看完整请求头、响应体，并支持一键回放到 API 或并发压测
-            </div>
-          )}
-        </div>
-      </div>
+      )}
     </div>
   );
 }
