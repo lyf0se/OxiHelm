@@ -1,41 +1,98 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import QRCode from "qrcode";
 import {
   Activity,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
   Code2,
   Copy,
   KeyRound,
-  Link2,
+  Lock,
+  MapPin,
+  MessageSquare,
   Network,
-  Plus,
+  QrCode,
   RefreshCw,
+  Regex,
+  Search,
   ShieldCheck,
   Skull,
-  Trash2,
   Wand2,
+  Wrench,
 } from "lucide-react";
 import { RiskConfirmModal } from "../components/RiskConfirmModal";
 import { oxiBridge } from "../lib/bridge";
+import { AddressGenPanel } from "./toolbox/AddressGenPanel";
+import { NetworkCheckPanel } from "./toolbox/NetworkCheckPanel";
+import { QrCodePanel } from "./toolbox/QrCodePanel";
+import { WechatMultiPanel } from "./toolbox/WechatMultiPanel";
 import type {
   HashDigestResult,
   JwtDecodeResult,
   PortProcessInfo,
   RiskAssessInput,
   RiskAssessment,
-  TcpProbeResult,
-  TotpAlgorithm,
-  TotpCodeSnapshot,
+  TotpEphemeralResult,
 } from "../types/oxihelm";
 
-type ToolboxTab = "ports" | "totp" | "codec" | "crypto" | "network";
+type ToolboxTab =
+  | "wechat"
+  | "ports"
+  | "totp"
+  | "qrcode"
+  | "address"
+  | "network"
+  | "codec"
+  | "crypto"
+  | "timestamp"
+  | "regex";
 
-const QUICK_PORTS = [3000, 5173, 8080, 3306, 6379, 9000];
+const QUICK_PORTS = [3000, 5173, 5174, 8080, 8000, 3306, 6379, 9000];
 
-const TABS: { id: ToolboxTab; label: string; icon: typeof Activity }[] = [
-  { id: "ports", label: "端口查杀", icon: Activity },
-  { id: "totp", label: "2FA 验证器", icon: KeyRound },
-  { id: "codec", label: "编解码 & JSON", icon: Code2 },
-  { id: "crypto", label: "JWT · 哈希 · 密钥", icon: ShieldCheck },
-  { id: "network", label: "网络探测", icon: Network },
+const REGEX_PRESETS: { label: string; pattern: string; sample: string }[] = [
+  { label: "邮箱", pattern: "[\\w.+-]+@[\\w-]+\\.[\\w.-]+", sample: "联系我们：dev@oxihelm.local 或 ops@example.com" },
+  { label: "IPv4", pattern: "\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b", sample: "节点：127.0.0.1、10.0.8.12、192.168.1.99" },
+  { label: "URL", pattern: "https?:\\/\\/[^\\s]+", sample: "文档 https://example.com/docs 与 http://localhost:3000" },
+  { label: "UUID", pattern: "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", sample: "id=550e8400-e29b-41d4-a716-446655440000" },
+  { label: "手机号", pattern: "1[3-9]\\d{9}", sample: "测试号码：13800138000，备用 18612345678" },
+  { label: "中文", pattern: "[\\u4e00-\\u9fa5]+", sample: "OxiHelm 锈舵 本地安全工作台 v1" },
+];
+
+const TOOL_GROUPS: {
+  id: string;
+  label: string;
+  items: { id: ToolboxTab; label: string; icon: typeof Activity }[];
+}[] = [
+  {
+    id: "ops",
+    label: "日常办公",
+    items: [
+      { id: "wechat", label: "微信多开", icon: MessageSquare },
+      { id: "ports", label: "清除端口", icon: Activity },
+      { id: "totp", label: "2FA 验证器", icon: KeyRound },
+      { id: "qrcode", label: "二维码", icon: QrCode },
+      { id: "address", label: "地址生成器", icon: MapPin },
+      { id: "network", label: "网络检测", icon: Network },
+    ],
+  },
+  {
+    id: "sec",
+    label: "安全与加密",
+    items: [
+      { id: "crypto", label: "JWT · 哈希 · 密钥", icon: ShieldCheck },
+    ],
+  },
+  {
+    id: "dev",
+    label: "开发转换",
+    items: [
+      { id: "codec", label: "编解码 & JSON", icon: Code2 },
+      { id: "timestamp", label: "时间戳转换", icon: Clock },
+      { id: "regex", label: "正则测试", icon: Regex },
+    ],
+  },
 ];
 
 function sortJsonKeys(val: unknown): unknown {
@@ -79,11 +136,17 @@ interface ToolboxWorkbenchProps {
 }
 
 /**
- * OxiHelm（锈舵）本地离线工具箱工作台（Phase 2.1）。
- * 100% 本地零遥测运行：端口查杀、加密 2FA TOTP、编解码、JWT/哈希/密钥与 TCP 探测。
+ * 本地离线工具箱：左侧 192px 可折叠分类目录树 + 右侧原地切换精修工作区。
  */
 export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
   const [activeTab, setActiveTab] = useState<ToolboxTab>("ports");
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [treeQuery, setTreeQuery] = useState("");
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
+    ops: true,
+    sec: true,
+    dev: true,
+  });
 
   // --- 端口查杀 ---
   const [ports, setPorts] = useState<PortProcessInfo[]>([]);
@@ -98,16 +161,12 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
     assessment: RiskAssessment;
   } | null>(null);
 
-  // --- 2FA 验证器 ---
-  const [totpList, setTotpList] = useState<TotpCodeSnapshot[]>([]);
-  const [totpError, setTotpError] = useState<string | null>(null);
-  const [otpUriInput, setOtpUriInput] = useState("");
-  const [issuer, setIssuer] = useState("");
-  const [account, setAccount] = useState("");
-  const [secretBase32, setSecretBase32] = useState("");
-  const [totpAlgo, setTotpAlgo] = useState<TotpAlgorithm>("sha1");
-  const [totpDigits, setTotpDigits] = useState(6);
-  const [totpPeriod, setTotpPeriod] = useState(30);
+  // --- 2FA 验证器（纯本地即时生成） ---
+  const [instantTotpInput, setInstantTotpInput] = useState("");
+  const [instantTotpResult, setInstantTotpResult] = useState<TotpEphemeralResult | null>(null);
+  const [instantTotpQrUrl, setInstantTotpQrUrl] = useState<string | null>(null);
+  const [instantTotpError, setInstantTotpError] = useState<string | null>(null);
+  const [instantTotpLoading, setInstantTotpLoading] = useState(false);
 
   // --- 编解码 & JSON ---
   const [codecInput, setCodecInput] = useState('{"b":2,"a":"锈舵"}');
@@ -132,12 +191,67 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
   const [pwdList, setPwdList] = useState<string[]>([]);
   const [uuidList, setUuidList] = useState<string[]>([]);
 
-  // --- 网络探测 ---
-  const [probeHost, setProbeHost] = useState("127.0.0.1");
-  const [probePort, setProbePort] = useState("3306");
-  const [probeLoading, setProbeLoading] = useState(false);
-  const [probeResult, setProbeResult] = useState<TcpProbeResult | null>(null);
-  const [probeError, setProbeError] = useState<string | null>(null);
+  // --- 时间戳转换（独立工具） ---
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [unixValue, setUnixValue] = useState(() => String(Math.floor(Date.now() / 1000)));
+  const [unixUnit, setUnixUnit] = useState<"s" | "ms">("s");
+  const [isoInput, setIsoInput] = useState(() => new Date().toISOString().slice(0, 19).replace("T", " "));
+
+  // --- 正则测试（独立工具） ---
+  const [regexPattern, setRegexPattern] = useState("[\\w.+-]+@[\\w-]+\\.[\\w.-]+");
+  const [regexFlags, setRegexFlags] = useState("g");
+  const [regexText, setRegexText] = useState("联系邮箱：dev@oxihelm.local，备用：ops@example.com");
+
+  useEffect(() => {
+    if (activeTab !== "timestamp") return;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [activeTab]);
+
+  const parsedUnixDate = useMemo(() => {
+    const raw = Number(unixValue.trim());
+    if (!Number.isFinite(raw)) return null;
+    const d = new Date(unixUnit === "s" ? raw * 1000 : raw);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }, [unixValue, unixUnit]);
+
+  const parsedIsoMs = useMemo(() => {
+    const raw = isoInput.trim();
+    if (!raw) return null;
+    const d = new Date(raw.includes("T") ? raw : raw.replace(" ", "T"));
+    return Number.isNaN(d.getTime()) ? null : d.getTime();
+  }, [isoInput]);
+
+  const regexEval = useMemo(() => {
+    if (!regexPattern) return { matches: [] as RegExpExecArray[], error: null as string | null };
+    try {
+      const safeFlags = regexFlags.includes("g") ? regexFlags : `${regexFlags}g`;
+      const re = new RegExp(regexPattern, safeFlags);
+      const matches: RegExpExecArray[] = [];
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(regexText)) !== null) {
+        matches.push(m);
+        if (m[0].length === 0) re.lastIndex += 1;
+        if (matches.length >= 100) break;
+      }
+      return { matches, error: null };
+    } catch (err) {
+      return {
+        matches: [] as RegExpExecArray[],
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }, [regexPattern, regexFlags, regexText]);
+
+  const filteredGroups = useMemo(() => {
+    const q = treeQuery.trim().toLowerCase();
+    return TOOL_GROUPS.map((g) => ({
+      ...g,
+      items: g.items.filter(
+        (it) => !q || it.label.toLowerCase().includes(q) || g.label.toLowerCase().includes(q),
+      ),
+    })).filter((g) => g.items.length > 0);
+  }, [treeQuery]);
 
   const copyText = useCallback(
     async (text: string, label: string) => {
@@ -145,7 +259,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
         await navigator.clipboard.writeText(text);
         onNotify(`已复制${label}`);
       } catch {
-        onNotify(`复制失败，请手动选中复制`);
+        onNotify("复制失败，请手动选中复制");
       }
     },
     [onNotify],
@@ -169,44 +283,57 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
     [selectedPort, portQuery],
   );
 
-  const refreshTotp = useCallback(async () => {
+  useEffect(() => {
+    if (activeTab === "ports") {
+      void refreshPorts();
+    }
+  }, [activeTab, refreshPorts]);
+
+  const computeInstantTotp = useCallback(async (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setInstantTotpError("请输入 Base32 密钥或 otpauth:// 链接");
+      return;
+    }
+    setInstantTotpLoading(true);
+    setInstantTotpError(null);
     try {
-      const list = await oxiBridge.toolboxListTotpCodes();
-      setTotpList(list);
-      setTotpError(null);
+      const res = await oxiBridge.toolboxComputeTotpEphemeral(trimmed);
+      setInstantTotpResult(res);
+      try {
+        const svg = await QRCode.toString(res.otpauthUri, {
+          type: "svg",
+          width: 180,
+          errorCorrectionLevel: "M",
+          margin: 1,
+        });
+        setInstantTotpQrUrl(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);
+      } catch {
+        setInstantTotpQrUrl(null);
+      }
     } catch (err) {
-      setTotpError(err instanceof Error ? err.message : String(err));
+      setInstantTotpResult(null);
+      setInstantTotpQrUrl(null);
+      setInstantTotpError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setInstantTotpLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    if (activeTab === "ports") {
-      void refreshPorts();
-    } else if (activeTab === "totp") {
-      void refreshTotp();
-    }
-  }, [activeTab, refreshPorts, refreshTotp]);
-
-  // 2FA 倒计时每秒递减，窗口到期时自动重新向 Rust 请求新口令
-  useEffect(() => {
-    if (activeTab !== "totp" || totpList.length === 0) return;
+    if (activeTab !== "totp" || !instantTotpResult) return;
     const timer = window.setInterval(() => {
-      let needReload = false;
-      setTotpList((prev) =>
-        prev.map((item) => {
-          if (item.remainingSecs <= 1) {
-            needReload = true;
-            return { ...item, remainingSecs: 0 };
-          }
-          return { ...item, remainingSecs: item.remainingSecs - 1 };
-        }),
-      );
-      if (needReload) {
-        void refreshTotp();
-      }
+      setInstantTotpResult((prev) => {
+        if (!prev) return null;
+        if (prev.remainingSecs <= 1) {
+          void computeInstantTotp(prev.secretBase32);
+          return { ...prev, remainingSecs: 0 };
+        }
+        return { ...prev, remainingSecs: prev.remainingSecs - 1 };
+      });
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [activeTab, totpList.length, refreshTotp]);
+  }, [activeTab, instantTotpResult?.secretBase32, computeInstantTotp]);
 
   const requestKill = async (entry: PortProcessInfo, force: boolean) => {
     const req: RiskAssessInput = {
@@ -238,56 +365,9 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
     }
   };
 
-  const handleParseOtpAuth = async () => {
-    if (!otpUriInput.trim()) return;
-    setTotpError(null);
-    try {
-      const parsed = await oxiBridge.toolboxParseOtpAuthUri(otpUriInput.trim());
-      setIssuer(parsed.issuer);
-      setAccount(parsed.account);
-      setSecretBase32(parsed.secretBase32);
-      setTotpAlgo(parsed.algorithm);
-      setTotpDigits(parsed.digits);
-      setTotpPeriod(parsed.period);
-      onNotify(`已解析 ${parsed.issuer}（${parsed.account}）配置`);
-    } catch (err) {
-      setTotpError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleSaveTotp = async () => {
-    setTotpError(null);
-    try {
-      await oxiBridge.toolboxSaveTotp({
-        issuer,
-        account,
-        secretBase32,
-        algorithm: totpAlgo,
-        digits: totpDigits,
-        period: totpPeriod,
-      });
-      setOtpUriInput("");
-      setIssuer("");
-      setAccount("");
-      setSecretBase32("");
-      await refreshTotp();
-      onNotify("已加密保存 2FA 账号到本地保险库");
-    } catch (err) {
-      setTotpError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleDeleteTotp = async (id: string, name: string) => {
-    try {
-      await oxiBridge.toolboxDeleteTotp(id);
-      await refreshTotp();
-      onNotify(`已删除 2FA 账号「${name}」`);
-    } catch (err) {
-      setTotpError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const runCodecAction = (action: "json_fmt" | "json_min" | "json_sort" | "b64_enc" | "b64_dec" | "url_enc" | "url_dec") => {
+  const runCodecAction = (
+    action: "json_fmt" | "json_min" | "json_sort" | "b64_enc" | "b64_dec" | "url_enc" | "url_dec",
+  ) => {
     setCodecError(null);
     try {
       if (action === "json_fmt") {
@@ -380,73 +460,156 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
     }
   };
 
-  const handleProbeTcp = async (hostVal?: string, portVal?: string) => {
-    const h = (hostVal ?? probeHost).trim();
-    const p = Number((portVal ?? probePort).trim());
-    if (!h || !Number.isInteger(p) || p <= 0 || p > 65535) {
-      setProbeError("请输入合法的主机地址与端口号（1~65535）");
-      return;
-    }
-    setProbeLoading(true);
-    setProbeError(null);
-    try {
-      const res = await oxiBridge.toolboxProbeTcp(h, p, 3000);
-      setProbeResult(res);
-    } catch (err) {
-      setProbeResult(null);
-      setProbeError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setProbeLoading(false);
-    }
-  };
-
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-canvas">
-      {/* 顶部子标签页栏 */}
-      <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-panel px-5 py-2.5">
-        <div className="flex items-center gap-1.5">
-          {TABS.map(({ id, label, icon: Icon }) => {
-            const active = activeTab === id;
+    <div className="relative flex min-h-0 flex-1 overflow-hidden bg-panel">
+      {/* 左侧可折叠分类目录树 */}
+      <aside
+        className={`flex shrink-0 flex-col border-r border-slate-800 bg-panel transition-all duration-150 ${
+          sidebarOpen ? "w-48" : "w-0 overflow-hidden border-r-0"
+        }`}
+      >
+        <div className="flex items-center gap-2 px-3.5 pt-3.5 pb-2">
+          <Wrench className="h-4 w-4 text-accent" />
+          <span className="text-sm font-bold text-slate-100">工具箱</span>
+        </div>
+
+        <div className="border-b border-slate-800 px-2.5 pb-2.5">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
+            <input
+              type="text"
+              value={treeQuery}
+              onChange={(e) => setTreeQuery(e.target.value)}
+              placeholder="搜索工具箱"
+              className="w-full rounded-lg border border-slate-800 bg-elevated/60 py-1.5 pl-8 pr-2 text-xs text-slate-100 outline-none focus:border-accent focus:bg-panel"
+            />
+          </div>
+        </div>
+
+        <div className="flex-1 space-y-2 overflow-y-auto px-2 py-2.5 text-xs">
+          {filteredGroups.map((group) => {
+            const open = Boolean(expandedGroups[group.id]);
             return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setActiveTab(id)}
-                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                  active
-                    ? "bg-accent/15 text-accent"
-                    : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                {label}
-              </button>
+              <div key={group.id}>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExpandedGroups((prev) => ({ ...prev, [group.id]: !open }))
+                  }
+                  className="flex w-full items-center justify-between rounded-lg px-2 py-1 text-[11px] font-medium text-slate-500 hover:bg-elevated/50 hover:text-slate-200"
+                >
+                  <span>{group.label}</span>
+                  {open ? (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  )}
+                </button>
+                {open && (
+                  <div className="mt-0.5 space-y-0.5 pl-3">
+                    {group.items.map(({ id, label, icon: Icon }) => {
+                      const active = activeTab === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => setActiveTab(id)}
+                          className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
+                            active
+                              ? "bg-elevated font-semibold text-slate-100"
+                              : "text-slate-400 hover:bg-elevated/60 hover:text-slate-100"
+                          }`}
+                        >
+                          <Icon className={`h-3.5 w-3.5 shrink-0 ${active ? "text-accent" : ""}`} />
+                          <span className="truncate">{label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             );
           })}
         </div>
-        <span className="text-[11px] text-slate-500">
-          100% 本地离线运算 · 2FA 密钥经 AES-256-GCM 加密
-        </span>
-      </div>
+      </aside>
 
-      {/* 主体内容区 */}
-      <div className="min-h-0 flex-1 overflow-y-auto p-6">
-        <div className="mx-auto max-w-5xl space-y-5">
-          {/* 1. 端口查杀 */}
+      {/* 目录折叠悬浮小圆钮 */}
+      <button
+        type="button"
+        title={sidebarOpen ? "折叠工具目录" : "展开工具目录"}
+        onClick={() => setSidebarOpen((v) => !v)}
+        style={{ left: sidebarOpen ? 180 : 4 }}
+        className="absolute top-1/2 z-10 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full border border-slate-700 bg-panel text-slate-400 shadow-xs transition hover:border-accent hover:text-accent"
+      >
+        {sidebarOpen ? (
+          <ChevronLeft className="h-3.5 w-3.5" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5" />
+        )}
+      </button>
+
+      {/* 右侧主工作区 */}
+      <div className="min-h-0 flex-1 overflow-y-auto bg-canvas/45 p-6">
+        <div className="mx-auto max-w-5xl space-y-4">
+          {/* 0. 微信多开 */}
+          {activeTab === "wechat" && <WechatMultiPanel onNotify={onNotify} />}
+
+          {/* 1. 清除端口（独立检索卡 + 6 列数据表） */}
           {activeTab === "ports" && (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-surface p-4">
-                <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h2 className="text-lg font-bold text-slate-100">清除端口</h2>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    快速查询本机端口占用进程，一键结束残留服务，解决「Address already in use」冲突；强杀 -9 须输入 PID 口令解锁。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void refreshPorts()}
+                  disabled={portsLoading}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-panel px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-elevated disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${portsLoading ? "animate-spin" : ""}`} />
+                  刷新
+                </button>
+              </div>
+
+              {/* 紧凑单行过滤条 + 常用端口胶囊 */}
+              <div className="space-y-2">
+                <div className="flex flex-wrap gap-2">
+                  <div className="relative min-w-60 flex-1">
+                    <Search className="pointer-events-none absolute left-3 top-2 h-3.5 w-3.5 text-slate-500" />
+                    <input
+                      type="text"
+                      value={portQuery}
+                      onChange={(e) => setPortQuery(e.target.value)}
+                      onKeyDown={(e) => e.key === "Enter" && void refreshPorts()}
+                      placeholder="过滤端口 / PID / 进程名..."
+                      className="w-full rounded-lg border border-slate-700 bg-panel py-1.5 pl-9 pr-3 text-xs text-slate-100 outline-none focus:border-accent"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void refreshPorts()}
+                    className="rounded-lg bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg hover:bg-accent-hover"
+                  >
+                    查询
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="mr-0.5 text-slate-500">常用端口：</span>
                   <button
                     type="button"
                     onClick={() => {
                       setSelectedPort(null);
                       void refreshPorts(null, portQuery);
                     }}
-                    className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
+                    className={`rounded-md border px-2 py-0.5 font-medium transition ${
                       selectedPort === null
-                        ? "bg-accent text-white"
-                        : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                        ? "border-accent-border bg-accent-soft text-accent"
+                        : "border-slate-800 bg-panel text-slate-400 hover:text-slate-100"
                     }`}
                   >
                     全部端口
@@ -459,53 +622,34 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                         setSelectedPort(p);
                         void refreshPorts(p, portQuery);
                       }}
-                      className={`rounded-lg px-2.5 py-1 font-mono text-xs ${
+                      className={`rounded-md border px-2 py-0.5 font-mono tabular-nums transition ${
                         selectedPort === p
-                          ? "bg-accent text-white"
-                          : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                          ? "border-accent-border bg-accent-soft font-semibold text-accent"
+                          : "border-slate-800 bg-panel text-slate-400 hover:text-slate-100"
                       }`}
                     >
                       :{p}
                     </button>
                   ))}
                 </div>
-
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={portQuery}
-                    onChange={(e) => setPortQuery(e.target.value)}
-                    placeholder="过滤端口 / PID / 进程名..."
-                    className="w-52 rounded-lg border border-slate-700 bg-canvas px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-accent"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void refreshPorts()}
-                    disabled={portsLoading}
-                    className="flex items-center gap-1.5 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${portsLoading ? "animate-spin" : ""}`} />
-                    刷新
-                  </button>
-                </div>
               </div>
 
               {portsError && (
-                <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-xs text-red-200">
+                <div className="rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-2.5 text-xs text-red-400">
                   {portsError}
                 </div>
               )}
 
               <div className="overflow-hidden rounded-xl border border-slate-800 bg-surface">
                 <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-800 bg-panel text-slate-400">
+                  <thead className="border-y border-slate-800 bg-elevated/70 text-[11px] text-slate-500">
                     <tr>
-                      <th className="px-4 py-2.5 font-medium">协议</th>
-                      <th className="px-4 py-2.5 font-medium">本地监听地址</th>
-                      <th className="px-4 py-2.5 font-medium">端口</th>
-                      <th className="px-4 py-2.5 font-medium">PID</th>
-                      <th className="px-4 py-2.5 font-medium">进程名</th>
-                      <th className="px-4 py-2.5 text-right font-medium">操作</th>
+                      <th className="px-4 py-2 font-medium">端口</th>
+                      <th className="px-4 py-2 font-medium">进程名</th>
+                      <th className="px-4 py-2 font-medium">PID</th>
+                      <th className="px-4 py-2 font-medium">本地地址</th>
+                      <th className="px-4 py-2 font-medium">协议</th>
+                      <th className="px-4 py-2 text-right font-medium">操作</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/70">
@@ -517,17 +661,31 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                       </tr>
                     ) : (
                       ports.map((entry) => (
-                        <tr key={`${entry.localAddr}-${entry.port}-${entry.pid}`} className="hover:bg-slate-800/40">
-                          <td className="px-4 py-2.5 font-mono text-slate-400">{entry.protocol}</td>
-                          <td className="px-4 py-2.5 font-mono text-slate-300">{entry.localAddr}</td>
-                          <td className="px-4 py-2.5 font-mono font-semibold text-accent">
-                            {entry.port}
+                        <tr
+                          key={`${entry.localAddr}-${entry.port}-${entry.pid}`}
+                          className="transition hover:bg-elevated/40"
+                        >
+                          <td className="px-4 py-2 font-mono tabular-nums font-semibold text-slate-100">
+                            :{entry.port}
                           </td>
-                          <td className="px-4 py-2.5 font-mono text-slate-300">{entry.pid}</td>
-                          <td className="px-4 py-2.5 text-slate-200">{entry.processName}</td>
-                          <td className="px-4 py-2.5 text-right">
+                          <td className="px-4 py-2 font-medium text-slate-200">
+                            {entry.processName}
+                          </td>
+                          <td className="px-4 py-2 font-mono tabular-nums text-slate-400">
+                            {entry.pid}
+                          </td>
+                          <td className="px-4 py-2 font-mono tabular-nums text-slate-400">
+                            {entry.localAddr}
+                          </td>
+                          <td className="px-4 py-2">
+                            <span className="font-mono text-[10px] text-slate-500">
+                              {entry.protocol}
+                            </span>
+                          </td>
+                          <td className="px-4 py-2 text-right">
                             {entry.isProtected ? (
-                              <span className="rounded-full bg-slate-800 px-2.5 py-0.5 text-[11px] text-slate-400">
+                              <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
+                                <Lock className="h-3 w-3" />
                                 系统保护
                               </span>
                             ) : (
@@ -535,14 +693,14 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                                 <button
                                   type="button"
                                   onClick={() => void requestKill(entry, false)}
-                                  className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-300 hover:bg-amber-500/20"
+                                  className="rounded-md border border-slate-700 bg-panel px-2.5 py-1 text-[11px] font-medium text-slate-300 transition hover:border-slate-600 hover:bg-elevated hover:text-slate-100"
                                 >
                                   优雅结束
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => void requestKill(entry, true)}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 py-1 text-[11px] text-red-300 hover:bg-red-500/20"
+                                  className="inline-flex items-center gap-1 rounded-md border border-red-500/35 bg-transparent px-2.5 py-1 text-[11px] font-medium text-red-400 transition hover:bg-red-600 hover:text-white"
                                 >
                                   <Skull className="h-3 w-3" />
                                   强杀 -9
@@ -559,190 +717,142 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
             </div>
           )}
 
-          {/* 2. 2FA 验证器 */}
+          {/* 2. 2FA 验证器（临时即时生成卡 + 加密保险库账号管理） */}
           {activeTab === "totp" && (
-            <div className="space-y-5">
-              <div className="rounded-xl border border-slate-800 bg-surface p-5 space-y-4">
-                <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-                  <Plus className="h-4 w-4 text-accent" />
-                  添加加密 2FA 动态口令账号
-                </div>
-
-                <div className="flex gap-2">
-                  <div className="relative flex-1">
-                    <Link2 className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-500" />
-                    <input
-                      type="text"
-                      value={otpUriInput}
-                      onChange={(e) => setOtpUriInput(e.target.value)}
-                      placeholder="粘贴 otpauth://totp/... URI 一键解析填充"
-                      className="w-full rounded-lg border border-slate-700 bg-canvas py-2 pl-9 pr-3 font-mono text-xs text-slate-100 outline-none focus:border-accent"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleParseOtpAuth()}
-                    className="rounded-lg bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700"
-                  >
-                    解析 URI
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                  <input
-                    type="text"
-                    value={issuer}
-                    onChange={(e) => setIssuer(e.target.value)}
-                    placeholder="签发方（如 GitHub）"
-                    className="rounded-lg border border-slate-700 bg-canvas px-3 py-2 text-xs text-slate-100 outline-none focus:border-accent"
-                  />
-                  <input
-                    type="text"
-                    value={account}
-                    onChange={(e) => setAccount(e.target.value)}
-                    placeholder="账号（如 dev@example.com）"
-                    className="rounded-lg border border-slate-700 bg-canvas px-3 py-2 text-xs text-slate-100 outline-none focus:border-accent"
-                  />
-                  <input
-                    type="text"
-                    value={secretBase32}
-                    onChange={(e) => setSecretBase32(e.target.value)}
-                    placeholder="Base32 密钥（加密落盘）"
-                    className="rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
-                  />
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 text-xs text-slate-400">
-                    <label className="flex items-center gap-1.5">
-                      算法
-                      <select
-                        value={totpAlgo}
-                        onChange={(e) => setTotpAlgo(e.target.value as TotpAlgorithm)}
-                        className="rounded border border-slate-700 bg-canvas px-2 py-1 text-slate-200"
-                      >
-                        <option value="sha1">SHA-1</option>
-                        <option value="sha256">SHA-256</option>
-                        <option value="sha512">SHA-512</option>
-                      </select>
-                    </label>
-                    <label className="flex items-center gap-1.5">
-                      位数
-                      <select
-                        value={totpDigits}
-                        onChange={(e) => setTotpDigits(Number(e.target.value))}
-                        className="rounded border border-slate-700 bg-canvas px-2 py-1 text-slate-200"
-                      >
-                        <option value={6}>6 位</option>
-                        <option value={8}>8 位</option>
-                      </select>
-                    </label>
-                    <label className="flex items-center gap-1.5">
-                      周期(秒)
-                      <input
-                        type="number"
-                        min={15}
-                        max={120}
-                        value={totpPeriod}
-                        onChange={(e) => setTotpPeriod(Number(e.target.value))}
-                        className="w-16 rounded border border-slate-700 bg-canvas px-2 py-1 text-slate-200"
-                      />
-                    </label>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleSaveTotp()}
-                    className="flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-white hover:bg-accent-hover"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    加密保存账号
-                  </button>
-                </div>
-
-                {totpError && (
-                  <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">
-                    {totpError}
-                  </div>
-                )}
+            <div className="space-y-4">
+              <div>
+                <h2 className="text-lg font-bold text-slate-100">2FA 验证器</h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  输入双重密钥，在本机生成 TOTP 验证码。密钥不会上传，验证码同时用二维码出示。
+                </p>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-                {totpList.length === 0 ? (
-                  <div className="col-span-full rounded-xl border border-dashed border-slate-800 p-10 text-center text-xs text-slate-500">
-                    暂无 2FA 账号，粘贴 `otpauth://` URI 或手动填写密钥即可离线生成动态口令。
-                  </div>
-                ) : (
-                  totpList.map((item) => {
-                    const pct = Math.max(0, Math.min(100, (item.remainingSecs / item.period) * 100));
-                    const urgent = item.remainingSecs <= 5;
-                    return (
-                      <div
-                        key={item.id}
-                        className="rounded-xl border border-slate-800 bg-surface p-4"
+              {/* 即时 2FA 生成器双栏卡 */}
+              <div className="rounded-2xl border border-slate-800 bg-surface p-5">
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                  <div className="flex flex-col gap-2.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-slate-100">2FA 密钥</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInstantTotpInput("JBSWY3DPEHPK3PXP");
+                          setInstantTotpError(null);
+                        }}
+                        className="font-medium text-slate-400 underline underline-offset-2 hover:text-accent"
                       >
-                        <div className="flex items-start justify-between">
-                          <div className="min-w-0">
-                            <div className="truncate text-sm font-semibold text-slate-100">
-                              {item.issuer}
-                            </div>
-                            <div className="truncate text-xs text-slate-400">{item.account}</div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteTotp(item.id, item.issuer)}
-                            className="rounded p-1 text-slate-500 hover:bg-red-500/20 hover:text-red-400"
-                            title="删除账号"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
+                        填入演示密钥
+                      </button>
+                    </div>
+                    <textarea
+                      rows={8}
+                      value={instantTotpInput}
+                      onChange={(e) => setInstantTotpInput(e.target.value)}
+                      placeholder="BK5V TVQ7 D2RB..."
+                      className="min-h-52 flex-1 resize-none rounded-xl border border-slate-700 bg-panel p-3.5 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                    />
+                    {instantTotpError && (
+                      <div className="rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-1.5 text-xs text-red-500">
+                        {instantTotpError}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      disabled={instantTotpLoading}
+                      onClick={() => void computeInstantTotp(instantTotpInput)}
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-accent py-2.5 text-xs font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${instantTotpLoading ? "animate-spin" : ""}`} />
+                      提交
+                    </button>
+                  </div>
 
-                        <button
-                          type="button"
-                          onClick={() => void copyText(item.code, `${item.issuer} 动态口令`)}
-                          className="mt-4 flex w-full items-center justify-between rounded-lg bg-canvas px-3 py-2.5 text-left hover:bg-slate-800/80"
-                          title="点击复制动态口令"
-                        >
+                  <div className="flex flex-col gap-2.5">
+                    <div className="text-xs font-bold text-slate-100">2FA 验证码</div>
+                    <div className="flex h-20 items-center justify-between rounded-xl border border-slate-700 bg-panel px-4">
+                      {instantTotpResult ? (
+                        <>
                           <span
                             className={`font-mono text-2xl font-bold tracking-widest ${
-                              urgent ? "text-red-400" : "text-accent"
+                              instantTotpResult.remainingSecs <= 5 ? "text-red-500" : "text-slate-100"
                             }`}
                           >
-                            {formatTotpDisplay(item.code)}
+                            {formatTotpDisplay(instantTotpResult.code)}
                           </span>
-                          <Copy className="h-4 w-4 text-slate-500" />
-                        </button>
+                          <span className="text-xs text-slate-500">
+                            {instantTotpResult.remainingSecs}s 后刷新
+                          </span>
+                        </>
+                      ) : (
+                        <span className="font-mono text-xs text-slate-500">ABC | 2FA Code</span>
+                      )}
+                    </div>
 
-                        <div className="mt-3 space-y-1">
-                          <div className="flex justify-between text-[11px] text-slate-500">
-                            <span>{item.digits} 位动态口令</span>
-                            <span>{item.remainingSecs}s 后刷新</span>
-                          </div>
-                          <div className="h-1.5 overflow-hidden rounded-full bg-slate-800">
-                            <div
-                              className={`h-full transition-all duration-700 ${
-                                urgent ? "bg-red-500" : "bg-accent"
-                              }`}
-                              style={{ width: `${pct}%` }}
+                    <div className="flex min-h-36 flex-1 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-800 bg-elevated/35 p-4 text-center">
+                      {instantTotpQrUrl ? (
+                        <>
+                          <div className="rounded-lg bg-white p-2 shadow-xs">
+                            <img
+                              src={instantTotpQrUrl}
+                              alt="2FA 绑定二维码"
+                              className="h-32 w-32 object-contain"
                             />
                           </div>
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
+                          <span className="text-[11px] text-slate-500">
+                            离线生成 · 兼容 Google / Microsoft Authenticator
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-700 bg-panel text-slate-400">
+                            <KeyRound className="h-4 w-4" />
+                          </span>
+                          <span className="text-xs text-slate-500">
+                            提交密钥后，这里会显示验证码和二维码
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={!instantTotpResult}
+                      onClick={() =>
+                        instantTotpResult && void copyText(instantTotpResult.code, "临时 2FA 验证码")
+                      }
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-600/80 py-2.5 text-xs font-semibold text-white transition hover:bg-slate-600 disabled:opacity-45"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                      复制
+                    </button>
+                  </div>
+                </div>
+                <p className="mt-3 text-[11px] text-slate-500">
+                  兼容 Google Authenticator、Microsoft Authenticator 等 30 秒动态口令，也可以直接粘贴 otpauth:// 链接。
+                </p>
               </div>
             </div>
           )}
 
+          {/* 2.5 纯离线二维码 */}
+          {activeTab === "qrcode" && <QrCodePanel onNotify={onNotify} />}
+
+          {/* 2.6 纯离线随机地址生成器 */}
+          {activeTab === "address" && <AddressGenPanel onNotify={onNotify} />}
+
           {/* 3. 编解码 & JSON */}
           {activeTab === "codec" && (
-            <div className="space-y-5">
-              <div className="rounded-xl border border-slate-800 bg-surface p-5 space-y-3">
+            <div className="space-y-4">
+              <div>
+                <h2 className="text-lg font-bold text-slate-100">编解码 &amp; JSON</h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  100% 离线 JSON 格式化/排序、Base64 / URL 编解码与时间戳互转。
+                </p>
+              </div>
+
+              <div className="space-y-3 rounded-2xl border border-slate-800 bg-surface p-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-sm font-semibold text-slate-100">
-                    JSON 格式化 / Base64 (UTF-8) / URL 编解码
-                  </h3>
+                  <h3 className="text-sm font-bold text-slate-100">JSON / Base64 / URL 转换</h3>
                   <div className="flex flex-wrap gap-1.5">
                     {[
                       ["json_fmt", "JSON 格式化"],
@@ -768,7 +878,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                               | "url_dec",
                           )
                         }
-                        className="rounded-lg bg-slate-800 px-2.5 py-1 text-xs text-slate-200 hover:bg-accent hover:text-white"
+                        className="rounded-lg border border-slate-800 bg-elevated/60 px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:border-accent-border hover:bg-accent-soft hover:text-accent"
                       >
                         {label}
                       </button>
@@ -778,22 +888,22 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
 
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                   <div>
-                    <div className="mb-1 text-[11px] text-slate-400">输入文本</div>
+                    <div className="mb-1 text-[11px] text-slate-500">输入文本</div>
                     <textarea
                       value={codecInput}
                       onChange={(e) => setCodecInput(e.target.value)}
-                      rows={8}
-                      className="w-full rounded-lg border border-slate-700 bg-canvas p-3 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                      rows={9}
+                      className="w-full rounded-xl border border-slate-700 bg-panel p-3 font-mono text-xs text-slate-100 outline-none focus:border-accent"
                     />
                   </div>
                   <div>
-                    <div className="mb-1 flex items-center justify-between text-[11px] text-slate-400">
+                    <div className="mb-1 flex items-center justify-between text-[11px] text-slate-500">
                       <span>转换结果</span>
                       {codecOutput && (
                         <button
                           type="button"
                           onClick={() => void copyText(codecOutput, "转换结果")}
-                          className="inline-flex items-center gap-1 text-accent hover:underline"
+                          className="inline-flex items-center gap-1 font-semibold text-accent hover:underline"
                         >
                           <Copy className="h-3 w-3" /> 复制
                         </button>
@@ -802,21 +912,21 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                     <textarea
                       readOnly
                       value={codecOutput}
-                      rows={8}
-                      className="w-full rounded-lg border border-slate-800 bg-code p-3 font-mono text-xs text-emerald-300 outline-none"
+                      rows={9}
+                      className="w-full rounded-xl border border-slate-800 bg-code p-3 font-mono text-xs text-accent outline-none"
                     />
                   </div>
                 </div>
 
                 {codecError && (
-                  <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+                  <div className="rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-xs text-red-400">
                     解析错误：{codecError}
                   </div>
                 )}
               </div>
 
-              <div className="rounded-xl border border-slate-800 bg-surface p-5 space-y-3">
-                <h3 className="text-sm font-semibold text-slate-100">Unix 时间戳互转</h3>
+              <div className="space-y-3 rounded-2xl border border-slate-800 bg-surface p-5">
+                <h3 className="text-sm font-bold text-slate-100">Unix 时间戳互转</h3>
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                   <div className="flex gap-2">
                     <input
@@ -824,12 +934,12 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                       value={tsInput}
                       onChange={(e) => setTsInput(e.target.value)}
                       placeholder="秒或毫秒时间戳"
-                      className="flex-1 rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                      className="flex-1 rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
                     />
                     <button
                       type="button"
                       onClick={handleTsToDate}
-                      className="rounded-lg bg-slate-800 px-3 py-2 text-xs text-slate-200 hover:bg-accent"
+                      className="rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-white hover:bg-accent-hover"
                     >
                       转日期
                     </button>
@@ -840,19 +950,19 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                       value={dateInput}
                       onChange={(e) => setDateInput(e.target.value)}
                       placeholder="ISO / 本地日期时间"
-                      className="flex-1 rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                      className="flex-1 rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
                     />
                     <button
                       type="button"
                       onClick={handleDateToTs}
-                      className="rounded-lg bg-slate-800 px-3 py-2 text-xs text-slate-200 hover:bg-accent"
+                      className="rounded-lg border border-accent-border bg-accent-soft px-3 py-2 text-xs font-semibold text-accent hover:brightness-95"
                     >
                       转时间戳
                     </button>
                   </div>
                 </div>
                 {tsOutput && (
-                  <pre className="rounded-lg border border-slate-800 bg-code p-3 font-mono text-xs text-emerald-300">
+                  <pre className="rounded-xl border border-slate-800 bg-code p-3 font-mono text-xs text-accent">
                     {tsOutput}
                   </pre>
                 )}
@@ -862,15 +972,21 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
 
           {/* 4. JWT · 哈希 · 密钥 */}
           {activeTab === "crypto" && (
-            <div className="space-y-5">
-              {/* JWT 解码 */}
-              <div className="rounded-xl border border-slate-800 bg-surface p-5 space-y-3">
+            <div className="space-y-4">
+              <div>
+                <h2 className="text-lg font-bold text-slate-100">JWT · 哈希 · 密钥</h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  全部由 Rust 本地加密原语离线完成，杜绝将敏感令牌或密码粘贴至在线网站。
+                </p>
+              </div>
+
+              <div className="space-y-3 rounded-2xl border border-slate-800 bg-surface p-5">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-semibold text-slate-100">JWT 离线解码</h3>
+                  <h3 className="text-sm font-bold text-slate-100">JWT 离线解码</h3>
                   <button
                     type="button"
                     onClick={() => void handleDecodeJwt()}
-                    className="rounded-lg bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover"
+                    className="rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-accent-hover"
                   >
                     解码 JWT
                   </button>
@@ -880,39 +996,39 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                   onChange={(e) => setJwtInput(e.target.value)}
                   rows={3}
                   placeholder="粘贴 JWT 字符串（支持自动剥离 Bearer 前缀）"
-                  className="w-full rounded-lg border border-slate-700 bg-canvas p-3 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                  className="w-full rounded-xl border border-slate-700 bg-panel p-3 font-mono text-xs text-slate-100 outline-none focus:border-accent"
                 />
                 {jwtError && (
-                  <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+                  <div className="rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-xs text-red-400">
                     {jwtError}
                   </div>
                 )}
                 {jwtResult && (
                   <div className="space-y-3">
                     <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-slate-200">
+                      <span className="rounded bg-elevated px-2 py-0.5 font-mono text-slate-200">
                         算法：{jwtResult.algorithm ?? "未知"}
                       </span>
                       {jwtResult.expired !== null && jwtResult.expired !== undefined && (
                         <span
-                          className={`rounded-full px-2.5 py-0.5 font-medium ${
+                          className={`rounded-full px-2.5 py-0.5 font-semibold ${
                             jwtResult.expired
-                              ? "bg-red-500/20 text-red-300"
-                              : "bg-emerald-500/20 text-emerald-300"
+                              ? "bg-red-500/15 text-red-400"
+                              : "bg-accent-soft text-accent"
                           }`}
                         >
                           {jwtResult.remainingHint ?? (jwtResult.expired ? "已过期" : "有效")}
                         </span>
                       )}
                       {jwtResult.expiresAt && (
-                        <span className="text-slate-400">过期时间：{jwtResult.expiresAt}</span>
+                        <span className="text-slate-500">过期时间：{jwtResult.expiresAt}</span>
                       )}
                     </div>
                     <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                      <pre className="overflow-auto rounded-lg border border-slate-800 bg-code p-3 font-mono text-xs text-sky-300">
+                      <pre className="overflow-auto rounded-xl border border-slate-800 bg-code p-3 font-mono text-xs text-sky-400">
                         {JSON.stringify(jwtResult.header, null, 2)}
                       </pre>
-                      <pre className="overflow-auto rounded-lg border border-slate-800 bg-code p-3 font-mono text-xs text-emerald-300">
+                      <pre className="overflow-auto rounded-xl border border-slate-800 bg-code p-3 font-mono text-xs text-accent">
                         {JSON.stringify(jwtResult.payload, null, 2)}
                       </pre>
                     </div>
@@ -920,16 +1036,15 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                 )}
               </div>
 
-              {/* 哈希摘要 */}
-              <div className="rounded-xl border border-slate-800 bg-surface p-5 space-y-3">
+              <div className="space-y-3 rounded-2xl border border-slate-800 bg-surface p-5">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-semibold text-slate-100">
+                  <h3 className="text-sm font-bold text-slate-100">
                     文本哈希摘要（SHA-1 / SHA-256 / SHA-512）
                   </h3>
                   <button
                     type="button"
                     onClick={() => void handleComputeHashes()}
-                    className="rounded-lg bg-slate-800 px-3.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-accent hover:text-white"
+                    className="rounded-lg border border-accent-border bg-accent-soft px-3.5 py-1.5 text-xs font-semibold text-accent hover:brightness-95"
                   >
                     计算摘要
                   </button>
@@ -939,7 +1054,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                   value={hashInput}
                   onChange={(e) => setHashInput(e.target.value)}
                   placeholder="输入任意 UTF-8 文本..."
-                  className="w-full rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                  className="w-full rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
                 />
                 {hashResult && (
                   <div className="space-y-2 text-xs">
@@ -950,10 +1065,10 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                     ].map(([label, digest]) => (
                       <div
                         key={label}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-code px-3 py-2"
+                        className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-code px-3 py-2"
                       >
-                        <span className="w-16 shrink-0 font-semibold text-slate-400">{label}</span>
-                        <code className="flex-1 truncate font-mono text-emerald-300">{digest}</code>
+                        <span className="w-16 shrink-0 font-semibold text-slate-500">{label}</span>
+                        <code className="flex-1 truncate font-mono text-accent">{digest}</code>
                         <button
                           type="button"
                           onClick={() => void copyText(digest, `${label} 摘要`)}
@@ -967,23 +1082,20 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                 )}
               </div>
 
-              {/* 强密码 & UUID */}
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                <div className="rounded-xl border border-slate-800 bg-surface p-5 space-y-3">
+                <div className="space-y-3 rounded-2xl border border-slate-800 bg-surface p-5">
                   <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-semibold text-slate-100">
-                      安全随机密码（OsRng）
-                    </h3>
+                    <h3 className="text-sm font-bold text-slate-100">安全随机密码（OsRng）</h3>
                     <button
                       type="button"
                       onClick={() => void handleGeneratePasswords()}
-                      className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover"
+                      className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-hover"
                     >
                       <Wand2 className="h-3.5 w-3.5" />
                       生成密码
                     </button>
                   </div>
-                  <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400">
                     <label className="flex items-center gap-1">
                       长度
                       <input
@@ -992,7 +1104,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                         max={128}
                         value={pwdLen}
                         onChange={(e) => setPwdLen(Number(e.target.value))}
-                        className="w-14 rounded border border-slate-700 bg-canvas px-1.5 py-0.5 text-center"
+                        className="w-14 rounded-lg border border-slate-700 bg-panel px-1.5 py-0.5 text-center text-slate-100"
                       />
                     </label>
                     <label className="flex items-center gap-1">
@@ -1003,23 +1115,23 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                         max={20}
                         value={pwdCount}
                         onChange={(e) => setPwdCount(Number(e.target.value))}
-                        className="w-12 rounded border border-slate-700 bg-canvas px-1.5 py-0.5 text-center"
+                        className="w-12 rounded-lg border border-slate-700 bg-panel px-1.5 py-0.5 text-center text-slate-100"
                       />
                     </label>
                     <label className="flex items-center gap-1">
-                      <input type="checkbox" checked={pwdUpper} onChange={(e) => setPwdUpper(e.target.checked)} />
+                      <input type="checkbox" checked={pwdUpper} onChange={(e) => setPwdUpper(e.target.checked)} className="accent-accent" />
                       大写
                     </label>
                     <label className="flex items-center gap-1">
-                      <input type="checkbox" checked={pwdLower} onChange={(e) => setPwdLower(e.target.checked)} />
+                      <input type="checkbox" checked={pwdLower} onChange={(e) => setPwdLower(e.target.checked)} className="accent-accent" />
                       小写
                     </label>
                     <label className="flex items-center gap-1">
-                      <input type="checkbox" checked={pwdDigits} onChange={(e) => setPwdDigits(e.target.checked)} />
+                      <input type="checkbox" checked={pwdDigits} onChange={(e) => setPwdDigits(e.target.checked)} className="accent-accent" />
                       数字
                     </label>
                     <label className="flex items-center gap-1">
-                      <input type="checkbox" checked={pwdSymbols} onChange={(e) => setPwdSymbols(e.target.checked)} />
+                      <input type="checkbox" checked={pwdSymbols} onChange={(e) => setPwdSymbols(e.target.checked)} className="accent-accent" />
                       符号
                     </label>
                   </div>
@@ -1028,7 +1140,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                       {pwdList.map((p, idx) => (
                         <div
                           key={idx}
-                          className="flex items-center justify-between gap-2 rounded-lg bg-code px-3 py-1.5 font-mono text-xs text-slate-100"
+                          className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-code px-3 py-1.5 font-mono text-xs text-slate-100"
                         >
                           <span className="truncate">{p}</span>
                           <button
@@ -1044,19 +1156,19 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                   )}
                 </div>
 
-                <div className="rounded-xl border border-slate-800 bg-surface p-5 space-y-3">
+                <div className="space-y-3 rounded-2xl border border-slate-800 bg-surface p-5">
                   <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-semibold text-slate-100">UUID v4 批量生成</h3>
+                    <h3 className="text-sm font-bold text-slate-100">UUID v4 批量生成</h3>
                     <button
                       type="button"
                       onClick={() => void handleGenerateUuids()}
-                      className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-accent hover:text-white"
+                      className="rounded-lg border border-accent-border bg-accent-soft px-3 py-1.5 text-xs font-semibold text-accent hover:brightness-95"
                     >
                       生成 5 个
                     </button>
                   </div>
                   {uuidList.length === 0 ? (
-                    <div className="rounded-lg border border-dashed border-slate-800 p-6 text-center text-xs text-slate-500">
+                    <div className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-500">
                       点击右上角生成随机 UUID v4
                     </div>
                   ) : (
@@ -1064,7 +1176,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                       {uuidList.map((u) => (
                         <div
                           key={u}
-                          className="flex items-center justify-between gap-2 rounded-lg bg-code px-3 py-1.5 font-mono text-xs text-emerald-300"
+                          className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-code px-3 py-1.5 font-mono text-xs text-accent"
                         >
                           <span className="truncate">{u}</span>
                           <button
@@ -1083,83 +1195,236 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
             </div>
           )}
 
-          {/* 5. 网络探测 */}
-          {activeTab === "network" && (
-            <div className="rounded-xl border border-slate-800 bg-surface p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <h3 className="text-sm font-semibold text-slate-100">TCP 端口连通性与 DNS 解析探测</h3>
-                <div className="flex items-center gap-1.5 text-xs">
-                  {[
-                    ["127.0.0.1", "3306", "MySQL :3306"],
-                    ["127.0.0.1", "6379", "Redis :6379"],
-                    ["127.0.0.1", "5173", "Vite :5173"],
-                  ].map(([h, p, label]) => (
+          {/* 5. 网络检测 */}
+          {activeTab === "network" && <NetworkCheckPanel onNotify={onNotify} />}
+          {/* 6. 时间戳转换（独立纯离线高频工具） */}
+          {activeTab === "timestamp" && (
+            <div className="space-y-4">
+              <div>
+                <h2 className="text-lg font-bold text-slate-100">时间戳转换</h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  实时 Unix 时钟与本地 / UTC / ISO 日期格式双向即时换算。
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-surface px-4 py-3">
+                  <div>
+                    <div className="text-[11px] text-slate-500">当前秒级时间戳</div>
+                    <div className="mt-0.5 font-mono text-base font-bold tabular-nums text-slate-100">
+                      {Math.floor(nowMs / 1000)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void copyText(String(Math.floor(nowMs / 1000)), "秒级时间戳")}
+                    className="rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-xs text-slate-300 hover:bg-elevated"
+                  >
+                    复制
+                  </button>
+                </div>
+                <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-surface px-4 py-3">
+                  <div>
+                    <div className="text-[11px] text-slate-500">当前毫秒时间戳</div>
+                    <div className="mt-0.5 font-mono text-base font-bold tabular-nums text-slate-100">
+                      {nowMs}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void copyText(String(nowMs), "毫秒时间戳")}
+                    className="rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-xs text-slate-300 hover:bg-elevated"
+                  >
+                    复制
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                <div className="space-y-3 rounded-2xl border border-slate-800 bg-surface p-5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-bold text-slate-100">时间戳 → 日期</span>
+                    <div className="flex rounded-lg bg-elevated p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setUnixUnit("s")}
+                        className={`rounded px-2 py-0.5 font-medium ${
+                          unixUnit === "s" ? "bg-panel text-slate-100 shadow-xs" : "text-slate-400"
+                        }`}
+                      >
+                        秒
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setUnixUnit("ms")}
+                        className={`rounded px-2 py-0.5 font-medium ${
+                          unixUnit === "ms" ? "bg-panel text-slate-100 shadow-xs" : "text-slate-400"
+                        }`}
+                      >
+                        毫秒
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="text"
+                    value={unixValue}
+                    onChange={(e) => setUnixValue(e.target.value)}
+                    placeholder="输入 Unix 时间戳"
+                    className="w-full rounded-lg border border-slate-700 bg-code px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                  />
+                  {parsedUnixDate ? (
+                    <div className="space-y-1.5 rounded-xl border border-slate-800 bg-code p-3 font-mono text-xs">
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-500">本地时间</span>
+                        <span className="tabular-nums text-slate-100">
+                          {parsedUnixDate.toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-500">ISO 8601</span>
+                        <span className="tabular-nums text-slate-100">
+                          {parsedUnixDate.toISOString()}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-500">UTC</span>
+                        <span className="tabular-nums text-slate-100">
+                          {parsedUnixDate.toUTCString()}
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-xs text-red-400">请输入合法的数字时间戳</div>
+                  )}
+                </div>
+
+                <div className="space-y-3 rounded-2xl border border-slate-800 bg-surface p-5">
+                  <div className="text-sm font-bold text-slate-100">日期 → 时间戳</div>
+                  <input
+                    type="text"
+                    value={isoInput}
+                    onChange={(e) => setIsoInput(e.target.value)}
+                    placeholder="例如：2026-12-21 18:30:00"
+                    className="w-full rounded-lg border border-slate-700 bg-code px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                  />
+                  {parsedIsoMs !== null ? (
+                    <div className="space-y-1.5 rounded-xl border border-slate-800 bg-code p-3 font-mono text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-500">秒 (s)</span>
+                        <span className="tabular-nums text-slate-100">
+                          {Math.floor(parsedIsoMs / 1000)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-500">毫秒 (ms)</span>
+                        <span className="tabular-nums text-slate-100">{parsedIsoMs}</span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-xs text-red-400">无法解析当前日期格式</div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 7. 正则测试（独立纯离线高频工具） */}
+          {activeTab === "regex" && (
+            <div className="space-y-4">
+              <div>
+                <h2 className="text-lg font-bold text-slate-100">正则测试</h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  实时匹配文本、展示捕获组并内置常用规则模板。
+                </p>
+              </div>
+
+              <div className="space-y-3 rounded-2xl border border-slate-800 bg-surface p-5">
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="text-slate-500">常用预设：</span>
+                  {REGEX_PRESETS.map((p) => (
                     <button
-                      key={label}
+                      key={p.label}
                       type="button"
                       onClick={() => {
-                        setProbeHost(h);
-                        setProbePort(p);
-                        void handleProbeTcp(h, p);
+                        setRegexPattern(p.pattern);
+                        setRegexText(p.sample);
                       }}
-                      className="rounded-lg bg-slate-800 px-2.5 py-1 text-slate-300 hover:bg-slate-700"
+                      className="rounded-md border border-slate-800 bg-panel px-2 py-0.5 text-slate-400 transition hover:border-accent-border hover:text-accent"
                     >
-                      {label}
+                      {p.label}
                     </button>
                   ))}
                 </div>
-              </div>
 
-              <div className="flex flex-wrap gap-2">
-                <input
-                  type="text"
-                  value={probeHost}
-                  onChange={(e) => setProbeHost(e.target.value)}
-                  placeholder="主机名或 IP（如 127.0.0.1）"
-                  className="min-w-60 flex-1 rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
-                />
-                <input
-                  type="text"
-                  value={probePort}
-                  onChange={(e) => setProbePort(e.target.value)}
-                  placeholder="端口"
-                  className="w-24 rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
-                />
-                <button
-                  type="button"
-                  onClick={() => void handleProbeTcp()}
-                  disabled={probeLoading}
-                  className="rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
-                >
-                  {probeLoading ? "探测中..." : "开始探测"}
-                </button>
-              </div>
-
-              {probeError && (
-                <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">
-                  {probeError}
-                </div>
-              )}
-
-              {probeResult && (
-                <div
-                  className={`rounded-xl border p-4 text-xs ${
-                    probeResult.reachable
-                      ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-200"
-                      : "border-red-500/40 bg-red-500/10 text-red-200"
-                  }`}
-                >
-                  <div className="font-semibold">
-                    {probeResult.reachable ? "端口可达" : "无法连接"} · 耗时 {probeResult.elapsedMs} ms
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="text"
+                    value={regexPattern}
+                    onChange={(e) => setRegexPattern(e.target.value)}
+                    placeholder="输入正则表达式..."
+                    aria-label="正则表达式"
+                    className="min-w-60 flex-1 rounded-lg border border-slate-700 bg-code px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                  />
+                  <div className="flex items-center gap-1 rounded-lg border border-slate-700 bg-code px-2 py-1 text-xs">
+                    {(["g", "i", "m"] as const).map((flag) => {
+                      const on = regexFlags.includes(flag);
+                      return (
+                        <button
+                          key={flag}
+                          type="button"
+                          onClick={() =>
+                            setRegexFlags((prev) =>
+                              prev.includes(flag) ? prev.replace(flag, "") : `${prev}${flag}`,
+                            )
+                          }
+                          className={`rounded px-1.5 py-0.5 font-mono font-bold ${
+                            on ? "bg-accent-soft text-accent" : "text-slate-500"
+                          }`}
+                        >
+                          {flag}
+                        </button>
+                      );
+                    })}
                   </div>
-                  <div className="mt-1.5">{probeResult.message}</div>
-                  {probeResult.resolvedIps.length > 0 && (
-                    <div className="mt-2 font-mono text-[11px] opacity-90">
-                      解析 IP：{probeResult.resolvedIps.join(", ")}
+                </div>
+
+                {regexEval.error && (
+                  <div className="rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-xs text-red-400">
+                    正则语法错误：{regexEval.error}
+                  </div>
+                )}
+
+                <textarea
+                  rows={5}
+                  value={regexText}
+                  onChange={(e) => setRegexText(e.target.value)}
+                  placeholder="在此粘贴待测试文本..."
+                  className="w-full rounded-xl border border-slate-700 bg-code p-3 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                />
+
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-slate-200">
+                    匹配结果（{regexEval.matches.length} 项）
+                  </div>
+                  {regexEval.matches.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-800 px-4 py-6 text-center text-xs text-slate-500">
+                      未命中任何匹配
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-2">
+                      {regexEval.matches.map((m, idx) => (
+                        <span
+                          key={`${idx}-${m.index}`}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-accent-border bg-accent-soft px-2.5 py-1 font-mono text-xs text-accent"
+                        >
+                          <span className="text-[10px] opacity-70">#{idx + 1}</span>
+                          <span>{m[0]}</span>
+                        </span>
+                      ))}
                     </div>
                   )}
                 </div>
-              )}
+              </div>
             </div>
           )}
         </div>
