@@ -12,23 +12,24 @@ use oxihelm_ops::SshSessionManager;
 use oxihelm_runtime::RuntimeServiceManager;
 use oxihelm_test::MitmProxyManager;
 use oxihelm_types::{
-    ActionDomain, AiChatInput, AiChatReply, AiConfigView, AppOverview, CapturedHttpDetail,
-    CapturedHttpSummary, ConnectionSummary, DbQueryInput, DbQueryResult, DbSchemaTree,
-    DbTestResult, DockerContainerAction, DockerContainerActionInput, DockerContainerLogsInput,
-    DockerContainerLogsResult, DockerContainerSummary, DockerImageSummary, DockerOverview,
-    DockerRemoveImageInput, EnvironmentTag, GenerateTestCasesInput, GenerateTestCasesResult,
-    HashDigestResult, HostMetricsSnapshot, HttpRequestInput, HttpResponseResult, JwtDecodeResult,
-    KillProcessInput, KillProcessResult, LoadTestInput, LoadTestResult, LocalRuntimeInfo,
-    ManagedServiceConfig, ManagedServiceStatus, McpClientConfigInfo, McpToolBrief, MitmCaInfo,
-    MitmListFilter, MitmProxyStatus, MitmStartInput, ModuleCapability, OxiError, OxiResult,
-    ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo, RedisCommandInput, RedisCommandResult,
-    RedisKeyDetail, RedisKeyEntry, RedisScanInput, RegisterServiceConnectionInput, RiskAssessInput,
-    RiskAssessment, RiskLevel, RunTestSuiteInput, RuntimeDeleteServiceInput, RuntimeServiceAction,
-    RuntimeServiceActionInput, RuntimeServiceLogsResult, SaveAiConfigInput, SaveConnectionInput,
-    SaveHttpRequestInput, SaveManagedServiceInput, SaveTotpInput, SavedHttpRequest,
-    ServiceTemplateItem, SftpDeleteInput, SftpListResult, SftpWriteTextInput, SshExecInput,
-    SshExecResult, SshTerminalOpened, SshTestResult, TcpProbeResult, TestSuiteRunResult,
-    TotpAccountView, TotpCodeSnapshot, VaultExportResult, VaultImportInput, VaultImportMode,
+    ActionDomain, AiChatInput, AiChatReply, AiConfigView, AppOverview, AuditLogEntry,
+    CapturedHttpDetail, CapturedHttpSummary, ConnectionSummary, DbQueryInput, DbQueryResult,
+    DbSchemaTree, DbTestResult, DockerContainerAction, DockerContainerActionInput,
+    DockerContainerLogsInput, DockerContainerLogsResult, DockerContainerSummary,
+    DockerImageSummary, DockerOverview, DockerRemoveImageInput, EnvironmentTag,
+    GenerateTestCasesInput, GenerateTestCasesResult, HashDigestResult, HostMetricsSnapshot,
+    HttpRequestInput, HttpResponseResult, JwtDecodeResult, KillProcessInput, KillProcessResult,
+    LoadTestInput, LoadTestResult, LocalRuntimeInfo, ManagedServiceConfig, ManagedServiceStatus,
+    McpClientConfigInfo, McpToolBrief, MitmCaInfo, MitmListFilter, MitmProxyStatus, MitmStartInput,
+    ModuleCapability, OxiError, OxiResult, ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo,
+    RedisCommandInput, RedisCommandResult, RedisKeyDetail, RedisKeyEntry, RedisScanInput,
+    RegisterServiceConnectionInput, RiskAssessInput, RiskAssessment, RiskLevel, RunTestSuiteInput,
+    RuntimeDeleteServiceInput, RuntimeServiceAction, RuntimeServiceActionInput,
+    RuntimeServiceLogsResult, SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput,
+    SaveManagedServiceInput, SaveTotpInput, SavedHttpRequest, ServiceTemplateItem, SftpDeleteInput,
+    SftpListResult, SftpWriteTextInput, SshExecInput, SshExecResult, SshTerminalOpened,
+    SshTestResult, TcpProbeResult, TestSuiteRunResult, TotpAccountView, TotpCodeSnapshot,
+    VaultChangePasswordInput, VaultExportResult, VaultImportInput, VaultImportMode,
     VaultImportResult, VaultStatus,
 };
 use oxihelm_vault::VaultStore;
@@ -128,7 +129,65 @@ impl OxiHelmCore {
             .vault
             .lock()
             .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
-        guard.export_encrypted_bundle(backup_password)
+        let exported = guard.export_encrypted_bundle(backup_password)?;
+        let _ = guard.append_audit_log(
+            "vault",
+            "EXPORT_OXHVAULT",
+            RiskLevel::L1WriteChange,
+            "vault export .oxhvault",
+            true,
+            "已导出 E2EE 加密备份信封",
+        );
+        Ok(exported)
+    }
+
+    /// 原子轮换保险库主密码（事务性重加密全部凭证，绝不记录密码明文）。
+    pub fn vault_change_password(&self, input: VaultChangePasswordInput) -> OxiResult<VaultStatus> {
+        let mut guard = self
+            .vault
+            .lock()
+            .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
+        let status = guard.change_master_password(&input.old_password, &input.new_password)?;
+        let _ = guard.append_audit_log(
+            "vault",
+            "MASTER_PASSWORD",
+            RiskLevel::L2Destructive,
+            "vault passwd",
+            true,
+            "主密码已原子轮换并完成全表重加密",
+        );
+        Ok(status)
+    }
+
+    /// 查询本地脱敏安全审计日志（仅解锁态可读）。
+    pub fn audit_list_logs(&self, limit: usize) -> OxiResult<Vec<AuditLogEntry>> {
+        let guard = self
+            .vault
+            .lock()
+            .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
+        guard.list_audit_logs(limit)
+    }
+
+    /// 内部静默记录安全审计日志（不阻断主业务流程）。
+    fn record_audit(
+        &self,
+        domain: ActionDomain,
+        target: &str,
+        risk_level: RiskLevel,
+        command: &str,
+        allowed: bool,
+        message: &str,
+    ) {
+        let domain_str = match domain {
+            ActionDomain::Sql => "sql",
+            ActionDomain::Shell => "shell",
+            ActionDomain::Redis => "redis",
+            ActionDomain::Http => "http",
+        };
+        if let Ok(guard) = self.vault.lock() {
+            let _ =
+                guard.append_audit_log(domain_str, target, risk_level, command, allowed, message);
+        }
     }
 
     /// 导入 `.oxhvault` 加密备份（强制经服务端风控：Merge 为 L1，Replace 为 L2 须口令 `REPLACE_VAULT`）。
@@ -320,27 +379,41 @@ impl OxiHelmCore {
             RiskLevel::L0ReadOnly => Ok(()),
             RiskLevel::L1WriteChange => {
                 if !confirmed {
-                    return Err(OxiError::RiskBlocked(format!(
-                        "需要二次确认：{}",
-                        assessment.summary
-                    )));
+                    let msg = format!("需要二次确认：{}", assessment.summary);
+                    self.record_audit(domain, target_name, assessment.level, command, false, &msg);
+                    return Err(OxiError::RiskBlocked(msg));
                 }
+                self.record_audit(
+                    domain,
+                    target_name,
+                    assessment.level,
+                    command,
+                    true,
+                    "已二次确认放行",
+                );
                 Ok(())
             }
             RiskLevel::L2Destructive => {
                 if !confirmed {
-                    return Err(OxiError::RiskBlocked(format!(
-                        "高危红线拦截：{}",
-                        assessment.summary
-                    )));
+                    let msg = format!("高危红线拦截：{}", assessment.summary);
+                    self.record_audit(domain, target_name, assessment.level, command, false, &msg);
+                    return Err(OxiError::RiskBlocked(msg));
                 }
                 let expected = assessment.required_confirm_phrase.unwrap_or_default();
                 let actual = confirm_phrase.map(str::trim).unwrap_or_default();
                 if actual != expected {
-                    return Err(OxiError::RiskBlocked(format!(
-                        "高危确认口令不匹配，请输入 `{expected}` 后重试"
-                    )));
+                    let msg = format!("高危确认口令不匹配，请输入 `{expected}` 后重试");
+                    self.record_audit(domain, target_name, assessment.level, command, false, &msg);
+                    return Err(OxiError::RiskBlocked(msg));
                 }
+                self.record_audit(
+                    domain,
+                    target_name,
+                    assessment.level,
+                    command,
+                    true,
+                    "高危口令校验通过放行",
+                );
                 Ok(())
             }
         }

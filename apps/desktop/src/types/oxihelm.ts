@@ -900,3 +900,23 @@ export interface McpClientConfigInfo {
   configJson: string;
   tools: McpToolBrief[];
 }
+
+// ===========================================================================
+// 主密码轮换与本地安全审计日志共享类型（Phase 3.4）
+// ===========================================================================
+
+export interface VaultChangePasswordInput {
+  oldPassword: string;
+  newPassword: string;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  timestamp: string;
+  domain: string;
+  target: string;
+  riskLevel: RiskLevel;
+  commandPreview: string;
+  allowed: boolean;
+  message: string;
+}

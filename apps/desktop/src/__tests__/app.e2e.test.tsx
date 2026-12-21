@@ -162,6 +162,8 @@ const mocks = vi.hoisted(() => ({
   runtimeRegisterConnection: vi.fn(),
   vaultExportBundle: vi.fn(),
   vaultImportBundle: vi.fn(),
+  vaultChangePassword: vi.fn(),
+  auditListLogs: vi.fn(),
   mcpClientConfig: vi.fn(),
 }));
 
@@ -491,6 +493,8 @@ vi.mock("../lib/bridge", () => ({
     runtimeRegisterConnection: mocks.runtimeRegisterConnection,
     vaultExportBundle: mocks.vaultExportBundle,
     vaultImportBundle: mocks.vaultImportBundle,
+    vaultChangePassword: mocks.vaultChangePassword,
+    auditListLogs: mocks.auditListLogs,
     mcpClientConfig: mocks.mcpClientConfig,
     aiChat: vi.fn(async () => ({
       reply: "建议先查询表数据：",
@@ -587,6 +591,13 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
       totpImported: 1,
       aiConfigImported: true,
     });
+    mocks.vaultChangePassword.mockResolvedValue({
+      initialized: true,
+      unlocked: true,
+      dataDir: "C:\\demo",
+      connectionCount: 0,
+    });
+    mocks.auditListLogs.mockResolvedValue([]);
     mocks.mcpClientConfig.mockResolvedValue({
       binaryName: "oxihelm-mcp",
       dataDir: "C:\\Users\\demo\\AppData\\Local\\OxiHelm",
@@ -1428,5 +1439,68 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
         }),
       ),
     );
+  });
+
+  it("13. 设置工作台：修改主密码、自动锁定超时配置与本地安全审计日志展示", async () => {
+    mocks.auditListLogs.mockResolvedValue([
+      {
+        id: 1,
+        timestamp: new Date().toISOString(),
+        domain: "sql",
+        target: "prod-mysql",
+        riskLevel: "l2_destructive",
+        commandPreview: "DROP TABLE orders;",
+        allowed: false,
+        message: "高危红线拦截",
+      },
+      {
+        id: 2,
+        timestamp: new Date().toISOString(),
+        domain: "http",
+        target: "api-gw",
+        riskLevel: "l1_write_change",
+        commandPreview: "POST https://api.example.com token=***REDACTED***",
+        allowed: true,
+        message: "已二次确认放行",
+      },
+    ]);
+
+    const user = userEvent.setup();
+    await unlockFreshApp(user);
+    await user.click(screen.getByRole("button", { name: "设置" }));
+
+    // 1. 验证审计日志加载与脱敏展示
+    expect(await screen.findByText("DROP TABLE orders;")).toBeInTheDocument();
+    expect(screen.getByText(/token=\*\*\*REDACTED\*\*\*/)).toBeInTheDocument();
+    expect(screen.getByText("L2 高危")).toBeInTheDocument();
+    expect(screen.getByText("拦截")).toBeInTheDocument();
+
+    // 2. 切换闲置自动锁定时间并持久化到 localStorage
+    const lockSelect = screen.getByLabelText("闲置自动锁定");
+    await user.selectOptions(lockSelect, "5");
+    expect(window.localStorage.getItem("oxihelm.autoLockMinutes")).toBe("5");
+
+    // 3. 修改主密码（两次不一致拦截 -> 合法改密成功）
+    const oldInput = screen.getByPlaceholderText("输入当前主密码");
+    const newInput = screen.getByPlaceholderText("输入新主密码（至少 6 位）");
+    const confirmInput = screen.getByPlaceholderText("再次输入新主密码");
+    await user.type(oldInput, "OxiTest#2026");
+    await user.type(newInput, "NewPass#2027");
+    await user.type(confirmInput, "Mismatch#000");
+    await user.click(screen.getByRole("button", { name: "修改主密码" }));
+    expect(await screen.findByText("两次输入的新主密码不一致")).toBeInTheDocument();
+
+    await user.clear(confirmInput);
+    await user.type(confirmInput, "NewPass#2027");
+    await user.click(screen.getByRole("button", { name: "修改主密码" }));
+    expect(await screen.findByText("主密码已原子轮换并完成全表重加密")).toBeInTheDocument();
+    expect(mocks.vaultChangePassword).toHaveBeenCalledWith({
+      oldPassword: "OxiTest#2026",
+      newPassword: "NewPass#2027",
+    });
+
+    // 4. 手动刷新审计日志
+    await user.click(screen.getByRole("button", { name: "刷新审计日志" }));
+    await waitFor(() => expect(mocks.auditListLogs.mock.calls.length).toBeGreaterThanOrEqual(2));
   });
 });

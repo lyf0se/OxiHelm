@@ -9,9 +9,9 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use oxihelm_core::OxiHelmCore;
 use oxihelm_types::{
-    AiChatInput, AiChatReply, AiConfigView, AppOverview, CapturedHttpDetail, CapturedHttpSummary,
-    ConnectionSummary, DbQueryInput, DbQueryResult, DbSchemaTree, DbTestResult,
-    DockerContainerActionInput, DockerContainerLogsInput, DockerContainerLogsResult,
+    AiChatInput, AiChatReply, AiConfigView, AppOverview, AuditLogEntry, CapturedHttpDetail,
+    CapturedHttpSummary, ConnectionSummary, DbQueryInput, DbQueryResult, DbSchemaTree,
+    DbTestResult, DockerContainerActionInput, DockerContainerLogsInput, DockerContainerLogsResult,
     DockerContainerSummary, DockerImageSummary, DockerOverview, DockerRemoveImageInput,
     GenerateTestCasesInput, GenerateTestCasesResult, HashDigestResult, HostMetricsSnapshot,
     HttpRequestInput, HttpResponseResult, JwtDecodeResult, KillProcessInput, KillProcessResult,
@@ -24,7 +24,7 @@ use oxihelm_types::{
     SaveManagedServiceInput, SaveTotpInput, SavedHttpRequest, ServiceTemplateItem, SftpDeleteInput,
     SftpListResult, SftpWriteTextInput, SshExecInput, SshExecResult, SshTerminalOpened,
     SshTestResult, TcpProbeResult, TestSuiteRunResult, TotpAccountView, TotpCodeSnapshot,
-    VaultExportResult, VaultImportInput, VaultImportResult, VaultStatus,
+    VaultChangePasswordInput, VaultExportResult, VaultImportInput, VaultImportResult, VaultStatus,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -90,6 +90,22 @@ fn vault_import_bundle(
 #[tauri::command]
 fn mcp_client_config(state: State<'_, AppState>) -> Result<McpClientConfigInfo, String> {
     state.core.mcp_client_config().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn vault_change_password(
+    state: State<'_, AppState>,
+    input: VaultChangePasswordInput,
+) -> Result<VaultStatus, String> {
+    state
+        .core
+        .vault_change_password(input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn audit_list_logs(state: State<'_, AppState>, limit: usize) -> Result<Vec<AuditLogEntry>, String> {
+    state.core.audit_list_logs(limit).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -847,6 +863,8 @@ pub fn run() {
             vault_lock,
             vault_export_bundle,
             vault_import_bundle,
+            vault_change_password,
+            audit_list_logs,
             mcp_client_config,
             list_connections,
             save_connection,

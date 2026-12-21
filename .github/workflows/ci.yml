@@ -10,8 +10,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  rust-check:
-    name: Rust 检查与测试
+  rust-check-ubuntu:
+    name: Rust 检查与测试 (Ubuntu)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,13 +25,27 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: 格式检查
         run: cargo fmt --all -- --check
-      - name: 核心引擎单元测试
+      - name: 核心引擎、CLI 与 MCP 单元测试
         run: cargo test --workspace --exclude oxihelm-desktop
-      - name: Clippy 静态检查
-        run: cargo clippy --workspace --exclude oxihelm-desktop --all-targets
+      - name: Clippy 严格静态检查
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  rust-check-windows:
+    name: Rust 检查与测试 (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: 核心引擎、CLI 与 MCP 单元测试
+        run: cargo test --workspace --exclude oxihelm-desktop
+      - name: Clippy 严格静态检查
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
   frontend-build:
-    name: 前端类型检查与构建
+    name: 前端类型检查、UI 测试与分包构建
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

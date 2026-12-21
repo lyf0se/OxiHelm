@@ -15,10 +15,10 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use oxihelm_types::{
-    AiConfigView, AiProviderKind, ConnectionKind, ConnectionSummary, EnvironmentTag, HttpHeader,
-    OxiError, OxiResult, SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput,
-    SaveTotpInput, SavedHttpRequest, TotpAccountView, TotpAlgorithm, VaultExportResult,
-    VaultImportMode, VaultImportResult, VaultStatus,
+    AiConfigView, AiProviderKind, AuditLogEntry, ConnectionKind, ConnectionSummary, EnvironmentTag,
+    HttpHeader, OxiError, OxiResult, RiskLevel, SaveAiConfigInput, SaveConnectionInput,
+    SaveHttpRequestInput, SaveTotpInput, SavedHttpRequest, TotpAccountView, TotpAlgorithm,
+    VaultExportResult, VaultImportMode, VaultImportResult, VaultStatus,
 };
 use rand::rngs::OsRng;
 use rand::RngCore;
@@ -119,6 +119,16 @@ impl VaultStore {
                 secret_ct_b64 TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS audit_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp TEXT NOT NULL,
+                domain TEXT NOT NULL,
+                target TEXT NOT NULL,
+                risk_level TEXT NOT NULL,
+                command_preview TEXT NOT NULL,
+                allowed INTEGER NOT NULL,
+                message TEXT NOT NULL
             );
             ",
         )
@@ -1500,6 +1510,318 @@ impl VaultStore {
         })
     }
 
+    // -----------------------------------------------------------------------
+    // 主密码原子事务轮换与本地脱敏审计日志（Phase 3.4）
+    // -----------------------------------------------------------------------
+
+    /// 原子轮换保险库主密码：验证旧密码后用新随机盐派生新主密钥，在单个事务内重加密全部密文表。
+    pub fn change_master_password(
+        &mut self,
+        old_password: &str,
+        new_password: &str,
+    ) -> OxiResult<VaultStatus> {
+        let current_key = MasterKey(self.require_master_key()?.0);
+
+        if new_password.chars().count() < 6 {
+            return Err(OxiError::Validation(
+                "新主密码长度不能少于 6 位".to_string(),
+            ));
+        }
+        if new_password == old_password {
+            return Err(OxiError::Validation(
+                "新主密码不能与原主密码相同".to_string(),
+            ));
+        }
+
+        // 读取并核对旧主密码校验字
+        let meta: Option<(String, String, String)> = self
+            .conn
+            .query_row(
+                "SELECT salt_b64, verifier_nonce_b64, verifier_ct_b64 FROM vault_meta WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| OxiError::Storage(format!("读取保险库元数据失败: {e}")))?;
+        let Some((old_salt_b64, old_v_nonce, old_v_ct)) = meta else {
+            return Err(OxiError::VaultNotInitialized);
+        };
+        let old_salt = B64
+            .decode(old_salt_b64)
+            .map_err(|e| OxiError::Crypto(format!("盐值解码失败: {e}")))?;
+        let check_key = derive_master_key(old_password, &old_salt)?;
+        let verifier = decrypt_with_aad(&check_key, &old_v_nonce, &old_v_ct, VERIFIER_AAD)
+            .map_err(|_| OxiError::InvalidMasterPassword)?;
+        if verifier.as_slice() != VAULT_VERIFIER_MAGIC {
+            return Err(OxiError::InvalidMasterPassword);
+        }
+
+        // 生成新盐与新主密钥，并提前计算新校验字与全部重加密密文（事务提交失败自动回滚且不修改内存主密钥）
+        let mut new_salt = [0u8; 16];
+        OsRng.fill_bytes(&mut new_salt);
+        let new_key = derive_master_key(new_password, &new_salt)?;
+        let (new_v_nonce, new_v_ct) =
+            encrypt_with_aad(&new_key, VAULT_VERIFIER_MAGIC, VERIFIER_AAD)?;
+
+        let mut re_conns: Vec<(String, String, String)> = Vec::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT id, secret_nonce_b64, secret_ct_b64 FROM connections
+                     WHERE secret_nonce_b64 IS NOT NULL AND secret_ct_b64 IS NOT NULL",
+                )
+                .map_err(|e| OxiError::Storage(format!("读取连接密文失败: {e}")))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                })
+                .map_err(|e| OxiError::Storage(format!("扫描连接密文失败: {e}")))?;
+            for item in rows {
+                let (id, nonce, ct) =
+                    item.map_err(|e| OxiError::Storage(format!("解析连接密文失败: {e}")))?;
+                let aad = connection_aad(&id);
+                let plain = zeroize::Zeroizing::new(decrypt_with_aad(
+                    &current_key,
+                    &nonce,
+                    &ct,
+                    aad.as_bytes(),
+                )?);
+                let (nn, nct) = encrypt_with_aad(&new_key, &plain, aad.as_bytes())?;
+                re_conns.push((id, nn, nct));
+            }
+        }
+
+        let mut re_http: Vec<(String, String, String)> = Vec::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, payload_nonce_b64, payload_ct_b64 FROM http_requests")
+                .map_err(|e| OxiError::Storage(format!("读取 HTTP 密文失败: {e}")))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                })
+                .map_err(|e| OxiError::Storage(format!("扫描 HTTP 密文失败: {e}")))?;
+            for item in rows {
+                let (id, nonce, ct) =
+                    item.map_err(|e| OxiError::Storage(format!("解析 HTTP 密文失败: {e}")))?;
+                let aad = http_req_aad(&id);
+                let plain = zeroize::Zeroizing::new(decrypt_with_aad(
+                    &current_key,
+                    &nonce,
+                    &ct,
+                    aad.as_bytes(),
+                )?);
+                let (nn, nct) = encrypt_with_aad(&new_key, &plain, aad.as_bytes())?;
+                re_http.push((id, nn, nct));
+            }
+        }
+
+        let re_ai: Option<(String, String)> = {
+            let row: Option<(String, String)> = self
+                .conn
+                .query_row(
+                    "SELECT key_nonce_b64, key_ct_b64 FROM ai_settings
+                     WHERE id = 1 AND key_nonce_b64 IS NOT NULL AND key_ct_b64 IS NOT NULL",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| OxiError::Storage(format!("读取 AI 密钥密文失败: {e}")))?;
+            match row {
+                Some((nonce, ct)) => {
+                    let plain = zeroize::Zeroizing::new(decrypt_with_aad(
+                        &current_key,
+                        &nonce,
+                        &ct,
+                        AI_SETTINGS_AAD,
+                    )?);
+                    Some(encrypt_with_aad(&new_key, &plain, AI_SETTINGS_AAD)?)
+                }
+                None => None,
+            }
+        };
+
+        let mut re_totp: Vec<(String, String, String)> = Vec::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, secret_nonce_b64, secret_ct_b64 FROM totp_entries")
+                .map_err(|e| OxiError::Storage(format!("读取 2FA 密文失败: {e}")))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                })
+                .map_err(|e| OxiError::Storage(format!("扫描 2FA 密文失败: {e}")))?;
+            for item in rows {
+                let (id, nonce, ct) =
+                    item.map_err(|e| OxiError::Storage(format!("解析 2FA 密文失败: {e}")))?;
+                let aad = totp_aad(&id);
+                let plain = zeroize::Zeroizing::new(decrypt_with_aad(
+                    &current_key,
+                    &nonce,
+                    &ct,
+                    aad.as_bytes(),
+                )?);
+                let (nn, nct) = encrypt_with_aad(&new_key, &plain, aad.as_bytes())?;
+                re_totp.push((id, nn, nct));
+            }
+        }
+
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| OxiError::Storage(format!("开启主密码轮换事务失败: {e}")))?;
+
+        tx.execute(
+            "UPDATE vault_meta SET salt_b64 = ?1, verifier_nonce_b64 = ?2, verifier_ct_b64 = ?3 WHERE id = 1",
+            params![B64.encode(new_salt), new_v_nonce, new_v_ct],
+        )
+        .map_err(|e| OxiError::Storage(format!("更新保险库主密码校验字失败: {e}")))?;
+
+        for (id, nn, nct) in re_conns {
+            tx.execute(
+                "UPDATE connections SET secret_nonce_b64 = ?1, secret_ct_b64 = ?2 WHERE id = ?3",
+                params![nn, nct, id],
+            )
+            .map_err(|e| OxiError::Storage(format!("更新连接密文失败: {e}")))?;
+        }
+        for (id, nn, nct) in re_http {
+            tx.execute(
+                "UPDATE http_requests SET payload_nonce_b64 = ?1, payload_ct_b64 = ?2 WHERE id = ?3",
+                params![nn, nct, id],
+            )
+            .map_err(|e| OxiError::Storage(format!("更新 HTTP 密文失败: {e}")))?;
+        }
+        if let Some((nn, nct)) = re_ai {
+            tx.execute(
+                "UPDATE ai_settings SET key_nonce_b64 = ?1, key_ct_b64 = ?2 WHERE id = 1",
+                params![nn, nct],
+            )
+            .map_err(|e| OxiError::Storage(format!("更新 AI 密钥密文失败: {e}")))?;
+        }
+        for (id, nn, nct) in re_totp {
+            tx.execute(
+                "UPDATE totp_entries SET secret_nonce_b64 = ?1, secret_ct_b64 = ?2 WHERE id = ?3",
+                params![nn, nct, id],
+            )
+            .map_err(|e| OxiError::Storage(format!("更新 2FA 密文失败: {e}")))?;
+        }
+
+        tx.commit()
+            .map_err(|e| OxiError::Storage(format!("提交主密码轮换事务失败: {e}")))?;
+
+        // 仅在事务成功提交后切换内存主密钥，旧密钥释放时自动 zeroize
+        self.master_key = Some(new_key);
+        self.status()
+    }
+
+    /// 追加一条已脱敏的本地安全审计日志，并自动裁剪仅保留最新 500 条。
+    pub fn append_audit_log(
+        &self,
+        domain: &str,
+        target: &str,
+        risk_level: RiskLevel,
+        command_preview: &str,
+        allowed: bool,
+        message: &str,
+    ) -> OxiResult<()> {
+        let now_str = Utc::now().to_rfc3339();
+        let level_str = enum_to_snake(&risk_level)?;
+        let scrubbed_cmd = sanitize_audit_preview(command_preview);
+        let scrubbed_msg = sanitize_audit_preview(message);
+
+        self.conn
+            .execute(
+                "INSERT INTO audit_logs (timestamp, domain, target, risk_level, command_preview, allowed, message)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    now_str,
+                    domain.trim(),
+                    target.trim(),
+                    level_str,
+                    scrubbed_cmd,
+                    if allowed { 1_i64 } else { 0_i64 },
+                    scrubbed_msg,
+                ],
+            )
+            .map_err(|e| OxiError::Storage(format!("写入安全审计日志失败: {e}")))?;
+
+        self.conn
+            .execute(
+                "DELETE FROM audit_logs WHERE id NOT IN (SELECT id FROM audit_logs ORDER BY id DESC LIMIT 500)",
+                [],
+            )
+            .map_err(|e| OxiError::Storage(format!("裁剪安全审计日志失败: {e}")))?;
+
+        Ok(())
+    }
+
+    /// 读取最新安全审计日志（强制解锁态，防止锁屏后泄露操作历史）。
+    pub fn list_audit_logs(&self, limit: usize) -> OxiResult<Vec<AuditLogEntry>> {
+        self.ensure_unlocked()?;
+        let capped = limit.clamp(1, 200) as i64;
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, timestamp, domain, target, risk_level, command_preview, allowed, message
+                 FROM audit_logs
+                 ORDER BY id DESC
+                 LIMIT ?1",
+            )
+            .map_err(|e| OxiError::Storage(format!("准备审计日志查询失败: {e}")))?;
+
+        let rows = stmt
+            .query_map(params![capped], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, i64>(6)? != 0,
+                    r.get::<_, String>(7)?,
+                ))
+            })
+            .map_err(|e| OxiError::Storage(format!("查询审计日志失败: {e}")))?;
+
+        let mut list = Vec::new();
+        for item in rows {
+            let (id, ts_str, domain, target, level_str, command_preview, allowed, message) =
+                item.map_err(|e| OxiError::Storage(format!("解析审计日志失败: {e}")))?;
+            let timestamp = DateTime::parse_from_rfc3339(&ts_str)
+                .map(|dt| dt.with_timezone(&Utc))
+                .unwrap_or_else(|_| Utc::now());
+            let risk_level: RiskLevel = serde_json::from_str(&format!("\"{level_str}\""))
+                .unwrap_or(RiskLevel::L1WriteChange);
+            list.push(AuditLogEntry {
+                id,
+                timestamp,
+                domain,
+                target,
+                risk_level,
+                command_preview,
+                allowed,
+                message,
+            });
+        }
+        Ok(list)
+    }
+
     fn ensure_unlocked(&self) -> OxiResult<()> {
         if !self.is_initialized()? {
             return Err(OxiError::VaultNotInitialized);
@@ -1678,6 +2000,54 @@ fn mask_api_key(key: &str) -> String {
     let head: String = chars[..3].iter().collect();
     let tail: String = chars[chars.len() - 4..].iter().collect();
     format!("{head}***{tail}")
+}
+
+/// 清洗审计日志文本：折叠换行制表、脱敏常见敏感片段并按字符安全截断至最多 200 字。
+fn sanitize_audit_preview(raw: &str) -> String {
+    let collapsed = raw.replace(['\r', '\n', '\t'], " ");
+    let mut tokens: Vec<String> = Vec::new();
+    let mut redact_next = false;
+
+    for tok in collapsed.split_whitespace() {
+        if redact_next {
+            tokens.push("***REDACTED***".to_string());
+            redact_next = false;
+            continue;
+        }
+        let lower = tok.to_lowercase();
+        if lower == "bearer" {
+            tokens.push(tok.to_string());
+            redact_next = true;
+            continue;
+        }
+        if let Some((k, _)) = tok.split_once(':') {
+            let kl = k.to_lowercase();
+            if kl == "authorization" || kl == "x-api-key" || kl == "api-key" {
+                tokens.push(format!("{k}:***REDACTED***"));
+                continue;
+            }
+        }
+        if let Some((k, _)) = tok.split_once('=') {
+            let kl = k.to_lowercase();
+            if matches!(
+                kl.as_str(),
+                "password" | "passwd" | "pwd" | "token" | "api_key" | "apikey" | "secret"
+            ) {
+                tokens.push(format!("{k}=***REDACTED***"));
+                continue;
+            }
+        }
+        tokens.push(tok.to_string());
+    }
+
+    let joined = tokens.join(" ");
+    let mut iter = joined.chars();
+    let truncated: String = iter.by_ref().take(200).collect();
+    if iter.next().is_some() {
+        format!("{truncated}…")
+    } else {
+        truncated
+    }
 }
 
 fn enum_to_snake<T: serde::Serialize>(val: &T) -> OxiResult<String> {
@@ -2213,5 +2583,169 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&src_dir);
         let _ = std::fs::remove_dir_all(&dst_dir);
+    }
+
+    #[test]
+    fn test_change_master_password_reencrypts_all_tables() {
+        let dir = temp_dir("change_pw");
+        let mut vault = VaultStore::open(&dir).unwrap();
+        vault.initialize("OldMaster#111").unwrap();
+
+        let conn_secret = "DbRotateSecret!77";
+        let api_tok = "Bearer rotate-token-abc";
+        let ai_key = "sk-rotate-ai-key-999";
+        let totp_secret = "JBSWY3DPEHPK3PXPROTATE";
+
+        let conn = vault
+            .save_connection(SaveConnectionInput {
+                id: None,
+                name: "轮换测试库".to_string(),
+                kind: ConnectionKind::Mysql,
+                env: EnvironmentTag::Dev,
+                host: "127.0.0.1".to_string(),
+                port: 3306,
+                username: Some("root".to_string()),
+                database: None,
+                color: None,
+                notes: None,
+                secret_payload: Some(conn_secret.to_string()),
+            })
+            .unwrap();
+        vault
+            .save_http_request(SaveHttpRequestInput {
+                id: None,
+                folder: "默认".to_string(),
+                name: "鉴权接口".to_string(),
+                method: "GET".to_string(),
+                url: "https://example.com".to_string(),
+                headers: vec![HttpHeader {
+                    key: "Authorization".to_string(),
+                    value: api_tok.to_string(),
+                    enabled: true,
+                }],
+                body: None,
+            })
+            .unwrap();
+        vault
+            .save_ai_config(SaveAiConfigInput {
+                provider: AiProviderKind::Deepseek,
+                base_url: "https://api.deepseek.com/v1".to_string(),
+                model: "deepseek-chat".to_string(),
+                temperature: 0.2,
+                api_key: Some(ai_key.to_string()),
+            })
+            .unwrap();
+        vault
+            .save_totp_entry(SaveTotpInput {
+                id: None,
+                issuer: "AWS".to_string(),
+                account: "ops@oxihelm.local".to_string(),
+                secret_base32: totp_secret.to_string(),
+                algorithm: TotpAlgorithm::Sha1,
+                digits: 6,
+                period: 30,
+            })
+            .unwrap();
+
+        // 错误旧密码与相同新密码均拒绝
+        assert!(matches!(
+            vault.change_master_password("WrongOld", "NewMaster#222"),
+            Err(OxiError::InvalidMasterPassword)
+        ));
+        assert!(matches!(
+            vault.change_master_password("OldMaster#111", "OldMaster#111"),
+            Err(OxiError::Validation(_))
+        ));
+
+        // 正常改密
+        vault
+            .change_master_password("OldMaster#111", "NewMaster#222")
+            .unwrap();
+        vault.lock().unwrap();
+        assert!(matches!(
+            vault.unlock("OldMaster#111"),
+            Err(OxiError::InvalidMasterPassword)
+        ));
+        vault.unlock("NewMaster#222").unwrap();
+
+        assert_eq!(
+            vault.read_connection_secret(&conn.id).unwrap().as_deref(),
+            Some(conn_secret)
+        );
+        assert_eq!(
+            vault.list_http_requests().unwrap()[0].headers[0].value,
+            api_tok
+        );
+        assert_eq!(
+            vault.get_ai_config_with_secret().unwrap().1.as_deref(),
+            Some(ai_key)
+        );
+        assert_eq!(
+            vault.list_totp_entries_with_secret().unwrap()[0].1,
+            totp_secret
+        );
+
+        let raw_db = std::fs::read(dir.join("oxihelm_vault.db")).unwrap();
+        for needle in [conn_secret, api_tok, ai_key, totp_secret, "NewMaster#222"] {
+            assert!(
+                !raw_db.windows(needle.len()).any(|w| w == needle.as_bytes()),
+                "轮换后磁盘文件中泄露敏感明文: {needle}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_audit_logs_append_scrub_and_bound() {
+        let dir = temp_dir("audit");
+        let mut vault = VaultStore::open(&dir).unwrap();
+        vault.initialize("AuditPass#2026").unwrap();
+
+        vault
+            .append_audit_log(
+                "http",
+                "prod-api",
+                RiskLevel::L2Destructive,
+                "curl -H Authorization:secret-abc Bearer secret-xyz password=12345 token=tk999",
+                false,
+                "风控拦截",
+            )
+            .unwrap();
+        vault
+            .append_audit_log(
+                "sql",
+                "测试库",
+                RiskLevel::L1WriteChange,
+                "INSERT INTO users (name) VALUES ('中文测试数据')",
+                true,
+                "放行执行",
+            )
+            .unwrap();
+
+        // 锁定状态不可窥视审计记录
+        vault.lock().unwrap();
+        assert!(matches!(
+            vault.list_audit_logs(10),
+            Err(OxiError::VaultLocked)
+        ));
+
+        vault.unlock("AuditPass#2026").unwrap();
+        let logs = vault.list_audit_logs(10).unwrap();
+        assert_eq!(logs.len(), 2);
+        // 倒序返回：最新写入的 sql 在第 0 条
+        assert_eq!(logs[0].domain, "sql");
+        assert!(logs[0].allowed);
+        assert_eq!(logs[1].domain, "http");
+        assert!(!logs[1].allowed);
+        for leaked in ["secret-abc", "secret-xyz", "12345", "tk999"] {
+            assert!(
+                !logs[1].command_preview.contains(leaked),
+                "审计日志未脱敏: {leaked}"
+            );
+        }
+        assert!(logs[1].command_preview.contains("***REDACTED***"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

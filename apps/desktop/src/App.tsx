@@ -70,6 +70,15 @@ export function App() {
   const [paletteQuery, setPaletteQuery] = useState("");
   const [aiConfigTick, setAiConfigTick] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
+  const [autoLockMinutes, setAutoLockMinutes] = useState<number>(() => {
+    try {
+      const raw = window.localStorage.getItem("oxihelm.autoLockMinutes");
+      const n = raw === null ? 15 : Number(raw);
+      return [0, 5, 15, 30].includes(n) ? n : 15;
+    } catch {
+      return 15;
+    }
+  });
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -150,6 +159,57 @@ export function App() {
     await refreshState();
     showToast("保险库已锁定，内存主密钥已自动擦除");
   };
+
+  const handleChangeAutoLockMinutes = useCallback(
+    (mins: number) => {
+      setAutoLockMinutes(mins);
+      try {
+        window.localStorage.setItem("oxihelm.autoLockMinutes", String(mins));
+      } catch {
+        // 忽略受限存储环境
+      }
+      showToast(mins === 0 ? "已关闭闲置自动锁定" : `已设置为闲置 ${mins} 分钟自动锁定`);
+    },
+    [showToast],
+  );
+
+  // 闲置自动锁定：解锁状态下监听键鼠活动并节流重置倒计时
+  const isVaultUnlocked = Boolean(overview?.vault.unlocked);
+  useEffect(() => {
+    if (!isVaultUnlocked || autoLockMinutes <= 0) return;
+    let timerId: number | undefined;
+    let lastReset = Date.now();
+    const timeoutMs = autoLockMinutes * 60 * 1000;
+
+    const triggerLock = () => {
+      void (async () => {
+        await oxiBridge.vaultLock();
+        setSelectedConnId(null);
+        await refreshState();
+        showToast("长时间无操作，已自动锁定保险库并擦除内存密钥");
+      })();
+    };
+
+    const schedule = (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastReset < 1000) return;
+      lastReset = now;
+      if (timerId !== undefined) window.clearTimeout(timerId);
+      timerId = window.setTimeout(triggerLock, timeoutMs);
+    };
+
+    const onActivity = () => schedule(false);
+    schedule(true);
+    window.addEventListener("mousemove", onActivity);
+    window.addEventListener("keydown", onActivity);
+    window.addEventListener("mousedown", onActivity);
+    return () => {
+      if (timerId !== undefined) window.clearTimeout(timerId);
+      window.removeEventListener("mousemove", onActivity);
+      window.removeEventListener("keydown", onActivity);
+      window.removeEventListener("mousedown", onActivity);
+    };
+  }, [isVaultUnlocked, autoLockMinutes, refreshState, showToast]);
 
   const handleSaveConnection = async (input: SaveConnectionInput) => {
     const saved = await oxiBridge.saveConnection(input);
@@ -506,6 +566,8 @@ export function App() {
                   onNotify={showToast}
                   onAiConfigUpdated={() => setAiConfigTick((n) => n + 1)}
                   onVaultRestored={() => void refreshState()}
+                  autoLockMinutes={autoLockMinutes}
+                  onChangeAutoLockMinutes={handleChangeAutoLockMinutes}
                 />
               )}
             </main>

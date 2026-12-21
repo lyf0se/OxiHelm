@@ -339,6 +339,26 @@ fn cli_vault_sqlite_sql_and_risk_guard_flow() {
     assert_eq!(restored.as_array().unwrap().len(), 1);
     assert_eq!(restored[0]["name"], "测试库");
 
+    // 验证源目录审计日志记录了此前 DROP TABLE 的拦截与放行事件
+    let out = oxh_cmd(&dir)
+        .env("OXIHELM_VAULT_PASSWORD", pw)
+        .args(["audit", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "audit 失败: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let audit_logs = parse_stdout_json(&out);
+    let arr = audit_logs.as_array().expect("audit 应返回数组");
+    assert!(arr.iter().any(|e| e["domain"] == "sql"
+        && e["riskLevel"] == "l2_destructive"
+        && e["allowed"] == false));
+    assert!(arr.iter().any(|e| e["domain"] == "sql"
+        && e["riskLevel"] == "l2_destructive"
+        && e["allowed"] == true));
+
     let _ = std::fs::remove_dir_all(&dst_dir);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1885,3 +1885,39 @@ pub struct McpClientConfigInfo {
     /// 已注册的全部 MCP 工具清单。
     pub tools: Vec<McpToolBrief>,
 }
+
+// ===========================================================================
+// 主密码轮换与本地安全审计日志共享模型（Phase 3.4）
+// ===========================================================================
+
+/// 修改保险库主密码的输入参数。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultChangePasswordInput {
+    /// 当前主密码（服务端重新派生校验，防未授权修改）。
+    pub old_password: String,
+    /// 新主密码（至少 6 位，且不可与原主密码相同）。
+    pub new_password: String,
+}
+
+/// 本地安全审计日志条目（敏感参数已完成脱敏，仅解锁状态下可读）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditLogEntry {
+    /// 自增日志 ID。
+    pub id: i64,
+    /// 记录时间（UTC）。
+    pub timestamp: DateTime<Utc>,
+    /// 操作领域（如 `sql` / `shell` / `redis` / `http` / `vault`）。
+    pub domain: String,
+    /// 目标名称（如连接名、容器名、`REPLACE_VAULT`）。
+    pub target: String,
+    /// 命中的风控等级。
+    pub risk_level: RiskLevel,
+    /// 脱敏且截断至最多 200 字符的命令摘要。
+    pub command_preview: String,
+    /// 是否放行执行（`false` 表示被风控拦截）。
+    pub allowed: bool,
+    /// 结果说明信息。
+    pub message: String,
+}

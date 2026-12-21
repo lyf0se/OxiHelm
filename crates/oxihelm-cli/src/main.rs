@@ -18,7 +18,8 @@ use oxihelm_types::{
     ActionDomain, ConnectionKind, DbQueryInput, DockerContainerLogsInput, EnvironmentTag,
     GenerateTestCasesInput, HttpHeader, HttpRequestInput, LoadTestInput, LoadTestMode, OxiError,
     PasswordGenOptions, RedisCommandInput, RedisScanInput, RiskAssessInput, RiskLevel,
-    RunTestSuiteInput, SaveConnectionInput, SshExecInput, VaultImportInput, VaultImportMode,
+    RunTestSuiteInput, SaveConnectionInput, SshExecInput, VaultChangePasswordInput,
+    VaultImportInput, VaultImportMode,
 };
 
 /// OxiHelm（锈舵）统一命令行工具。
@@ -152,6 +153,13 @@ enum Commands {
         #[command(subcommand)]
         action: RuntimeAction,
     },
+
+    /// 查询本地脱敏安全审计日志（需解锁保险库）。
+    Audit {
+        /// 最多返回条数（1..=200）。
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -160,6 +168,12 @@ enum VaultAction {
     Status,
     /// 初始化保险库主密码（通过 --password 或 OXIHELM_VAULT_PASSWORD 传入）。
     Init,
+    /// 修改保险库主密码并事务性重加密全部凭证。
+    Passwd {
+        /// 新主密码（至少 6 位；推荐通过环境变量 OXIHELM_NEW_VAULT_PASSWORD 传入）。
+        #[arg(long, env = "OXIHELM_NEW_VAULT_PASSWORD", hide_env_values = true)]
+        new_password: Option<String>,
+    },
     /// 使用独立备份口令导出 E2EE `.oxhvault` 加密备份文件。
     Export {
         /// 目标备份文件路径（推荐 `.oxhvault` 后缀）。
@@ -1066,6 +1080,32 @@ async fn run(cli: Cli) -> Result<u8, (i32, String)> {
         }
         Commands::Docker { action } => handle_docker(&core, action, json_mode).await,
         Commands::Runtime { action } => handle_runtime(&core, action, json_mode).await,
+        Commands::Audit { limit } => {
+            unlock_if_needed(&core, cli.password.as_deref())?;
+            let logs = core.audit_list_logs(limit).map_err(map_err)?;
+            if json_mode {
+                print_json(&logs)?;
+            } else {
+                let rows = logs
+                    .iter()
+                    .map(|l| {
+                        vec![
+                            l.timestamp.format("%Y-%m-%d %H:%M:%S").to_string(),
+                            l.domain.clone(),
+                            format_risk_level_cn(l.risk_level).to_string(),
+                            if l.allowed { "放行" } else { "拦截" }.to_string(),
+                            l.target.clone(),
+                            l.command_preview.clone(),
+                        ]
+                    })
+                    .collect::<Vec<_>>();
+                print_table(
+                    &["时间(UTC)", "领域", "等级", "结果", "目标", "摘要"],
+                    &rows,
+                );
+            }
+            Ok(0)
+        }
     }
 }
 
@@ -1117,6 +1157,35 @@ fn handle_vault(
                     "安全保险库已完成初始化并解锁（数据目录：{}）",
                     status.data_dir
                 );
+            }
+            Ok(0)
+        }
+        VaultAction::Passwd { new_password } => {
+            unlock_if_needed(core, password)?;
+            let Some(old_pw) = password.filter(|s| !s.is_empty()) else {
+                return Err((
+                    1,
+                    "请通过 --password 或环境变量 OXIHELM_VAULT_PASSWORD 提供当前主密码"
+                        .to_string(),
+                ));
+            };
+            let Some(new_pw) = new_password.filter(|s| !s.is_empty()) else {
+                return Err((
+                    1,
+                    "请通过 --new-password 或环境变量 OXIHELM_NEW_VAULT_PASSWORD 提供新主密码"
+                        .to_string(),
+                ));
+            };
+            let status = core
+                .vault_change_password(VaultChangePasswordInput {
+                    old_password: old_pw.to_string(),
+                    new_password: new_pw,
+                })
+                .map_err(map_err)?;
+            if json_mode {
+                print_json(&status)?;
+            } else {
+                println!("主密码已原子轮换并完成全表重加密");
             }
             Ok(0)
         }

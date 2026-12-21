@@ -4,7 +4,10 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  History,
   KeyRound,
+  Lock,
+  RefreshCw,
   Save,
   ShieldCheck,
   Terminal,
@@ -15,6 +18,7 @@ import { oxiBridge } from "../lib/bridge";
 import type {
   AiConfigView,
   AiProviderKind,
+  AuditLogEntry,
   McpClientConfigInfo,
   RiskAssessInput,
   RiskAssessment,
@@ -27,6 +31,8 @@ interface SettingsWorkbenchProps {
   onNotify: (msg: string) => void;
   onAiConfigUpdated?: (cfg: AiConfigView) => void;
   onVaultRestored?: () => void;
+  autoLockMinutes?: number;
+  onChangeAutoLockMinutes?: (minutes: number) => void;
 }
 
 const PROVIDER_PRESETS: {
@@ -81,6 +87,8 @@ export function SettingsWorkbench({
   onNotify,
   onAiConfigUpdated,
   onVaultRestored,
+  autoLockMinutes = 15,
+  onChangeAutoLockMinutes,
 }: SettingsWorkbenchProps) {
   const [provider, setProvider] = useState<AiProviderKind>("deepseek");
   const [baseUrl, setBaseUrl] = useState("https://api.deepseek.com/v1");
@@ -114,6 +122,30 @@ export function SettingsWorkbench({
   // 内置本地 MCP Server 接入信息
   const [mcpInfo, setMcpInfo] = useState<McpClientConfigInfo | null>(null);
 
+  // 主密码修改状态
+  const [oldPwd, setOldPwd] = useState("");
+  const [newPwd, setNewPwd] = useState("");
+  const [confirmNewPwd, setConfirmNewPwd] = useState("");
+  const [changingPwd, setChangingPwd] = useState(false);
+  const [pwdNotice, setPwdNotice] = useState<string | null>(null);
+  const [pwdError, setPwdError] = useState<string | null>(null);
+
+  // 本地安全审计日志状态
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [loadingAudit, setLoadingAudit] = useState(false);
+
+  const loadAuditLogs = async () => {
+    setLoadingAudit(true);
+    try {
+      const logs = await oxiBridge.auditListLogs(30);
+      setAuditLogs(logs);
+    } catch {
+      // 解锁状态切换期间静默忽略
+    } finally {
+      setLoadingAudit(false);
+    }
+  };
+
   useEffect(() => {
     void oxiBridge.aiGetConfig().then((cfg) => {
       setProvider(cfg.provider);
@@ -127,6 +159,7 @@ export function SettingsWorkbench({
       .mcpClientConfig()
       .then((info) => setMcpInfo(info))
       .catch(() => {});
+    void loadAuditLogs();
   }, []);
 
   const handleSelectPreset = (kind: AiProviderKind) => {
@@ -284,6 +317,38 @@ export function SettingsWorkbench({
       onNotify("MCP Server 配置已复制到剪贴板");
     } catch {
       onNotify("已选中 MCP 配置，请手动复制");
+    }
+  };
+
+  const handleChangeMasterPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwdError(null);
+    setPwdNotice(null);
+    if (newPwd.length < 6) {
+      setPwdError("新主密码长度不能少于 6 位");
+      return;
+    }
+    if (newPwd !== confirmNewPwd) {
+      setPwdError("两次输入的新主密码不一致");
+      return;
+    }
+    if (newPwd === oldPwd) {
+      setPwdError("新主密码不能与原主密码相同");
+      return;
+    }
+    setChangingPwd(true);
+    try {
+      await oxiBridge.vaultChangePassword({ oldPassword: oldPwd, newPassword: newPwd });
+      setOldPwd("");
+      setNewPwd("");
+      setConfirmNewPwd("");
+      setPwdNotice("主密码已原子轮换并完成全表重加密");
+      onNotify("主密码已修改并完成全表重加密");
+      void loadAuditLogs();
+    } catch (err) {
+      setPwdError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setChangingPwd(false);
     }
   };
 
@@ -617,6 +682,154 @@ export function SettingsWorkbench({
           </>
         ) : (
           <div className="text-xs text-slate-500">正在读取 MCP Server 配置...</div>
+        )}
+      </div>
+
+      {/* 主密码管理与闲置自动锁定 */}
+      <div className="rounded-2xl border border-slate-800 bg-[#161920] p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400">
+              <Lock className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-semibold text-slate-100">
+                主密码管理与闲置自动锁定
+              </h2>
+              <p className="text-xs text-slate-400">
+                修改主密码时在 SQLite 事务内原子重加密全部凭证与密钥；无操作超时自动擦除内存密钥
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 text-xs text-slate-300">
+            <span>闲置自动锁定</span>
+            <select
+              aria-label="闲置自动锁定"
+              value={autoLockMinutes}
+              onChange={(e) => onChangeAutoLockMinutes?.(Number(e.target.value))}
+              className="rounded-lg border border-slate-700 bg-[#0F1115] px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-amber-500"
+            >
+              <option value={0}>关闭自动锁定</option>
+              <option value={5}>5 分钟</option>
+              <option value={15}>15 分钟</option>
+              <option value={30}>30 分钟</option>
+            </select>
+          </div>
+        </div>
+
+        <form onSubmit={(e) => void handleChangeMasterPassword(e)} className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <input
+            type="password"
+            required
+            value={oldPwd}
+            onChange={(e) => setOldPwd(e.target.value)}
+            placeholder="输入当前主密码"
+            className="rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-amber-500"
+          />
+          <input
+            type="password"
+            required
+            value={newPwd}
+            onChange={(e) => setNewPwd(e.target.value)}
+            placeholder="输入新主密码（至少 6 位）"
+            className="rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-amber-500"
+          />
+          <input
+            type="password"
+            required
+            value={confirmNewPwd}
+            onChange={(e) => setConfirmNewPwd(e.target.value)}
+            placeholder="再次输入新主密码"
+            className="rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-amber-500"
+          />
+          <div className="flex flex-wrap items-center gap-3 sm:col-span-3">
+            <button
+              type="submit"
+              disabled={changingPwd}
+              className="flex items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-2 text-xs font-medium text-white hover:bg-amber-500 disabled:opacity-50"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              {changingPwd ? "事务重加密中..." : "修改主密码"}
+            </button>
+            {pwdError && <span className="text-xs text-red-300">{pwdError}</span>}
+            {pwdNotice && <span className="text-xs text-emerald-300">{pwdNotice}</span>}
+          </div>
+        </form>
+      </div>
+
+      {/* 本地安全审计日志 */}
+      <div className="rounded-2xl border border-slate-800 bg-[#161920] p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-purple-500/15 text-purple-300">
+              <History className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-semibold text-slate-100">本地安全审计日志</h2>
+              <p className="text-xs text-slate-400">
+                自动记录最近 500 条 L1/L2 放行与拦截事件（已脱敏 Bearer/Token/Password，仅解锁态可见）
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={loadingAudit}
+            onClick={() => void loadAuditLogs()}
+            className="flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loadingAudit ? "animate-spin" : ""}`} />
+            刷新审计日志
+          </button>
+        </div>
+
+        {auditLogs.length === 0 ? (
+          <div className="rounded-lg border border-slate-800 bg-[#0F1115] px-4 py-6 text-center text-xs text-slate-500">
+            暂无 L1/L2 风控审计记录
+          </div>
+        ) : (
+          <div className="max-h-72 overflow-auto rounded-xl border border-slate-800">
+            <table className="w-full text-left text-[11px]">
+              <thead className="sticky top-0 bg-[#0F1115] text-slate-400">
+                <tr>
+                  <th className="px-3 py-2 font-medium">时间</th>
+                  <th className="px-3 py-2 font-medium">等级 / 结果</th>
+                  <th className="px-3 py-2 font-medium">领域 / 目标</th>
+                  <th className="px-3 py-2 font-medium">脱敏摘要</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/80 text-slate-300">
+                {auditLogs.map((log) => (
+                  <tr key={log.id} className="hover:bg-slate-800/40">
+                    <td className="whitespace-nowrap px-3 py-2 font-mono text-slate-400">
+                      {new Date(log.timestamp).toLocaleString()}
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2">
+                      <span
+                        className={`mr-1.5 rounded border px-1.5 py-0.5 text-[10px] ${
+                          log.riskLevel === "l2_destructive"
+                            ? "border-red-500/40 bg-red-500/15 text-red-300"
+                            : "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                        }`}
+                      >
+                        {log.riskLevel === "l2_destructive" ? "L2 高危" : "L1 变更"}
+                      </span>
+                      <span
+                        className={log.allowed ? "text-emerald-400" : "text-red-400"}
+                      >
+                        {log.allowed ? "放行" : "拦截"}
+                      </span>
+                    </td>
+                    <td className="whitespace-nowrap px-3 py-2 font-mono">
+                      <span className="uppercase text-slate-400">{log.domain}</span> · {log.target}
+                    </td>
+                    <td className="px-3 py-2 font-mono text-slate-200" title={log.message}>
+                      {log.commandPreview}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
 

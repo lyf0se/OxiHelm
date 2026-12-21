@@ -5,6 +5,7 @@ import type {
   AiChatReply,
   AiConfigView,
   AppOverview,
+  AuditLogEntry,
   CapturedHttpDetail,
   CapturedHttpSummary,
   ConnectionSummary,
@@ -71,6 +72,7 @@ import type {
   TestSuiteRunResult,
   TotpAccountView,
   TotpCodeSnapshot,
+  VaultChangePasswordInput,
   VaultExportResult,
   VaultImportInput,
   VaultImportResult,
@@ -865,6 +867,21 @@ export const oxiBridge = {
   async vaultImportBundle(input: VaultImportInput): Promise<VaultImportResult> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
     return invoke<VaultImportResult>("vault_import_bundle", { input });
+  },
+
+  async vaultChangePassword(input: VaultChangePasswordInput): Promise<VaultStatus> {
+    if (!isTauriRuntime()) {
+      if (input.oldPassword !== mockPassword) throw new Error("主密码错误或密文校验失败");
+      if (input.newPassword.length < 6) throw new Error("新主密码长度不能少于 6 位");
+      mockPassword = input.newPassword;
+      return getMockVaultStatus();
+    }
+    return invoke<VaultStatus>("vault_change_password", { input });
+  },
+
+  async auditListLogs(limit = 30): Promise<AuditLogEntry[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<AuditLogEntry[]>("audit_list_logs", { limit });
   },
 
   async mcpClientConfig(): Promise<McpClientConfigInfo> {

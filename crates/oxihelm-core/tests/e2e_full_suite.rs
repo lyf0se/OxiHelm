@@ -20,7 +20,8 @@ use oxihelm_types::{
     LoadTestMode, MitmStartInput, RedisCommandInput, RedisScanInput,
     RegisterServiceConnectionInput, RiskLevel, RunTestSuiteInput, RuntimeDeleteServiceInput,
     RuntimeServiceAction, RuntimeServiceActionInput, SaveAiConfigInput, SaveConnectionInput,
-    SaveHttpRequestInput, SaveManagedServiceInput, SshExecInput, VaultImportInput, VaultImportMode,
+    SaveHttpRequestInput, SaveManagedServiceInput, SshExecInput, VaultChangePasswordInput,
+    VaultImportInput, VaultImportMode,
 };
 use russh::keys::ssh_key::private::Ed25519Keypair;
 use russh::keys::ssh_key::LineEnding;
@@ -1901,4 +1902,82 @@ fn e2e_vault_e2ee_backup_restore_and_mcp_config() {
 
     let _ = std::fs::remove_dir_all(&src_dir);
     let _ = std::fs::remove_dir_all(&dst_dir);
+}
+
+// ===========================================================================
+// 13. 主密码原子轮换与本地安全审计日志闭环测试
+// ===========================================================================
+
+#[tokio::test]
+async fn e2e_change_master_password_and_audit_trail() {
+    let dir = unique_temp_dir("rotate_audit");
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("InitCore#111").unwrap();
+
+    let db_path = dir.join("audit_demo.sqlite");
+    let conn = core
+        .save_connection(SaveConnectionInput {
+            id: None,
+            name: "审计测试库".to_string(),
+            kind: ConnectionKind::Sqlite,
+            env: EnvironmentTag::Dev,
+            host: db_path.to_string_lossy().to_string(),
+            port: 0,
+            username: None,
+            database: None,
+            color: None,
+            notes: None,
+            secret_payload: Some("AuditDbSecret!55".to_string()),
+        })
+        .unwrap();
+
+    // 触发一次 L2 拦截与一次 L1 放行
+    assert!(core
+        .db_execute_query(DbQueryInput {
+            connection_id: conn.id.clone(),
+            database: None,
+            sql: "DROP TABLE ghost;".to_string(),
+            confirmed: false,
+            confirm_phrase: None,
+        })
+        .await
+        .is_err());
+    core.db_execute_query(DbQueryInput {
+        connection_id: conn.id.clone(),
+        database: None,
+        sql: "CREATE TABLE audit_t (id INTEGER PRIMARY KEY);".to_string(),
+        confirmed: true,
+        confirm_phrase: None,
+    })
+    .await
+    .unwrap();
+
+    // 轮换主密码
+    core.vault_change_password(VaultChangePasswordInput {
+        old_password: "InitCore#111".to_string(),
+        new_password: "NextCore#222".to_string(),
+    })
+    .unwrap();
+    core.vault_lock().unwrap();
+    assert!(core.audit_list_logs(10).is_err());
+    assert!(core.vault_unlock("InitCore#111").is_err());
+    core.vault_unlock("NextCore#222").unwrap();
+
+    let logs = core.audit_list_logs(20).unwrap();
+    assert!(logs.len() >= 3);
+    assert!(logs
+        .iter()
+        .any(|l| l.domain == "vault" && l.target == "MASTER_PASSWORD" && l.allowed));
+    assert!(logs
+        .iter()
+        .any(|l| l.domain == "sql" && l.risk_level == RiskLevel::L2Destructive && !l.allowed));
+    assert!(logs
+        .iter()
+        .any(|l| l.domain == "sql" && l.risk_level == RiskLevel::L1WriteChange && l.allowed));
+    for entry in &logs {
+        assert!(!entry.command_preview.contains("InitCore#111"));
+        assert!(!entry.command_preview.contains("NextCore#222"));
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
