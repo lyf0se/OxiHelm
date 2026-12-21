@@ -20,7 +20,7 @@ use oxihelm_types::{
     LoadTestMode, MitmStartInput, RedisCommandInput, RedisScanInput,
     RegisterServiceConnectionInput, RiskLevel, RunTestSuiteInput, RuntimeDeleteServiceInput,
     RuntimeServiceAction, RuntimeServiceActionInput, SaveAiConfigInput, SaveConnectionInput,
-    SaveHttpRequestInput, SaveManagedServiceInput, SshExecInput,
+    SaveHttpRequestInput, SaveManagedServiceInput, SshExecInput, VaultImportInput, VaultImportMode,
 };
 use russh::keys::ssh_key::private::Ed25519Keypair;
 use russh::keys::ssh_key::LineEnding;
@@ -1789,4 +1789,116 @@ async fn e2e_runtime_service_lifecycle_risk_guard_and_register_connection() {
     assert_bytes_absent(&raw_vault, pg_secret, "模板注册 PG 密码");
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ===========================================================================
+// 12. E2EE .oxhvault 加密导出/恢复风控闭环与 MCP 客户端配置生成测试
+// ===========================================================================
+
+#[test]
+fn e2e_vault_e2ee_backup_restore_and_mcp_config() {
+    let src_dir = unique_temp_dir("oxhvault_src");
+    let dst_dir = unique_temp_dir("oxhvault_dst");
+
+    let src = OxiHelmCore::open_at(&src_dir).unwrap();
+    src.vault_initialize("SrcCorePass#2026").unwrap();
+    let secret = "CoreBackupSecret!1234";
+    src.save_connection(SaveConnectionInput {
+        id: None,
+        name: "导出示例连接".to_string(),
+        kind: ConnectionKind::Sqlite,
+        env: EnvironmentTag::Dev,
+        host: "./demo.db".to_string(),
+        port: 0,
+        username: None,
+        database: None,
+        color: None,
+        notes: None,
+        secret_payload: Some(secret.to_string()),
+    })
+    .unwrap();
+
+    let exported = src.vault_export_bundle("BackupStrong#99").unwrap();
+    assert_eq!(exported.connections_count, 1);
+    assert!(!exported.bundle_json.contains(secret));
+    assert!(!exported.bundle_json.contains("导出示例连接"));
+
+    let dst = OxiHelmCore::open_at(&dst_dir).unwrap();
+    dst.vault_initialize("DstCorePass#2026").unwrap();
+    dst.save_connection(SaveConnectionInput {
+        id: None,
+        name: "本机原有连接".to_string(),
+        kind: ConnectionKind::Sqlite,
+        env: EnvironmentTag::Dev,
+        host: "./origin.db".to_string(),
+        port: 0,
+        username: None,
+        database: None,
+        color: None,
+        notes: None,
+        secret_payload: None,
+    })
+    .unwrap();
+
+    assert!(dst
+        .vault_import_bundle(VaultImportInput {
+            bundle_json: exported.bundle_json.clone(),
+            backup_password: "BackupStrong#99".to_string(),
+            mode: VaultImportMode::Merge,
+            confirmed: false,
+            confirm_phrase: None,
+        })
+        .is_err());
+
+    let merged = dst
+        .vault_import_bundle(VaultImportInput {
+            bundle_json: exported.bundle_json.clone(),
+            backup_password: "BackupStrong#99".to_string(),
+            mode: VaultImportMode::Merge,
+            confirmed: true,
+            confirm_phrase: None,
+        })
+        .unwrap();
+    assert_eq!(merged.connections_imported, 1);
+    assert_eq!(dst.list_connections().unwrap().len(), 2);
+
+    assert!(dst
+        .vault_import_bundle(VaultImportInput {
+            bundle_json: exported.bundle_json.clone(),
+            backup_password: "BackupStrong#99".to_string(),
+            mode: VaultImportMode::Replace,
+            confirmed: false,
+            confirm_phrase: None,
+        })
+        .is_err());
+    assert!(dst
+        .vault_import_bundle(VaultImportInput {
+            bundle_json: exported.bundle_json.clone(),
+            backup_password: "BackupStrong#99".to_string(),
+            mode: VaultImportMode::Replace,
+            confirmed: true,
+            confirm_phrase: Some("WRONG".to_string()),
+        })
+        .is_err());
+
+    dst.vault_import_bundle(VaultImportInput {
+        bundle_json: exported.bundle_json,
+        backup_password: "BackupStrong#99".to_string(),
+        mode: VaultImportMode::Replace,
+        confirmed: true,
+        confirm_phrase: Some("REPLACE_VAULT".to_string()),
+    })
+    .unwrap();
+    assert_eq!(dst.list_connections().unwrap().len(), 1);
+    assert_eq!(dst.list_connections().unwrap()[0].name, "导出示例连接");
+
+    let mcp_cfg = dst.mcp_client_config().unwrap();
+    assert_eq!(mcp_cfg.binary_name, "oxihelm-mcp");
+    assert!(mcp_cfg.default_read_only);
+    assert_eq!(mcp_cfg.tools.len(), 14);
+    let parsed: serde_json::Value = serde_json::from_str(&mcp_cfg.config_json).unwrap();
+    assert_eq!(parsed["mcpServers"]["oxihelm"]["command"], "oxihelm-mcp");
+
+    let _ = std::fs::remove_dir_all(&src_dir);
+    let _ = std::fs::remove_dir_all(&dst_dir);
 }

@@ -17,7 +17,8 @@ use chrono::{DateTime, Utc};
 use oxihelm_types::{
     AiConfigView, AiProviderKind, ConnectionKind, ConnectionSummary, EnvironmentTag, HttpHeader,
     OxiError, OxiResult, SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput,
-    SaveTotpInput, SavedHttpRequest, TotpAccountView, TotpAlgorithm, VaultStatus,
+    SaveTotpInput, SavedHttpRequest, TotpAccountView, TotpAlgorithm, VaultExportResult,
+    VaultImportMode, VaultImportResult, VaultStatus,
 };
 use rand::rngs::OsRng;
 use rand::RngCore;
@@ -28,6 +29,14 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 /// 保险库主密码校验魔术字（经主密钥加密后存入元数据表，不存密码原文）。
 const VAULT_VERIFIER_MAGIC: &[u8] = b"OXIHELM_VAULT_VERIFIER_V1";
 const VERIFIER_AAD: &[u8] = b"oxihelm:vault:verifier:v1";
+
+/// E2EE 加密备份文件格式标识、版本与 AAD。
+const VAULT_BACKUP_FORMAT: &str = "oxihelm-vault-backup";
+const VAULT_BACKUP_VERSION: u32 = 1;
+const VAULT_BACKUP_AAD: &[u8] = b"oxihelm:vault:backup:v1";
+const BACKUP_KDF_MEMORY_KIB: u32 = 32 * 1024;
+const BACKUP_KDF_ITERATIONS: u32 = 2;
+const BACKUP_KDF_PARALLELISM: u32 = 1;
 
 /// 内存中受保护的 256-bit 主密钥，释放时自动擦除内存。
 #[derive(Zeroize, ZeroizeOnDrop)]
@@ -1057,6 +1066,440 @@ impl VaultStore {
         Ok(())
     }
 
+    // -----------------------------------------------------------------------
+    // E2EE 加密保险库导出与事务性恢复（.oxhvault，Phase 3.3）
+    // -----------------------------------------------------------------------
+
+    /// 使用独立备份口令导出完整 `.oxhvault` 端到端加密信封（外层零敏感明文）。
+    pub fn export_encrypted_bundle(&self, backup_password: &str) -> OxiResult<VaultExportResult> {
+        let key = self.require_master_key()?;
+        if backup_password.chars().count() < 8 {
+            return Err(OxiError::Validation(
+                "备份加密口令长度不能少于 8 位".to_string(),
+            ));
+        }
+
+        // 1. 收集全部连接及其已解密凭证
+        let summaries = self.list_connections()?;
+        let mut connections = Vec::with_capacity(summaries.len());
+        for s in summaries {
+            let (full, secret_payload) = self.get_connection_with_secret(&s.id)?;
+            connections.push(BackupConnectionRecord {
+                id: full.id,
+                name: full.name,
+                kind: full.kind,
+                env: full.env,
+                host: full.host,
+                port: full.port,
+                username: full.username,
+                database: full.database,
+                color: full.color,
+                notes: full.notes,
+                secret_payload,
+                created_at: full.created_at,
+                updated_at: full.updated_at,
+            });
+        }
+
+        // 2. 收集全部已保存的 HTTP API 请求
+        let http_requests = self.list_http_requests()?;
+
+        // 3. 仅在 ai_settings 表真实存在记录时才写入备份载荷
+        struct RawAiBackupRow {
+            provider_str: String,
+            base_url: String,
+            model: String,
+            temp: f64,
+            nonce_opt: Option<String>,
+            ct_opt: Option<String>,
+            updated_str: String,
+        }
+        let ai_row: Option<RawAiBackupRow> = self
+            .conn
+            .query_row(
+                "SELECT provider, base_url, model, temperature, key_nonce_b64, key_ct_b64, updated_at
+                 FROM ai_settings WHERE id = 1",
+                [],
+                |r| {
+                    Ok(RawAiBackupRow {
+                        provider_str: r.get(0)?,
+                        base_url: r.get(1)?,
+                        model: r.get(2)?,
+                        temp: r.get(3)?,
+                        nonce_opt: r.get(4)?,
+                        ct_opt: r.get(5)?,
+                        updated_str: r.get(6)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| OxiError::Storage(format!("读取待备份 AI 配置失败: {e}")))?;
+
+        let ai_config = match ai_row {
+            Some(RawAiBackupRow {
+                provider_str,
+                base_url,
+                model,
+                temp,
+                nonce_opt,
+                ct_opt,
+                updated_str,
+            }) => {
+                let provider: AiProviderKind = serde_json::from_str(&format!("\"{provider_str}\""))
+                    .unwrap_or(AiProviderKind::Custom);
+                let api_key = match (nonce_opt, ct_opt) {
+                    (Some(n), Some(c)) => {
+                        let bytes = decrypt_with_aad(key, &n, &c, AI_SETTINGS_AAD)?;
+                        let text = String::from_utf8(bytes)
+                            .map_err(|e| OxiError::Crypto(format!("AI API Key 解码失败: {e}")))?;
+                        if text.is_empty() {
+                            None
+                        } else {
+                            Some(text)
+                        }
+                    }
+                    _ => None,
+                };
+                let updated_at = DateTime::parse_from_rfc3339(&updated_str)
+                    .map(|dt| dt.with_timezone(&Utc))
+                    .unwrap_or_else(|_| Utc::now());
+                Some(BackupAiConfigRecord {
+                    provider,
+                    base_url,
+                    model,
+                    temperature: temp as f32,
+                    api_key,
+                    updated_at,
+                })
+            }
+            None => None,
+        };
+
+        // 4. 收集全部 2FA TOTP 账号及 Base32 密钥
+        let totp_pairs = self.list_totp_entries_with_secret()?;
+        let totp_entries: Vec<BackupTotpRecord> = totp_pairs
+            .into_iter()
+            .map(|(view, secret_base32)| BackupTotpRecord {
+                id: view.id,
+                issuer: view.issuer,
+                account: view.account,
+                algorithm: view.algorithm,
+                digits: view.digits,
+                period: view.period,
+                secret_base32,
+                created_at: view.created_at,
+            })
+            .collect();
+
+        let payload = VaultBackupPayload {
+            connections,
+            http_requests,
+            ai_config,
+            totp_entries,
+        };
+        let payload_bytes = zeroize::Zeroizing::new(
+            serde_json::to_vec(&payload)
+                .map_err(|e| OxiError::Crypto(format!("序列化备份载荷失败: {e}")))?,
+        );
+
+        let mut salt = [0u8; 16];
+        OsRng.fill_bytes(&mut salt);
+        let backup_key = derive_key_with_params(
+            backup_password,
+            &salt,
+            BACKUP_KDF_MEMORY_KIB,
+            BACKUP_KDF_ITERATIONS,
+            BACKUP_KDF_PARALLELISM,
+        )?;
+        let (nonce_b64, ciphertext_b64) =
+            encrypt_with_aad(&backup_key, &payload_bytes, VAULT_BACKUP_AAD)?;
+
+        let exported_at = Utc::now();
+        let envelope = VaultBackupEnvelope {
+            format: VAULT_BACKUP_FORMAT.to_string(),
+            version: VAULT_BACKUP_VERSION,
+            exported_at,
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            kdf: VaultBackupKdf {
+                algorithm: "argon2id".to_string(),
+                memory_kib: BACKUP_KDF_MEMORY_KIB,
+                iterations: BACKUP_KDF_ITERATIONS,
+                parallelism: BACKUP_KDF_PARALLELISM,
+                salt_b64: B64.encode(salt),
+            },
+            cipher: "aes-256-gcm".to_string(),
+            nonce_b64,
+            ciphertext_b64,
+        };
+        let bundle_json = serde_json::to_string_pretty(&envelope)
+            .map_err(|e| OxiError::Crypto(format!("序列化 .oxhvault 信封失败: {e}")))?;
+
+        Ok(VaultExportResult {
+            bundle_json,
+            exported_at,
+            connections_count: payload.connections.len(),
+            http_requests_count: payload.http_requests.len(),
+            totp_count: payload.totp_entries.len(),
+            has_ai_config: payload.ai_config.is_some(),
+        })
+    }
+
+    /// 校验并事务性导入 `.oxhvault` 加密备份（使用目标保险库主密钥重新加密，绝不覆盖 `vault_meta`）。
+    pub fn import_encrypted_bundle(
+        &mut self,
+        bundle_json: &str,
+        backup_password: &str,
+        mode: VaultImportMode,
+    ) -> OxiResult<VaultImportResult> {
+        // 关键借用处理：在开启 SQLite 可变事务之前先拷贝主密钥，避免同时借用 &self 和 &mut self.conn
+        let target_key = MasterKey(self.require_master_key()?.0);
+
+        if backup_password.is_empty() {
+            return Err(OxiError::Validation("请输入备份加密口令".to_string()));
+        }
+
+        let envelope: VaultBackupEnvelope = serde_json::from_str(bundle_json.trim())
+            .map_err(|e| OxiError::Validation(format!(".oxhvault 文件格式无效: {e}")))?;
+
+        if envelope.format != VAULT_BACKUP_FORMAT || envelope.version != VAULT_BACKUP_VERSION {
+            return Err(OxiError::Validation(format!(
+                "不支持的备份格式或版本：{}/v{}",
+                envelope.format, envelope.version
+            )));
+        }
+        if envelope.cipher != "aes-256-gcm" {
+            return Err(OxiError::Validation(format!(
+                "不支持的加密算法：{}",
+                envelope.cipher
+            )));
+        }
+        if envelope.kdf.algorithm != "argon2id" {
+            return Err(OxiError::Validation(format!(
+                "不支持的密钥派生算法：{}",
+                envelope.kdf.algorithm
+            )));
+        }
+        if !(8192..=262_144).contains(&envelope.kdf.memory_kib)
+            || !(1..=10).contains(&envelope.kdf.iterations)
+            || !(1..=4).contains(&envelope.kdf.parallelism)
+        {
+            return Err(OxiError::Validation(
+                "备份文件 KDF 参数超出安全范围，已拒绝处理".to_string(),
+            ));
+        }
+
+        let salt = B64
+            .decode(&envelope.kdf.salt_b64)
+            .map_err(|e| OxiError::Crypto(format!("备份盐值解码失败: {e}")))?;
+        if salt.len() < 8 {
+            return Err(OxiError::Validation("备份盐值长度非法".to_string()));
+        }
+
+        let backup_key = derive_key_with_params(
+            backup_password,
+            &salt,
+            envelope.kdf.memory_kib,
+            envelope.kdf.iterations,
+            envelope.kdf.parallelism,
+        )?;
+        let plain_bytes = zeroize::Zeroizing::new(
+            decrypt_with_aad(
+                &backup_key,
+                &envelope.nonce_b64,
+                &envelope.ciphertext_b64,
+                VAULT_BACKUP_AAD,
+            )
+            .map_err(|_| OxiError::Crypto("备份口令错误或 .oxhvault 文件已被篡改".to_string()))?,
+        );
+        let payload: VaultBackupPayload = serde_json::from_slice(&plain_bytes)
+            .map_err(|e| OxiError::Crypto(format!("备份载荷解析失败: {e}")))?;
+
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| OxiError::Storage(format!("开启保险库恢复事务失败: {e}")))?;
+
+        // Replace 模式仅清空 4 张业务数据表，绝不修改 vault_meta 以保留本机主密码
+        if matches!(mode, VaultImportMode::Replace) {
+            tx.execute_batch(
+                "DELETE FROM connections;
+                 DELETE FROM http_requests;
+                 DELETE FROM ai_settings;
+                 DELETE FROM totp_entries;",
+            )
+            .map_err(|e| OxiError::Storage(format!("清空现有数据表失败: {e}")))?;
+        }
+
+        let mut connections_imported = 0usize;
+        for c in &payload.connections {
+            let kind_str = enum_to_snake(&c.kind)?;
+            let env_str = enum_to_snake(&c.env)?;
+            let (secret_nonce, secret_ct) = match c.secret_payload.as_deref() {
+                Some(raw) if !raw.is_empty() => {
+                    let aad = connection_aad(&c.id);
+                    let (n, ct) = encrypt_with_aad(&target_key, raw.as_bytes(), aad.as_bytes())?;
+                    (Some(n), Some(ct))
+                }
+                _ => (None, None),
+            };
+            tx.execute(
+                "INSERT INTO connections (
+                    id, name, kind, env, host, port, username, database_name,
+                    color, notes, secret_nonce_b64, secret_ct_b64, created_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    kind = excluded.kind,
+                    env = excluded.env,
+                    host = excluded.host,
+                    port = excluded.port,
+                    username = excluded.username,
+                    database_name = excluded.database_name,
+                    color = excluded.color,
+                    notes = excluded.notes,
+                    secret_nonce_b64 = excluded.secret_nonce_b64,
+                    secret_ct_b64 = excluded.secret_ct_b64,
+                    updated_at = excluded.updated_at",
+                params![
+                    c.id,
+                    c.name,
+                    kind_str,
+                    env_str,
+                    c.host,
+                    c.port,
+                    c.username,
+                    c.database,
+                    c.color,
+                    c.notes,
+                    secret_nonce,
+                    secret_ct,
+                    c.created_at.to_rfc3339(),
+                    c.updated_at.to_rfc3339(),
+                ],
+            )
+            .map_err(|e| OxiError::Storage(format!("恢复连接 `{}` 失败: {e}", c.name)))?;
+            connections_imported += 1;
+        }
+
+        let mut http_requests_imported = 0usize;
+        for r in &payload.http_requests {
+            let secret_payload = HttpRequestSecretPayload {
+                headers: r.headers.clone(),
+                body: r.body.clone(),
+            };
+            let bytes = serde_json::to_vec(&secret_payload)
+                .map_err(|e| OxiError::Crypto(format!("序列化 HTTP 请求载荷失败: {e}")))?;
+            let aad = http_req_aad(&r.id);
+            let (nonce_b64, ct_b64) = encrypt_with_aad(&target_key, &bytes, aad.as_bytes())?;
+            tx.execute(
+                "INSERT INTO http_requests (id, folder, name, method, url, payload_nonce_b64, payload_ct_b64, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(id) DO UPDATE SET
+                     folder = excluded.folder,
+                     name = excluded.name,
+                     method = excluded.method,
+                     url = excluded.url,
+                     payload_nonce_b64 = excluded.payload_nonce_b64,
+                     payload_ct_b64 = excluded.payload_ct_b64,
+                     updated_at = excluded.updated_at",
+                params![
+                    r.id,
+                    r.folder,
+                    r.name,
+                    r.method,
+                    r.url,
+                    nonce_b64,
+                    ct_b64,
+                    r.updated_at.to_rfc3339(),
+                ],
+            )
+            .map_err(|e| OxiError::Storage(format!("恢复 HTTP 请求 `{}` 失败: {e}", r.name)))?;
+            http_requests_imported += 1;
+        }
+
+        let mut ai_config_imported = false;
+        if let Some(ai) = &payload.ai_config {
+            let provider_str = enum_to_snake(&ai.provider)?;
+            let (nonce_opt, ct_opt) = match ai.api_key.as_deref() {
+                Some(raw) if !raw.is_empty() => {
+                    let (n, ct) = encrypt_with_aad(&target_key, raw.as_bytes(), AI_SETTINGS_AAD)?;
+                    (Some(n), Some(ct))
+                }
+                _ => (None, None),
+            };
+            tx.execute(
+                "INSERT INTO ai_settings (id, provider, base_url, model, temperature, key_nonce_b64, key_ct_b64, updated_at)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(id) DO UPDATE SET
+                     provider = excluded.provider,
+                     base_url = excluded.base_url,
+                     model = excluded.model,
+                     temperature = excluded.temperature,
+                     key_nonce_b64 = excluded.key_nonce_b64,
+                     key_ct_b64 = excluded.key_ct_b64,
+                     updated_at = excluded.updated_at",
+                params![
+                    provider_str,
+                    ai.base_url,
+                    ai.model,
+                    ai.temperature as f64,
+                    nonce_opt,
+                    ct_opt,
+                    ai.updated_at.to_rfc3339(),
+                ],
+            )
+            .map_err(|e| OxiError::Storage(format!("恢复 AI 配置失败: {e}")))?;
+            ai_config_imported = true;
+        }
+
+        let now_str = Utc::now().to_rfc3339();
+        let mut totp_imported = 0usize;
+        for t in &payload.totp_entries {
+            let algo_str = enum_to_snake(&t.algorithm)?;
+            let aad = totp_aad(&t.id);
+            let (nonce_b64, ct_b64) =
+                encrypt_with_aad(&target_key, t.secret_base32.as_bytes(), aad.as_bytes())?;
+            tx.execute(
+                "INSERT INTO totp_entries (id, issuer, account, algorithm, digits, period, secret_nonce_b64, secret_ct_b64, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT(id) DO UPDATE SET
+                     issuer = excluded.issuer,
+                     account = excluded.account,
+                     algorithm = excluded.algorithm,
+                     digits = excluded.digits,
+                     period = excluded.period,
+                     secret_nonce_b64 = excluded.secret_nonce_b64,
+                     secret_ct_b64 = excluded.secret_ct_b64,
+                     updated_at = excluded.updated_at",
+                params![
+                    t.id,
+                    t.issuer,
+                    t.account,
+                    algo_str,
+                    t.digits as i64,
+                    t.period as i64,
+                    nonce_b64,
+                    ct_b64,
+                    t.created_at.to_rfc3339(),
+                    now_str,
+                ],
+            )
+            .map_err(|e| OxiError::Storage(format!("恢复 2FA 账号 `{}` 失败: {e}", t.issuer)))?;
+            totp_imported += 1;
+        }
+
+        tx.commit()
+            .map_err(|e| OxiError::Storage(format!("提交保险库恢复事务失败: {e}")))?;
+
+        Ok(VaultImportResult {
+            mode,
+            connections_imported,
+            http_requests_imported,
+            totp_imported,
+            ai_config_imported,
+        })
+    }
+
     fn ensure_unlocked(&self) -> OxiResult<()> {
         if !self.is_initialized()? {
             return Err(OxiError::VaultNotInitialized);
@@ -1105,6 +1548,80 @@ struct RawAiSettingsRow {
 struct HttpRequestSecretPayload {
     headers: Vec<HttpHeader>,
     body: Option<String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VaultBackupKdf {
+    algorithm: String,
+    memory_kib: u32,
+    iterations: u32,
+    parallelism: u32,
+    salt_b64: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VaultBackupEnvelope {
+    format: String,
+    version: u32,
+    exported_at: DateTime<Utc>,
+    app_version: String,
+    kdf: VaultBackupKdf,
+    cipher: String,
+    nonce_b64: String,
+    ciphertext_b64: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupConnectionRecord {
+    id: String,
+    name: String,
+    kind: ConnectionKind,
+    env: EnvironmentTag,
+    host: String,
+    port: u16,
+    username: Option<String>,
+    database: Option<String>,
+    color: Option<String>,
+    notes: Option<String>,
+    secret_payload: Option<String>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupAiConfigRecord {
+    provider: AiProviderKind,
+    base_url: String,
+    model: String,
+    temperature: f32,
+    api_key: Option<String>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupTotpRecord {
+    id: String,
+    issuer: String,
+    account: String,
+    algorithm: TotpAlgorithm,
+    digits: u8,
+    period: u64,
+    secret_base32: String,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VaultBackupPayload {
+    connections: Vec<BackupConnectionRecord>,
+    http_requests: Vec<SavedHttpRequest>,
+    ai_config: Option<BackupAiConfigRecord>,
+    totp_entries: Vec<BackupTotpRecord>,
 }
 
 fn connection_aad(connection_id: &str) -> String {
@@ -1172,7 +1689,24 @@ fn enum_to_snake<T: serde::Serialize>(val: &T) -> OxiResult<String> {
 /// 使用 Argon2id 从主密码与盐值派生 256-bit 密钥。
 fn derive_master_key(password: &str, salt: &[u8]) -> OxiResult<MasterKey> {
     // 兼顾本地解锁体验与抗暴力破解强度：32 MiB 内存、2 轮迭代、1 并发
-    let params = Params::new(32 * 1024, 2, 1, Some(32))
+    derive_key_with_params(
+        password,
+        salt,
+        BACKUP_KDF_MEMORY_KIB,
+        BACKUP_KDF_ITERATIONS,
+        BACKUP_KDF_PARALLELISM,
+    )
+}
+
+/// 使用显式 Argon2id 参数派生 256-bit 密钥（供主密码解锁与 `.oxhvault` 备份复用）。
+fn derive_key_with_params(
+    password: &str,
+    salt: &[u8],
+    memory_kib: u32,
+    iterations: u32,
+    parallelism: u32,
+) -> OxiResult<MasterKey> {
+    let params = Params::new(memory_kib, iterations, parallelism, Some(32))
         .map_err(|e| OxiError::Crypto(format!("构造 Argon2 参数失败: {e}")))?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let mut output = [0u8; 32];
@@ -1498,5 +2032,186 @@ mod tests {
         assert!(vault.list_totp_entries().unwrap().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_vault_e2ee_export_and_cross_vault_restore() {
+        let src_dir = temp_dir("backup_src");
+        let dst_dir = temp_dir("backup_dst");
+        let mut src = VaultStore::open(&src_dir).unwrap();
+        src.initialize("SourceMaster#111").unwrap();
+
+        let conn_secret = "ConnSuperSecret!9988";
+        let bearer_token = "Bearer ultra-secret-api-tok";
+        let ai_key = "sk-backup-ai-key-776655";
+        let totp_secret = "JBSWY3DPEHPK3PXPTOTP88";
+
+        let conn = src
+            .save_connection(SaveConnectionInput {
+                id: None,
+                name: "源生产库".to_string(),
+                kind: ConnectionKind::Mysql,
+                env: EnvironmentTag::Prod,
+                host: "10.10.0.1".to_string(),
+                port: 3306,
+                username: Some("admin".to_string()),
+                database: Some("core".to_string()),
+                color: Some("#DC2626".to_string()),
+                notes: Some("备份测试".to_string()),
+                secret_payload: Some(conn_secret.to_string()),
+            })
+            .unwrap();
+        src.save_http_request(SaveHttpRequestInput {
+            id: None,
+            folder: "备份集合".to_string(),
+            name: "核心接口".to_string(),
+            method: "POST".to_string(),
+            url: "https://api.example.com/v1/sync".to_string(),
+            headers: vec![HttpHeader {
+                key: "Authorization".to_string(),
+                value: bearer_token.to_string(),
+                enabled: true,
+            }],
+            body: Some("{\"x\":1}".to_string()),
+        })
+        .unwrap();
+        src.save_ai_config(SaveAiConfigInput {
+            provider: AiProviderKind::Deepseek,
+            base_url: "https://api.deepseek.com/v1".to_string(),
+            model: "deepseek-chat".to_string(),
+            temperature: 0.1,
+            api_key: Some(ai_key.to_string()),
+        })
+        .unwrap();
+        src.save_totp_entry(SaveTotpInput {
+            id: None,
+            issuer: "GitHub".to_string(),
+            account: "backup@oxihelm.local".to_string(),
+            secret_base32: totp_secret.to_string(),
+            algorithm: TotpAlgorithm::Sha1,
+            digits: 6,
+            period: 30,
+        })
+        .unwrap();
+
+        // 过短口令必须被拒绝
+        assert!(src.export_encrypted_bundle("short").is_err());
+
+        // 导出 .oxhvault
+        let exported = src.export_encrypted_bundle("BackupPass#2026").unwrap();
+        assert_eq!(exported.connections_count, 1);
+        assert_eq!(exported.http_requests_count, 1);
+        assert_eq!(exported.totp_count, 1);
+        assert!(exported.has_ai_config);
+
+        // 校验外层 JSON 绝不出现任何敏感明文
+        for forbidden in [
+            "源生产库",
+            conn_secret,
+            bearer_token,
+            ai_key,
+            totp_secret,
+            "core",
+        ] {
+            assert!(
+                !exported.bundle_json.contains(forbidden),
+                ".oxhvault 外层泄露明文: {forbidden}"
+            );
+        }
+
+        // 在不同主密码的目标保险库中测试导入
+        let mut dst = VaultStore::open(&dst_dir).unwrap();
+        dst.initialize("TargetMaster#222").unwrap();
+        dst.save_connection(SaveConnectionInput {
+            id: None,
+            name: "目标原有连接".to_string(),
+            kind: ConnectionKind::Sqlite,
+            env: EnvironmentTag::Dev,
+            host: "./local.db".to_string(),
+            port: 0,
+            username: None,
+            database: None,
+            color: None,
+            notes: None,
+            secret_payload: None,
+        })
+        .unwrap();
+
+        // 错误备份口令拒绝导入
+        assert!(matches!(
+            dst.import_encrypted_bundle(
+                &exported.bundle_json,
+                "WrongBackupPass",
+                VaultImportMode::Merge
+            ),
+            Err(OxiError::Crypto(_))
+        ));
+
+        // 密文篡改拒绝导入
+        let mut env_val: serde_json::Value = serde_json::from_str(&exported.bundle_json).unwrap();
+        let orig_ct = env_val["ciphertextB64"].as_str().unwrap().to_string();
+        let tampered_ct = if let Some(rest) = orig_ct.strip_prefix('A') {
+            format!("B{rest}")
+        } else {
+            format!("A{}", &orig_ct[1..])
+        };
+        env_val["ciphertextB64"] = serde_json::Value::String(tampered_ct);
+        assert!(matches!(
+            dst.import_encrypted_bundle(
+                &env_val.to_string(),
+                "BackupPass#2026",
+                VaultImportMode::Merge
+            ),
+            Err(OxiError::Crypto(_))
+        ));
+
+        // Merge 模式保留目标原有连接并无损恢复全部 4 类密文数据
+        let merged = dst
+            .import_encrypted_bundle(
+                &exported.bundle_json,
+                "BackupPass#2026",
+                VaultImportMode::Merge,
+            )
+            .unwrap();
+        assert_eq!(merged.connections_imported, 1);
+        assert_eq!(merged.http_requests_imported, 1);
+        assert_eq!(merged.totp_imported, 1);
+        assert!(merged.ai_config_imported);
+        assert_eq!(dst.list_connections().unwrap().len(), 2);
+        assert_eq!(
+            dst.read_connection_secret(&conn.id).unwrap().as_deref(),
+            Some(conn_secret)
+        );
+        assert_eq!(
+            dst.list_http_requests().unwrap()[0].headers[0].value,
+            bearer_token
+        );
+        assert_eq!(
+            dst.get_ai_config_with_secret().unwrap().1.as_deref(),
+            Some(ai_key)
+        );
+        assert_eq!(
+            dst.list_totp_entries_with_secret().unwrap()[0].1,
+            totp_secret
+        );
+
+        // Replace 模式清空旧连接并仅保留备份内容，同时保持目标保险库主密码不变
+        let replaced = dst
+            .import_encrypted_bundle(
+                &exported.bundle_json,
+                "BackupPass#2026",
+                VaultImportMode::Replace,
+            )
+            .unwrap();
+        assert_eq!(replaced.mode, VaultImportMode::Replace);
+        assert_eq!(dst.list_connections().unwrap().len(), 1);
+        assert_eq!(dst.list_connections().unwrap()[0].name, "源生产库");
+
+        dst.lock().unwrap();
+        assert!(dst.unlock("SourceMaster#111").is_err());
+        dst.unlock("TargetMaster#222").unwrap();
+
+        let _ = std::fs::remove_dir_all(&src_dir);
+        let _ = std::fs::remove_dir_all(&dst_dir);
     }
 }

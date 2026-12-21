@@ -56,7 +56,7 @@ fn parse_stdout_json(output: &Output) -> Value {
 fn cli_overview_risk_and_offline_toolbox() {
     let dir = make_temp_dir("offline");
 
-    // 1. overview --json（校验 cli 已就绪、mcp 仍规划中）
+    // 1. overview --json（校验 cli 与 mcp 均已就绪）
     let out = oxh_cmd(&dir).args(["overview", "--json"]).output().unwrap();
     assert!(
         out.status.success(),
@@ -70,7 +70,7 @@ fn cli_overview_risk_and_offline_toolbox() {
         .any(|m| m["id"] == "cli" && m["ready"] == true));
     assert!(modules
         .iter()
-        .any(|m| m["id"] == "mcp" && m["ready"] == false));
+        .any(|m| m["id"] == "mcp" && m["ready"] == true));
 
     // 2. risk --fail-on-l2 拦截 L2 高危 SQL 并返回退出码 2
     let out = oxh_cmd(&dir)
@@ -259,6 +259,87 @@ fn cli_vault_sqlite_sql_and_risk_guard_flow() {
         String::from_utf8_lossy(&out.stderr)
     );
 
+    // 导出 E2EE .oxhvault 加密备份并校验零明文
+    let backup_path = dir.join("backup.oxhvault");
+    let backup_pw = "CliBackupPass#2026";
+    let out = oxh_cmd(&dir)
+        .env("OXIHELM_VAULT_PASSWORD", pw)
+        .env("OXIHELM_BACKUP_PASSWORD", backup_pw)
+        .args(["vault", "export", &backup_path.to_string_lossy(), "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "vault export 失败: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let exp_json = parse_stdout_json(&out);
+    assert_eq!(exp_json["connectionsCount"], 1);
+    let raw_backup = std::fs::read_to_string(&backup_path).unwrap();
+    assert!(
+        !raw_backup.contains("测试库"),
+        ".oxhvault 不得泄露明文连接名"
+    );
+
+    // 在第二个隔离目录初始化新保险库并验证 replace 风控门禁与恢复
+    let dst_dir = make_temp_dir("sqlite_restore");
+    let dst_pw = "CliDstVault#2026";
+    let out = oxh_cmd(&dst_dir)
+        .env("OXIHELM_VAULT_PASSWORD", dst_pw)
+        .args(["vault", "init", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+
+    // 无口令 replace 必须返回退出码 2
+    let out = oxh_cmd(&dst_dir)
+        .env("OXIHELM_VAULT_PASSWORD", dst_pw)
+        .env("OXIHELM_BACKUP_PASSWORD", backup_pw)
+        .args([
+            "vault",
+            "import",
+            &backup_path.to_string_lossy(),
+            "--mode",
+            "replace",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "未确认 replace 应被风控拦截");
+
+    // 带 --yes 与 REPLACE_VAULT 放行并可查回连接
+    let out = oxh_cmd(&dst_dir)
+        .env("OXIHELM_VAULT_PASSWORD", dst_pw)
+        .env("OXIHELM_BACKUP_PASSWORD", backup_pw)
+        .args([
+            "vault",
+            "import",
+            &backup_path.to_string_lossy(),
+            "--mode",
+            "replace",
+            "--yes",
+            "--confirm-phrase",
+            "REPLACE_VAULT",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "vault import replace 失败: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = oxh_cmd(&dst_dir)
+        .env("OXIHELM_VAULT_PASSWORD", dst_pw)
+        .args(["conn", "list", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let restored = parse_stdout_json(&out);
+    assert_eq!(restored.as_array().unwrap().len(), 1);
+    assert_eq!(restored[0]["name"], "测试库");
+
+    let _ = std::fs::remove_dir_all(&dst_dir);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -19,16 +19,17 @@ use oxihelm_types::{
     DockerRemoveImageInput, EnvironmentTag, GenerateTestCasesInput, GenerateTestCasesResult,
     HashDigestResult, HostMetricsSnapshot, HttpRequestInput, HttpResponseResult, JwtDecodeResult,
     KillProcessInput, KillProcessResult, LoadTestInput, LoadTestResult, LocalRuntimeInfo,
-    ManagedServiceConfig, ManagedServiceStatus, MitmCaInfo, MitmListFilter, MitmProxyStatus,
-    MitmStartInput, ModuleCapability, OxiError, OxiResult, ParsedOtpAuthUri, PasswordGenOptions,
-    PortProcessInfo, RedisCommandInput, RedisCommandResult, RedisKeyDetail, RedisKeyEntry,
-    RedisScanInput, RegisterServiceConnectionInput, RiskAssessInput, RiskAssessment, RiskLevel,
-    RunTestSuiteInput, RuntimeDeleteServiceInput, RuntimeServiceAction, RuntimeServiceActionInput,
-    RuntimeServiceLogsResult, SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput,
-    SaveManagedServiceInput, SaveTotpInput, SavedHttpRequest, ServiceTemplateItem, SftpDeleteInput,
-    SftpListResult, SftpWriteTextInput, SshExecInput, SshExecResult, SshTerminalOpened,
-    SshTestResult, TcpProbeResult, TestSuiteRunResult, TotpAccountView, TotpCodeSnapshot,
-    VaultStatus,
+    ManagedServiceConfig, ManagedServiceStatus, McpClientConfigInfo, McpToolBrief, MitmCaInfo,
+    MitmListFilter, MitmProxyStatus, MitmStartInput, ModuleCapability, OxiError, OxiResult,
+    ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo, RedisCommandInput, RedisCommandResult,
+    RedisKeyDetail, RedisKeyEntry, RedisScanInput, RegisterServiceConnectionInput, RiskAssessInput,
+    RiskAssessment, RiskLevel, RunTestSuiteInput, RuntimeDeleteServiceInput, RuntimeServiceAction,
+    RuntimeServiceActionInput, RuntimeServiceLogsResult, SaveAiConfigInput, SaveConnectionInput,
+    SaveHttpRequestInput, SaveManagedServiceInput, SaveTotpInput, SavedHttpRequest,
+    ServiceTemplateItem, SftpDeleteInput, SftpListResult, SftpWriteTextInput, SshExecInput,
+    SshExecResult, SshTerminalOpened, SshTestResult, TcpProbeResult, TestSuiteRunResult,
+    TotpAccountView, TotpCodeSnapshot, VaultExportResult, VaultImportInput, VaultImportMode,
+    VaultImportResult, VaultStatus,
 };
 use oxihelm_vault::VaultStore;
 
@@ -119,6 +120,135 @@ impl OxiHelmCore {
             .lock()
             .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
         guard.lock()
+    }
+
+    /// 使用独立备份口令导出 E2EE `.oxhvault` 加密备份信封。
+    pub fn vault_export_bundle(&self, backup_password: &str) -> OxiResult<VaultExportResult> {
+        let guard = self
+            .vault
+            .lock()
+            .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
+        guard.export_encrypted_bundle(backup_password)
+    }
+
+    /// 导入 `.oxhvault` 加密备份（强制经服务端风控：Merge 为 L1，Replace 为 L2 须口令 `REPLACE_VAULT`）。
+    pub fn vault_import_bundle(&self, input: VaultImportInput) -> OxiResult<VaultImportResult> {
+        let pseudo_cmd = match input.mode {
+            VaultImportMode::Merge => "vault import merge",
+            VaultImportMode::Replace => "vault import replace",
+        };
+        self.enforce_risk_guard(
+            ActionDomain::Shell,
+            pseudo_cmd,
+            EnvironmentTag::Dev,
+            "REPLACE_VAULT",
+            input.confirmed,
+            input.confirm_phrase.as_deref(),
+        )?;
+        let mut guard = self
+            .vault
+            .lock()
+            .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
+        guard.import_encrypted_bundle(&input.bundle_json, &input.backup_password, input.mode)
+    }
+
+    /// 生成可直接粘贴到外部 AI 工具（Claude Desktop / Cursor / Antigravity）的本地 MCP Server 配置。
+    pub fn mcp_client_config(&self) -> OxiResult<McpClientConfigInfo> {
+        let status = self.vault_status()?;
+        let data_dir = status.data_dir;
+        let config_json = serde_json::to_string_pretty(&serde_json::json!({
+            "mcpServers": {
+                "oxihelm": {
+                    "command": "oxihelm-mcp",
+                    "args": ["--data-dir", data_dir],
+                    "env": {
+                        "OXIHELM_VAULT_PASSWORD": "<替换为你的保险库主密码>"
+                    }
+                }
+            }
+        }))
+        .map_err(|e| OxiError::Execution(format!("生成 MCP 配置 JSON 失败: {e}")))?;
+
+        let tools = vec![
+            McpToolBrief {
+                name: "oxihelm_overview".to_string(),
+                description: "查询 OxiHelm 版本、保险库状态与模块就绪清单".to_string(),
+                read_only: true,
+            },
+            McpToolBrief {
+                name: "oxihelm_assess_risk".to_string(),
+                description: "本地评估 SQL / Shell / Redis / HTTP 操作三级风险等级".to_string(),
+                read_only: true,
+            },
+            McpToolBrief {
+                name: "oxihelm_list_connections".to_string(),
+                description: "列出已保存连接摘要（绝不返回密码或私钥）".to_string(),
+                read_only: true,
+            },
+            McpToolBrief {
+                name: "oxihelm_db_schema".to_string(),
+                description: "读取关系型数据库 Schema 对象树".to_string(),
+                read_only: true,
+            },
+            McpToolBrief {
+                name: "oxihelm_db_query".to_string(),
+                description: "执行 SQL 查询（默认只读模式仅放行 L0 查询）".to_string(),
+                read_only: false,
+            },
+            McpToolBrief {
+                name: "oxihelm_redis_scan".to_string(),
+                description: "扫描 Redis 键空间元数据".to_string(),
+                read_only: true,
+            },
+            McpToolBrief {
+                name: "oxihelm_redis_exec".to_string(),
+                description: "执行 Redis 原生命令（写命令受风控守卫约束）".to_string(),
+                read_only: false,
+            },
+            McpToolBrief {
+                name: "oxihelm_ssh_metrics".to_string(),
+                description: "无代理采集远端主机资源指标".to_string(),
+                read_only: true,
+            },
+            McpToolBrief {
+                name: "oxihelm_ssh_exec".to_string(),
+                description: "执行远端 Shell 命令（写与高危命令受守卫约束）".to_string(),
+                read_only: false,
+            },
+            McpToolBrief {
+                name: "oxihelm_http_request".to_string(),
+                description: "发送 HTTP/HTTPS 请求（GET/HEAD/OPTIONS 默认放行）".to_string(),
+                read_only: false,
+            },
+            McpToolBrief {
+                name: "oxihelm_test_run_suite".to_string(),
+                description: "生成并执行接口自动化测试套件与断言报告".to_string(),
+                read_only: false,
+            },
+            McpToolBrief {
+                name: "oxihelm_docker_overview_and_ps".to_string(),
+                description: "查看本地 Docker 引擎概览与容器列表".to_string(),
+                read_only: true,
+            },
+            McpToolBrief {
+                name: "oxihelm_docker_logs".to_string(),
+                description: "拉取指定 Docker 容器末尾只读日志".to_string(),
+                read_only: true,
+            },
+            McpToolBrief {
+                name: "oxihelm_runtime_environments".to_string(),
+                description: "巡检本机 12 类常见开发运行环境版本".to_string(),
+                read_only: true,
+            },
+        ];
+
+        Ok(McpClientConfigInfo {
+            binary_name: "oxihelm-mcp".to_string(),
+            data_dir,
+            default_read_only: true,
+            config_json,
+            tools,
+        })
     }
 
     /// 列出所有已保存的连接摘要。
@@ -1144,8 +1274,8 @@ fn default_module_capabilities() -> Vec<ModuleCapability> {
             id: "mcp".to_string(),
             name: "内置 MCP Server 与配置同步".to_string(),
             phase: "Phase 3.3".to_string(),
-            ready: false,
-            description: "内置本地 stdio MCP Server 与 E2EE 加密保险库导出/恢复（.oxhvault）"
+            ready: true,
+            description: "已接入本地 stdio MCP Server（默认只读安全模式，14 工具 + 3 资源）与 E2EE .oxhvault 加密备份/恢复"
                 .to_string(),
         },
     ]

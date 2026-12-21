@@ -187,6 +187,10 @@ fn assess_shell(cmd: &str, env: EnvironmentTag, target_name: &str) -> RiskAssess
         ("docker rm", "删除 Docker 容器"),
         ("docker rmi", "删除 Docker 镜像"),
         ("runtime delete", "删除本地托管服务配置并终止进程"),
+        (
+            "vault import replace",
+            "覆盖恢复加密保险库（将清空现有本地连接、请求、AI 与 2FA 记录）",
+        ),
         ("| sh", "远程脚本管道直接执行"),
         ("| bash", "远程脚本管道直接执行"),
     ];
@@ -656,6 +660,26 @@ mod tests {
         });
         assert_eq!(rt_del.level, RiskLevel::L2Destructive);
         assert_eq!(rt_del.required_confirm_phrase.as_deref(), Some("mock-svc"));
+
+        let vault_merge = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Shell,
+            command: "vault import merge".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "REPLACE_VAULT".to_string(),
+        });
+        assert_eq!(vault_merge.level, RiskLevel::L1WriteChange);
+
+        let vault_replace = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Shell,
+            command: "vault import replace".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "REPLACE_VAULT".to_string(),
+        });
+        assert_eq!(vault_replace.level, RiskLevel::L2Destructive);
+        assert_eq!(
+            vault_replace.required_confirm_phrase.as_deref(),
+            Some("REPLACE_VAULT")
+        );
     }
 
     #[test]

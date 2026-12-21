@@ -1,0 +1,21 @@
+[package]
+name = "oxihelm-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "OxiHelm（锈舵）内置本地 stdio MCP Server（默认只读安全模式，14 工具 + 3 资源）"
+
+[[bin]]
+name = "oxihelm-mcp"
+path = "src/main.rs"
+
+[dependencies]
+oxihelm-core.workspace = true
+oxihelm-types.workspace = true
+clap.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true

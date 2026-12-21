@@ -16,15 +16,15 @@ use oxihelm_types::{
     GenerateTestCasesInput, GenerateTestCasesResult, HashDigestResult, HostMetricsSnapshot,
     HttpRequestInput, HttpResponseResult, JwtDecodeResult, KillProcessInput, KillProcessResult,
     LoadTestInput, LoadTestResult, LocalRuntimeInfo, ManagedServiceConfig, ManagedServiceStatus,
-    MitmCaInfo, MitmListFilter, MitmProxyStatus, MitmStartInput, ParsedOtpAuthUri,
-    PasswordGenOptions, PortProcessInfo, RedisCommandInput, RedisCommandResult, RedisKeyDetail,
-    RedisKeyEntry, RedisScanInput, RegisterServiceConnectionInput, RiskAssessInput, RiskAssessment,
-    RunTestSuiteInput, RuntimeDeleteServiceInput, RuntimeServiceActionInput,
+    McpClientConfigInfo, MitmCaInfo, MitmListFilter, MitmProxyStatus, MitmStartInput,
+    ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo, RedisCommandInput, RedisCommandResult,
+    RedisKeyDetail, RedisKeyEntry, RedisScanInput, RegisterServiceConnectionInput, RiskAssessInput,
+    RiskAssessment, RunTestSuiteInput, RuntimeDeleteServiceInput, RuntimeServiceActionInput,
     RuntimeServiceLogsResult, SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput,
     SaveManagedServiceInput, SaveTotpInput, SavedHttpRequest, ServiceTemplateItem, SftpDeleteInput,
     SftpListResult, SftpWriteTextInput, SshExecInput, SshExecResult, SshTerminalOpened,
     SshTestResult, TcpProbeResult, TestSuiteRunResult, TotpAccountView, TotpCodeSnapshot,
-    VaultStatus,
+    VaultExportResult, VaultImportInput, VaultImportResult, VaultStatus,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -63,6 +63,33 @@ fn vault_unlock(
 #[tauri::command]
 fn vault_lock(state: State<'_, AppState>) -> Result<VaultStatus, String> {
     state.core.vault_lock().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn vault_export_bundle(
+    state: State<'_, AppState>,
+    backup_password: String,
+) -> Result<VaultExportResult, String> {
+    state
+        .core
+        .vault_export_bundle(&backup_password)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn vault_import_bundle(
+    state: State<'_, AppState>,
+    input: VaultImportInput,
+) -> Result<VaultImportResult, String> {
+    state
+        .core
+        .vault_import_bundle(input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn mcp_client_config(state: State<'_, AppState>) -> Result<McpClientConfigInfo, String> {
+    state.core.mcp_client_config().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -818,6 +845,9 @@ pub fn run() {
             vault_initialize,
             vault_unlock,
             vault_lock,
+            vault_export_bundle,
+            vault_import_bundle,
+            mcp_client_config,
             list_connections,
             save_connection,
             delete_connection,

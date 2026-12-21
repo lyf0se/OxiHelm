@@ -505,6 +505,7 @@ export function App() {
                   vault={overview.vault}
                   onNotify={showToast}
                   onAiConfigUpdated={() => setAiConfigTick((n) => n + 1)}
+                  onVaultRestored={() => void refreshState()}
                 />
               )}
             </main>
@@ -529,7 +530,7 @@ export function App() {
         <div className="flex items-center gap-4">
           <span>内核：Rust Workspace ({overview?.version ?? "..."})</span>
           <span>已加密连接：{overview?.vault.connectionCount ?? 0}</span>
-          <span>Phase 1 MVP &amp; Phase 2.1 工具箱已就绪：DB / SSH / API / AI / 端口查杀 / 2FA</span>
+          <span>全链路 9/9 模块就绪：DB / SSH / Docker / 抓包 / 压测 / 用例 / 服务 / 工具箱 / oxh CLI / MCP / .oxhvault</span>
         </div>
         <div>Ctrl+K 快速跳转 · Apache-2.0 开源本地优先</div>
       </footer>

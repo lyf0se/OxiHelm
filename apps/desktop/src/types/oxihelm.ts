@@ -855,3 +855,48 @@ export interface RegisterServiceConnectionInput {
   database?: string | null;
   password?: string | null;
 }
+
+// ===========================================================================
+// E2EE 加密保险库备份/恢复（.oxhvault）与内置 MCP Server 共享类型（Phase 3.3）
+// ===========================================================================
+
+export type VaultImportMode = "merge" | "replace";
+
+export interface VaultExportResult {
+  bundleJson: string;
+  exportedAt: string;
+  connectionsCount: number;
+  httpRequestsCount: number;
+  totpCount: number;
+  hasAiConfig: boolean;
+}
+
+export interface VaultImportInput {
+  bundleJson: string;
+  backupPassword: string;
+  mode: VaultImportMode;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}
+
+export interface VaultImportResult {
+  mode: VaultImportMode;
+  connectionsImported: number;
+  httpRequestsImported: number;
+  totpImported: number;
+  aiConfigImported: boolean;
+}
+
+export interface McpToolBrief {
+  name: string;
+  description: string;
+  readOnly: boolean;
+}
+
+export interface McpClientConfigInfo {
+  binaryName: string;
+  dataDir: string;
+  defaultReadOnly: boolean;
+  configJson: string;
+  tools: McpToolBrief[];
+}

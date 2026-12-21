@@ -19,8 +19,8 @@ oxihelm-toolbox.workspace = true
 oxihelm-runtime.workspace = true
 dirs.workspace = true
 tokio.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 russh.workspace = true
-serde_json.workspace = true
 reqwest.workspace = true

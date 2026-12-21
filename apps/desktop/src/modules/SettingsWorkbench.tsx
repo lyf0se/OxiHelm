@@ -1,12 +1,32 @@
-import { useEffect, useState } from "react";
-import { Bot, CheckCircle2, KeyRound, Save, ShieldCheck } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import {
+  Bot,
+  CheckCircle2,
+  Copy,
+  Download,
+  KeyRound,
+  Save,
+  ShieldCheck,
+  Terminal,
+  Upload,
+} from "lucide-react";
+import { RiskConfirmModal } from "../components/RiskConfirmModal";
 import { oxiBridge } from "../lib/bridge";
-import type { AiConfigView, AiProviderKind, VaultStatus } from "../types/oxihelm";
+import type {
+  AiConfigView,
+  AiProviderKind,
+  McpClientConfigInfo,
+  RiskAssessInput,
+  RiskAssessment,
+  VaultImportMode,
+  VaultStatus,
+} from "../types/oxihelm";
 
 interface SettingsWorkbenchProps {
   vault: VaultStatus;
   onNotify: (msg: string) => void;
   onAiConfigUpdated?: (cfg: AiConfigView) => void;
+  onVaultRestored?: () => void;
 }
 
 const PROVIDER_PRESETS: {
@@ -54,12 +74,13 @@ const PROVIDER_PRESETS: {
 ];
 
 /**
- * 系统设置工作台：BYOK AI 服务商配置（AES-256-GCM 加密存储）与本地零知识存储说明。
+ * 系统设置工作台：BYOK AI 服务商配置、E2EE `.oxhvault` 备份恢复与内置 MCP Server 接入配置。
  */
 export function SettingsWorkbench({
   vault,
   onNotify,
   onAiConfigUpdated,
+  onVaultRestored,
 }: SettingsWorkbenchProps) {
   const [provider, setProvider] = useState<AiProviderKind>("deepseek");
   const [baseUrl, setBaseUrl] = useState("https://api.deepseek.com/v1");
@@ -73,6 +94,26 @@ export function SettingsWorkbench({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // E2EE .oxhvault 备份与恢复状态
+  const [exportPassword, setExportPassword] = useState("");
+  const [exporting, setExporting] = useState(false);
+  const [backupNotice, setBackupNotice] = useState<string | null>(null);
+  const [backupError, setBackupError] = useState<string | null>(null);
+
+  const [importBundle, setImportBundle] = useState("");
+  const [importPassword, setImportPassword] = useState("");
+  const [importMode, setImportMode] = useState<VaultImportMode>("merge");
+  const [importing, setImporting] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [pendingRisk, setPendingRisk] = useState<{
+    request: RiskAssessInput;
+    assessment: RiskAssessment;
+  } | null>(null);
+
+  // 内置本地 MCP Server 接入信息
+  const [mcpInfo, setMcpInfo] = useState<McpClientConfigInfo | null>(null);
+
   useEffect(() => {
     void oxiBridge.aiGetConfig().then((cfg) => {
       setProvider(cfg.provider);
@@ -82,6 +123,10 @@ export function SettingsWorkbench({
       setHasKey(cfg.hasApiKey);
       setMaskedKey(cfg.apiKeyMasked ?? null);
     });
+    void oxiBridge
+      .mcpClientConfig()
+      .then((info) => setMcpInfo(info))
+      .catch(() => {});
   }, []);
 
   const handleSelectPreset = (kind: AiProviderKind) => {
@@ -138,6 +183,107 @@ export function SettingsWorkbench({
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setTesting(false);
+    }
+  };
+
+  const handleExportVault = async () => {
+    setBackupError(null);
+    setBackupNotice(null);
+    if (exportPassword.length < 8) {
+      setBackupError("备份加密口令长度不能少于 8 位");
+      return;
+    }
+    setExporting(true);
+    try {
+      const exported = await oxiBridge.vaultExportBundle(exportPassword);
+      // 兼容 jsdom 测试环境：仅在支持 createObjectURL 时触发浏览器文件下载
+      if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+        const blob = new Blob([exported.bundleJson], { type: "application/json;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+        a.href = url;
+        a.download = `oxihelm-backup-${stamp}.oxhvault`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      }
+      const summary = `已生成 .oxhvault 加密备份（连接 ${exported.connectionsCount}、HTTP 请求 ${exported.httpRequestsCount}、2FA ${exported.totpCount}、AI 配置：${exported.hasAiConfig ? "含" : "无"}）`;
+      setBackupNotice(summary);
+      setExportPassword("");
+      onNotify("加密备份已导出");
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleSelectBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    setImportBundle(text);
+    setBackupError(null);
+    setBackupNotice(`已加载备份文件：${file.name}`);
+  };
+
+  const handleRequestImport = async () => {
+    setBackupError(null);
+    setBackupNotice(null);
+    if (!importBundle.trim()) {
+      setBackupError("请先选择或粘贴 .oxhvault 备份内容");
+      return;
+    }
+    if (!importPassword) {
+      setBackupError("请输入导出时设置的备份加密口令");
+      return;
+    }
+    const request: RiskAssessInput = {
+      domain: "shell",
+      command: importMode === "replace" ? "vault import replace" : "vault import merge",
+      env: "dev",
+      targetName: "REPLACE_VAULT",
+    };
+    const assessment = await oxiBridge.assessCommandRisk(request);
+    setPendingRisk({ request, assessment });
+  };
+
+  const handleConfirmImport = async (confirmPhrase?: string) => {
+    setPendingRisk(null);
+    setImporting(true);
+    setBackupError(null);
+    setBackupNotice(null);
+    try {
+      const res = await oxiBridge.vaultImportBundle({
+        bundleJson: importBundle,
+        backupPassword: importPassword,
+        mode: importMode,
+        confirmed: true,
+        confirmPhrase: confirmPhrase ?? null,
+      });
+      const msg = `恢复成功（${res.mode === "replace" ? "覆盖恢复" : "合并导入"}：连接 ${res.connectionsImported}、HTTP 请求 ${res.httpRequestsImported}、2FA ${res.totpImported}、AI 配置：${res.aiConfigImported ? "已导入" : "未包含"}）`;
+      setBackupNotice(msg);
+      setImportPassword("");
+      onNotify(msg);
+      onVaultRestored?.();
+    } catch (err) {
+      setBackupError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleCopyMcpConfig = async () => {
+    if (!mcpInfo) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(mcpInfo.configJson);
+      }
+      onNotify("MCP Server 配置已复制到剪贴板");
+    } catch {
+      onNotify("已选中 MCP 配置，请手动复制");
     }
   };
 
@@ -277,6 +423,203 @@ export function SettingsWorkbench({
         </form>
       </div>
 
+      {/* E2EE 加密保险库备份与恢复（.oxhvault） */}
+      <div className="rounded-2xl border border-slate-800 bg-[#161920] p-6 space-y-5">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400">
+            <ShieldCheck className="h-5 w-5" />
+          </div>
+          <div>
+            <h2 className="text-base font-semibold text-slate-100">
+              E2EE 加密保险库备份与恢复（.oxhvault）
+            </h2>
+            <p className="text-xs text-slate-400">
+              使用独立口令经 Argon2id + AES-256-GCM 端到端加密导出连接、HTTP 集合、AI 配置与 2FA 密钥；恢复时自动用本机主密钥重新加密
+            </p>
+          </div>
+        </div>
+
+        {/* 导出区 */}
+        <div className="rounded-xl border border-slate-800 bg-[#0F1115] p-4 space-y-3">
+          <div className="text-xs font-medium text-slate-200">导出加密备份文件</div>
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <input
+              type="password"
+              value={exportPassword}
+              onChange={(e) => setExportPassword(e.target.value)}
+              placeholder="设置独立备份加密口令（至少 8 位）"
+              className="flex-1 rounded-lg border border-slate-700 bg-[#161920] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-emerald-500"
+            />
+            <button
+              type="button"
+              disabled={exporting}
+              onClick={() => void handleExportVault()}
+              className="flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {exporting ? "加密打包中..." : "导出加密备份"}
+            </button>
+          </div>
+        </div>
+
+        {/* 导入恢复区 */}
+        <div className="rounded-xl border border-slate-800 bg-[#0F1115] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-medium text-slate-200">从 .oxhvault 文件恢复</div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setImportMode("merge")}
+                className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition ${
+                  importMode === "merge"
+                    ? "border-amber-500/60 bg-amber-500/15 text-amber-300"
+                    : "border-slate-700 text-slate-400 hover:border-slate-600"
+                }`}
+              >
+                合并导入 (Merge)
+              </button>
+              <button
+                type="button"
+                onClick={() => setImportMode("replace")}
+                className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition ${
+                  importMode === "replace"
+                    ? "border-red-500/60 bg-red-500/15 text-red-300"
+                    : "border-slate-700 text-slate-400 hover:border-slate-600"
+                }`}
+              >
+                覆盖恢复 (Replace)
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".oxhvault,.json"
+              onChange={(e) => void handleSelectBackupFile(e)}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+            >
+              选择 .oxhvault 文件
+            </button>
+            <span className="text-[11px] text-slate-500">或直接粘贴密文信封 JSON 到下方</span>
+          </div>
+
+          <textarea
+            rows={4}
+            value={importBundle}
+            onChange={(e) => setImportBundle(e.target.value)}
+            placeholder='{"format":"oxihelm-vault-backup","version":1,...}'
+            className="w-full rounded-lg border border-slate-700 bg-[#161920] px-3 py-2 font-mono text-[11px] text-slate-200 outline-none focus:border-[#E06C3A]"
+          />
+
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <input
+              type="password"
+              value={importPassword}
+              onChange={(e) => setImportPassword(e.target.value)}
+              placeholder="输入备份解密口令"
+              className="flex-1 rounded-lg border border-slate-700 bg-[#161920] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+            />
+            <button
+              type="button"
+              disabled={importing}
+              onClick={() => void handleRequestImport()}
+              className={`flex items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium text-white disabled:opacity-50 ${
+                importMode === "replace"
+                  ? "bg-red-600 hover:bg-red-500"
+                  : "bg-[#E06C3A] hover:bg-[#ea7d4f]"
+              }`}
+            >
+              <Upload className="h-3.5 w-3.5" />
+              {importing ? "校验恢复中..." : "导入并恢复备份"}
+            </button>
+          </div>
+        </div>
+
+        {backupError && (
+          <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+            {backupError}
+          </div>
+        )}
+        {backupNotice && (
+          <div className="flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <span>{backupNotice}</span>
+          </div>
+        )}
+      </div>
+
+      {/* 内置本地 MCP Server 接入配置 */}
+      <div className="rounded-2xl border border-slate-800 bg-[#161920] p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-500/15 text-sky-400">
+              <Terminal className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-semibold text-slate-100">
+                内置本地 MCP Server（对接 Claude / Cursor / Antigravity）
+              </h2>
+              <p className="text-xs text-slate-400">
+                通过 stdio 协议直连本机内核，默认运行于只读安全模式（除非显式附加 <code className="font-mono text-slate-300">--allow-write</code>）
+              </p>
+            </div>
+          </div>
+          {mcpInfo && (
+            <button
+              type="button"
+              onClick={() => void handleCopyMcpConfig()}
+              className="flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              复制 MCP 配置
+            </button>
+          )}
+        </div>
+
+        {mcpInfo ? (
+          <>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+              <span className="rounded border border-slate-700 bg-[#0F1115] px-2 py-0.5 font-mono text-slate-200">
+                二进制：{mcpInfo.binaryName}
+              </span>
+              <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-emerald-300">
+                {mcpInfo.defaultReadOnly ? "默认只读安全模式" : "读写模式"}
+              </span>
+              <span>已注册 {mcpInfo.tools.length} 个工具 · 3 个只读资源</span>
+            </div>
+
+            <pre className="overflow-auto rounded-xl border border-slate-800 bg-[#0B0D11] p-3.5 font-mono text-[11px] leading-relaxed text-slate-200">
+              {mcpInfo.configJson}
+            </pre>
+
+            <div className="flex flex-wrap gap-1.5">
+              {mcpInfo.tools.map((tool) => (
+                <span
+                  key={tool.name}
+                  title={tool.description}
+                  className={`rounded-md border px-2 py-0.5 font-mono text-[10px] ${
+                    tool.readOnly
+                      ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-300"
+                      : "border-amber-500/25 bg-amber-500/10 text-amber-300"
+                  }`}
+                >
+                  {tool.name}
+                </span>
+              ))}
+            </div>
+          </>
+        ) : (
+          <div className="text-xs text-slate-500">正在读取 MCP Server 配置...</div>
+        )}
+      </div>
+
       <div className="rounded-2xl border border-slate-800 bg-[#161920] p-6 text-xs leading-relaxed text-slate-400">
         <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-slate-100">
           <ShieldCheck className="h-4 w-4 text-emerald-400" />
@@ -294,6 +637,15 @@ export function SettingsWorkbench({
           </li>
         </ul>
       </div>
+
+      {pendingRisk && (
+        <RiskConfirmModal
+          request={pendingRisk.request}
+          assessment={pendingRisk.assessment}
+          onCancel={() => setPendingRisk(null)}
+          onConfirm={(phrase) => void handleConfirmImport(phrase)}
+        />
+      )}
     </div>
   );
 }

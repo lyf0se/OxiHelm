@@ -33,6 +33,7 @@ import type {
   LocalRuntimeInfo,
   ManagedServiceConfig,
   ManagedServiceStatus,
+  McpClientConfigInfo,
   MitmCaInfo,
   MitmListFilter,
   MitmProxyStatus,
@@ -70,6 +71,9 @@ import type {
   TestSuiteRunResult,
   TotpAccountView,
   TotpCodeSnapshot,
+  VaultExportResult,
+  VaultImportInput,
+  VaultImportResult,
   VaultStatus,
 } from "../types/oxihelm";
 
@@ -192,6 +196,7 @@ function mockAssessRisk(input: RiskAssessInput): RiskAssessment {
     upper.includes("DOCKER RM") ||
     upper.includes("DOCKER RMI") ||
     upper.includes("RUNTIME DELETE") ||
+    upper.includes("VAULT IMPORT REPLACE") ||
     upper.includes("FLUSHALL") ||
     (upper.includes("DELETE ") && !upper.includes("WHERE")) ||
     (upper.includes("UPDATE ") && !upper.includes("WHERE"));
@@ -207,6 +212,7 @@ function mockAssessRisk(input: RiskAssessInput): RiskAssessment {
     upper.startsWith("RUNTIME START") ||
     upper.startsWith("RUNTIME STOP") ||
     upper.startsWith("RUNTIME RESTART") ||
+    upper.startsWith("VAULT IMPORT") ||
     upper.startsWith("POST ") ||
     upper.startsWith("PUT ") ||
     upper.startsWith("SET ");
@@ -315,8 +321,9 @@ export const oxiBridge = {
           id: "mcp",
           name: "内置 MCP Server 与配置同步",
           phase: "Phase 3.3",
-          ready: false,
-          description: "内置本地 stdio MCP Server 与 E2EE 加密保险库导出/恢复（.oxhvault）",
+          ready: true,
+          description:
+            "已接入本地 stdio MCP Server（默认只读安全模式，14 工具 + 3 资源）与 E2EE .oxhvault 加密备份/恢复",
         },
       ],
     };
@@ -845,5 +852,43 @@ export const oxiBridge = {
   ): Promise<ConnectionSummary> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
     return invoke<ConnectionSummary>("runtime_register_connection", { input });
+  },
+
+  // -------------------------------------------------------------------------
+  // E2EE 加密保险库备份/恢复（.oxhvault）与内置 MCP Server（Phase 3.3）
+  // -------------------------------------------------------------------------
+  async vaultExportBundle(backupPassword: string): Promise<VaultExportResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<VaultExportResult>("vault_export_bundle", { backupPassword });
+  },
+
+  async vaultImportBundle(input: VaultImportInput): Promise<VaultImportResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<VaultImportResult>("vault_import_bundle", { input });
+  },
+
+  async mcpClientConfig(): Promise<McpClientConfigInfo> {
+    if (!isTauriRuntime()) {
+      return {
+        binaryName: "oxihelm-mcp",
+        dataDir: "[浏览器预览模式]",
+        defaultReadOnly: true,
+        configJson: JSON.stringify(
+          {
+            mcpServers: {
+              oxihelm: {
+                command: "oxihelm-mcp",
+                args: ["--data-dir", "./oxihelm-data"],
+                env: { OXIHELM_VAULT_PASSWORD: "<替换为你的保险库主密码>" },
+              },
+            },
+          },
+          null,
+          2,
+        ),
+        tools: [],
+      };
+    }
+    return invoke<McpClientConfigInfo>("mcp_client_config");
   },
 };

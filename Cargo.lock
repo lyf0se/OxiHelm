@@ -3533,6 +3533,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxihelm-mcp"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "clap",
+ "oxihelm-core",
+ "oxihelm-types",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "oxihelm-ops"
 version = "0.1.0-alpha.0"
 dependencies = [

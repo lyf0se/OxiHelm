@@ -11,6 +11,7 @@ members = [
     "crates/oxihelm-runtime",
     "crates/oxihelm-core",
     "crates/oxihelm-cli",
+    "crates/oxihelm-mcp",
     "apps/src-tauri",
 ]
 

@@ -18,7 +18,7 @@ use oxihelm_types::{
     ActionDomain, ConnectionKind, DbQueryInput, DockerContainerLogsInput, EnvironmentTag,
     GenerateTestCasesInput, HttpHeader, HttpRequestInput, LoadTestInput, LoadTestMode, OxiError,
     PasswordGenOptions, RedisCommandInput, RedisScanInput, RiskAssessInput, RiskLevel,
-    RunTestSuiteInput, SaveConnectionInput, SshExecInput,
+    RunTestSuiteInput, SaveConnectionInput, SshExecInput, VaultImportInput, VaultImportMode,
 };
 
 /// OxiHelm（锈舵）统一命令行工具。
@@ -160,6 +160,40 @@ enum VaultAction {
     Status,
     /// 初始化保险库主密码（通过 --password 或 OXIHELM_VAULT_PASSWORD 传入）。
     Init,
+    /// 使用独立备份口令导出 E2EE `.oxhvault` 加密备份文件。
+    Export {
+        /// 目标备份文件路径（推荐 `.oxhvault` 后缀）。
+        output: PathBuf,
+        /// 独立备份加密口令（至少 8 位；推荐通过环境变量 OXIHELM_BACKUP_PASSWORD 传入）。
+        #[arg(long, env = "OXIHELM_BACKUP_PASSWORD", hide_env_values = true)]
+        backup_password: Option<String>,
+    },
+    /// 从 `.oxhvault` 加密备份文件导入恢复（merge 需 -y，replace 需 -y 与 --confirm-phrase REPLACE_VAULT）。
+    Import {
+        /// 待导入的 `.oxhvault` 文件路径。
+        input: PathBuf,
+        /// 导出时设置的独立备份加密口令（推荐通过环境变量 OXIHELM_BACKUP_PASSWORD 传入）。
+        #[arg(long, env = "OXIHELM_BACKUP_PASSWORD", hide_env_values = true)]
+        backup_password: Option<String>,
+        /// 导入模式：merge（合并）或 replace（清空现有数据表后覆盖恢复，保留本机主密码）。
+        #[arg(long, value_enum, default_value = "merge")]
+        mode: CliImportMode,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliImportMode {
+    Merge,
+    Replace,
+}
+
+impl From<CliImportMode> for VaultImportMode {
+    fn from(value: CliImportMode) -> Self {
+        match value {
+            CliImportMode::Merge => Self::Merge,
+            CliImportMode::Replace => Self::Replace,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -621,9 +655,14 @@ async fn run(cli: Cli) -> Result<u8, (i32, String)> {
             Ok(0)
         }
 
-        Commands::Vault { action } => {
-            handle_vault(&core, action, cli.password.as_deref(), json_mode)
-        }
+        Commands::Vault { action } => handle_vault(
+            &core,
+            action,
+            cli.password.as_deref(),
+            cli.yes,
+            cli.confirm_phrase.as_deref(),
+            json_mode,
+        ),
         Commands::Conn { action } => {
             handle_conn(
                 &core,
@@ -1034,6 +1073,8 @@ fn handle_vault(
     core: &OxiHelmCore,
     action: VaultAction,
     password: Option<&str>,
+    yes: bool,
+    confirm_phrase: Option<&str>,
     json_mode: bool,
 ) -> Result<u8, (i32, String)> {
     match action {
@@ -1075,6 +1116,88 @@ fn handle_vault(
                 println!(
                     "安全保险库已完成初始化并解锁（数据目录：{}）",
                     status.data_dir
+                );
+            }
+            Ok(0)
+        }
+        VaultAction::Export {
+            output,
+            backup_password,
+        } => {
+            unlock_if_needed(core, password)?;
+            let Some(bp) = backup_password.filter(|s| !s.is_empty()) else {
+                return Err((
+                    1,
+                    "请通过 --backup-password 或环境变量 OXIHELM_BACKUP_PASSWORD 提供至少 8 位备份口令"
+                        .to_string(),
+                ));
+            };
+            let exported = core.vault_export_bundle(&bp).map_err(map_err)?;
+            if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| (1, format!("创建输出目录失败: {e}")))?;
+            }
+            std::fs::write(&output, &exported.bundle_json)
+                .map_err(|e| (1, format!("写入备份文件 {} 失败: {e}", output.display())))?;
+            if json_mode {
+                print_json(&serde_json::json!({
+                    "output": output.display().to_string(),
+                    "exportedAt": exported.exported_at,
+                    "connectionsCount": exported.connections_count,
+                    "httpRequestsCount": exported.http_requests_count,
+                    "totpCount": exported.totp_count,
+                    "hasAiConfig": exported.has_ai_config,
+                }))?;
+            } else {
+                println!(
+                    "已导出 E2EE 加密备份至 {}（连接 {}，HTTP 请求 {}，2FA {}，AI 配置：{}）",
+                    output.display(),
+                    exported.connections_count,
+                    exported.http_requests_count,
+                    exported.totp_count,
+                    if exported.has_ai_config { "含" } else { "无" }
+                );
+            }
+            Ok(0)
+        }
+        VaultAction::Import {
+            input,
+            backup_password,
+            mode,
+        } => {
+            unlock_if_needed(core, password)?;
+            let Some(bp) = backup_password.filter(|s| !s.is_empty()) else {
+                return Err((
+                    1,
+                    "请通过 --backup-password 或环境变量 OXIHELM_BACKUP_PASSWORD 提供备份解密口令"
+                        .to_string(),
+                ));
+            };
+            let bundle_json = std::fs::read_to_string(&input)
+                .map_err(|e| (1, format!("读取备份文件 {} 失败: {e}", input.display())))?;
+            let result = core
+                .vault_import_bundle(VaultImportInput {
+                    bundle_json,
+                    backup_password: bp,
+                    mode: mode.into(),
+                    confirmed: yes,
+                    confirm_phrase: confirm_phrase.map(str::to_string),
+                })
+                .map_err(map_err)?;
+            if json_mode {
+                print_json(&result)?;
+            } else {
+                println!(
+                    "备份恢复成功（模式：{:?}，连接 {}，HTTP 请求 {}，2FA {}，AI 配置：{}）",
+                    result.mode,
+                    result.connections_imported,
+                    result.http_requests_imported,
+                    result.totp_imported,
+                    if result.ai_config_imported {
+                        "已导入"
+                    } else {
+                        "未包含"
+                    }
                 );
             }
             Ok(0)

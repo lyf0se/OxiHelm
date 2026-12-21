@@ -92,6 +92,7 @@ function evalRisk(input: RiskAssessInput): RiskAssessment {
     upper.includes("DOCKER RM") ||
     upper.includes("DOCKER RMI") ||
     upper.includes("RUNTIME DELETE") ||
+    upper.includes("VAULT IMPORT REPLACE") ||
     upper.includes("FLUSHALL") ||
     (upper.includes("DELETE ") && !upper.includes("WHERE"));
   const isWrite =
@@ -105,6 +106,7 @@ function evalRisk(input: RiskAssessInput): RiskAssessment {
     upper.startsWith("RUNTIME START") ||
     upper.startsWith("RUNTIME STOP") ||
     upper.startsWith("RUNTIME RESTART") ||
+    upper.startsWith("VAULT IMPORT") ||
     upper.startsWith("POST ") ||
     upper.startsWith("ECHO WRITE");
 
@@ -158,6 +160,9 @@ const mocks = vi.hoisted(() => ({
   runtimeDeleteService: vi.fn(),
   runtimeServiceLogs: vi.fn(),
   runtimeRegisterConnection: vi.fn(),
+  vaultExportBundle: vi.fn(),
+  vaultImportBundle: vi.fn(),
+  mcpClientConfig: vi.fn(),
 }));
 
 vi.mock("../lib/bridge", () => ({
@@ -484,6 +489,9 @@ vi.mock("../lib/bridge", () => ({
     runtimeDeleteService: mocks.runtimeDeleteService,
     runtimeServiceLogs: mocks.runtimeServiceLogs,
     runtimeRegisterConnection: mocks.runtimeRegisterConnection,
+    vaultExportBundle: mocks.vaultExportBundle,
+    vaultImportBundle: mocks.vaultImportBundle,
+    mcpClientConfig: mocks.mcpClientConfig,
     aiChat: vi.fn(async () => ({
       reply: "建议先查询表数据：",
       model: "deepseek-chat",
@@ -564,6 +572,42 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     mocks.runtimeListServices.mockResolvedValue([]);
     mocks.runtimeServiceTemplates.mockResolvedValue([]);
     mocks.runtimeDetectEnvironments.mockResolvedValue([]);
+    mocks.vaultExportBundle.mockResolvedValue({
+      bundleJson: '{"format":"oxihelm-vault-backup","version":1,"ciphertextB64":"MOCK"}',
+      exportedAt: new Date().toISOString(),
+      connectionsCount: 1,
+      httpRequestsCount: 2,
+      totpCount: 1,
+      hasAiConfig: true,
+    });
+    mocks.vaultImportBundle.mockResolvedValue({
+      mode: "merge",
+      connectionsImported: 1,
+      httpRequestsImported: 2,
+      totpImported: 1,
+      aiConfigImported: true,
+    });
+    mocks.mcpClientConfig.mockResolvedValue({
+      binaryName: "oxihelm-mcp",
+      dataDir: "C:\\Users\\demo\\AppData\\Local\\OxiHelm",
+      defaultReadOnly: true,
+      configJson: JSON.stringify(
+        {
+          mcpServers: {
+            oxihelm: {
+              command: "oxihelm-mcp",
+              args: ["--data-dir", "C:\\Users\\demo\\AppData\\Local\\OxiHelm"],
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      tools: [
+        { name: "oxihelm_overview", description: "全局概览", readOnly: true },
+        { name: "oxihelm_db_query", description: "执行 SQL", readOnly: false },
+      ],
+    });
   });
 
   it("用例1：VaultGate 主密码校验、初始化、锁定与重新解锁全流程", async () => {
@@ -1315,5 +1359,74 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
       ),
     );
     expect(await screen.findByText("执行 SQL")).toBeInTheDocument();
+  });
+
+  it("12. 设置工作台：E2EE .oxhvault 加密导出、Merge L1 / Replace L2 口令恢复与内置 MCP 配置", async () => {
+    const user = userEvent.setup();
+    await unlockFreshApp(user);
+
+    await user.click(screen.getByRole("button", { name: "设置" }));
+
+    // 1. 验证内置 MCP Server 配置块与工具标签渲染
+    expect(
+      await screen.findByText("内置本地 MCP Server（对接 Claude / Cursor / Antigravity）"),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("oxihelm_overview")).toBeInTheDocument();
+    expect(screen.getByText("oxihelm_db_query")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "复制 MCP 配置" })).toBeInTheDocument();
+
+    // 2. 导出 E2EE .oxhvault 加密备份（短口令拦截 -> 合法口令导出）
+    const exportInput = screen.getByPlaceholderText("设置独立备份加密口令（至少 8 位）");
+    await user.type(exportInput, "12345");
+    await user.click(screen.getByRole("button", { name: "导出加密备份" }));
+    expect(await screen.findByText("备份加密口令长度不能少于 8 位")).toBeInTheDocument();
+
+    await user.clear(exportInput);
+    await user.type(exportInput, "BackupStrong#2026");
+    await user.click(screen.getByRole("button", { name: "导出加密备份" }));
+    expect(await screen.findByText(/已生成 \.oxhvault 加密备份/)).toBeInTheDocument();
+    expect(mocks.vaultExportBundle).toHaveBeenCalledWith("BackupStrong#2026");
+
+    // 3. Merge 模式 L1 确认恢复
+    const bundleInput = screen.getByPlaceholderText('{"format":"oxihelm-vault-backup","version":1,...}');
+    const importPwInput = screen.getByPlaceholderText("输入备份解密口令");
+    await user.type(bundleInput, '{{"format":"oxihelm-vault-backup"}}');
+    await user.type(importPwInput, "BackupStrong#2026");
+    await user.click(screen.getByRole("button", { name: "导入并恢复备份" }));
+    await user.click(await screen.findByRole("button", { name: "确认执行变更" }));
+    await waitFor(() =>
+      expect(mocks.vaultImportBundle).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mode: "merge",
+          confirmed: true,
+        }),
+      ),
+    );
+
+    // 4. Replace 模式 L2 口令解锁恢复（必须输入 REPLACE_VAULT）
+    mocks.vaultImportBundle.mockResolvedValueOnce({
+      mode: "replace",
+      connectionsImported: 1,
+      httpRequestsImported: 2,
+      totpImported: 1,
+      aiConfigImported: true,
+    });
+    await user.click(screen.getByRole("button", { name: "覆盖恢复 (Replace)" }));
+    await user.type(importPwInput, "BackupStrong#2026");
+    await user.click(screen.getByRole("button", { name: "导入并恢复备份" }));
+
+    const unlockBtn = await screen.findByRole("button", { name: "确认解锁并执行高危操作" });
+    expect(unlockBtn).toBeDisabled();
+    await user.type(screen.getByPlaceholderText("请输入 REPLACE_VAULT"), "REPLACE_VAULT");
+    await user.click(unlockBtn);
+    await waitFor(() =>
+      expect(mocks.vaultImportBundle).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          mode: "replace",
+          confirmed: true,
+          confirmPhrase: "REPLACE_VAULT",
+        }),
+      ),
+    );
   });
 });
