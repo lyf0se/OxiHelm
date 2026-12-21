@@ -113,7 +113,7 @@ function TimelineChart({ points }: { points: LoadTestResult["timeline"] }) {
     <div className="space-y-1.5">
       <svg
         viewBox={`0 0 ${width} ${height}`}
-        className="h-36 w-full rounded-lg border border-slate-800/80 bg-[#0B0D11]"
+        className="h-36 w-full rounded-lg border border-slate-800/80 bg-code"
         role="img"
         aria-label="吞吐与平均延迟按秒趋势图"
       >
@@ -122,7 +122,7 @@ function TimelineChart({ points }: { points: LoadTestResult["timeline"] }) {
           y1={padTop + chartH}
           x2={width - padX}
           y2={padTop + chartH}
-          stroke="#1E293B"
+          stroke="var(--color-slate-800)"
           strokeWidth="1"
         />
         {points.map((p, idx) => {
@@ -147,7 +147,7 @@ function TimelineChart({ points }: { points: LoadTestResult["timeline"] }) {
                 x={x}
                 y={height - 6}
                 textAnchor="middle"
-                fill="#64748B"
+                fill="var(--color-slate-500)"
                 fontSize="9"
                 fontFamily="monospace"
               >
@@ -157,13 +157,13 @@ function TimelineChart({ points }: { points: LoadTestResult["timeline"] }) {
           );
         })}
         {points.length > 1 && (
-          <path d={linePath} fill="none" stroke="#38BDF8" strokeWidth="2" />
+          <path d={linePath} fill="none" stroke="var(--color-sky-400)" strokeWidth="2" />
         )}
         {points.map((p, idx) => {
           const x = xAt(idx);
           const y = padTop + chartH - (p.avgMs / maxAvgMs) * chartH;
           return (
-            <circle key={`pt-${p.sec}`} cx={x} cy={y} r="3" fill="#38BDF8">
+            <circle key={`pt-${p.sec}`} cx={x} cy={y} r="3" fill="var(--color-sky-400)">
               <title>第 {p.sec}s 平均延迟 {p.avgMs} ms</title>
             </circle>
           );
@@ -172,7 +172,7 @@ function TimelineChart({ points }: { points: LoadTestResult["timeline"] }) {
       <div className="flex items-center justify-between text-[10px] text-slate-500">
         <span className="inline-flex items-center gap-3">
           <span className="inline-flex items-center gap-1">
-            <span className="inline-block h-2 w-2 rounded-xs bg-[#E06C3A]/70" />
+            <span className="inline-block h-2 w-2 rounded-xs bg-accent/70" />
             吞吐 (峰值 {maxRps.toFixed(1)} RPS)
           </span>
           <span className="inline-flex items-center gap-1">
@@ -333,9 +333,9 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
     : 1;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-[#0F1115]">
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-canvas">
       {/* 配置区 */}
-      <div className="shrink-0 space-y-3 border-b border-slate-800 bg-[#13161C] px-4 py-3">
+      <div className="shrink-0 space-y-3 border-b border-slate-800 bg-panel px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <input
@@ -343,13 +343,13 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="压测任务名称"
-              className="w-48 rounded-md border border-slate-700 bg-[#0F1115] px-2.5 py-1 text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+              className="w-48 rounded-md border border-slate-700 bg-canvas px-2.5 py-1 text-xs text-slate-100 outline-none focus:border-accent"
             />
             <select
               value={env}
               onChange={(e) => setEnv(e.target.value as EnvironmentTag)}
               aria-label="压测环境"
-              className="rounded-md border border-slate-700 bg-[#0F1115] px-2 py-1 text-xs text-slate-200 outline-none"
+              className="rounded-md border border-slate-700 bg-canvas px-2 py-1 text-xs text-slate-200 outline-none"
             >
               <option value="dev">DEV</option>
               <option value="test">TEST</option>
@@ -384,12 +384,12 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
             value={method}
             onChange={(e) => setMethod(e.target.value)}
             aria-label="压测 HTTP 方法"
-            className={`w-28 rounded-lg border border-slate-700 bg-[#0B0D11] px-2.5 py-2 font-mono text-xs font-bold outline-none ${
+            className={`w-28 rounded-lg border border-slate-700 bg-code px-2.5 py-2 font-mono text-xs font-bold outline-none ${
               METHOD_COLOR[method] ?? "text-slate-100"
             }`}
           >
             {HTTP_METHODS.map((m) => (
-              <option key={m} value={m} className="bg-[#161920] text-slate-100">
+              <option key={m} value={m} className="bg-surface text-slate-100">
                 {m}
               </option>
             ))}
@@ -399,7 +399,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
             value={url}
             onChange={(e) => setUrl(e.target.value)}
             placeholder="输入压测目标 URL，如 https://api.example.com/health"
-            className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-[#0B0D11] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+            className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-code px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
           />
           {running ? (
             <button
@@ -415,7 +415,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
             <button
               type="button"
               onClick={() => void handleStart()}
-              className="flex shrink-0 items-center gap-1.5 rounded-lg bg-[#E06C3A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#ea7d4f]"
+              className="flex shrink-0 items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-white hover:bg-accent-hover"
             >
               <Play className="h-3.5 w-3.5 fill-current" />
               开始压测
@@ -425,13 +425,13 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
 
         {/* 压测参数行 */}
         <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300">
-          <div className="flex items-center gap-1 rounded-md border border-slate-700 bg-[#0B0D11] p-0.5 text-[11px]">
+          <div className="flex items-center gap-1 rounded-md border border-slate-700 bg-code p-0.5 text-[11px]">
             <button
               type="button"
               onClick={() => setMode("total_requests")}
               className={`rounded px-2.5 py-1 transition ${
                 mode === "total_requests"
-                  ? "bg-[#E06C3A]/20 font-medium text-[#E06C3A]"
+                  ? "bg-accent/20 font-medium text-accent"
                   : "text-slate-400 hover:text-slate-200"
               }`}
             >
@@ -442,7 +442,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
               onClick={() => setMode("duration_secs")}
               className={`rounded px-2.5 py-1 transition ${
                 mode === "duration_secs"
-                  ? "bg-[#E06C3A]/20 font-medium text-[#E06C3A]"
+                  ? "bg-accent/20 font-medium text-accent"
                   : "text-slate-400 hover:text-slate-200"
               }`}
             >
@@ -458,7 +458,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
               max={200}
               value={concurrency}
               onChange={(e) => setConcurrency(Number(e.target.value))}
-              className="w-16 rounded border border-slate-700 bg-[#0B0D11] px-2 py-1 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+              className="w-16 rounded border border-slate-700 bg-code px-2 py-1 font-mono text-xs text-slate-100 outline-none focus:border-accent"
             />
             <div className="flex items-center gap-1">
               {VU_PRESETS.map((vu) => (
@@ -468,7 +468,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
                   onClick={() => setConcurrency(vu)}
                   className={`rounded border px-1.5 py-0.5 font-mono text-[10px] transition ${
                     concurrency === vu
-                      ? "border-[#E06C3A] bg-[#E06C3A]/15 text-[#E06C3A]"
+                      ? "border-accent bg-accent/15 text-accent"
                       : "border-slate-700 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
                   }`}
                 >
@@ -487,7 +487,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
                 max={20000}
                 value={totalRequests}
                 onChange={(e) => setTotalRequests(Number(e.target.value))}
-                className="w-20 rounded border border-slate-700 bg-[#0B0D11] px-2 py-1 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="w-20 rounded border border-slate-700 bg-code px-2 py-1 font-mono text-xs text-slate-100 outline-none focus:border-accent"
               />
             </label>
           ) : (
@@ -499,7 +499,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
                 max={60}
                 value={durationSecs}
                 onChange={(e) => setDurationSecs(Number(e.target.value))}
-                className="w-16 rounded border border-slate-700 bg-[#0B0D11] px-2 py-1 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="w-16 rounded border border-slate-700 bg-code px-2 py-1 font-mono text-xs text-slate-100 outline-none focus:border-accent"
               />
             </label>
           )}
@@ -512,7 +512,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
               max={15}
               value={rampUpSecs}
               onChange={(e) => setRampUpSecs(Number(e.target.value))}
-              className="w-14 rounded border border-slate-700 bg-[#0B0D11] px-2 py-1 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+              className="w-14 rounded border border-slate-700 bg-code px-2 py-1 font-mono text-xs text-slate-100 outline-none focus:border-accent"
             />
           </label>
 
@@ -524,7 +524,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
               max={60000}
               value={timeoutMs}
               onChange={(e) => setTimeoutMs(Number(e.target.value))}
-              className="w-20 rounded border border-slate-700 bg-[#0B0D11] px-2 py-1 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+              className="w-20 rounded border border-slate-700 bg-code px-2 py-1 font-mono text-xs text-slate-100 outline-none focus:border-accent"
             />
           </label>
 
@@ -533,7 +533,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
               type="checkbox"
               checked={followRedirects}
               onChange={(e) => setFollowRedirects(e.target.checked)}
-              className="accent-[#E06C3A]"
+              className="accent-accent"
             />
             跟随 3xx
           </label>
@@ -541,7 +541,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
 
         {/* 可折叠 Headers / Body */}
         {showAdvanced && (
-          <div className="grid gap-3 rounded-lg border border-slate-800 bg-[#0F1115] p-3 md:grid-cols-2">
+          <div className="grid gap-3 rounded-lg border border-slate-800 bg-canvas p-3 md:grid-cols-2">
             <div className="space-y-1.5">
               <div className="text-[11px] font-medium text-slate-300">请求头 (Headers)</div>
               {headers.map((h, idx) => (
@@ -556,7 +556,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
                         ),
                       )
                     }
-                    className="accent-[#E06C3A]"
+                    className="accent-accent"
                   />
                   <input
                     type="text"
@@ -569,7 +569,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
                       )
                     }
                     placeholder="Key"
-                    className="w-32 rounded border border-slate-800 bg-[#161920] px-2 py-1 font-mono text-[11px] text-slate-100 outline-none"
+                    className="w-32 rounded border border-slate-800 bg-surface px-2 py-1 font-mono text-[11px] text-slate-100 outline-none"
                   />
                   <input
                     type="text"
@@ -582,7 +582,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
                       )
                     }
                     placeholder="Value"
-                    className="flex-1 rounded border border-slate-800 bg-[#161920] px-2 py-1 font-mono text-[11px] text-slate-100 outline-none"
+                    className="flex-1 rounded border border-slate-800 bg-surface px-2 py-1 font-mono text-[11px] text-slate-100 outline-none"
                   />
                   <button
                     type="button"
@@ -596,7 +596,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
               <button
                 type="button"
                 onClick={() => setHeaders((prev) => [...prev, { key: "", value: "", enabled: true }])}
-                className="rounded border border-dashed border-slate-700 px-2 py-0.5 text-[10px] text-slate-400 hover:border-[#E06C3A] hover:text-slate-200"
+                className="rounded border border-dashed border-slate-700 px-2 py-0.5 text-[10px] text-slate-400 hover:border-accent hover:text-slate-200"
               >
                 + 添加请求头
               </button>
@@ -608,7 +608,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
                 value={body}
                 onChange={(e) => setBody(e.target.value)}
                 placeholder='{"hello":"oxihelm"}'
-                className="w-full resize-none rounded border border-slate-800 bg-[#0B0D11] p-2 font-mono text-[11px] text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="w-full resize-none rounded border border-slate-800 bg-code p-2 font-mono text-[11px] text-slate-100 outline-none focus:border-accent"
               />
             </div>
           </div>
@@ -624,7 +624,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
       {/* 结果可视化仪表盘 */}
       {running ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
-          <Gauge className="h-10 w-10 animate-pulse text-[#E06C3A]" />
+          <Gauge className="h-10 w-10 animate-pulse text-accent" />
           <div className="text-sm font-medium text-slate-100">
             正在使用 Rust 原生并发池发压（{concurrency} VUs）...
           </div>
@@ -651,7 +651,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
               <button
                 type="button"
                 onClick={() => void handleCopyReport()}
-                className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-[#13161C] px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-800"
+                className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-800"
               >
                 <ClipboardCopy className="h-3.5 w-3.5" />
                 复制 Markdown 报告
@@ -659,7 +659,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
               <button
                 type="button"
                 onClick={handleDownloadReport}
-                className="inline-flex items-center gap-1 rounded-md border border-[#E06C3A]/40 bg-[#E06C3A]/15 px-2.5 py-1 text-xs text-[#E06C3A] hover:bg-[#E06C3A]/25"
+                className="inline-flex items-center gap-1 rounded-md border border-accent/40 bg-accent/15 px-2.5 py-1 text-xs text-accent hover:bg-accent/25"
               >
                 <Download className="h-3.5 w-3.5" />
                 导出 .md
@@ -669,14 +669,14 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
 
           {/* 5 张核心 KPI 卡片 */}
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            <div className="rounded-xl border border-slate-800 bg-[#13161C] p-3">
+            <div className="rounded-xl border border-slate-800 bg-panel p-3">
               <div className="text-[11px] text-slate-400">QPS 吞吐</div>
-              <div className="mt-1 font-mono text-xl font-bold text-[#E06C3A]">
+              <div className="mt-1 font-mono text-xl font-bold text-accent">
                 {result.qps.toFixed(2)}
               </div>
               <div className="mt-0.5 text-[10px] text-slate-500">req/s 平均每秒请求</div>
             </div>
-            <div className="rounded-xl border border-slate-800 bg-[#13161C] p-3">
+            <div className="rounded-xl border border-slate-800 bg-panel p-3">
               <div className="text-[11px] text-slate-400">成功率</div>
               <div
                 className={`mt-1 font-mono text-xl font-bold ${
@@ -693,14 +693,14 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
                 成功 {result.successCount} / 失败 {result.errorCount}
               </div>
             </div>
-            <div className="rounded-xl border border-slate-800 bg-[#13161C] p-3">
+            <div className="rounded-xl border border-slate-800 bg-panel p-3">
               <div className="text-[11px] text-slate-400">P50 / P95 / P99</div>
               <div className="mt-1 font-mono text-sm font-bold text-sky-300">
                 {result.p50Ms} / {result.p95Ms} / {result.p99Ms} ms
               </div>
               <div className="mt-0.5 text-[10px] text-slate-500">P90：{result.p90Ms} ms</div>
             </div>
-            <div className="rounded-xl border border-slate-800 bg-[#13161C] p-3">
+            <div className="rounded-xl border border-slate-800 bg-panel p-3">
               <div className="text-[11px] text-slate-400">平均 / 极值延迟</div>
               <div className="mt-1 font-mono text-sm font-bold text-slate-100">
                 {result.avgMs} ms
@@ -709,7 +709,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
                 {result.minMs} ~ {result.maxMs} ms
               </div>
             </div>
-            <div className="rounded-xl border border-slate-800 bg-[#13161C] p-3">
+            <div className="rounded-xl border border-slate-800 bg-panel p-3">
               <div className="text-[11px] text-slate-400">总耗时与流量</div>
               <div className="mt-1 font-mono text-sm font-bold text-slate-100">
                 {result.elapsedMs} ms
@@ -723,10 +723,10 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
           {/* 双栏可视化图表 */}
           <div className="grid gap-4 lg:grid-cols-2">
             {/* 左侧：延迟分布直方图 */}
-            <div className="rounded-xl border border-slate-800 bg-[#13161C] p-4">
+            <div className="rounded-xl border border-slate-800 bg-panel p-4">
               <div className="mb-3 flex items-center justify-between">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
-                  <Gauge className="h-3.5 w-3.5 text-[#E06C3A]" />
+                  <Gauge className="h-3.5 w-3.5 text-accent" />
                   延迟分布直方图
                 </div>
                 <span className="font-mono text-[10px] text-slate-500">
@@ -737,9 +737,9 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
                 {result.latencyBuckets.map((bucket) => (
                   <div key={bucket.label} className="flex items-center gap-2 text-[11px]">
                     <span className="w-28 shrink-0 font-mono text-slate-400">{bucket.label}</span>
-                    <div className="h-4 flex-1 overflow-hidden rounded bg-[#0B0D11]">
+                    <div className="h-4 flex-1 overflow-hidden rounded bg-code">
                       <div
-                        className="h-full rounded bg-linear-to-r from-[#E06C3A] to-amber-400/80 transition-all"
+                        className="h-full rounded bg-linear-to-r from-accent to-amber-400/80 transition-all"
                         style={{
                           width: `${Math.max(bucket.count > 0 ? 3 : 0, (bucket.count / maxBucketCount) * 100)}%`,
                         }}
@@ -760,7 +760,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
                   ["P99", result.p99Ms],
                   ["Max", result.maxMs],
                 ].map(([label, val]) => (
-                  <div key={String(label)} className="rounded bg-[#0B0D11] px-1 py-1.5">
+                  <div key={String(label)} className="rounded bg-code px-1 py-1.5">
                     <div className="text-slate-500">{label}</div>
                     <div className="mt-0.5 font-semibold text-slate-200">{val} ms</div>
                   </div>
@@ -770,7 +770,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
 
             {/* 右侧：状态码分布与按秒曲线 */}
             <div className="space-y-4">
-              <div className="rounded-xl border border-slate-800 bg-[#13161C] p-4">
+              <div className="rounded-xl border border-slate-800 bg-panel p-4">
                 <div className="mb-3 flex items-center gap-1.5 text-xs font-semibold text-slate-200">
                   <Activity className="h-3.5 w-3.5 text-sky-400" />
                   吞吐与平均延迟趋势
@@ -778,7 +778,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
                 <TimelineChart points={result.timeline} />
               </div>
 
-              <div className="rounded-xl border border-slate-800 bg-[#13161C] p-4">
+              <div className="rounded-xl border border-slate-800 bg-panel p-4">
                 <div className="mb-2.5 text-xs font-semibold text-slate-200">状态码分布</div>
                 <div className="space-y-1.5">
                   {result.statusCounts.map((s) => {
@@ -788,7 +788,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
                         <span className={`w-16 font-mono font-semibold ${statusTextClass(s.status)}`}>
                           HTTP {s.status}
                         </span>
-                        <div className="h-3 flex-1 overflow-hidden rounded bg-[#0B0D11]">
+                        <div className="h-3 flex-1 overflow-hidden rounded bg-code">
                           <div
                             className={`h-full rounded ${statusBadgeClass(s.status)}`}
                             style={{ width: `${Math.max(2, pct)}%` }}
@@ -803,7 +803,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
                   {result.networkErrorCount > 0 && (
                     <div className="flex items-center gap-2 text-[11px]">
                       <span className="w-16 font-mono font-semibold text-red-400">网络异常</span>
-                      <div className="h-3 flex-1 overflow-hidden rounded bg-[#0B0D11]">
+                      <div className="h-3 flex-1 overflow-hidden rounded bg-code">
                         <div
                           className="h-full rounded bg-red-600/80"
                           style={{
@@ -842,7 +842,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
           )}
 
           {/* Markdown 报告折叠预览 */}
-          <div className="rounded-xl border border-slate-800 bg-[#13161C]">
+          <div className="rounded-xl border border-slate-800 bg-panel">
             <button
               type="button"
               onClick={() => setShowMarkdown((v) => !v)}
@@ -852,7 +852,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
               {showMarkdown ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
             </button>
             {showMarkdown && (
-              <pre className="max-h-72 overflow-auto border-t border-slate-800 bg-[#0B0D11] p-3 font-mono text-[11px] leading-relaxed text-slate-200">
+              <pre className="max-h-72 overflow-auto border-t border-slate-800 bg-code p-3 font-mono text-[11px] leading-relaxed text-slate-200">
                 {result.markdownReport}
               </pre>
             )}

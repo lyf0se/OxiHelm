@@ -165,6 +165,7 @@ const mocks = vi.hoisted(() => ({
   vaultChangePassword: vi.fn(),
   auditListLogs: vi.fn(),
   mcpClientConfig: vi.fn(),
+  setWindowTheme: vi.fn(async () => {}),
 }));
 
 vi.mock("../lib/bridge", () => ({
@@ -496,6 +497,7 @@ vi.mock("../lib/bridge", () => ({
     vaultChangePassword: mocks.vaultChangePassword,
     auditListLogs: mocks.auditListLogs,
     mcpClientConfig: mocks.mcpClientConfig,
+    setWindowTheme: mocks.setWindowTheme,
     aiChat: vi.fn(async () => ({
       reply: "建议先查询表数据：",
       model: "deepseek-chat",
@@ -544,6 +546,7 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
       apiKeyMasked: null,
     };
     vi.clearAllMocks();
+    window.localStorage.removeItem("oxihelm.theme");
     mocks.dbExecuteQuery.mockResolvedValue({
       columns: ["id", "name", "bio"],
       rows: [
@@ -1502,5 +1505,31 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     // 4. 手动刷新审计日志
     await user.click(screen.getByRole("button", { name: "刷新审计日志" }));
     await waitFor(() => expect(mocks.auditListLogs.mock.calls.length).toBeGreaterThanOrEqual(2));
+  });
+
+  it("14. 多主题配色系统：默认清爽浅色、顶栏与设置页切换深浅主题并同步系统标题栏", async () => {
+    const user = userEvent.setup();
+    await unlockFreshApp(user);
+
+    // 1. 默认应启用清爽浅色
+    expect(document.documentElement.dataset.theme).toBe("clean-light");
+    expect(document.documentElement.dataset.colorMode).toBe("light");
+    expect(mocks.setWindowTheme).toHaveBeenCalledWith("light");
+
+    // 2. 通过顶栏菜单切换到「极夜科技蓝」
+    await user.click(screen.getByRole("button", { name: "切换界面主题" }));
+    await user.click(await screen.findByRole("button", { name: "极夜科技蓝" }));
+    expect(document.documentElement.dataset.theme).toBe("midnight-blue");
+    expect(document.documentElement.dataset.colorMode).toBe("dark");
+    expect(window.localStorage.getItem("oxihelm.theme")).toBe("midnight-blue");
+    expect(mocks.setWindowTheme).toHaveBeenLastCalledWith("dark");
+
+    // 3. 在设置页色卡中切换到「暖白护眼」
+    await user.click(screen.getByRole("button", { name: "设置" }));
+    await user.click(await screen.findByRole("button", { name: /暖白护眼/ }));
+    expect(document.documentElement.dataset.theme).toBe("warm-paper");
+    expect(document.documentElement.dataset.colorMode).toBe("light");
+    expect(window.localStorage.getItem("oxihelm.theme")).toBe("warm-paper");
+    expect(mocks.setWindowTheme).toHaveBeenLastCalledWith("light");
   });
 });

@@ -23,6 +23,12 @@ import {
 } from "lucide-react";
 import { RiskConfirmModal } from "../components/RiskConfirmModal";
 import { oxiBridge } from "../lib/bridge";
+import {
+  THEME_CHANGE_EVENT,
+  getTerminalTheme,
+  loadSavedTheme,
+  type ThemeDefinition,
+} from "../lib/theme";
 import { DockerPanel } from "./DockerPanel";
 import type {
   ConnectionSummary,
@@ -66,16 +72,18 @@ function SshTerminalPane({
 
     const term = new Terminal({
       cursorBlink: true,
-      fontFamily: "JetBrains Mono, Cascadia Code, Consolas, monospace",
+      fontFamily: "Cascadia Mono, JetBrains Mono, Consolas, monospace",
       fontSize: 13,
       lineHeight: 1.25,
-      theme: {
-        background: "#0B0D11",
-        foreground: "#E2E8F0",
-        cursor: "#E06C3A",
-        selectionBackground: "rgba(224, 108, 58, 0.35)",
-      },
+      theme: getTerminalTheme(loadSavedTheme()),
     });
+    const onThemeChange = (ev: Event) => {
+      const detail = (ev as CustomEvent<ThemeDefinition>).detail;
+      if (detail?.xtermTheme) {
+        term.options.theme = detail.xtermTheme;
+      }
+    };
+    window.addEventListener(THEME_CHANGE_EVENT, onThemeChange);
     const fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
     term.open(el);
@@ -120,6 +128,7 @@ function SshTerminalPane({
 
     return () => {
       disposed = true;
+      window.removeEventListener(THEME_CHANGE_EVENT, onThemeChange);
       observer.disconnect();
       dataDisposable.dispose();
       if (unlisten) unlisten();
@@ -401,14 +410,14 @@ export function OpsWorkbench({ connection, onNotify }: OpsWorkbenchProps) {
   };
 
   const modeSwitchBar = (
-    <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-[#13161C] px-4 py-1.5">
+    <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-panel px-4 py-1.5">
       <div className="flex items-center gap-1.5 text-xs">
         <button
           type="button"
           onClick={() => setOpsMode("ssh")}
           className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 font-medium transition ${
             opsMode === "ssh"
-              ? "bg-[#E06C3A]/15 text-[#E06C3A]"
+              ? "bg-accent/15 text-accent"
               : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
           }`}
         >
@@ -420,7 +429,7 @@ export function OpsWorkbench({ connection, onNotify }: OpsWorkbenchProps) {
           onClick={() => setOpsMode("docker")}
           className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 font-medium transition ${
             opsMode === "docker"
-              ? "bg-[#E06C3A]/15 text-[#E06C3A]"
+              ? "bg-accent/15 text-accent"
               : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
           }`}
         >
@@ -448,8 +457,8 @@ export function OpsWorkbench({ connection, onNotify }: OpsWorkbenchProps) {
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {modeSwitchBar}
         <div className="flex flex-1 items-center justify-center p-8">
-          <div className="max-w-md rounded-2xl border border-dashed border-slate-800 bg-[#161920]/60 p-8 text-center">
-            <Server className="mx-auto mb-3 h-10 w-10 text-[#E06C3A]/80" />
+          <div className="max-w-md rounded-2xl border border-dashed border-slate-800 bg-surface/60 p-8 text-center">
+            <Server className="mx-auto mb-3 h-10 w-10 text-accent/80" />
             <h3 className="text-base font-semibold text-slate-100">请选择或新建一台 SSH 服务器</h3>
             <p className="mt-2 text-xs leading-relaxed text-slate-400">
               基于纯 Rust <strong>russh</strong> 引擎，支持密码与 PEM 私钥认证、多标签{" "}
@@ -458,7 +467,7 @@ export function OpsWorkbench({ connection, onNotify }: OpsWorkbenchProps) {
             <button
               type="button"
               onClick={() => setOpsMode("docker")}
-              className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-[#E06C3A] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#ea7d4f]"
+              className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-xs font-medium text-white hover:bg-accent-hover"
             >
               <Box className="h-3.5 w-3.5" />
               打开本地 Docker 容器中心
@@ -473,11 +482,11 @@ export function OpsWorkbench({ connection, onNotify }: OpsWorkbenchProps) {
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {modeSwitchBar}
       {/* 顶部工具栏 */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#13161C] px-4 py-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-panel px-4 py-2">
         <div className="flex items-center gap-2.5">
           <span
             className="h-2.5 w-2.5 rounded-full"
-            style={{ backgroundColor: connection.color || "#E06C3A" }}
+            style={{ backgroundColor: connection.color || "#2563EB" }}
           />
           <span className="text-sm font-semibold text-slate-100">{connection.name}</span>
           <span className="font-mono text-[11px] text-slate-400">
@@ -494,7 +503,7 @@ export function OpsWorkbench({ connection, onNotify }: OpsWorkbenchProps) {
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="flex rounded-lg border border-slate-700 bg-[#0F1115] p-0.5 text-[11px]">
+          <div className="flex rounded-lg border border-slate-700 bg-canvas p-0.5 text-[11px]">
             {(
               [
                 ["terminal", "终端"],
@@ -508,7 +517,7 @@ export function OpsWorkbench({ connection, onNotify }: OpsWorkbenchProps) {
                 onClick={() => setViewMode(id)}
                 className={`rounded-md px-2.5 py-1 transition ${
                   viewMode === id
-                    ? "bg-[#E06C3A] text-white"
+                    ? "bg-accent text-white"
                     : "text-slate-400 hover:text-slate-200"
                 }`}
               >
@@ -531,7 +540,7 @@ export function OpsWorkbench({ connection, onNotify }: OpsWorkbenchProps) {
             type="button"
             disabled={openingTab}
             onClick={() => void handleOpenTerminal()}
-            className="flex items-center gap-1 rounded-lg bg-[#E06C3A] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#ea7d4f] disabled:opacity-50"
+            className="flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover disabled:opacity-50"
           >
             <Plus className="h-3.5 w-3.5" />
             {openingTab ? "建连中..." : "新建终端"}
@@ -540,7 +549,7 @@ export function OpsWorkbench({ connection, onNotify }: OpsWorkbenchProps) {
       </div>
 
       {/* 无代理主机指标条 */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#11141A] px-4 py-1.5 text-[11px] text-slate-400">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-panel px-4 py-1.5 text-[11px] text-slate-400">
         {metrics ? (
           <div className="flex flex-wrap items-center gap-4 font-mono">
             <span className="flex items-center gap-1 text-emerald-300">
@@ -581,20 +590,20 @@ export function OpsWorkbench({ connection, onNotify }: OpsWorkbenchProps) {
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {(viewMode === "terminal" || viewMode === "split") && (
           <div
-            className={`flex min-w-0 flex-1 flex-col overflow-hidden bg-[#0B0D11] ${
+            className={`flex min-w-0 flex-1 flex-col overflow-hidden bg-code ${
               viewMode === "split" ? "border-r border-slate-800" : ""
             }`}
           >
             {/* 终端标签栏 */}
             {tabs.length > 0 && (
-              <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-slate-800 bg-[#13161C] px-2 py-1">
+              <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-slate-800 bg-panel px-2 py-1">
                 {tabs.map((tab) => (
                   <div
                     key={tab.sessionId}
                     onClick={() => setActiveTabId(tab.sessionId)}
                     className={`flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1 text-xs ${
                       activeTabId === tab.sessionId
-                        ? "bg-[#0B0D11] text-[#E06C3A] ring-1 ring-slate-700"
+                        ? "bg-code text-accent ring-1 ring-slate-700"
                         : "text-slate-400 hover:bg-slate-800"
                     }`}
                   >
@@ -605,7 +614,7 @@ export function OpsWorkbench({ connection, onNotify }: OpsWorkbenchProps) {
                         e.stopPropagation();
                         void handleCloseTab(tab.sessionId);
                       }}
-                      className="rounded p-0.5 hover:bg-slate-700 hover:text-white"
+                      className="rounded p-0.5 hover:bg-slate-700 hover:text-slate-100"
                     >
                       <X className="h-3 w-3" />
                     </button>
@@ -622,7 +631,7 @@ export function OpsWorkbench({ connection, onNotify }: OpsWorkbenchProps) {
                     type="button"
                     disabled={openingTab}
                     onClick={() => void handleOpenTerminal()}
-                    className="rounded-lg border border-[#E06C3A]/40 bg-[#E06C3A]/10 px-4 py-2 font-medium text-[#E06C3A] hover:bg-[#E06C3A]/20"
+                    className="rounded-lg border border-accent/40 bg-accent/10 px-4 py-2 font-medium text-accent hover:bg-accent/20"
                   >
                     立即连接 {connection.host}
                   </button>
@@ -649,7 +658,7 @@ export function OpsWorkbench({ connection, onNotify }: OpsWorkbenchProps) {
 
         {(viewMode === "sftp" || viewMode === "split") && (
           <div
-            className={`flex min-w-0 flex-col overflow-hidden bg-[#11141A] ${
+            className={`flex min-w-0 flex-col overflow-hidden bg-panel ${
               viewMode === "split" ? "w-96 shrink-0" : "flex-1"
             }`}
           >
@@ -669,7 +678,7 @@ export function OpsWorkbench({ connection, onNotify }: OpsWorkbenchProps) {
                 onChange={(e) => setSftpPath(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && void handleLoadSftp()}
                 placeholder="/root"
-                className="min-w-0 flex-1 rounded border border-slate-700 bg-[#0F1115] px-2 py-1 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="min-w-0 flex-1 rounded border border-slate-700 bg-canvas px-2 py-1 font-mono text-xs text-slate-100 outline-none focus:border-accent"
               />
               <button
                 type="button"
@@ -751,7 +760,7 @@ export function OpsWorkbench({ connection, onNotify }: OpsWorkbenchProps) {
                                 localPath: "",
                               })
                             }
-                            className="rounded p-1 text-slate-400 hover:bg-slate-700 hover:text-white"
+                            className="rounded p-1 text-slate-400 hover:bg-slate-700 hover:text-slate-100"
                           >
                             <Download className="h-3 w-3" />
                           </button>
@@ -777,7 +786,7 @@ export function OpsWorkbench({ connection, onNotify }: OpsWorkbenchProps) {
       {/* 在线文本编辑弹窗 */}
       {editingFile && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
-          <div className="flex h-[75vh] w-full max-w-3xl flex-col rounded-2xl border border-slate-700 bg-[#161920] shadow-2xl">
+          <div className="flex h-[75vh] w-full max-w-3xl flex-col rounded-2xl border border-slate-700 bg-surface shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
               <div className="truncate font-mono text-xs font-semibold text-slate-100">
                 在线编辑：{editingFile.path}
@@ -793,7 +802,7 @@ export function OpsWorkbench({ connection, onNotify }: OpsWorkbenchProps) {
             <textarea
               value={editingFile.content}
               onChange={(e) => setEditingFile({ ...editingFile, content: e.target.value })}
-              className="min-h-0 flex-1 resize-none bg-[#0B0D11] p-4 font-mono text-xs leading-relaxed text-slate-100 outline-none"
+              className="min-h-0 flex-1 resize-none bg-code p-4 font-mono text-xs leading-relaxed text-slate-100 outline-none"
             />
             <div className="flex items-center justify-between border-t border-slate-800 px-4 py-3">
               <span className="text-[11px] text-slate-500">
@@ -810,7 +819,7 @@ export function OpsWorkbench({ connection, onNotify }: OpsWorkbenchProps) {
                 <button
                   type="button"
                   onClick={() => void handleSaveEditedFile()}
-                  className="flex items-center gap-1 rounded-lg bg-[#E06C3A] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#ea7d4f]"
+                  className="flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover"
                 >
                   <Save className="h-3.5 w-3.5" />
                   保存到服务器
@@ -824,7 +833,7 @@ export function OpsWorkbench({ connection, onNotify }: OpsWorkbenchProps) {
       {/* 上传 / 下载 / 新建目录弹窗 */}
       {transferModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-md space-y-3 rounded-2xl border border-slate-700 bg-[#161920] p-5 shadow-2xl">
+          <div className="w-full max-w-md space-y-3 rounded-2xl border border-slate-700 bg-surface p-5 shadow-2xl">
             <h3 className="text-sm font-semibold text-slate-100">
               {transferModal.mode === "mkdir"
                 ? "新建远程目录"
@@ -842,7 +851,7 @@ export function OpsWorkbench({ connection, onNotify }: OpsWorkbenchProps) {
                     setTransferModal({ ...transferModal, localPath: e.target.value })
                   }
                   placeholder="例如：D:\data\config.yaml"
-                  className="w-full rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                  className="w-full rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
                 />
               </div>
             )}
@@ -855,7 +864,7 @@ export function OpsWorkbench({ connection, onNotify }: OpsWorkbenchProps) {
                   setTransferModal({ ...transferModal, remotePath: e.target.value })
                 }
                 placeholder="/root/example.txt"
-                className="w-full rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="w-full rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
               />
             </div>
             <div className="flex justify-end gap-2 pt-1">
@@ -869,7 +878,7 @@ export function OpsWorkbench({ connection, onNotify }: OpsWorkbenchProps) {
               <button
                 type="button"
                 onClick={() => void handleTransferConfirm()}
-                className="rounded-lg bg-[#E06C3A] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#ea7d4f]"
+                className="rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover"
               >
                 确定执行
               </button>

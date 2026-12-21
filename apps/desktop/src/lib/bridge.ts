@@ -884,6 +884,11 @@ export const oxiBridge = {
     return invoke<AuditLogEntry[]>("audit_list_logs", { limit });
   },
 
+  async setWindowTheme(mode: "light" | "dark"): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke<void>("set_window_theme", { mode });
+  },
+
   async mcpClientConfig(): Promise<McpClientConfigInfo> {
     if (!isTauriRuntime()) {
       return {

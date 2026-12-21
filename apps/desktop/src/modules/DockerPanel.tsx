@@ -216,9 +216,9 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#0F1115]">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-canvas">
       {/* 引擎状态与概览栏 */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-[#11141A] px-4 py-2.5 text-xs">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-panel px-4 py-2.5 text-xs">
         {overview?.available ? (
           <div className="flex flex-wrap items-center gap-4">
             <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-300">
@@ -233,7 +233,7 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
               已停止 <strong className="text-slate-400">{overview.containersStopped}</strong>
             </span>
             <span className="text-slate-300">
-              本地镜像 <strong className="text-[#E06C3A]">{overview.imagesCount}</strong>
+              本地镜像 <strong className="text-accent">{overview.imagesCount}</strong>
             </span>
             <span className="hidden truncate font-mono text-[11px] text-slate-500 xl:inline">
               {overview.endpoint}
@@ -257,14 +257,14 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
       </div>
 
       {/* 工具栏与子标签 */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#13161C] px-4 py-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-panel px-4 py-2">
         <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={() => setActiveTab("containers")}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
               activeTab === "containers"
-                ? "bg-[#E06C3A]/15 text-[#E06C3A]"
+                ? "bg-accent/15 text-accent"
                 : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
             }`}
           >
@@ -276,7 +276,7 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
             onClick={() => setActiveTab("images")}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
               activeTab === "images"
-                ? "bg-[#E06C3A]/15 text-[#E06C3A]"
+                ? "bg-accent/15 text-accent"
                 : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
             }`}
           >
@@ -301,7 +301,7 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={activeTab === "containers" ? "过滤容器名 / 镜像..." : "过滤镜像标签 / ID..."}
-            className="w-52 rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+            className="w-52 rounded-lg border border-slate-700 bg-canvas px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-accent"
           />
         </div>
       </div>
@@ -315,7 +315,7 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
       {/* 主表格区 */}
       <div className="min-h-0 flex-1 overflow-auto p-4">
         {!overview?.available ? (
-          <div className="mx-auto mt-10 max-w-md rounded-2xl border border-dashed border-slate-800 bg-[#161920]/70 p-8 text-center">
+          <div className="mx-auto mt-10 max-w-md rounded-2xl border border-dashed border-slate-800 bg-surface/70 p-8 text-center">
             <Box className="mx-auto mb-3 h-10 w-10 text-amber-400/80" />
             <h3 className="text-sm font-semibold text-slate-100">本地 Docker 引擎暂未启动</h3>
             <p className="mt-2 text-xs leading-relaxed text-slate-400">
@@ -323,9 +323,9 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
             </p>
           </div>
         ) : activeTab === "containers" ? (
-          <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#161920]">
+          <div className="overflow-hidden rounded-xl border border-slate-800 bg-surface">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-800 bg-[#13161C] text-slate-400">
+              <thead className="border-b border-slate-800 bg-panel text-slate-400">
                 <tr>
                   <th className="px-4 py-2.5 font-medium">容器名称</th>
                   <th className="px-4 py-2.5 font-medium">镜像</th>
@@ -417,9 +417,9 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
             </table>
           </div>
         ) : (
-          <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#161920]">
+          <div className="overflow-hidden rounded-xl border border-slate-800 bg-surface">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-800 bg-[#13161C] text-slate-400">
+              <thead className="border-b border-slate-800 bg-panel text-slate-400">
                 <tr>
                   <th className="px-4 py-2.5 font-medium">镜像标签</th>
                   <th className="px-4 py-2.5 font-medium">短 ID</th>
@@ -467,8 +467,8 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
 
       {/* 底部只读日志面板 */}
       {logTarget && (
-        <div className="flex h-64 shrink-0 flex-col border-t border-slate-800 bg-[#0B0D11]">
-          <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-[#13161C] px-4 py-1.5 text-xs">
+        <div className="flex h-64 shrink-0 flex-col border-t border-slate-800 bg-code">
+          <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-panel px-4 py-1.5 text-xs">
             <div className="flex items-center gap-3">
               <span className="font-semibold text-slate-100">
                 日志：{logTarget.name}
@@ -488,7 +488,7 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
                   setLogTail(next);
                   void loadLogs(logTarget, next, logTimestamps);
                 }}
-                className="rounded border border-slate-700 bg-[#0F1115] px-2 py-0.5 text-[11px] text-slate-200"
+                className="rounded border border-slate-700 bg-canvas px-2 py-0.5 text-[11px] text-slate-200"
               >
                 <option value={100}>末尾 100 行</option>
                 <option value={200}>末尾 200 行</option>
@@ -509,7 +509,7 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
               <button
                 type="button"
                 onClick={() => void loadLogs(logTarget)}
-                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
                 title="刷新日志"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${logLoading ? "animate-spin" : ""}`} />
@@ -517,7 +517,7 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
               <button
                 type="button"
                 onClick={() => void copyLogs()}
-                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
                 title="复制日志"
               >
                 <Copy className="h-3.5 w-3.5" />
@@ -528,7 +528,7 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
                   setLogTarget(null);
                   setLogData(null);
                 }}
-                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
                 title="关闭日志面板"
               >
                 <X className="h-3.5 w-3.5" />

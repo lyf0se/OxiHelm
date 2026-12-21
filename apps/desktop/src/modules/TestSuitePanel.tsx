@@ -276,22 +276,22 @@ export function TestSuitePanel({ draft, onNotify }: TestSuitePanelProps) {
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#0F1115]">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-canvas">
       {/* 顶部控制栏 */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#13161C] px-4 py-2.5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-panel px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <input
             type="text"
             value={suiteName}
             onChange={(e) => setSuiteName(e.target.value)}
             placeholder="测试套件名称"
-            className="w-56 rounded-md border border-slate-700 bg-[#0B0D11] px-2.5 py-1 text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+            className="w-56 rounded-md border border-slate-700 bg-code px-2.5 py-1 text-xs text-slate-100 outline-none focus:border-accent"
           />
           <select
             value={env}
             onChange={(e) => setEnv(e.target.value as EnvironmentTag)}
             aria-label="测试套件环境"
-            className="rounded-md border border-slate-700 bg-[#0B0D11] px-2 py-1 text-xs text-slate-200 outline-none"
+            className="rounded-md border border-slate-700 bg-code px-2 py-1 text-xs text-slate-200 outline-none"
           >
             <option value="dev">DEV</option>
             <option value="test">TEST</option>
@@ -334,7 +334,7 @@ export function TestSuitePanel({ draft, onNotify }: TestSuitePanelProps) {
             type="button"
             disabled={running || cases.length === 0}
             onClick={() => void handleRunSuite()}
-            className="inline-flex items-center gap-1 rounded-lg bg-[#E06C3A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#ea7d4f] disabled:opacity-50"
+            className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
           >
             <Play className="h-3.5 w-3.5 fill-current" />
             {running ? "执行中..." : "执行全部用例"}
@@ -359,7 +359,7 @@ export function TestSuitePanel({ draft, onNotify }: TestSuitePanelProps) {
         <div className="flex-1 space-y-4 p-4">
           {/* 执行报告汇总区 */}
           {runResult && (
-            <div className="rounded-xl border border-slate-800 bg-[#13161C] p-4 space-y-3">
+            <div className="rounded-xl border border-slate-800 bg-panel p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-3 text-xs">
                   <span className="font-semibold text-slate-100">{runResult.suiteName}</span>
@@ -385,7 +385,7 @@ export function TestSuitePanel({ draft, onNotify }: TestSuitePanelProps) {
                   <button
                     type="button"
                     onClick={handleDownloadReport}
-                    className="inline-flex items-center gap-1 rounded border border-[#E06C3A]/40 bg-[#E06C3A]/15 px-2.5 py-1 text-[11px] text-[#E06C3A] hover:bg-[#E06C3A]/25"
+                    className="inline-flex items-center gap-1 rounded border border-accent/40 bg-accent/15 px-2.5 py-1 text-[11px] text-accent hover:bg-accent/25"
                   >
                     <Download className="h-3.5 w-3.5" />
                     导出 .md
@@ -455,7 +455,7 @@ export function TestSuitePanel({ draft, onNotify }: TestSuitePanelProps) {
                 return (
                   <div
                     key={tc.id}
-                    className="rounded-xl border border-slate-800 bg-[#13161C] p-3.5 space-y-2.5"
+                    className="rounded-xl border border-slate-800 bg-panel p-3.5 space-y-2.5"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-1 flex-wrap items-center gap-2">
@@ -468,12 +468,12 @@ export function TestSuitePanel({ draft, onNotify }: TestSuitePanelProps) {
                           type="text"
                           value={tc.name}
                           onChange={(e) => updateCase(tc.id, { name: e.target.value })}
-                          className="min-w-[180px] flex-1 rounded border border-slate-700 bg-[#0B0D11] px-2 py-1 text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                          className="min-w-[180px] flex-1 rounded border border-slate-700 bg-code px-2 py-1 text-xs text-slate-100 outline-none focus:border-accent"
                         />
                         <select
                           value={tc.method}
                           onChange={(e) => updateCase(tc.id, { method: e.target.value })}
-                          className="rounded border border-slate-700 bg-[#0B0D11] px-2 py-1 font-mono text-xs text-slate-100 outline-none"
+                          className="rounded border border-slate-700 bg-code px-2 py-1 font-mono text-xs text-slate-100 outline-none"
                         >
                           {METHOD_OPTIONS.map((m) => (
                             <option key={m} value={m}>
@@ -496,20 +496,20 @@ export function TestSuitePanel({ draft, onNotify }: TestSuitePanelProps) {
                       type="text"
                       value={tc.url}
                       onChange={(e) => updateCase(tc.id, { url: e.target.value })}
-                      className="w-full rounded border border-slate-800 bg-[#0B0D11] px-2.5 py-1 font-mono text-[11px] text-slate-200 outline-none focus:border-[#E06C3A]"
+                      className="w-full rounded border border-slate-800 bg-code px-2.5 py-1 font-mono text-[11px] text-slate-200 outline-none focus:border-accent"
                     />
                     {tc.description && (
                       <div className="text-[11px] text-slate-500">{tc.description}</div>
                     )}
 
                     {/* 断言列表 */}
-                    <div className="space-y-1.5 rounded-lg border border-slate-800/80 bg-[#0F1115] p-2.5">
+                    <div className="space-y-1.5 rounded-lg border border-slate-800/80 bg-canvas p-2.5">
                       <div className="flex items-center justify-between text-[10px] text-slate-400">
                         <span>断言规则（{tc.assertions.length}）</span>
                         <button
                           type="button"
                           onClick={() => addAssertion(tc.id)}
-                          className="text-[#E06C3A] hover:underline"
+                          className="text-accent hover:underline"
                         >
                           + 添加断言
                         </button>
@@ -526,7 +526,7 @@ export function TestSuitePanel({ draft, onNotify }: TestSuitePanelProps) {
                                   kind: e.target.value as AssertionKind,
                                 })
                               }
-                              className="rounded border border-slate-700 bg-[#161920] px-2 py-1 text-[11px] text-slate-200 outline-none"
+                              className="rounded border border-slate-700 bg-surface px-2 py-1 text-[11px] text-slate-200 outline-none"
                             >
                               {ASSERTION_OPTIONS.map((o) => (
                                 <option key={o.value} value={o.value}>
@@ -542,7 +542,7 @@ export function TestSuitePanel({ draft, onNotify }: TestSuitePanelProps) {
                                   updateAssertion(tc.id, idx, { target: e.target.value })
                                 }
                                 placeholder="头名或 $.path"
-                                className="w-32 rounded border border-slate-700 bg-[#161920] px-2 py-1 font-mono text-[11px] text-slate-100 outline-none"
+                                className="w-32 rounded border border-slate-700 bg-surface px-2 py-1 font-mono text-[11px] text-slate-100 outline-none"
                               />
                             )}
                             <input
@@ -552,7 +552,7 @@ export function TestSuitePanel({ draft, onNotify }: TestSuitePanelProps) {
                                 updateAssertion(tc.id, idx, { expected: e.target.value })
                               }
                               placeholder="期望值"
-                              className="flex-1 min-w-[100px] rounded border border-slate-700 bg-[#161920] px-2 py-1 font-mono text-[11px] text-slate-100 outline-none"
+                              className="flex-1 min-w-[100px] rounded border border-slate-700 bg-surface px-2 py-1 font-mono text-[11px] text-slate-100 outline-none"
                             />
                             <button
                               type="button"

@@ -270,16 +270,16 @@ export function ServicesWorkbench({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#0F1115]">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-canvas">
       {/* 顶部模式切换栏 */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#13161C] px-4 py-1.5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-panel px-4 py-1.5">
         <div className="flex items-center gap-1.5 text-xs">
           <button
             type="button"
             onClick={() => setTab("services")}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 font-medium transition ${
               tab === "services"
-                ? "bg-[#E06C3A]/15 text-[#E06C3A]"
+                ? "bg-accent/15 text-accent"
                 : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
             }`}
           >
@@ -291,7 +291,7 @@ export function ServicesWorkbench({
             onClick={() => setTab("templates")}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 font-medium transition ${
               tab === "templates"
-                ? "bg-[#E06C3A]/15 text-[#E06C3A]"
+                ? "bg-accent/15 text-accent"
                 : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
             }`}
           >
@@ -303,7 +303,7 @@ export function ServicesWorkbench({
             onClick={() => setTab("env")}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 font-medium transition ${
               tab === "env"
-                ? "bg-[#E06C3A]/15 text-[#E06C3A]"
+                ? "bg-accent/15 text-accent"
                 : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
             }`}
           >
@@ -318,7 +318,7 @@ export function ServicesWorkbench({
               <button
                 type="button"
                 onClick={() => setFormOpen(true)}
-                className="inline-flex items-center gap-1 rounded-md bg-[#E06C3A] px-2.5 py-1 text-xs font-medium text-white hover:bg-[#ea7d4f]"
+                className="inline-flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-white hover:bg-accent-hover"
               >
                 <Plus className="h-3.5 w-3.5" />
                 新增托管服务
@@ -370,7 +370,7 @@ export function ServicesWorkbench({
                 {services.map((svc) => (
                   <div
                     key={svc.config.id}
-                    className="rounded-xl border border-slate-800 bg-[#13161C] p-4"
+                    className="rounded-xl border border-slate-800 bg-panel p-4"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="space-y-1">
@@ -461,7 +461,7 @@ export function ServicesWorkbench({
             )}
 
             {logTarget && logs && (
-              <div className="rounded-xl border border-slate-800 bg-[#11141A]">
+              <div className="rounded-xl border border-slate-800 bg-panel">
                 <div className="flex items-center justify-between border-b border-slate-800 px-3 py-2 text-xs">
                   <span className="font-semibold text-slate-200">
                     实时日志：{logTarget.config.name}
@@ -486,7 +486,7 @@ export function ServicesWorkbench({
                     </button>
                   </div>
                 </div>
-                <pre className="max-h-64 overflow-auto bg-[#0B0D11] p-3 font-mono text-[11px] leading-relaxed text-slate-200">
+                <pre className="max-h-64 overflow-auto bg-code p-3 font-mono text-[11px] leading-relaxed text-slate-200">
                   {logs.lines.length > 0 ? logs.lines.join("\n") : "<暂无输出日志>"}
                 </pre>
               </div>
@@ -499,7 +499,7 @@ export function ServicesWorkbench({
             {templates.map((tpl) => (
               <div
                 key={tpl.id}
-                className="flex flex-col justify-between rounded-xl border border-slate-800 bg-[#13161C] p-4"
+                className="flex flex-col justify-between rounded-xl border border-slate-800 bg-panel p-4"
               >
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
@@ -510,7 +510,7 @@ export function ServicesWorkbench({
                   </div>
                   <p className="text-xs leading-relaxed text-slate-400">{tpl.description}</p>
                   {tpl.dockerCommand && (
-                    <pre className="overflow-x-auto rounded-lg border border-slate-800 bg-[#0B0D11] p-2 font-mono text-[10px] text-slate-300">
+                    <pre className="overflow-x-auto rounded-lg border border-slate-800 bg-code p-2 font-mono text-[10px] text-slate-300">
                       {tpl.dockerCommand}
                     </pre>
                   )}
@@ -534,7 +534,7 @@ export function ServicesWorkbench({
                     <button
                       type="button"
                       onClick={() => handleCreateFromTemplate(tpl)}
-                      className="inline-flex items-center gap-1 rounded-md bg-[#E06C3A] px-2.5 py-1 text-xs font-medium text-white hover:bg-[#ea7d4f]"
+                      className="inline-flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-white hover:bg-accent-hover"
                     >
                       <Plus className="h-3.5 w-3.5" />
                       创建托管服务
@@ -544,7 +544,7 @@ export function ServicesWorkbench({
                     <button
                       type="button"
                       onClick={() => handleOpenRegisterModal(tpl)}
-                      className="inline-flex items-center gap-1 rounded-md border border-[#E06C3A]/40 bg-[#E06C3A]/15 px-2.5 py-1 text-xs font-medium text-[#E06C3A] hover:bg-[#E06C3A]/25"
+                      className="inline-flex items-center gap-1 rounded-md border border-accent/40 bg-accent/15 px-2.5 py-1 text-xs font-medium text-accent hover:bg-accent/25"
                     >
                       <Database className="h-3.5 w-3.5" />
                       一键注册到开发工作台
@@ -565,7 +565,7 @@ export function ServicesWorkbench({
               {runtimes.map((rt) => (
                 <div
                   key={rt.id}
-                  className="rounded-xl border border-slate-800 bg-[#13161C] p-3.5 space-y-1"
+                  className="rounded-xl border border-slate-800 bg-panel p-3.5 space-y-1"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-slate-100">{rt.name}</span>
@@ -599,7 +599,7 @@ export function ServicesWorkbench({
       {/* 新增托管服务弹窗 */}
       {formOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-[#161920] p-5 space-y-3 shadow-2xl">
+          <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-surface p-5 space-y-3 shadow-2xl">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold text-slate-100">新增托管本地服务</h3>
               <button
@@ -616,28 +616,28 @@ export function ServicesWorkbench({
                 value={svcName}
                 onChange={(e) => setSvcName(e.target.value)}
                 placeholder="服务名称，如 本地静态服务"
-                className="rounded-lg border border-slate-700 bg-[#0B0D11] px-2.5 py-1.5 text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="rounded-lg border border-slate-700 bg-code px-2.5 py-1.5 text-slate-100 outline-none focus:border-accent"
               />
               <input
                 type="text"
                 value={svcCategory}
                 onChange={(e) => setSvcCategory(e.target.value)}
                 placeholder="分类，如 Web 服务"
-                className="rounded-lg border border-slate-700 bg-[#0B0D11] px-2.5 py-1.5 text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="rounded-lg border border-slate-700 bg-code px-2.5 py-1.5 text-slate-100 outline-none focus:border-accent"
               />
               <input
                 type="text"
                 value={svcCommand}
                 onChange={(e) => setSvcCommand(e.target.value)}
                 placeholder="可执行命令，如 python / node"
-                className="rounded-lg border border-slate-700 bg-[#0B0D11] px-2.5 py-1.5 font-mono text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="rounded-lg border border-slate-700 bg-code px-2.5 py-1.5 font-mono text-slate-100 outline-none focus:border-accent"
               />
               <input
                 type="number"
                 value={svcPort}
                 onChange={(e) => setSvcPort(e.target.value)}
                 placeholder="监听端口（可选）"
-                className="rounded-lg border border-slate-700 bg-[#0B0D11] px-2.5 py-1.5 font-mono text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="rounded-lg border border-slate-700 bg-code px-2.5 py-1.5 font-mono text-slate-100 outline-none focus:border-accent"
               />
             </div>
             <textarea
@@ -645,14 +645,14 @@ export function ServicesWorkbench({
               value={svcArgsText}
               onChange={(e) => setSvcArgsText(e.target.value)}
               placeholder={"启动参数（每行一个），例如：\n-m\nhttp.server\n8000"}
-              className="w-full rounded-lg border border-slate-700 bg-[#0B0D11] p-2.5 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+              className="w-full rounded-lg border border-slate-700 bg-code p-2.5 font-mono text-xs text-slate-100 outline-none focus:border-accent"
             />
             <input
               type="text"
               value={svcCwd}
               onChange={(e) => setSvcCwd(e.target.value)}
               placeholder="工作目录（可选）"
-              className="w-full rounded-lg border border-slate-700 bg-[#0B0D11] px-2.5 py-1.5 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+              className="w-full rounded-lg border border-slate-700 bg-code px-2.5 py-1.5 font-mono text-xs text-slate-100 outline-none focus:border-accent"
             />
             <div className="flex justify-end gap-2">
               <button
@@ -665,7 +665,7 @@ export function ServicesWorkbench({
               <button
                 type="button"
                 onClick={() => void handleSaveService()}
-                className="rounded-lg bg-[#E06C3A] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#ea7d4f]"
+                className="rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover"
               >
                 保存服务
               </button>
@@ -677,7 +677,7 @@ export function ServicesWorkbench({
       {/* 一键注册连接弹窗 */}
       {regTemplate && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-[#161920] p-5 space-y-3 shadow-2xl">
+          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-surface p-5 space-y-3 shadow-2xl">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold text-slate-100">
                 注册到开发工作台 · {regTemplate.name}
@@ -696,7 +696,7 @@ export function ServicesWorkbench({
                 value={regName}
                 onChange={(e) => setRegName(e.target.value)}
                 placeholder="连接名称"
-                className="w-full rounded-lg border border-slate-700 bg-[#0B0D11] px-2.5 py-1.5 text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="w-full rounded-lg border border-slate-700 bg-code px-2.5 py-1.5 text-slate-100 outline-none focus:border-accent"
               />
               <div className="grid grid-cols-3 gap-2">
                 <input
@@ -704,14 +704,14 @@ export function ServicesWorkbench({
                   value={regHost}
                   onChange={(e) => setRegHost(e.target.value)}
                   placeholder="主机"
-                  className="col-span-2 rounded-lg border border-slate-700 bg-[#0B0D11] px-2.5 py-1.5 font-mono text-slate-100 outline-none"
+                  className="col-span-2 rounded-lg border border-slate-700 bg-code px-2.5 py-1.5 font-mono text-slate-100 outline-none"
                 />
                 <input
                   type="number"
                   value={regPort}
                   onChange={(e) => setRegPort(e.target.value)}
                   placeholder="端口"
-                  className="rounded-lg border border-slate-700 bg-[#0B0D11] px-2.5 py-1.5 font-mono text-slate-100 outline-none"
+                  className="rounded-lg border border-slate-700 bg-code px-2.5 py-1.5 font-mono text-slate-100 outline-none"
                 />
               </div>
               <div className="grid grid-cols-2 gap-2">
@@ -720,14 +720,14 @@ export function ServicesWorkbench({
                   value={regUser}
                   onChange={(e) => setRegUser(e.target.value)}
                   placeholder="用户名（可选）"
-                  className="rounded-lg border border-slate-700 bg-[#0B0D11] px-2.5 py-1.5 font-mono text-slate-100 outline-none"
+                  className="rounded-lg border border-slate-700 bg-code px-2.5 py-1.5 font-mono text-slate-100 outline-none"
                 />
                 <input
                   type="text"
                   value={regDb}
                   onChange={(e) => setRegDb(e.target.value)}
                   placeholder="默认库名（可选）"
-                  className="rounded-lg border border-slate-700 bg-[#0B0D11] px-2.5 py-1.5 font-mono text-slate-100 outline-none"
+                  className="rounded-lg border border-slate-700 bg-code px-2.5 py-1.5 font-mono text-slate-100 outline-none"
                 />
               </div>
               <input
@@ -735,7 +735,7 @@ export function ServicesWorkbench({
                 value={regPassword}
                 onChange={(e) => setRegPassword(e.target.value)}
                 placeholder="密码（将经 AES-256-GCM 加密写入保险库）"
-                className="w-full rounded-lg border border-slate-700 bg-[#0B0D11] px-2.5 py-1.5 text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="w-full rounded-lg border border-slate-700 bg-code px-2.5 py-1.5 text-slate-100 outline-none focus:border-accent"
               />
             </div>
             <div className="flex justify-end gap-2">
@@ -749,7 +749,7 @@ export function ServicesWorkbench({
               <button
                 type="button"
                 onClick={() => void handleSubmitRegisterConnection()}
-                className="rounded-lg bg-[#E06C3A] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#ea7d4f]"
+                className="rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover"
               >
                 加密注册并打开
               </button>

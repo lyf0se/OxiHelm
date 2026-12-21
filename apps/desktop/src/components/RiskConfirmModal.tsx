@@ -34,7 +34,7 @@ export function RiskConfirmModal({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
       <div
-        className={`w-full max-w-xl rounded-2xl border bg-[#161920] shadow-2xl ${
+        className={`w-full max-w-xl rounded-2xl border bg-surface shadow-2xl ${
           isL2
             ? "border-red-500/50"
             : isL1
@@ -68,7 +68,7 @@ export function RiskConfirmModal({
         </div>
 
         <div className="space-y-4 p-5 text-sm">
-          <div className="flex flex-wrap items-center gap-3 rounded-lg border border-slate-800 bg-[#0F1115] px-3.5 py-2.5 text-xs text-slate-300">
+          <div className="flex flex-wrap items-center gap-3 rounded-lg border border-slate-800 bg-canvas px-3.5 py-2.5 text-xs text-slate-300">
             <span>
               目标：<strong className="text-slate-100">{request.targetName}</strong>
             </span>
@@ -91,12 +91,12 @@ export function RiskConfirmModal({
 
           <div>
             <div className="mb-1.5 text-xs font-medium text-slate-400">待执行完整语句</div>
-            <pre className="max-h-40 overflow-auto rounded-lg border border-slate-800 bg-[#0B0D11] p-3 font-mono text-xs text-slate-100">
+            <pre className="max-h-40 overflow-auto rounded-lg border border-slate-800 bg-code p-3 font-mono text-xs text-slate-100">
               {request.command}
             </pre>
           </div>
 
-          <div className="rounded-lg border border-slate-800 bg-[#0F1115]/80 p-3">
+          <div className="rounded-lg border border-slate-800 bg-canvas/80 p-3">
             <div className="mb-1.5 text-xs font-medium text-slate-300">
               Rust 本地风控引擎分析依据
             </div>
@@ -121,7 +121,7 @@ export function RiskConfirmModal({
                 value={typedPhrase}
                 onChange={(e) => setTypedPhrase(e.target.value)}
                 placeholder={`请输入 ${requiredPhrase}`}
-                className="w-full rounded-lg border border-red-500/40 bg-[#0F1115] px-3 py-2 font-mono text-sm text-slate-100 outline-none focus:border-red-400"
+                className="w-full rounded-lg border border-red-500/40 bg-canvas px-3 py-2 font-mono text-sm text-slate-100 outline-none focus:border-red-400"
                 autoFocus
               />
             </div>

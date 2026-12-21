@@ -1,13 +1,128 @@
 @import "tailwindcss";
 
+/* 将语义色令牌映射至运行时 CSS 变量，支持无刷新切换浅色与多套深色主题 */
+@theme inline {
+  --color-canvas: var(--oxi-canvas);
+  --color-panel: var(--oxi-panel);
+  --color-surface: var(--oxi-surface);
+  --color-elevated: var(--oxi-elevated);
+  --color-code: var(--oxi-code);
+  --color-accent: var(--oxi-accent);
+  --color-accent-hover: var(--oxi-accent-hover);
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC",
+    "Hiragino Sans GB", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "Consolas",
+    "Microsoft YaHei UI", monospace;
+}
+
+/* 默认：清爽浅色（高对比白/微灰画布 + 科技蓝主色） */
+:root,
+:root[data-theme="clean-light"] {
+  --oxi-canvas: #f4f6f9;
+  --oxi-panel: #ffffff;
+  --oxi-surface: #ffffff;
+  --oxi-elevated: #f1f5f9;
+  --oxi-code: #f8fafc;
+  --oxi-accent: #2563eb;
+  --oxi-accent-hover: #1d4ed8;
+  --oxi-scrollbar: rgba(15, 23, 42, 0.2);
+}
+
+/* 暖白护眼（柔和米白底 + 沉稳群青主色） */
+:root[data-theme="warm-paper"] {
+  --oxi-canvas: #f6f4ef;
+  --oxi-panel: #fcfbf8;
+  --oxi-surface: #ffffff;
+  --oxi-elevated: #efebe2;
+  --oxi-code: #f5f2eb;
+  --oxi-accent: #1d4ed8;
+  --oxi-accent-hover: #1e40af;
+  --oxi-scrollbar: rgba(28, 25, 23, 0.22);
+}
+
+/* 极夜科技蓝（深邃灰蓝底 + 亮科技蓝主色） */
+:root[data-theme="midnight-blue"] {
+  --oxi-canvas: #0b1120;
+  --oxi-panel: #0f172a;
+  --oxi-surface: #162033;
+  --oxi-elevated: #1e293b;
+  --oxi-code: #080d1a;
+  --oxi-accent: #3b82f6;
+  --oxi-accent-hover: #2563eb;
+  --oxi-scrollbar: rgba(148, 163, 184, 0.28);
+}
+
+/* 炭灰翡翠绿（中性深炭灰 + 清爽翡翠青绿主色） */
+:root[data-theme="charcoal-emerald"] {
+  --oxi-canvas: #111315;
+  --oxi-panel: #16191d;
+  --oxi-surface: #1c2026;
+  --oxi-elevated: #252a32;
+  --oxi-code: #0c0e10;
+  --oxi-accent: #10b981;
+  --oxi-accent-hover: #059669;
+  --oxi-scrollbar: rgba(148, 163, 184, 0.26);
+}
+
+/* 浅色模式下反转 slate 灰阶并加深状态文字色阶，保证全部文字满足 WCAG 高对比度 */
+:root[data-color-mode="light"] {
+  --color-slate-100: #0f172a;
+  --color-slate-200: #1e293b;
+  --color-slate-300: #334155;
+  --color-slate-400: #475569;
+  --color-slate-500: #64748b;
+  --color-slate-600: #94a3b8;
+  --color-slate-700: #cbd5e1;
+  --color-slate-800: #e2e8f0;
+  --color-slate-900: #f1f5f9;
+  --color-slate-950: #f8fafc;
+
+  --color-emerald-200: #065f46;
+  --color-emerald-300: #047857;
+  --color-emerald-400: #059669;
+
+  --color-amber-200: #92400e;
+  --color-amber-300: #b45309;
+  --color-amber-400: #d97706;
+
+  --color-red-200: #991b1b;
+  --color-red-300: #b91c1c;
+  --color-red-400: #dc2626;
+  --color-red-950: #fee2e2;
+
+  --color-sky-300: #0369a1;
+  --color-sky-400: #0284c7;
+
+  --color-blue-300: #1d4ed8;
+  --color-blue-400: #2563eb;
+
+  --color-purple-300: #6d28d9;
+  --color-purple-400: #7c3aed;
+
+  --color-indigo-300: #4338ca;
+  --color-indigo-400: #4f46e5;
+
+  --color-cyan-300: #0e7490;
+  --color-cyan-400: #0891b2;
+}
+
 @layer base {
-  :root {
-    --oxi-accent: #e06c3a;
-    --oxi-accent-hover: #ea7d4f;
+  html,
+  body {
+    font-family: var(--font-sans);
+    font-size: 14px;
+    /* 保留 Windows ClearType 亚像素抗锯齿锐化，避免灰度平滑发虚 */
+    -webkit-font-smoothing: auto;
+    text-rendering: optimizeLegibility;
   }
 
   * {
     scrollbar-width: thin;
-    scrollbar-color: rgba(148, 163, 184, 0.25) transparent;
+    scrollbar-color: var(--oxi-scrollbar) transparent;
+  }
+
+  /* 浅色模式下为卡片赋予干净微投影以增强层次 */
+  :root[data-color-mode="light"] .bg-surface.border {
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
   }
 }

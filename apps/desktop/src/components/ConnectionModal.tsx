@@ -103,7 +103,7 @@ export function ConnectionModal({
         port: Number(port) || 0,
         username: username.trim() || null,
         database: database.trim() || null,
-        color: envColor ?? "#E06C3A",
+        color: envColor ?? "#2563EB",
         notes: notes.trim() || null,
         secretPayload: finalSecret,
       });
@@ -117,7 +117,7 @@ export function ConnectionModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
-      <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-[#161920] shadow-2xl">
+      <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-surface shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
           <h3 className="text-base font-semibold text-slate-100">
             {initial ? "编辑连接配置" : "新建连接（本地加密保存）"}
@@ -138,7 +138,7 @@ export function ConnectionModal({
               <select
                 value={kind}
                 onChange={(e) => handleKindChange(e.target.value as ConnectionKind)}
-                className="w-full rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 text-sm text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="w-full rounded-lg border border-slate-700 bg-canvas px-3 py-2 text-sm text-slate-100 outline-none focus:border-accent"
               >
                 {KIND_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -152,7 +152,7 @@ export function ConnectionModal({
               <select
                 value={env}
                 onChange={(e) => setEnv(e.target.value as EnvironmentTag)}
-                className="w-full rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 text-sm text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="w-full rounded-lg border border-slate-700 bg-canvas px-3 py-2 text-sm text-slate-100 outline-none focus:border-accent"
               >
                 {ENV_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -171,7 +171,7 @@ export function ConnectionModal({
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="例如：本地测试 MySQL / 线上香港节点"
-              className="w-full rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 text-sm text-slate-100 outline-none focus:border-[#E06C3A]"
+              className="w-full rounded-lg border border-slate-700 bg-canvas px-3 py-2 text-sm text-slate-100 outline-none focus:border-accent"
             />
           </div>
 
@@ -189,7 +189,7 @@ export function ConnectionModal({
                 required
                 value={host}
                 onChange={(e) => setHost(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 font-mono text-sm text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="w-full rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-sm text-slate-100 outline-none focus:border-accent"
               />
             </div>
             <div>
@@ -200,7 +200,7 @@ export function ConnectionModal({
                 max={65535}
                 value={port}
                 onChange={(e) => setPort(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 font-mono text-sm text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="w-full rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-sm text-slate-100 outline-none focus:border-accent"
               />
             </div>
           </div>
@@ -212,7 +212,7 @@ export function ConnectionModal({
                 type="text"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 text-sm text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="w-full rounded-lg border border-slate-700 bg-canvas px-3 py-2 text-sm text-slate-100 outline-none focus:border-accent"
               />
             </div>
             <div>
@@ -222,7 +222,7 @@ export function ConnectionModal({
                 value={database}
                 onChange={(e) => setDatabase(e.target.value)}
                 placeholder={kind === "redis" ? "0" : "orders"}
-                className="w-full rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 text-sm text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="w-full rounded-lg border border-slate-700 bg-canvas px-3 py-2 text-sm text-slate-100 outline-none focus:border-accent"
               />
             </div>
           </div>
@@ -230,13 +230,13 @@ export function ConnectionModal({
           <div>
             <div className="mb-1 flex items-center justify-between gap-2">
               <label className="flex items-center gap-1.5 text-xs text-slate-400">
-                <Lock className="h-3.5 w-3.5 text-[#E06C3A]" />
+                <Lock className="h-3.5 w-3.5 text-accent" />
                 {kind === "ssh"
                   ? "SSH 认证凭证（AES-256-GCM 加密保存）"
                   : "密码 / API Token（AES-256-GCM 加密保存）"}
               </label>
               {kind === "ssh" && (
-                <div className="flex rounded-md border border-slate-700 bg-[#0F1115] p-0.5 text-[10px]">
+                <div className="flex rounded-md border border-slate-700 bg-canvas p-0.5 text-[10px]">
                   <button
                     type="button"
                     onClick={() => {
@@ -245,7 +245,7 @@ export function ConnectionModal({
                     }}
                     className={`rounded px-2 py-0.5 ${
                       sshAuthType === "password"
-                        ? "bg-[#E06C3A] text-white"
+                        ? "bg-accent text-white"
                         : "text-slate-400 hover:text-slate-200"
                     }`}
                   >
@@ -259,7 +259,7 @@ export function ConnectionModal({
                     }}
                     className={`rounded px-2 py-0.5 ${
                       sshAuthType === "private_key"
-                        ? "bg-[#E06C3A] text-white"
+                        ? "bg-accent text-white"
                         : "text-slate-400 hover:text-slate-200"
                     }`}
                   >
@@ -279,14 +279,14 @@ export function ConnectionModal({
                       ? "留空则保留已加密凭证不变；如需更换请粘贴完整 PEM 私钥"
                       : "粘贴 -----BEGIN OPENSSH PRIVATE KEY----- 完整内容"
                   }
-                  className="w-full rounded-lg border border-slate-700 bg-[#0F1115] p-2.5 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                  className="w-full rounded-lg border border-slate-700 bg-canvas p-2.5 font-mono text-xs text-slate-100 outline-none focus:border-accent"
                 />
                 <input
                   type="password"
                   value={sshPassphrase}
                   onChange={(e) => setSshPassphrase(e.target.value)}
                   placeholder="私钥口令 Passphrase（若无加密可留空）"
-                  className="w-full rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                  className="w-full rounded-lg border border-slate-700 bg-canvas px-3 py-2 text-xs text-slate-100 outline-none focus:border-accent"
                 />
               </div>
             ) : (
@@ -299,7 +299,7 @@ export function ConnectionModal({
                     ? "留空则保留已加密凭证不变"
                     : "输入密码或 Token，绝不以明文落盘"
                 }
-                className="w-full rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 text-sm text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="w-full rounded-lg border border-slate-700 bg-canvas px-3 py-2 text-sm text-slate-100 outline-none focus:border-accent"
               />
             )}
           </div>
@@ -311,7 +311,7 @@ export function ConnectionModal({
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder="例如：需经跳板机访问 / 核心交易库"
-              className="w-full rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 text-sm text-slate-100 outline-none focus:border-[#E06C3A]"
+              className="w-full rounded-lg border border-slate-700 bg-canvas px-3 py-2 text-sm text-slate-100 outline-none focus:border-accent"
             />
           </div>
 
@@ -332,7 +332,7 @@ export function ConnectionModal({
             <button
               type="submit"
               disabled={saving}
-              className="rounded-lg bg-[#E06C3A] px-4 py-2 text-sm font-medium text-white hover:bg-[#ea7d4f] disabled:opacity-50"
+              className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50"
             >
               {saving ? "加密保存中..." : "加密保存连接"}
             </button>

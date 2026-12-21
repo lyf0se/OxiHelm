@@ -401,9 +401,9 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-[#0F1115]">
+    <div className="flex min-h-0 flex-1 flex-col bg-canvas">
       {/* 顶部子标签页栏 */}
-      <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-[#13161C] px-5 py-2.5">
+      <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-panel px-5 py-2.5">
         <div className="flex items-center gap-1.5">
           {TABS.map(({ id, label, icon: Icon }) => {
             const active = activeTab === id;
@@ -414,7 +414,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                 onClick={() => setActiveTab(id)}
                 className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
                   active
-                    ? "bg-[#E06C3A]/15 text-[#E06C3A]"
+                    ? "bg-accent/15 text-accent"
                     : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"
                 }`}
               >
@@ -435,7 +435,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
           {/* 1. 端口查杀 */}
           {activeTab === "ports" && (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#161920] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-surface p-4">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
@@ -445,7 +445,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                     }}
                     className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
                       selectedPort === null
-                        ? "bg-[#E06C3A] text-white"
+                        ? "bg-accent text-white"
                         : "bg-slate-800 text-slate-300 hover:bg-slate-700"
                     }`}
                   >
@@ -461,7 +461,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                       }}
                       className={`rounded-lg px-2.5 py-1 font-mono text-xs ${
                         selectedPort === p
-                          ? "bg-[#E06C3A] text-white"
+                          ? "bg-accent text-white"
                           : "bg-slate-800 text-slate-300 hover:bg-slate-700"
                       }`}
                     >
@@ -476,7 +476,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                     value={portQuery}
                     onChange={(e) => setPortQuery(e.target.value)}
                     placeholder="过滤端口 / PID / 进程名..."
-                    className="w-52 rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                    className="w-52 rounded-lg border border-slate-700 bg-canvas px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-accent"
                   />
                   <button
                     type="button"
@@ -496,9 +496,9 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                 </div>
               )}
 
-              <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#161920]">
+              <div className="overflow-hidden rounded-xl border border-slate-800 bg-surface">
                 <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-800 bg-[#13161C] text-slate-400">
+                  <thead className="border-b border-slate-800 bg-panel text-slate-400">
                     <tr>
                       <th className="px-4 py-2.5 font-medium">协议</th>
                       <th className="px-4 py-2.5 font-medium">本地监听地址</th>
@@ -520,7 +520,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                         <tr key={`${entry.localAddr}-${entry.port}-${entry.pid}`} className="hover:bg-slate-800/40">
                           <td className="px-4 py-2.5 font-mono text-slate-400">{entry.protocol}</td>
                           <td className="px-4 py-2.5 font-mono text-slate-300">{entry.localAddr}</td>
-                          <td className="px-4 py-2.5 font-mono font-semibold text-[#E06C3A]">
+                          <td className="px-4 py-2.5 font-mono font-semibold text-accent">
                             {entry.port}
                           </td>
                           <td className="px-4 py-2.5 font-mono text-slate-300">{entry.pid}</td>
@@ -562,9 +562,9 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
           {/* 2. 2FA 验证器 */}
           {activeTab === "totp" && (
             <div className="space-y-5">
-              <div className="rounded-xl border border-slate-800 bg-[#161920] p-5 space-y-4">
+              <div className="rounded-xl border border-slate-800 bg-surface p-5 space-y-4">
                 <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-                  <Plus className="h-4 w-4 text-[#E06C3A]" />
+                  <Plus className="h-4 w-4 text-accent" />
                   添加加密 2FA 动态口令账号
                 </div>
 
@@ -576,7 +576,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                       value={otpUriInput}
                       onChange={(e) => setOtpUriInput(e.target.value)}
                       placeholder="粘贴 otpauth://totp/... URI 一键解析填充"
-                      className="w-full rounded-lg border border-slate-700 bg-[#0F1115] py-2 pl-9 pr-3 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                      className="w-full rounded-lg border border-slate-700 bg-canvas py-2 pl-9 pr-3 font-mono text-xs text-slate-100 outline-none focus:border-accent"
                     />
                   </div>
                   <button
@@ -594,21 +594,21 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                     value={issuer}
                     onChange={(e) => setIssuer(e.target.value)}
                     placeholder="签发方（如 GitHub）"
-                    className="rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                    className="rounded-lg border border-slate-700 bg-canvas px-3 py-2 text-xs text-slate-100 outline-none focus:border-accent"
                   />
                   <input
                     type="text"
                     value={account}
                     onChange={(e) => setAccount(e.target.value)}
                     placeholder="账号（如 dev@example.com）"
-                    className="rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                    className="rounded-lg border border-slate-700 bg-canvas px-3 py-2 text-xs text-slate-100 outline-none focus:border-accent"
                   />
                   <input
                     type="text"
                     value={secretBase32}
                     onChange={(e) => setSecretBase32(e.target.value)}
                     placeholder="Base32 密钥（加密落盘）"
-                    className="rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                    className="rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
                   />
                 </div>
 
@@ -619,7 +619,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                       <select
                         value={totpAlgo}
                         onChange={(e) => setTotpAlgo(e.target.value as TotpAlgorithm)}
-                        className="rounded border border-slate-700 bg-[#0F1115] px-2 py-1 text-slate-200"
+                        className="rounded border border-slate-700 bg-canvas px-2 py-1 text-slate-200"
                       >
                         <option value="sha1">SHA-1</option>
                         <option value="sha256">SHA-256</option>
@@ -631,7 +631,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                       <select
                         value={totpDigits}
                         onChange={(e) => setTotpDigits(Number(e.target.value))}
-                        className="rounded border border-slate-700 bg-[#0F1115] px-2 py-1 text-slate-200"
+                        className="rounded border border-slate-700 bg-canvas px-2 py-1 text-slate-200"
                       >
                         <option value={6}>6 位</option>
                         <option value={8}>8 位</option>
@@ -645,14 +645,14 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                         max={120}
                         value={totpPeriod}
                         onChange={(e) => setTotpPeriod(Number(e.target.value))}
-                        className="w-16 rounded border border-slate-700 bg-[#0F1115] px-2 py-1 text-slate-200"
+                        className="w-16 rounded border border-slate-700 bg-canvas px-2 py-1 text-slate-200"
                       />
                     </label>
                   </div>
                   <button
                     type="button"
                     onClick={() => void handleSaveTotp()}
-                    className="flex items-center gap-1.5 rounded-lg bg-[#E06C3A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#ea7d4f]"
+                    className="flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-white hover:bg-accent-hover"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     加密保存账号
@@ -678,7 +678,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                     return (
                       <div
                         key={item.id}
-                        className="rounded-xl border border-slate-800 bg-[#161920] p-4"
+                        className="rounded-xl border border-slate-800 bg-surface p-4"
                       >
                         <div className="flex items-start justify-between">
                           <div className="min-w-0">
@@ -700,12 +700,12 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                         <button
                           type="button"
                           onClick={() => void copyText(item.code, `${item.issuer} 动态口令`)}
-                          className="mt-4 flex w-full items-center justify-between rounded-lg bg-[#0F1115] px-3 py-2.5 text-left hover:bg-slate-800/80"
+                          className="mt-4 flex w-full items-center justify-between rounded-lg bg-canvas px-3 py-2.5 text-left hover:bg-slate-800/80"
                           title="点击复制动态口令"
                         >
                           <span
                             className={`font-mono text-2xl font-bold tracking-widest ${
-                              urgent ? "text-red-400" : "text-[#E06C3A]"
+                              urgent ? "text-red-400" : "text-accent"
                             }`}
                           >
                             {formatTotpDisplay(item.code)}
@@ -721,7 +721,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                           <div className="h-1.5 overflow-hidden rounded-full bg-slate-800">
                             <div
                               className={`h-full transition-all duration-700 ${
-                                urgent ? "bg-red-500" : "bg-[#E06C3A]"
+                                urgent ? "bg-red-500" : "bg-accent"
                               }`}
                               style={{ width: `${pct}%` }}
                             />
@@ -738,7 +738,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
           {/* 3. 编解码 & JSON */}
           {activeTab === "codec" && (
             <div className="space-y-5">
-              <div className="rounded-xl border border-slate-800 bg-[#161920] p-5 space-y-3">
+              <div className="rounded-xl border border-slate-800 bg-surface p-5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-sm font-semibold text-slate-100">
                     JSON 格式化 / Base64 (UTF-8) / URL 编解码
@@ -768,7 +768,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                               | "url_dec",
                           )
                         }
-                        className="rounded-lg bg-slate-800 px-2.5 py-1 text-xs text-slate-200 hover:bg-[#E06C3A] hover:text-white"
+                        className="rounded-lg bg-slate-800 px-2.5 py-1 text-xs text-slate-200 hover:bg-accent hover:text-white"
                       >
                         {label}
                       </button>
@@ -783,7 +783,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                       value={codecInput}
                       onChange={(e) => setCodecInput(e.target.value)}
                       rows={8}
-                      className="w-full rounded-lg border border-slate-700 bg-[#0F1115] p-3 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                      className="w-full rounded-lg border border-slate-700 bg-canvas p-3 font-mono text-xs text-slate-100 outline-none focus:border-accent"
                     />
                   </div>
                   <div>
@@ -793,7 +793,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                         <button
                           type="button"
                           onClick={() => void copyText(codecOutput, "转换结果")}
-                          className="inline-flex items-center gap-1 text-[#E06C3A] hover:underline"
+                          className="inline-flex items-center gap-1 text-accent hover:underline"
                         >
                           <Copy className="h-3 w-3" /> 复制
                         </button>
@@ -803,7 +803,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                       readOnly
                       value={codecOutput}
                       rows={8}
-                      className="w-full rounded-lg border border-slate-800 bg-[#0B0D11] p-3 font-mono text-xs text-emerald-300 outline-none"
+                      className="w-full rounded-lg border border-slate-800 bg-code p-3 font-mono text-xs text-emerald-300 outline-none"
                     />
                   </div>
                 </div>
@@ -815,7 +815,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                 )}
               </div>
 
-              <div className="rounded-xl border border-slate-800 bg-[#161920] p-5 space-y-3">
+              <div className="rounded-xl border border-slate-800 bg-surface p-5 space-y-3">
                 <h3 className="text-sm font-semibold text-slate-100">Unix 时间戳互转</h3>
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                   <div className="flex gap-2">
@@ -824,12 +824,12 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                       value={tsInput}
                       onChange={(e) => setTsInput(e.target.value)}
                       placeholder="秒或毫秒时间戳"
-                      className="flex-1 rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                      className="flex-1 rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
                     />
                     <button
                       type="button"
                       onClick={handleTsToDate}
-                      className="rounded-lg bg-slate-800 px-3 py-2 text-xs text-slate-200 hover:bg-[#E06C3A]"
+                      className="rounded-lg bg-slate-800 px-3 py-2 text-xs text-slate-200 hover:bg-accent"
                     >
                       转日期
                     </button>
@@ -840,19 +840,19 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                       value={dateInput}
                       onChange={(e) => setDateInput(e.target.value)}
                       placeholder="ISO / 本地日期时间"
-                      className="flex-1 rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                      className="flex-1 rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
                     />
                     <button
                       type="button"
                       onClick={handleDateToTs}
-                      className="rounded-lg bg-slate-800 px-3 py-2 text-xs text-slate-200 hover:bg-[#E06C3A]"
+                      className="rounded-lg bg-slate-800 px-3 py-2 text-xs text-slate-200 hover:bg-accent"
                     >
                       转时间戳
                     </button>
                   </div>
                 </div>
                 {tsOutput && (
-                  <pre className="rounded-lg border border-slate-800 bg-[#0B0D11] p-3 font-mono text-xs text-emerald-300">
+                  <pre className="rounded-lg border border-slate-800 bg-code p-3 font-mono text-xs text-emerald-300">
                     {tsOutput}
                   </pre>
                 )}
@@ -864,13 +864,13 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
           {activeTab === "crypto" && (
             <div className="space-y-5">
               {/* JWT 解码 */}
-              <div className="rounded-xl border border-slate-800 bg-[#161920] p-5 space-y-3">
+              <div className="rounded-xl border border-slate-800 bg-surface p-5 space-y-3">
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-semibold text-slate-100">JWT 离线解码</h3>
                   <button
                     type="button"
                     onClick={() => void handleDecodeJwt()}
-                    className="rounded-lg bg-[#E06C3A] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#ea7d4f]"
+                    className="rounded-lg bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover"
                   >
                     解码 JWT
                   </button>
@@ -880,7 +880,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                   onChange={(e) => setJwtInput(e.target.value)}
                   rows={3}
                   placeholder="粘贴 JWT 字符串（支持自动剥离 Bearer 前缀）"
-                  className="w-full rounded-lg border border-slate-700 bg-[#0F1115] p-3 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                  className="w-full rounded-lg border border-slate-700 bg-canvas p-3 font-mono text-xs text-slate-100 outline-none focus:border-accent"
                 />
                 {jwtError && (
                   <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">
@@ -909,10 +909,10 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                       )}
                     </div>
                     <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                      <pre className="overflow-auto rounded-lg border border-slate-800 bg-[#0B0D11] p-3 font-mono text-xs text-sky-300">
+                      <pre className="overflow-auto rounded-lg border border-slate-800 bg-code p-3 font-mono text-xs text-sky-300">
                         {JSON.stringify(jwtResult.header, null, 2)}
                       </pre>
-                      <pre className="overflow-auto rounded-lg border border-slate-800 bg-[#0B0D11] p-3 font-mono text-xs text-emerald-300">
+                      <pre className="overflow-auto rounded-lg border border-slate-800 bg-code p-3 font-mono text-xs text-emerald-300">
                         {JSON.stringify(jwtResult.payload, null, 2)}
                       </pre>
                     </div>
@@ -921,7 +921,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
               </div>
 
               {/* 哈希摘要 */}
-              <div className="rounded-xl border border-slate-800 bg-[#161920] p-5 space-y-3">
+              <div className="rounded-xl border border-slate-800 bg-surface p-5 space-y-3">
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-semibold text-slate-100">
                     文本哈希摘要（SHA-1 / SHA-256 / SHA-512）
@@ -929,7 +929,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                   <button
                     type="button"
                     onClick={() => void handleComputeHashes()}
-                    className="rounded-lg bg-slate-800 px-3.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#E06C3A] hover:text-white"
+                    className="rounded-lg bg-slate-800 px-3.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-accent hover:text-white"
                   >
                     计算摘要
                   </button>
@@ -939,7 +939,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                   value={hashInput}
                   onChange={(e) => setHashInput(e.target.value)}
                   placeholder="输入任意 UTF-8 文本..."
-                  className="w-full rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                  className="w-full rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
                 />
                 {hashResult && (
                   <div className="space-y-2 text-xs">
@@ -950,14 +950,14 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                     ].map(([label, digest]) => (
                       <div
                         key={label}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-[#0B0D11] px-3 py-2"
+                        className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-code px-3 py-2"
                       >
                         <span className="w-16 shrink-0 font-semibold text-slate-400">{label}</span>
                         <code className="flex-1 truncate font-mono text-emerald-300">{digest}</code>
                         <button
                           type="button"
                           onClick={() => void copyText(digest, `${label} 摘要`)}
-                          className="text-slate-400 hover:text-white"
+                          className="text-slate-400 hover:text-slate-100"
                         >
                           <Copy className="h-3.5 w-3.5" />
                         </button>
@@ -969,7 +969,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
 
               {/* 强密码 & UUID */}
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                <div className="rounded-xl border border-slate-800 bg-[#161920] p-5 space-y-3">
+                <div className="rounded-xl border border-slate-800 bg-surface p-5 space-y-3">
                   <div className="flex items-center justify-between">
                     <h3 className="text-sm font-semibold text-slate-100">
                       安全随机密码（OsRng）
@@ -977,7 +977,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                     <button
                       type="button"
                       onClick={() => void handleGeneratePasswords()}
-                      className="inline-flex items-center gap-1 rounded-lg bg-[#E06C3A] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#ea7d4f]"
+                      className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover"
                     >
                       <Wand2 className="h-3.5 w-3.5" />
                       生成密码
@@ -992,7 +992,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                         max={128}
                         value={pwdLen}
                         onChange={(e) => setPwdLen(Number(e.target.value))}
-                        className="w-14 rounded border border-slate-700 bg-[#0F1115] px-1.5 py-0.5 text-center"
+                        className="w-14 rounded border border-slate-700 bg-canvas px-1.5 py-0.5 text-center"
                       />
                     </label>
                     <label className="flex items-center gap-1">
@@ -1003,7 +1003,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                         max={20}
                         value={pwdCount}
                         onChange={(e) => setPwdCount(Number(e.target.value))}
-                        className="w-12 rounded border border-slate-700 bg-[#0F1115] px-1.5 py-0.5 text-center"
+                        className="w-12 rounded border border-slate-700 bg-canvas px-1.5 py-0.5 text-center"
                       />
                     </label>
                     <label className="flex items-center gap-1">
@@ -1028,13 +1028,13 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                       {pwdList.map((p, idx) => (
                         <div
                           key={idx}
-                          className="flex items-center justify-between gap-2 rounded-lg bg-[#0B0D11] px-3 py-1.5 font-mono text-xs text-slate-100"
+                          className="flex items-center justify-between gap-2 rounded-lg bg-code px-3 py-1.5 font-mono text-xs text-slate-100"
                         >
                           <span className="truncate">{p}</span>
                           <button
                             type="button"
                             onClick={() => void copyText(p, "密码")}
-                            className="text-slate-400 hover:text-white"
+                            className="text-slate-400 hover:text-slate-100"
                           >
                             <Copy className="h-3.5 w-3.5" />
                           </button>
@@ -1044,13 +1044,13 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                   )}
                 </div>
 
-                <div className="rounded-xl border border-slate-800 bg-[#161920] p-5 space-y-3">
+                <div className="rounded-xl border border-slate-800 bg-surface p-5 space-y-3">
                   <div className="flex items-center justify-between">
                     <h3 className="text-sm font-semibold text-slate-100">UUID v4 批量生成</h3>
                     <button
                       type="button"
                       onClick={() => void handleGenerateUuids()}
-                      className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#E06C3A] hover:text-white"
+                      className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-accent hover:text-white"
                     >
                       生成 5 个
                     </button>
@@ -1064,13 +1064,13 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                       {uuidList.map((u) => (
                         <div
                           key={u}
-                          className="flex items-center justify-between gap-2 rounded-lg bg-[#0B0D11] px-3 py-1.5 font-mono text-xs text-emerald-300"
+                          className="flex items-center justify-between gap-2 rounded-lg bg-code px-3 py-1.5 font-mono text-xs text-emerald-300"
                         >
                           <span className="truncate">{u}</span>
                           <button
                             type="button"
                             onClick={() => void copyText(u, "UUID")}
-                            className="text-slate-400 hover:text-white"
+                            className="text-slate-400 hover:text-slate-100"
                           >
                             <Copy className="h-3.5 w-3.5" />
                           </button>
@@ -1085,7 +1085,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
 
           {/* 5. 网络探测 */}
           {activeTab === "network" && (
-            <div className="rounded-xl border border-slate-800 bg-[#161920] p-5 space-y-4">
+            <div className="rounded-xl border border-slate-800 bg-surface p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h3 className="text-sm font-semibold text-slate-100">TCP 端口连通性与 DNS 解析探测</h3>
                 <div className="flex items-center gap-1.5 text-xs">
@@ -1116,20 +1116,20 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                   value={probeHost}
                   onChange={(e) => setProbeHost(e.target.value)}
                   placeholder="主机名或 IP（如 127.0.0.1）"
-                  className="min-w-60 flex-1 rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                  className="min-w-60 flex-1 rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
                 />
                 <input
                   type="text"
                   value={probePort}
                   onChange={(e) => setProbePort(e.target.value)}
                   placeholder="端口"
-                  className="w-24 rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                  className="w-24 rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
                 />
                 <button
                   type="button"
                   onClick={() => void handleProbeTcp()}
                   disabled={probeLoading}
-                  className="rounded-lg bg-[#E06C3A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#ea7d4f] disabled:opacity-50"
+                  className="rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
                 >
                   {probeLoading ? "探测中..." : "开始探测"}
                 </button>

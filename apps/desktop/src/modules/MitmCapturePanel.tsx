@@ -249,9 +249,9 @@ export function MitmCapturePanel({
   const psGuide = `$env:HTTP_PROXY="http://127.0.0.1:${activePort}"; $env:HTTPS_PROXY="http://127.0.0.1:${activePort}"`;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#0F1115]">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-canvas">
       {/* 顶部控制栏 */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#13161C] px-4 py-2.5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-panel px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-2.5">
           <span
             className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
@@ -277,7 +277,7 @@ export function MitmCapturePanel({
               disabled={status?.running}
               value={port}
               onChange={(e) => setPort(Number(e.target.value))}
-              className="w-20 rounded border border-slate-700 bg-[#0B0D11] px-2 py-1 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A] disabled:opacity-60"
+              className="w-20 rounded border border-slate-700 bg-code px-2 py-1 font-mono text-xs text-slate-100 outline-none focus:border-accent disabled:opacity-60"
             />
           </label>
 
@@ -287,7 +287,7 @@ export function MitmCapturePanel({
               disabled={status?.running}
               checked={allowInsecureUpstream}
               onChange={(e) => setAllowInsecureUpstream(e.target.checked)}
-              className="accent-[#E06C3A]"
+              className="accent-accent"
             />
             允许上游自签名证书
           </label>
@@ -307,7 +307,7 @@ export function MitmCapturePanel({
               type="button"
               disabled={busy}
               onClick={() => void handleStart()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#E06C3A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#ea7d4f] disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
             >
               <Play className="h-3.5 w-3.5 fill-current" />
               启动抓包代理
@@ -321,7 +321,7 @@ export function MitmCapturePanel({
             onClick={() => setShowCaPanel((v) => !v)}
             className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs transition ${
               showCaPanel
-                ? "border-[#E06C3A]/50 bg-[#E06C3A]/15 text-[#E06C3A]"
+                ? "border-accent/50 bg-accent/15 text-accent"
                 : "border-slate-700 text-slate-200 hover:bg-slate-800"
             }`}
           >
@@ -373,7 +373,7 @@ export function MitmCapturePanel({
               <button
                 type="button"
                 onClick={handleDownloadCa}
-                className="inline-flex items-center gap-1 rounded border border-[#E06C3A]/40 bg-[#E06C3A]/15 px-2.5 py-1 text-[11px] text-[#E06C3A] hover:bg-[#E06C3A]/25"
+                className="inline-flex items-center gap-1 rounded border border-accent/40 bg-accent/15 px-2.5 py-1 text-[11px] text-accent hover:bg-accent/25"
               >
                 <Download className="h-3 w-3" />
                 下载 .crt 证书
@@ -391,22 +391,22 @@ export function MitmCapturePanel({
           </div>
 
           <div className="grid gap-2 md:grid-cols-2">
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-[#0B0D11] px-2.5 py-1.5 font-mono text-[10px] text-slate-300">
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-code px-2.5 py-1.5 font-mono text-[10px] text-slate-300">
               <span className="truncate">{curlGuide}</span>
               <button
                 type="button"
                 onClick={() => void handleCopyText(curlGuide, "已复制 cURL 抓包测试命令")}
-                className="shrink-0 text-[#E06C3A] hover:underline"
+                className="shrink-0 text-accent hover:underline"
               >
                 复制
               </button>
             </div>
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-[#0B0D11] px-2.5 py-1.5 font-mono text-[10px] text-slate-300">
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-code px-2.5 py-1.5 font-mono text-[10px] text-slate-300">
               <span className="truncate">{psGuide}</span>
               <button
                 type="button"
                 onClick={() => void handleCopyText(psGuide, "已复制 PowerShell 代理变量命令")}
-                className="shrink-0 text-[#E06C3A] hover:underline"
+                className="shrink-0 text-accent hover:underline"
               >
                 复制
               </button>
@@ -419,20 +419,20 @@ export function MitmCapturePanel({
       )}
 
       {/* 过滤栏 */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#13161C]/60 px-4 py-2 text-xs">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-panel/60 px-4 py-2 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="过滤 URL / Host / Path..."
-            className="w-56 rounded-md border border-slate-700 bg-[#0B0D11] px-2.5 py-1 text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+            className="w-56 rounded-md border border-slate-700 bg-code px-2.5 py-1 text-xs text-slate-100 outline-none focus:border-accent"
           />
           <select
             value={methodFilter}
             onChange={(e) => setMethodFilter(e.target.value)}
             aria-label="抓包方法筛选"
-            className="rounded-md border border-slate-700 bg-[#0B0D11] px-2 py-1 text-xs text-slate-200 outline-none"
+            className="rounded-md border border-slate-700 bg-code px-2 py-1 text-xs text-slate-200 outline-none"
           >
             {METHOD_OPTIONS.map((m) => (
               <option key={m} value={m}>
@@ -440,7 +440,7 @@ export function MitmCapturePanel({
               </option>
             ))}
           </select>
-          <div className="flex items-center gap-1 rounded-md border border-slate-800 bg-[#0B0D11] p-0.5 text-[11px]">
+          <div className="flex items-center gap-1 rounded-md border border-slate-800 bg-code p-0.5 text-[11px]">
             {STATUS_GROUPS.map((g) => (
               <button
                 key={g.id}
@@ -448,7 +448,7 @@ export function MitmCapturePanel({
                 onClick={() => setStatusGroup(g.id)}
                 className={`rounded px-2 py-0.5 transition ${
                   statusGroup === g.id
-                    ? "bg-[#E06C3A]/20 font-medium text-[#E06C3A]"
+                    ? "bg-accent/20 font-medium text-accent"
                     : "text-slate-400 hover:text-slate-200"
                 }`}
               >
@@ -471,7 +471,7 @@ export function MitmCapturePanel({
       {/* 主分栏：左侧捕获列表 + 右侧请求/响应检视器 */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* 捕获列表 */}
-        <div className="flex w-[44%] min-w-[300px] shrink-0 flex-col border-r border-slate-800 bg-[#11141A]">
+        <div className="flex w-[44%] min-w-[300px] shrink-0 flex-col border-r border-slate-800 bg-panel">
           <div className="flex-1 overflow-y-auto divide-y divide-slate-800/60">
             {entries.length === 0 ? (
               <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-xs text-slate-500">
@@ -488,7 +488,7 @@ export function MitmCapturePanel({
                   onClick={() => void handleSelectEntry(item)}
                   className={`cursor-pointer px-3 py-2 text-xs transition ${
                     selectedId === item.id
-                      ? "bg-[#E06C3A]/15 text-white"
+                      ? "bg-accent/15 text-white"
                       : "text-slate-300 hover:bg-slate-800/60"
                   }`}
                 >
@@ -539,7 +539,7 @@ export function MitmCapturePanel({
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           {detail ? (
             <>
-              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#13161C]/80 px-4 py-2.5">
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-panel/80 px-4 py-2.5">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2 font-mono text-xs">
                     <span
@@ -562,7 +562,7 @@ export function MitmCapturePanel({
                   <button
                     type="button"
                     onClick={() => onReplayToApi(detail)}
-                    className="inline-flex items-center gap-1 rounded-md bg-[#E06C3A] px-2.5 py-1 text-xs font-medium text-white hover:bg-[#ea7d4f]"
+                    className="inline-flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-white hover:bg-accent-hover"
                   >
                     <ArrowRightLeft className="h-3.5 w-3.5" />
                     回放到 API
@@ -572,7 +572,7 @@ export function MitmCapturePanel({
                     onClick={() => onReplayToLoadTest(detail)}
                     className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-800"
                   >
-                    <Gauge className="h-3.5 w-3.5 text-[#E06C3A]" />
+                    <Gauge className="h-3.5 w-3.5 text-accent" />
                     加入压测
                   </button>
                   <button
@@ -600,7 +600,7 @@ export function MitmCapturePanel({
                     onClick={() => setDetailTab(tabId)}
                     className={`border-b-2 py-2 font-medium transition ${
                       detailTab === tabId
-                        ? "border-[#E06C3A] text-[#E06C3A]"
+                        ? "border-accent text-accent"
                         : "border-transparent text-slate-400 hover:text-slate-200"
                     }`}
                   >
@@ -617,7 +617,7 @@ export function MitmCapturePanel({
                         响应体超出 256KB 预览上限或为二进制内容，已截断显示
                       </div>
                     )}
-                    <pre className="whitespace-pre-wrap break-words rounded-lg border border-slate-800 bg-[#0B0D11] p-3 font-mono text-xs leading-relaxed text-slate-100">
+                    <pre className="whitespace-pre-wrap break-words rounded-lg border border-slate-800 bg-code p-3 font-mono text-xs leading-relaxed text-slate-100">
                       {detail.respBody
                         ? formatMaybeJson(detail.respBody, detail.respIsJson)
                         : "<空响应体>"}
@@ -632,7 +632,7 @@ export function MitmCapturePanel({
                         请求体超出 256KB 预览上限或为二进制内容，已截断显示
                       </div>
                     )}
-                    <pre className="whitespace-pre-wrap break-words rounded-lg border border-slate-800 bg-[#0B0D11] p-3 font-mono text-xs leading-relaxed text-slate-100">
+                    <pre className="whitespace-pre-wrap break-words rounded-lg border border-slate-800 bg-code p-3 font-mono text-xs leading-relaxed text-slate-100">
                       {detail.reqBody ? detail.reqBody : "<无请求体>"}
                     </pre>
                   </div>
@@ -644,7 +644,7 @@ export function MitmCapturePanel({
                       <div className="mb-1.5 text-[11px] font-semibold text-slate-300">
                         请求头 ({detail.reqHeaders.length})
                       </div>
-                      <div className="space-y-1 rounded-lg border border-slate-800 bg-[#0B0D11] p-2.5 font-mono text-[11px]">
+                      <div className="space-y-1 rounded-lg border border-slate-800 bg-code p-2.5 font-mono text-[11px]">
                         {detail.reqHeaders.map((h, i) => (
                           <div key={i} className="flex gap-2 border-b border-slate-800/50 py-0.5">
                             <span className="w-36 shrink-0 text-slate-300">{h.key}</span>
@@ -657,7 +657,7 @@ export function MitmCapturePanel({
                       <div className="mb-1.5 text-[11px] font-semibold text-slate-300">
                         响应头 ({detail.respHeaders.length})
                       </div>
-                      <div className="space-y-1 rounded-lg border border-slate-800 bg-[#0B0D11] p-2.5 font-mono text-[11px]">
+                      <div className="space-y-1 rounded-lg border border-slate-800 bg-code p-2.5 font-mono text-[11px]">
                         {detail.respHeaders.map((h, i) => (
                           <div key={i} className="flex gap-2 border-b border-slate-800/50 py-0.5">
                             <span className="w-36 shrink-0 text-slate-300">{h.key}</span>

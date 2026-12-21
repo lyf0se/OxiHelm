@@ -39,6 +39,17 @@ fn get_app_overview(state: State<'_, AppState>) -> Result<AppOverview, String> {
 }
 
 #[tauri::command]
+fn set_window_theme(window: tauri::Window, mode: String) -> Result<(), String> {
+    // 根据前端主题明暗模式同步原生窗口标题栏配色
+    let theme = match mode.trim().to_lowercase().as_str() {
+        "light" => Some(tauri::Theme::Light),
+        "dark" => Some(tauri::Theme::Dark),
+        _ => None,
+    };
+    window.set_theme(theme).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn vault_initialize(
     state: State<'_, AppState>,
     master_password: String,
@@ -858,6 +869,7 @@ pub fn run() {
         .manage(AppState { core })
         .invoke_handler(tauri::generate_handler![
             get_app_overview,
+            set_window_theme,
             vault_initialize,
             vault_unlock,
             vault_lock,

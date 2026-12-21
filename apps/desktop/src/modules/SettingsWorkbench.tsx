@@ -7,6 +7,7 @@ import {
   History,
   KeyRound,
   Lock,
+  Palette,
   RefreshCw,
   Save,
   ShieldCheck,
@@ -15,6 +16,7 @@ import {
 } from "lucide-react";
 import { RiskConfirmModal } from "../components/RiskConfirmModal";
 import { oxiBridge } from "../lib/bridge";
+import { APP_THEMES, type ThemeId } from "../lib/theme";
 import type {
   AiConfigView,
   AiProviderKind,
@@ -33,6 +35,8 @@ interface SettingsWorkbenchProps {
   onVaultRestored?: () => void;
   autoLockMinutes?: number;
   onChangeAutoLockMinutes?: (minutes: number) => void;
+  themeId?: ThemeId;
+  onChangeTheme?: (id: ThemeId) => void;
 }
 
 const PROVIDER_PRESETS: {
@@ -89,6 +93,8 @@ export function SettingsWorkbench({
   onVaultRestored,
   autoLockMinutes = 15,
   onChangeAutoLockMinutes,
+  themeId = "clean-light",
+  onChangeTheme,
 }: SettingsWorkbenchProps) {
   const [provider, setProvider] = useState<AiProviderKind>("deepseek");
   const [baseUrl, setBaseUrl] = useState("https://api.deepseek.com/v1");
@@ -354,9 +360,67 @@ export function SettingsWorkbench({
 
   return (
     <div className="mx-auto w-full max-w-3xl space-y-6">
-      <div className="rounded-2xl border border-slate-800 bg-[#161920] p-6">
+      {/* 界面外观与多主题配色切换 */}
+      <div className="rounded-2xl border border-slate-800 bg-surface p-6 space-y-4">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent/15 text-accent">
+            <Palette className="h-5 w-5" />
+          </div>
+          <div>
+            <h2 className="text-base font-semibold text-slate-100">
+              界面外观与主题配色
+            </h2>
+            <p className="text-xs text-slate-400">
+              默认启用高对比「清爽浅色」主题，切换时同步更新 xterm.js 终端与原生窗口标题栏配色
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {APP_THEMES.map((t) => {
+            const active = t.id === themeId;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => onChangeTheme?.(t.id)}
+                className={`flex flex-col gap-2 rounded-xl border p-3.5 text-left transition ${
+                  active
+                    ? "border-accent bg-accent/10"
+                    : "border-slate-800 bg-canvas hover:border-slate-700"
+                }`}
+              >
+                <div className="flex w-full items-center justify-between">
+                  <span className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+                    <span>{t.name}</span>
+                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-normal text-slate-400">
+                      {t.mode === "light" ? "浅色" : "深色"}
+                    </span>
+                  </span>
+                  {active ? (
+                    <span className="text-[11px] font-medium text-accent">当前使用</span>
+                  ) : null}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {t.previewColors.map((hex, i) => (
+                    <span
+                      key={i}
+                      className="h-5 flex-1 rounded-md border border-slate-500/30"
+                      style={{ backgroundColor: hex }}
+                    />
+                  ))}
+                </div>
+                <p className="text-[11px] leading-relaxed text-slate-400">{t.description}</p>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="rounded-2xl border border-slate-800 bg-surface p-6">
         <div className="mb-5 flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#E06C3A]/15 text-[#E06C3A]">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent/15 text-accent">
             <Bot className="h-5 w-5" />
           </div>
           <div>
@@ -377,8 +441,8 @@ export function SettingsWorkbench({
               onClick={() => handleSelectPreset(preset.kind)}
               className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
                 provider === preset.kind
-                  ? "border-[#E06C3A] bg-[#E06C3A]/15 text-[#E06C3A]"
-                  : "border-slate-700 bg-[#0F1115] text-slate-300 hover:border-slate-600"
+                  ? "border-accent bg-accent/15 text-accent"
+                  : "border-slate-700 bg-canvas text-slate-300 hover:border-slate-600"
               }`}
             >
               {preset.label}
@@ -396,7 +460,7 @@ export function SettingsWorkbench({
                 value={baseUrl}
                 onChange={(e) => setBaseUrl(e.target.value)}
                 placeholder="https://api.deepseek.com/v1"
-                className="w-full rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="w-full rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
               />
             </div>
             <div>
@@ -407,7 +471,7 @@ export function SettingsWorkbench({
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
                 placeholder="deepseek-chat"
-                className="w-full rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="w-full rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
               />
             </div>
           </div>
@@ -416,7 +480,7 @@ export function SettingsWorkbench({
             <div className="sm:col-span-2">
               <label className="mb-1 flex items-center justify-between text-xs text-slate-400">
                 <span className="flex items-center gap-1">
-                  <KeyRound className="h-3.5 w-3.5 text-[#E06C3A]" />
+                  <KeyRound className="h-3.5 w-3.5 text-accent" />
                   API Key（{provider === "ollama" ? "本地模型可留空" : "加密存储"}）
                 </span>
                 {hasKey && maskedKey && (
@@ -436,7 +500,7 @@ export function SettingsWorkbench({
                       ? "留空则保留当前已加密 Key 不变"
                       : "粘贴你的 API Key，绝不以明文落盘"
                 }
-                className="w-full rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="w-full rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
               />
             </div>
             <div>
@@ -450,7 +514,7 @@ export function SettingsWorkbench({
                 step={0.1}
                 value={temperature}
                 onChange={(e) => setTemperature(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="w-full rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
               />
             </div>
           </div>
@@ -471,7 +535,7 @@ export function SettingsWorkbench({
             <button
               type="submit"
               disabled={saving}
-              className="flex items-center gap-1.5 rounded-lg bg-[#E06C3A] px-4 py-2 text-xs font-medium text-white hover:bg-[#ea7d4f] disabled:opacity-50"
+              className="flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-medium text-white hover:bg-accent-hover disabled:opacity-50"
             >
               <Save className="h-3.5 w-3.5" />
               {saving ? "加密保存中..." : "保存配置"}
@@ -489,7 +553,7 @@ export function SettingsWorkbench({
       </div>
 
       {/* E2EE 加密保险库备份与恢复（.oxhvault） */}
-      <div className="rounded-2xl border border-slate-800 bg-[#161920] p-6 space-y-5">
+      <div className="rounded-2xl border border-slate-800 bg-surface p-6 space-y-5">
         <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400">
             <ShieldCheck className="h-5 w-5" />
@@ -505,7 +569,7 @@ export function SettingsWorkbench({
         </div>
 
         {/* 导出区 */}
-        <div className="rounded-xl border border-slate-800 bg-[#0F1115] p-4 space-y-3">
+        <div className="rounded-xl border border-slate-800 bg-canvas p-4 space-y-3">
           <div className="text-xs font-medium text-slate-200">导出加密备份文件</div>
           <div className="flex flex-col gap-2 sm:flex-row">
             <input
@@ -513,7 +577,7 @@ export function SettingsWorkbench({
               value={exportPassword}
               onChange={(e) => setExportPassword(e.target.value)}
               placeholder="设置独立备份加密口令（至少 8 位）"
-              className="flex-1 rounded-lg border border-slate-700 bg-[#161920] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-emerald-500"
+              className="flex-1 rounded-lg border border-slate-700 bg-surface px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-emerald-500"
             />
             <button
               type="button"
@@ -528,7 +592,7 @@ export function SettingsWorkbench({
         </div>
 
         {/* 导入恢复区 */}
-        <div className="rounded-xl border border-slate-800 bg-[#0F1115] p-4 space-y-3">
+        <div className="rounded-xl border border-slate-800 bg-canvas p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs font-medium text-slate-200">从 .oxhvault 文件恢复</div>
             <div className="flex items-center gap-2">
@@ -580,7 +644,7 @@ export function SettingsWorkbench({
             value={importBundle}
             onChange={(e) => setImportBundle(e.target.value)}
             placeholder='{"format":"oxihelm-vault-backup","version":1,...}'
-            className="w-full rounded-lg border border-slate-700 bg-[#161920] px-3 py-2 font-mono text-[11px] text-slate-200 outline-none focus:border-[#E06C3A]"
+            className="w-full rounded-lg border border-slate-700 bg-surface px-3 py-2 font-mono text-[11px] text-slate-200 outline-none focus:border-accent"
           />
 
           <div className="flex flex-col gap-2 sm:flex-row">
@@ -589,7 +653,7 @@ export function SettingsWorkbench({
               value={importPassword}
               onChange={(e) => setImportPassword(e.target.value)}
               placeholder="输入备份解密口令"
-              className="flex-1 rounded-lg border border-slate-700 bg-[#161920] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+              className="flex-1 rounded-lg border border-slate-700 bg-surface px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
             />
             <button
               type="button"
@@ -598,7 +662,7 @@ export function SettingsWorkbench({
               className={`flex items-center justify-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium text-white disabled:opacity-50 ${
                 importMode === "replace"
                   ? "bg-red-600 hover:bg-red-500"
-                  : "bg-[#E06C3A] hover:bg-[#ea7d4f]"
+                  : "bg-accent hover:bg-accent-hover"
               }`}
             >
               <Upload className="h-3.5 w-3.5" />
@@ -621,7 +685,7 @@ export function SettingsWorkbench({
       </div>
 
       {/* 内置本地 MCP Server 接入配置 */}
-      <div className="rounded-2xl border border-slate-800 bg-[#161920] p-6 space-y-4">
+      <div className="rounded-2xl border border-slate-800 bg-surface p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-500/15 text-sky-400">
@@ -651,7 +715,7 @@ export function SettingsWorkbench({
         {mcpInfo ? (
           <>
             <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
-              <span className="rounded border border-slate-700 bg-[#0F1115] px-2 py-0.5 font-mono text-slate-200">
+              <span className="rounded border border-slate-700 bg-canvas px-2 py-0.5 font-mono text-slate-200">
                 二进制：{mcpInfo.binaryName}
               </span>
               <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-emerald-300">
@@ -660,7 +724,7 @@ export function SettingsWorkbench({
               <span>已注册 {mcpInfo.tools.length} 个工具 · 3 个只读资源</span>
             </div>
 
-            <pre className="overflow-auto rounded-xl border border-slate-800 bg-[#0B0D11] p-3.5 font-mono text-[11px] leading-relaxed text-slate-200">
+            <pre className="overflow-auto rounded-xl border border-slate-800 bg-code p-3.5 font-mono text-[11px] leading-relaxed text-slate-200">
               {mcpInfo.configJson}
             </pre>
 
@@ -686,7 +750,7 @@ export function SettingsWorkbench({
       </div>
 
       {/* 主密码管理与闲置自动锁定 */}
-      <div className="rounded-2xl border border-slate-800 bg-[#161920] p-6 space-y-4">
+      <div className="rounded-2xl border border-slate-800 bg-surface p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400">
@@ -707,7 +771,7 @@ export function SettingsWorkbench({
               aria-label="闲置自动锁定"
               value={autoLockMinutes}
               onChange={(e) => onChangeAutoLockMinutes?.(Number(e.target.value))}
-              className="rounded-lg border border-slate-700 bg-[#0F1115] px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-amber-500"
+              className="rounded-lg border border-slate-700 bg-canvas px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-amber-500"
             >
               <option value={0}>关闭自动锁定</option>
               <option value={5}>5 分钟</option>
@@ -724,7 +788,7 @@ export function SettingsWorkbench({
             value={oldPwd}
             onChange={(e) => setOldPwd(e.target.value)}
             placeholder="输入当前主密码"
-            className="rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-amber-500"
+            className="rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-amber-500"
           />
           <input
             type="password"
@@ -732,7 +796,7 @@ export function SettingsWorkbench({
             value={newPwd}
             onChange={(e) => setNewPwd(e.target.value)}
             placeholder="输入新主密码（至少 6 位）"
-            className="rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-amber-500"
+            className="rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-amber-500"
           />
           <input
             type="password"
@@ -740,7 +804,7 @@ export function SettingsWorkbench({
             value={confirmNewPwd}
             onChange={(e) => setConfirmNewPwd(e.target.value)}
             placeholder="再次输入新主密码"
-            className="rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-amber-500"
+            className="rounded-lg border border-slate-700 bg-canvas px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-amber-500"
           />
           <div className="flex flex-wrap items-center gap-3 sm:col-span-3">
             <button
@@ -758,7 +822,7 @@ export function SettingsWorkbench({
       </div>
 
       {/* 本地安全审计日志 */}
-      <div className="rounded-2xl border border-slate-800 bg-[#161920] p-6 space-y-4">
+      <div className="rounded-2xl border border-slate-800 bg-surface p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-purple-500/15 text-purple-300">
@@ -783,13 +847,13 @@ export function SettingsWorkbench({
         </div>
 
         {auditLogs.length === 0 ? (
-          <div className="rounded-lg border border-slate-800 bg-[#0F1115] px-4 py-6 text-center text-xs text-slate-500">
+          <div className="rounded-lg border border-slate-800 bg-canvas px-4 py-6 text-center text-xs text-slate-500">
             暂无 L1/L2 风控审计记录
           </div>
         ) : (
           <div className="max-h-72 overflow-auto rounded-xl border border-slate-800">
             <table className="w-full text-left text-[11px]">
-              <thead className="sticky top-0 bg-[#0F1115] text-slate-400">
+              <thead className="sticky top-0 bg-canvas text-slate-400">
                 <tr>
                   <th className="px-3 py-2 font-medium">时间</th>
                   <th className="px-3 py-2 font-medium">等级 / 结果</th>
@@ -833,12 +897,12 @@ export function SettingsWorkbench({
         )}
       </div>
 
-      <div className="rounded-2xl border border-slate-800 bg-[#161920] p-6 text-xs leading-relaxed text-slate-400">
+      <div className="rounded-2xl border border-slate-800 bg-surface p-6 text-xs leading-relaxed text-slate-400">
         <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-slate-100">
           <ShieldCheck className="h-4 w-4 text-emerald-400" />
           本地零知识存储与安全边界
         </div>
-        <div className="rounded-lg border border-slate-800 bg-[#0F1115] p-3 font-mono text-slate-300">
+        <div className="rounded-lg border border-slate-800 bg-canvas p-3 font-mono text-slate-300">
           {vault.dataDir}
         </div>
         <ul className="mt-3 list-disc space-y-1 pl-4 text-slate-400">

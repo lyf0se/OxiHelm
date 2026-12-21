@@ -49,9 +49,9 @@ export function VaultGate({ vault, onInitialize, onUnlock }: VaultGateProps) {
 
   return (
     <div className="flex flex-1 items-center justify-center p-6">
-      <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-[#161920] p-7 shadow-2xl">
+      <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-surface p-7 shadow-2xl">
         <div className="mb-5 flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#E06C3A]/15 text-[#E06C3A] ring-1 ring-[#E06C3A]/30">
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-accent/15 text-accent ring-1 ring-accent/30">
             {isInit ? <ShieldCheck className="h-6 w-6" /> : <Lock className="h-6 w-6" />}
           </div>
           <div>
@@ -76,7 +76,7 @@ export function VaultGate({ vault, onInitialize, onUnlock }: VaultGateProps) {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder={isInit ? "请设置一个高强度主密码" : "请输入主密码以解锁本地连接"}
-                className="w-full rounded-lg border border-slate-700 bg-[#0F1115] py-2 pl-9 pr-3 text-sm text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="w-full rounded-lg border border-slate-700 bg-canvas py-2 pl-9 pr-3 text-sm text-slate-100 outline-none focus:border-accent"
                 autoFocus
               />
             </div>
@@ -92,7 +92,7 @@ export function VaultGate({ vault, onInitialize, onUnlock }: VaultGateProps) {
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="再次输入主密码"
-                className="w-full rounded-lg border border-slate-700 bg-[#0F1115] px-3 py-2 text-sm text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="w-full rounded-lg border border-slate-700 bg-canvas px-3 py-2 text-sm text-slate-100 outline-none focus:border-accent"
               />
             </div>
           )}
@@ -106,7 +106,7 @@ export function VaultGate({ vault, onInitialize, onUnlock }: VaultGateProps) {
           <button
             type="submit"
             disabled={submitting}
-            className="w-full rounded-lg bg-[#E06C3A] py-2.5 text-sm font-medium text-white transition hover:bg-[#ea7d4f] disabled:opacity-50"
+            className="w-full rounded-lg bg-accent py-2.5 text-sm font-medium text-white transition hover:bg-accent-hover disabled:opacity-50"
           >
             {submitting
               ? "正在执行 Argon2id 密钥派生..."
@@ -116,7 +116,7 @@ export function VaultGate({ vault, onInitialize, onUnlock }: VaultGateProps) {
           </button>
         </form>
 
-        <div className="mt-5 rounded-lg border border-slate-800 bg-[#0F1115]/80 p-3 text-[11px] leading-relaxed text-slate-400">
+        <div className="mt-5 rounded-lg border border-slate-800 bg-canvas/80 p-3 text-[11px] leading-relaxed text-slate-400">
           <div className="font-medium text-slate-300">本地数据目录（零遥测）</div>
           <div className="mt-1 break-all font-mono text-slate-500">{vault.dataDir}</div>
         </div>

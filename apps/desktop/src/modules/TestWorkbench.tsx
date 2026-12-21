@@ -337,14 +337,14 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
   };
 
   const modeSwitchBar = (
-    <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-[#13161C] px-4 py-1.5">
+    <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-panel px-4 py-1.5">
       <div className="flex items-center gap-1.5 text-xs">
         <button
           type="button"
           onClick={() => setTestMode("api")}
           className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 font-medium transition ${
             testMode === "api"
-              ? "bg-[#E06C3A]/15 text-[#E06C3A]"
+              ? "bg-accent/15 text-accent"
               : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
           }`}
         >
@@ -356,7 +356,7 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
           onClick={() => setTestMode("capture")}
           className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 font-medium transition ${
             testMode === "capture"
-              ? "bg-[#E06C3A]/15 text-[#E06C3A]"
+              ? "bg-accent/15 text-accent"
               : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
           }`}
         >
@@ -368,7 +368,7 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
           onClick={() => setTestMode("loadtest")}
           className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 font-medium transition ${
             testMode === "loadtest"
-              ? "bg-[#E06C3A]/15 text-[#E06C3A]"
+              ? "bg-accent/15 text-accent"
               : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
           }`}
         >
@@ -380,7 +380,7 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
           onClick={() => setTestMode("suite")}
           className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 font-medium transition ${
             testMode === "suite"
-              ? "bg-[#E06C3A]/15 text-[#E06C3A]"
+              ? "bg-accent/15 text-accent"
               : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
           }`}
         >
@@ -436,7 +436,7 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
       {modeSwitchBar}
       <div className="flex min-h-0 flex-1 overflow-hidden">
       {/* 左侧加密 API 集合栏 */}
-      <div className="flex w-64 shrink-0 flex-col border-r border-slate-800 bg-[#11141A]">
+      <div className="flex w-64 shrink-0 flex-col border-r border-slate-800 bg-panel">
         <div className="flex items-center justify-between border-b border-slate-800 px-3 py-2.5">
           <span className="text-xs font-semibold text-slate-200">
             加密请求集合 · {savedList.length}
@@ -462,7 +462,7 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
                 onClick={() => handleLoadSaved(item)}
                 className={`group flex cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-xs transition ${
                   activeId === item.id
-                    ? "bg-[#E06C3A]/15 text-white"
+                    ? "bg-accent/15 text-white"
                     : "text-slate-300 hover:bg-slate-800/70"
                 }`}
               >
@@ -499,26 +499,26 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
       {/* 右侧请求编辑与响应区 */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         {/* 顶部名称/集合/cURL工具条 */}
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#13161C] px-4 py-2">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-panel px-4 py-2">
           <div className="flex items-center gap-2">
             <input
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="请求名称"
-              className="w-44 rounded-md border border-slate-700 bg-[#0F1115] px-2.5 py-1 text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+              className="w-44 rounded-md border border-slate-700 bg-canvas px-2.5 py-1 text-xs text-slate-100 outline-none focus:border-accent"
             />
             <input
               type="text"
               value={folder}
               onChange={(e) => setFolder(e.target.value)}
               placeholder="分组名"
-              className="w-28 rounded-md border border-slate-700 bg-[#0F1115] px-2 py-1 text-xs text-slate-300 outline-none focus:border-[#E06C3A]"
+              className="w-28 rounded-md border border-slate-700 bg-canvas px-2 py-1 text-xs text-slate-300 outline-none focus:border-accent"
             />
             <select
               value={env}
               onChange={(e) => setEnv(e.target.value as EnvironmentTag)}
-              className="rounded-md border border-slate-700 bg-[#0F1115] px-2 py-1 text-xs text-slate-200 outline-none"
+              className="rounded-md border border-slate-700 bg-canvas px-2 py-1 text-xs text-slate-200 outline-none"
             >
               <option value="dev">DEV</option>
               <option value="test">TEST</option>
@@ -548,7 +548,7 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
               onClick={handleSendToLoadTest}
               className="flex items-center gap-1 rounded-md border border-slate-700 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-800"
             >
-              <Gauge className="h-3.5 w-3.5 text-[#E06C3A]" />
+              <Gauge className="h-3.5 w-3.5 text-accent" />
               加入压测
             </button>
             <button
@@ -563,7 +563,7 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
               type="button"
               disabled={saving}
               onClick={() => void handleSaveRequest()}
-              className="flex items-center gap-1 rounded-md border border-[#E06C3A]/50 bg-[#E06C3A]/15 px-2.5 py-1 text-xs font-medium text-[#E06C3A] hover:bg-[#E06C3A]/25 disabled:opacity-50"
+              className="flex items-center gap-1 rounded-md border border-accent/50 bg-accent/15 px-2.5 py-1 text-xs font-medium text-accent hover:bg-accent/25 disabled:opacity-50"
             >
               <Save className="h-3.5 w-3.5" />
               {saving ? "保存中..." : "加密保存"}
@@ -572,16 +572,16 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
         </div>
 
         {/* URL 发送栏 */}
-        <div className="flex shrink-0 gap-2 border-b border-slate-800 bg-[#13161C]/60 px-4 py-2.5">
+        <div className="flex shrink-0 gap-2 border-b border-slate-800 bg-panel/60 px-4 py-2.5">
           <select
             value={method}
             onChange={(e) => setMethod(e.target.value)}
-            className={`w-28 rounded-lg border border-slate-700 bg-[#0B0D11] px-2.5 py-2 font-mono text-xs font-bold outline-none ${
+            className={`w-28 rounded-lg border border-slate-700 bg-code px-2.5 py-2 font-mono text-xs font-bold outline-none ${
               METHOD_COLOR[method] ?? "text-slate-100"
             }`}
           >
             {HTTP_METHODS.map((m) => (
-              <option key={m} value={m} className="bg-[#161920] text-slate-100">
+              <option key={m} value={m} className="bg-surface text-slate-100">
                 {m}
               </option>
             ))}
@@ -592,13 +592,13 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
             onChange={(e) => setUrl(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && void handleSend()}
             placeholder="输入完整 URL，如 https://httpbin.org/get"
-            className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-[#0B0D11] px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+            className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-code px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
           />
           <button
             type="button"
             disabled={sending}
             onClick={() => void handleSend()}
-            className="flex items-center gap-1.5 rounded-lg bg-[#E06C3A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#ea7d4f] disabled:opacity-50"
+            className="flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
           >
             <Send className="h-3.5 w-3.5" />
             {sending ? "发送中..." : "发送"}
@@ -612,7 +612,7 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
         )}
 
         {/* 上半部分：请求配置 */}
-        <div className="flex h-56 shrink-0 flex-col border-b border-slate-800 bg-[#0F1115]">
+        <div className="flex h-56 shrink-0 flex-col border-b border-slate-800 bg-canvas">
           <div className="flex items-center justify-between border-b border-slate-800 px-4">
             <div className="flex gap-4 text-xs">
               {(
@@ -628,7 +628,7 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
                   onClick={() => setReqTab(tabId)}
                   className={`border-b-2 py-2 font-medium transition ${
                     reqTab === tabId
-                      ? "border-[#E06C3A] text-[#E06C3A]"
+                      ? "border-accent text-accent"
                       : "border-transparent text-slate-400 hover:text-slate-200"
                   }`}
                 >
@@ -662,7 +662,7 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
                           ),
                         )
                       }
-                      className="accent-[#E06C3A]"
+                      className="accent-accent"
                     />
                     <input
                       type="text"
@@ -675,7 +675,7 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
                         )
                       }
                       placeholder="Header 名称"
-                      className="w-48 rounded border border-slate-800 bg-[#161920] px-2.5 py-1 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                      className="w-48 rounded border border-slate-800 bg-surface px-2.5 py-1 font-mono text-xs text-slate-100 outline-none focus:border-accent"
                     />
                     <input
                       type="text"
@@ -688,7 +688,7 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
                         )
                       }
                       placeholder="Header 值"
-                      className="flex-1 rounded border border-slate-800 bg-[#161920] px-2.5 py-1 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                      className="flex-1 rounded border border-slate-800 bg-surface px-2.5 py-1 font-mono text-xs text-slate-100 outline-none focus:border-accent"
                     />
                     <button
                       type="button"
@@ -706,7 +706,7 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
                   onClick={() =>
                     setHeaders((prev) => [...prev, { key: "", value: "", enabled: true }])
                   }
-                  className="rounded-md border border-dashed border-slate-700 px-2.5 py-1 text-[11px] text-slate-400 hover:border-[#E06C3A] hover:text-slate-200"
+                  className="rounded-md border border-dashed border-slate-700 px-2.5 py-1 text-[11px] text-slate-400 hover:border-accent hover:text-slate-200"
                 >
                   + 添加 Header
                 </button>
@@ -718,7 +718,7 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
                 value={body}
                 onChange={(e) => setBody(e.target.value)}
                 placeholder='{"hello":"oxihelm"}'
-                className="h-full w-full resize-none rounded-lg border border-slate-800 bg-[#0B0D11] p-3 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="h-full w-full resize-none rounded-lg border border-slate-800 bg-code p-3 font-mono text-xs text-slate-100 outline-none focus:border-accent"
               />
             )}
 
@@ -732,7 +732,7 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
                     max={120000}
                     value={timeoutMs}
                     onChange={(e) => setTimeoutMs(Number(e.target.value))}
-                    className="w-28 rounded border border-slate-700 bg-[#161920] px-2 py-1 font-mono text-xs text-slate-100"
+                    className="w-28 rounded border border-slate-700 bg-surface px-2 py-1 font-mono text-xs text-slate-100"
                   />
                 </label>
                 <label className="flex items-center gap-2">
@@ -740,7 +740,7 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
                     type="checkbox"
                     checked={followRedirects}
                     onChange={(e) => setFollowRedirects(e.target.checked)}
-                    className="accent-[#E06C3A]"
+                    className="accent-accent"
                   />
                   <span>自动跟随 3xx 重定向</span>
                 </label>
@@ -750,10 +750,10 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
         </div>
 
         {/* 下半部分：响应检视区 */}
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#0F1115]">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-canvas">
           {response ? (
             <>
-              <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-[#13161C]/70 px-4">
+              <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-panel/70 px-4">
                 <div className="flex items-center gap-4 text-xs">
                   {(
                     [
@@ -768,7 +768,7 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
                       onClick={() => setRespTab(tabId)}
                       className={`border-b-2 py-2 font-medium transition ${
                         respTab === tabId
-                          ? "border-[#E06C3A] text-[#E06C3A]"
+                          ? "border-accent text-accent"
                           : "border-transparent text-slate-400 hover:text-slate-200"
                       }`}
                     >
@@ -809,7 +809,7 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
                     ))}
                   </div>
                 ) : (
-                  <pre className="whitespace-pre-wrap break-words rounded-lg border border-slate-800 bg-[#0B0D11] p-3 font-mono text-xs leading-relaxed text-slate-100">
+                  <pre className="whitespace-pre-wrap break-words rounded-lg border border-slate-800 bg-code p-3 font-mono text-xs leading-relaxed text-slate-100">
                     {respTab === "pretty" ? prettyBody : response.body}
                   </pre>
                 )}
@@ -826,7 +826,7 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
       {/* 导入 cURL 弹窗 */}
       {curlModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-[#161920] p-5 shadow-2xl">
+          <div className="w-full max-w-lg rounded-2xl border border-slate-700 bg-surface p-5 shadow-2xl">
             <div className="mb-3 flex items-center justify-between">
               <h3 className="text-sm font-semibold text-slate-100">导入 cURL 命令</h3>
               <button
@@ -842,7 +842,7 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
               value={curlText}
               onChange={(e) => setCurlText(e.target.value)}
               placeholder={"curl -X POST https://api.example.com/v1/demo \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"hello\":\"world\"}'"}
-              className="w-full rounded-lg border border-slate-700 bg-[#0B0D11] p-3 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+              className="w-full rounded-lg border border-slate-700 bg-code p-3 font-mono text-xs text-slate-100 outline-none focus:border-accent"
               autoFocus
             />
             <div className="mt-3 flex justify-end gap-2">
@@ -856,7 +856,7 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
               <button
                 type="button"
                 onClick={() => void handleImportCurl()}
-                className="rounded-lg bg-[#E06C3A] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#ea7d4f]"
+                className="rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover"
               >
                 解析并填入
               </button>

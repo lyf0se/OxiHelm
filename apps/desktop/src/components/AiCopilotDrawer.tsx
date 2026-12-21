@@ -300,11 +300,11 @@ export function AiCopilotDrawer({
     aiConfig !== null && aiConfig.provider !== "ollama" && !aiConfig.hasApiKey;
 
   return (
-    <aside className="flex w-96 shrink-0 flex-col border-l border-slate-800 bg-[#13161C]">
+    <aside className="flex w-96 shrink-0 flex-col border-l border-slate-800 bg-panel">
       {/* 头部标题与关闭 */}
       <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
         <div className="flex items-center gap-2">
-          <Bot className="h-4 w-4 text-[#E06C3A]" />
+          <Bot className="h-4 w-4 text-accent" />
           <span className="text-sm font-semibold text-slate-100">AI 安全助手（BYOK）</span>
         </div>
         <div className="flex items-center gap-1">
@@ -327,13 +327,13 @@ export function AiCopilotDrawer({
       </div>
 
       {/* 模式切换 */}
-      <div className="flex shrink-0 gap-1 border-b border-slate-800 bg-[#11141A] p-2 text-xs">
+      <div className="flex shrink-0 gap-1 border-b border-slate-800 bg-panel p-2 text-xs">
         <button
           type="button"
           onClick={() => setMode("chat")}
           className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 font-medium transition ${
             mode === "chat"
-              ? "bg-[#E06C3A]/15 text-[#E06C3A]"
+              ? "bg-accent/15 text-accent"
               : "text-slate-400 hover:bg-slate-800/70"
           }`}
         >
@@ -345,7 +345,7 @@ export function AiCopilotDrawer({
           onClick={() => setMode("sandbox")}
           className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 font-medium transition ${
             mode === "sandbox"
-              ? "bg-[#E06C3A]/15 text-[#E06C3A]"
+              ? "bg-accent/15 text-accent"
               : "text-slate-400 hover:bg-slate-800/70"
           }`}
         >
@@ -364,7 +364,7 @@ export function AiCopilotDrawer({
                 {activeConnection ? activeConnection.name : "未选中连接"}
               </strong>
             </span>
-            <span className="shrink-0 font-mono text-[10px] text-[#E06C3A]">
+            <span className="shrink-0 font-mono text-[10px] text-accent">
               {aiConfig ? aiConfig.model : "加载中..."}
             </span>
           </div>
@@ -386,7 +386,7 @@ export function AiCopilotDrawer({
           <div className="flex-1 space-y-3 overflow-y-auto p-3 text-xs">
             {turns.length === 0 && (
               <div className="space-y-3">
-                <div className="rounded-xl border border-slate-800 bg-[#0F1115] p-3 leading-relaxed text-slate-400">
+                <div className="rounded-xl border border-slate-800 bg-canvas p-3 leading-relaxed text-slate-400">
                   向 AI 描述你的排错、SQL 查询或 Redis 需求。它生成的每条建议命令都会经 Rust
                   风控引擎定级，点击「执行」须二次确认后才触达目标。
                 </div>
@@ -397,7 +397,7 @@ export function AiCopilotDrawer({
                       key={q}
                       type="button"
                       onClick={() => void sendChat(q)}
-                      className="block w-full rounded-lg border border-slate-800 bg-[#161920] px-3 py-2 text-left text-[11px] text-slate-300 hover:border-[#E06C3A]/50 hover:text-white"
+                      className="block w-full rounded-lg border border-slate-800 bg-surface px-3 py-2 text-left text-[11px] text-slate-300 hover:border-accent/50 hover:text-slate-100"
                     >
                       {q}
                     </button>
@@ -411,8 +411,8 @@ export function AiCopilotDrawer({
                 key={idx}
                 className={`rounded-xl border p-3 ${
                   turn.role === "user"
-                    ? "ml-6 border-[#E06C3A]/30 bg-[#E06C3A]/10 text-slate-100"
-                    : "border-slate-800 bg-[#0F1115] text-slate-200"
+                    ? "ml-6 border-accent/30 bg-accent/10 text-slate-100"
+                    : "border-slate-800 bg-canvas text-slate-200"
                 }`}
               >
                 <div className="mb-1 flex items-center justify-between text-[10px] text-slate-400">
@@ -431,7 +431,7 @@ export function AiCopilotDrawer({
                     {turn.actions.map((act, aIdx) => (
                       <div
                         key={aIdx}
-                        className="rounded-lg border border-slate-800 bg-[#161920] p-2"
+                        className="rounded-lg border border-slate-800 bg-surface p-2"
                       >
                         <div className="mb-1 flex items-center justify-between gap-2">
                           <span
@@ -444,7 +444,7 @@ export function AiCopilotDrawer({
                           <button
                             type="button"
                             onClick={() => void handleClickRunAction(act)}
-                            className="flex shrink-0 items-center gap-1 rounded bg-[#E06C3A] px-2 py-0.5 text-[10px] font-medium text-white hover:bg-[#ea7d4f]"
+                            className="flex shrink-0 items-center gap-1 rounded bg-accent px-2 py-0.5 text-[10px] font-medium text-white hover:bg-accent-hover"
                           >
                             <Play className="h-2.5 w-2.5" />
                             执行
@@ -477,7 +477,7 @@ export function AiCopilotDrawer({
                     发给 AI 分析
                   </button>
                 </div>
-                <pre className="max-h-40 overflow-auto rounded bg-black/40 p-2 font-mono text-[10px] text-slate-100">
+                <pre className="max-h-40 overflow-auto rounded border border-slate-800 bg-code p-2 font-mono text-[10px] text-slate-100">
                   {execResultPreview.output}
                 </pre>
               </div>
@@ -491,7 +491,7 @@ export function AiCopilotDrawer({
           </div>
 
           {/* 底部输入框 */}
-          <div className="shrink-0 border-t border-slate-800 bg-[#11141A] p-3">
+          <div className="shrink-0 border-t border-slate-800 bg-panel p-3">
             <textarea
               rows={2}
               value={prompt}
@@ -503,7 +503,7 @@ export function AiCopilotDrawer({
                 }
               }}
               placeholder="描述你的需求（Enter 发送，Shift+Enter 换行）..."
-              className="w-full resize-none rounded-lg border border-slate-700 bg-[#0B0D11] p-2 text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+              className="w-full resize-none rounded-lg border border-slate-700 bg-code p-2 text-xs text-slate-100 outline-none focus:border-accent"
             />
             <div className="mt-2 flex items-center justify-between">
               <button
@@ -522,7 +522,7 @@ export function AiCopilotDrawer({
                 type="button"
                 disabled={sending || !prompt.trim()}
                 onClick={() => void sendChat()}
-                className="flex items-center gap-1.5 rounded-lg bg-[#E06C3A] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#ea7d4f] disabled:opacity-50"
+                className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover disabled:opacity-50"
               >
                 <Send className="h-3.5 w-3.5" />
                 {sending ? "思考中..." : "发送"}
@@ -533,8 +533,8 @@ export function AiCopilotDrawer({
       ) : (
         /* ========================= 风控演练台 ========================= */
         <div className="flex-1 space-y-4 overflow-y-auto p-4">
-          <div className="rounded-xl border border-[#E06C3A]/30 bg-[#E06C3A]/10 p-3 text-xs leading-relaxed text-slate-200">
-            <div className="mb-1 flex items-center gap-1.5 font-semibold text-[#E06C3A]">
+          <div className="rounded-xl border border-accent/30 bg-accent/10 p-3 text-xs leading-relaxed text-slate-200">
+            <div className="mb-1 flex items-center gap-1.5 font-semibold text-accent">
               <ShieldCheck className="h-4 w-4" />
               Rust 三级风控护栏离线演练
             </div>
@@ -543,7 +543,7 @@ export function AiCopilotDrawer({
 
           <div>
             <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-slate-400">
-              <Sparkles className="h-3.5 w-3.5 text-[#E06C3A]" />
+              <Sparkles className="h-3.5 w-3.5 text-accent" />
               快捷风控场景
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -557,7 +557,7 @@ export function AiCopilotDrawer({
                     setCommand(sample.command);
                     setTargetName(sample.env === "prod" ? "prod_orders_db" : "local_mysql");
                   }}
-                  className="rounded-md border border-slate-700 bg-[#0F1115] px-2 py-1 text-[11px] text-slate-300 hover:border-[#E06C3A] hover:text-white"
+                  className="rounded-md border border-slate-700 bg-canvas px-2 py-1 text-[11px] text-slate-300 hover:border-accent hover:text-slate-100"
                 >
                   {sample.label}
                 </button>
@@ -565,12 +565,12 @@ export function AiCopilotDrawer({
             </div>
           </div>
 
-          <div className="space-y-2.5 rounded-xl border border-slate-800 bg-[#0F1115] p-3">
+          <div className="space-y-2.5 rounded-xl border border-slate-800 bg-canvas p-3">
             <div className="grid grid-cols-2 gap-2">
               <select
                 value={domain}
                 onChange={(e) => setDomain(e.target.value as ActionDomain)}
-                className="rounded-lg border border-slate-700 bg-[#161920] px-2.5 py-1.5 text-xs text-slate-200 outline-none"
+                className="rounded-lg border border-slate-700 bg-surface px-2.5 py-1.5 text-xs text-slate-200 outline-none"
               >
                 <option value="sql">SQL 语句</option>
                 <option value="shell">Shell 终端</option>
@@ -580,7 +580,7 @@ export function AiCopilotDrawer({
               <select
                 value={env}
                 onChange={(e) => setEnv(e.target.value as EnvironmentTag)}
-                className="rounded-lg border border-slate-700 bg-[#161920] px-2.5 py-1.5 text-xs text-slate-200 outline-none"
+                className="rounded-lg border border-slate-700 bg-surface px-2.5 py-1.5 text-xs text-slate-200 outline-none"
               >
                 <option value="dev">DEV 开发</option>
                 <option value="test">TEST 测试</option>
@@ -595,7 +595,7 @@ export function AiCopilotDrawer({
               onChange={(e) => setTargetName(e.target.value)}
               list="oxi-conn-targets"
               placeholder="目标连接名（用于 L2 确认词）"
-              className="w-full rounded-lg border border-slate-700 bg-[#161920] px-2.5 py-1.5 text-xs text-slate-200 outline-none focus:border-[#E06C3A]"
+              className="w-full rounded-lg border border-slate-700 bg-surface px-2.5 py-1.5 text-xs text-slate-200 outline-none focus:border-accent"
             />
             <datalist id="oxi-conn-targets">
               {connections.map((c) => (
@@ -608,13 +608,13 @@ export function AiCopilotDrawer({
               value={command}
               onChange={(e) => setCommand(e.target.value)}
               placeholder="输入待评估的 SQL / Shell / Redis 命令..."
-              className="w-full resize-none rounded-lg border border-slate-700 bg-[#161920] p-2.5 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+              className="w-full resize-none rounded-lg border border-slate-700 bg-surface p-2.5 font-mono text-xs text-slate-100 outline-none focus:border-accent"
             />
 
             <button
               type="button"
               onClick={() => void handleEvaluateSandbox()}
-              className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#E06C3A] py-2 text-xs font-medium text-white hover:bg-[#ea7d4f]"
+              className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-accent py-2 text-xs font-medium text-white hover:bg-accent-hover"
             >
               <Play className="h-3.5 w-3.5" />
               运行 Rust 风控预检并触发确认闭环
@@ -632,11 +632,11 @@ export function AiCopilotDrawer({
                 {auditLogs.map((log, i) => (
                   <div
                     key={i}
-                    className="rounded-lg border border-slate-800 bg-[#0F1115] p-2.5 text-[11px]"
+                    className="rounded-lg border border-slate-800 bg-canvas p-2.5 text-[11px]"
                   >
                     <div className="flex items-center justify-between text-slate-400">
                       <span className="font-mono">{log.time}</span>
-                      <span className="font-medium text-[#E06C3A]">{log.decision}</span>
+                      <span className="font-medium text-accent">{log.decision}</span>
                     </div>
                     <div className="mt-1 truncate font-mono text-slate-200">{log.command}</div>
                   </div>

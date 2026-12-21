@@ -344,8 +344,8 @@ export function DevWorkbench({ connection, onNotify }: DevWorkbenchProps) {
   if (!connection) {
     return (
       <div className="flex flex-1 items-center justify-center p-8">
-        <div className="max-w-md rounded-2xl border border-dashed border-slate-800 bg-[#161920]/60 p-8 text-center">
-          <Database className="mx-auto mb-3 h-10 w-10 text-[#E06C3A]/80" />
+        <div className="max-w-md rounded-2xl border border-dashed border-slate-800 bg-surface/60 p-8 text-center">
+          <Database className="mx-auto mb-3 h-10 w-10 text-accent/80" />
           <h3 className="text-base font-semibold text-slate-100">请选择或新建一个数据库连接</h3>
           <p className="mt-2 text-xs leading-relaxed text-slate-400">
             在左侧栏点击「新建」，添加本地 <strong>SQLite 文件</strong>、<strong>MySQL</strong>、{" "}
@@ -366,11 +366,11 @@ export function DevWorkbench({ connection, onNotify }: DevWorkbenchProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* 顶部连接状态栏 */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#13161C] px-4 py-2.5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-panel px-4 py-2.5">
         <div className="flex items-center gap-2.5">
           <span
             className="h-2.5 w-2.5 rounded-full"
-            style={{ backgroundColor: connection.color || "#E06C3A" }}
+            style={{ backgroundColor: connection.color || "#2563EB" }}
           />
           <span className="text-sm font-semibold text-slate-100">{connection.name}</span>
           <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] uppercase text-slate-300">
@@ -392,7 +392,7 @@ export function DevWorkbench({ connection, onNotify }: DevWorkbenchProps) {
             type="button"
             disabled={!isSupported || testing}
             onClick={() => void handleTestConnection()}
-            className="flex items-center gap-1.5 rounded-lg bg-[#E06C3A] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#ea7d4f] disabled:opacity-50"
+            className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover disabled:opacity-50"
           >
             <PlugZap className="h-3.5 w-3.5" />
             {testing ? "连接探测中..." : "测试连接"}
@@ -425,7 +425,7 @@ export function DevWorkbench({ connection, onNotify }: DevWorkbenchProps) {
       ) : connection.kind === "redis" ? (
         /* ========================== Redis 工作台 ========================== */
         <div className="flex min-h-0 flex-1 overflow-hidden">
-          <div className="flex w-72 shrink-0 flex-col border-r border-slate-800 bg-[#11141A]">
+          <div className="flex w-72 shrink-0 flex-col border-r border-slate-800 bg-panel">
             <div className="flex gap-1.5 border-b border-slate-800 p-2.5">
               <input
                 type="text"
@@ -433,7 +433,7 @@ export function DevWorkbench({ connection, onNotify }: DevWorkbenchProps) {
                 onChange={(e) => setRedisPattern(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && void handleScanRedis()}
                 placeholder="SCAN 模式，如 user:*"
-                className="min-w-0 flex-1 rounded-md border border-slate-700 bg-[#0F1115] px-2.5 py-1 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="min-w-0 flex-1 rounded-md border border-slate-700 bg-canvas px-2.5 py-1 font-mono text-xs text-slate-100 outline-none focus:border-accent"
               />
               <button
                 type="button"
@@ -457,7 +457,7 @@ export function DevWorkbench({ connection, onNotify }: DevWorkbenchProps) {
                     onClick={() => void handleSelectRedisKey(item.key)}
                     className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition ${
                       selectedRedisKey?.key === item.key
-                        ? "bg-[#E06C3A]/15 text-white"
+                        ? "bg-accent/15 text-white"
                         : "text-slate-300 hover:bg-slate-800/70"
                     }`}
                   >
@@ -482,7 +482,7 @@ export function DevWorkbench({ connection, onNotify }: DevWorkbenchProps) {
             <div className="flex-1 overflow-auto p-4">
               {selectedRedisKey ? (
                 <div className="space-y-3">
-                  <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-800 bg-[#161920] px-3 py-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-800 bg-surface px-3 py-2 text-xs">
                     <span className="font-mono font-semibold text-slate-100">
                       {selectedRedisKey.key}
                     </span>
@@ -500,7 +500,7 @@ export function DevWorkbench({ connection, onNotify }: DevWorkbenchProps) {
                         : `${selectedRedisKey.ttlSecs} s`}
                     </span>
                   </div>
-                  <pre className="overflow-auto rounded-xl border border-slate-800 bg-[#0B0D11] p-4 font-mono text-xs leading-relaxed text-slate-100">
+                  <pre className="overflow-auto rounded-xl border border-slate-800 bg-code p-4 font-mono text-xs leading-relaxed text-slate-100">
                     {typeof selectedRedisKey.value === "string"
                       ? selectedRedisKey.value
                       : JSON.stringify(selectedRedisKey.value, null, 2)}
@@ -514,31 +514,31 @@ export function DevWorkbench({ connection, onNotify }: DevWorkbenchProps) {
             </div>
 
             {/* 底部 Redis 命令执行区 */}
-            <div className="shrink-0 border-t border-slate-800 bg-[#13161C] p-3">
+            <div className="shrink-0 border-t border-slate-800 bg-panel p-3">
               <div className="flex gap-2">
                 <div className="relative flex-1">
-                  <TerminalSquare className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[#E06C3A]" />
+                  <TerminalSquare className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-accent" />
                   <input
                     type="text"
                     value={redisCmd}
                     onChange={(e) => setRedisCmd(e.target.value)}
                     onKeyDown={(e) => e.key === "Enter" && void handleRunRedisCmd()}
                     placeholder="输入 Redis 命令，如 GET user:1 或 SET k v EX 60"
-                    className="w-full rounded-lg border border-slate-700 bg-[#0B0D11] py-1.5 pl-8 pr-3 font-mono text-xs text-slate-100 outline-none focus:border-[#E06C3A]"
+                    className="w-full rounded-lg border border-slate-700 bg-code py-1.5 pl-8 pr-3 font-mono text-xs text-slate-100 outline-none focus:border-accent"
                   />
                 </div>
                 <button
                   type="button"
                   disabled={runningRedisCmd}
                   onClick={() => void handleRunRedisCmd()}
-                  className="flex items-center gap-1.5 rounded-lg bg-[#E06C3A] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#ea7d4f] disabled:opacity-50"
+                  className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover disabled:opacity-50"
                 >
                   <Play className="h-3.5 w-3.5" />
                   {runningRedisCmd ? "执行中..." : "执行"}
                 </button>
               </div>
               {redisCmdResult && (
-                <pre className="mt-2 max-h-36 overflow-auto rounded-lg border border-slate-800 bg-[#0B0D11] p-2.5 font-mono text-[11px] text-emerald-200">
+                <pre className="mt-2 max-h-36 overflow-auto rounded-lg border border-slate-800 bg-code p-2.5 font-mono text-[11px] text-emerald-200">
                   {`[${redisCmdResult.elapsedMs} ms]\n${
                     typeof redisCmdResult.output === "string"
                       ? redisCmdResult.output
@@ -553,7 +553,7 @@ export function DevWorkbench({ connection, onNotify }: DevWorkbenchProps) {
         /* ===================== SQLite / MySQL 工作台 ===================== */
         <div className="flex min-h-0 flex-1 overflow-hidden">
           {/* 左侧 Schema 对象树 */}
-          <div className="flex w-60 shrink-0 flex-col border-r border-slate-800 bg-[#11141A]">
+          <div className="flex w-60 shrink-0 flex-col border-r border-slate-800 bg-panel">
             <div className="border-b border-slate-800 px-3 py-2 text-[11px] font-medium text-slate-400">
               对象树（点击表快速查询）
             </div>
@@ -580,7 +580,7 @@ export function DevWorkbench({ connection, onNotify }: DevWorkbenchProps) {
                         ) : (
                           <ChevronRight className="h-3.5 w-3.5 text-slate-500" />
                         )}
-                        <Database className="h-3.5 w-3.5 text-[#E06C3A]" />
+                        <Database className="h-3.5 w-3.5 text-accent" />
                         <span className="truncate font-mono">{db.name}</span>
                         <span className="ml-auto text-[10px] text-slate-500">
                           {db.tables.length}
@@ -611,7 +611,7 @@ export function DevWorkbench({ connection, onNotify }: DevWorkbenchProps) {
                                   void handleRunSql(nextSql);
                                 }}
                                 title={tbl.comment || tbl.tableType}
-                                className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-[11px] text-slate-300 hover:bg-slate-800/80 hover:text-white"
+                                className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-[11px] text-slate-300 hover:bg-slate-800/80 hover:text-slate-100"
                               >
                                 <Table2 className="h-3 w-3 shrink-0 text-slate-500" />
                                 <span className="truncate font-mono">{tbl.name}</span>
@@ -629,14 +629,14 @@ export function DevWorkbench({ connection, onNotify }: DevWorkbenchProps) {
 
           {/* 右侧 SQL 编辑器 + 结果网格 */}
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-            <div className="flex shrink-0 flex-col border-b border-slate-800 bg-[#13161C] p-3">
+            <div className="flex shrink-0 flex-col border-b border-slate-800 bg-panel p-3">
               <div className="mb-2 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
                     disabled={runningSql}
                     onClick={() => void handleRunSql()}
-                    className="flex items-center gap-1.5 rounded-lg bg-[#E06C3A] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#ea7d4f] disabled:opacity-50"
+                    className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover disabled:opacity-50"
                   >
                     <Play className="h-3.5 w-3.5" />
                     {runningSql ? "执行中..." : "执行 SQL"}
@@ -651,7 +651,7 @@ export function DevWorkbench({ connection, onNotify }: DevWorkbenchProps) {
                     value={activeDatabase}
                     onChange={(e) => setActiveDatabase(e.target.value)}
                     placeholder="当前数据库名"
-                    className="w-40 rounded-md border border-slate-700 bg-[#0F1115] px-2 py-1 font-mono text-[11px] text-slate-200 outline-none focus:border-[#E06C3A]"
+                    className="w-40 rounded-md border border-slate-700 bg-canvas px-2 py-1 font-mono text-[11px] text-slate-200 outline-none focus:border-accent"
                   />
                 )}
               </div>
@@ -667,15 +667,15 @@ export function DevWorkbench({ connection, onNotify }: DevWorkbenchProps) {
                   }
                 }}
                 placeholder="输入 SQL 语句，写操作与生产环境变更将自动触发本地风控弹窗..."
-                className="w-full resize-y rounded-lg border border-slate-700 bg-[#0B0D11] p-3 font-mono text-xs leading-relaxed text-slate-100 outline-none focus:border-[#E06C3A]"
+                className="w-full resize-y rounded-lg border border-slate-700 bg-code p-3 font-mono text-xs leading-relaxed text-slate-100 outline-none focus:border-accent"
               />
             </div>
 
             {/* 结果表格区 */}
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#0F1115]">
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-canvas">
               {queryResult ? (
                 <>
-                  <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-[#13161C]/70 px-4 py-1.5 text-[11px] text-slate-400">
+                  <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-panel/70 px-4 py-1.5 text-[11px] text-slate-400">
                     <span>
                       {queryResult.message} · 耗时 {queryResult.elapsedMs} ms
                       {queryResult.affectedRows > 0 ? ` · 影响 ${queryResult.affectedRows} 行` : ""}
@@ -709,7 +709,7 @@ export function DevWorkbench({ connection, onNotify }: DevWorkbenchProps) {
                   ) : (
                     <div className="flex-1 overflow-auto">
                       <table className="w-full border-collapse text-left font-mono text-xs">
-                        <thead className="sticky top-0 bg-[#161920] text-[11px] text-slate-300">
+                        <thead className="sticky top-0 bg-surface text-[11px] text-slate-300">
                           <tr>
                             <th className="w-10 border-b border-r border-slate-800 px-2.5 py-2 text-center text-slate-500">
                               #
