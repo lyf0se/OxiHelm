@@ -9,6 +9,7 @@ import {
   X,
 } from "lucide-react";
 import type { RiskAssessInput, RiskAssessment } from "../types/oxihelm";
+import { ModalBackdrop } from "./ModalBackdrop";
 
 interface RiskConfirmModalProps {
   request: RiskAssessInput;
@@ -58,9 +59,9 @@ export function RiskConfirmModal({
   };
 
   return (
-    <div
+    <ModalBackdrop
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
-      onClick={onCancel}
+      onClose={onCancel}
     >
       <div
         className="w-full max-w-[540px] rounded-2xl border border-slate-800 bg-surface shadow-2xl"
@@ -190,6 +191,6 @@ export function RiskConfirmModal({
           </div>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

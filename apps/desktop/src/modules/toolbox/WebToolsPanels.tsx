@@ -340,7 +340,7 @@ export function HttpStatusPanel({ onNotify }: NotifyProps) {
 
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-56 flex-1">
-          <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-500" />
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
           <input
             type="text"
             value={query}
@@ -454,7 +454,7 @@ export function MimeTypesPanel({ onNotify }: NotifyProps) {
       </div>
 
       <div className="relative">
-        <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-500" />
+        <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
         <input
           type="text"
           value={query}

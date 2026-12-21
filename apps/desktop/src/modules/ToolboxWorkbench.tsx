@@ -3,9 +3,6 @@ import QRCode from "qrcode";
 import {
   Activity,
   Binary,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   Clock,
   Code2,
   Copy,
@@ -25,6 +22,8 @@ import {
   MapPin,
   MessageSquare,
   Network,
+  PanelLeftClose,
+  PanelLeftOpen,
   PlugZap,
   QrCode,
   RefreshCw,
@@ -141,7 +140,7 @@ const TOOL_GROUPS: {
       { id: "ports", label: "清除端口", icon: Activity },
       { id: "totp", label: "2FA 验证器", icon: KeyRound },
       { id: "qrcode", label: "二维码", icon: QrCode },
-      { id: "address", label: "地址生成器", icon: MapPin },
+      { id: "address", label: "随机测试地址", icon: MapPin },
       { id: "network", label: "网络检测", icon: Network },
     ],
   },
@@ -217,20 +216,13 @@ interface ToolboxWorkbenchProps {
 }
 
 /**
- * 本地离线工具箱：6 大分类 35 个快捷入口（左侧可折叠目录树 + 右侧原地切换精修工作区）。
+ * 本地离线工具箱：2×3 分类药丸矩阵 + 扁平工具目录 + 原地切换工作区（无折叠圆球按钮）。
  */
 export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
   const [activeTab, setActiveTab] = useState<ToolboxTab>("ports");
+  const [activeGroupId, setActiveGroupId] = useState<string>("office");
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [treeQuery, setTreeQuery] = useState("");
-  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
-    office: true,
-    dev: false,
-    crypto: false,
-    converter: false,
-    web: false,
-    media: false,
-  });
 
   // --- 正则备忘录 → 正则测试联动 ---
   const [regexSeed, setRegexSeed] = useState<{ pattern?: string; sample?: string }>({});
@@ -380,99 +372,136 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
   };
 
   const hasQuery = treeQuery.trim().length > 0;
+  const visibleItems = hasQuery
+    ? filteredGroups.flatMap((g) => g.items.map((item) => ({ ...item, groupLabel: g.label })))
+    : (TOOL_GROUPS.find((g) => g.id === activeGroupId)?.items ?? []).map((item) => ({
+        ...item,
+        groupLabel: TOOL_GROUPS.find((g) => g.id === activeGroupId)?.label ?? "",
+      }));
 
   return (
     <div className="relative flex min-h-0 flex-1 overflow-hidden bg-panel">
-      {/* 左侧可折叠分类目录树 */}
-      <aside
-        aria-label="工具箱目录"
-        className={`flex shrink-0 flex-col border-r border-slate-800 bg-panel transition-all duration-150 ${
-          sidebarOpen ? "w-56" : "w-0 overflow-hidden border-r-0"
-        }`}
-      >
-        <div className="flex items-center gap-2 px-4 pt-4 pb-2.5">
-          <Wrench className="h-4.5 w-4.5 text-accent" />
-          <span className="text-base font-bold text-slate-100">工具箱</span>
-        </div>
-
-        <div className="border-b border-slate-800 px-3 pb-3">
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
-            <input
-              type="text"
-              value={treeQuery}
-              onChange={(e) => setTreeQuery(e.target.value)}
-              placeholder="搜索工具箱"
-              className="w-full rounded-lg border border-slate-800 bg-elevated/60 py-2 pl-9 pr-3 text-sm text-slate-100 outline-none focus:border-accent focus:bg-panel"
-            />
+      {/* 左侧冷瓷底分类矩阵 + 扁平工具清单 */}
+      {sidebarOpen && (
+        <aside
+          aria-label="工具箱目录"
+          className="flex w-64 shrink-0 flex-col border-r border-slate-800 bg-canvas/55"
+        >
+          <div className="flex items-center justify-between px-4 pt-4 pb-2.5">
+            <div className="flex items-center gap-2">
+              <Wrench className="h-4.5 w-4.5 text-accent" />
+              <span className="text-base font-bold text-slate-100">工具箱</span>
+            </div>
+            <span className="rounded-md bg-panel px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-slate-500 ring-1 ring-slate-800/80">
+              {TOOL_GROUPS.reduce((acc, g) => acc + g.items.length, 0)}
+            </span>
           </div>
-        </div>
 
-        <div className="flex-1 space-y-1.5 overflow-y-auto px-2.5 py-2.5 text-sm">
-          {filteredGroups.map((group) => {
-            const open = hasQuery ? true : Boolean(expandedGroups[group.id]);
-            return (
-              <div key={group.id}>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setExpandedGroups((prev) => ({ ...prev, [group.id]: !open }))
-                  }
-                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-sm font-medium text-slate-500 hover:bg-elevated/50 hover:text-slate-200"
-                >
-                  <span>{group.label}</span>
-                  {open ? (
-                    <ChevronDown className="h-4 w-4" />
-                  ) : (
-                    <ChevronRight className="h-4 w-4" />
-                  )}
-                </button>
-                {open && (
-                  <div className="mt-0.5 space-y-0.5 pl-2">
-                    {group.items.map(({ id, label, icon: Icon }) => {
-                      const active = activeTab === id;
-                      return (
-                        <button
-                          key={id}
-                          type="button"
-                          onClick={() => setActiveTab(id)}
-                          className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm transition ${
-                            active
-                              ? "bg-elevated font-semibold text-slate-100"
-                              : "font-medium text-slate-400 hover:bg-elevated/60 hover:text-slate-100"
-                          }`}
-                        >
-                          <Icon className={`h-4 w-4 shrink-0 ${active ? "text-accent" : ""}`} />
-                          <span className="truncate">{label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
+          <div className="space-y-3 border-b border-slate-800 px-3 pb-3">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+              <input
+                type="text"
+                value={treeQuery}
+                onChange={(e) => setTreeQuery(e.target.value)}
+                placeholder="搜索工具名称"
+                className="w-full rounded-lg border border-slate-800 bg-panel py-1.5 pl-9 pr-3 text-sm text-slate-100 outline-none focus:border-accent"
+              />
+            </div>
+
+            {/* 2×3 紧凑分类药丸矩阵 */}
+            <div className="grid grid-cols-2 gap-1.5">
+              {TOOL_GROUPS.map((group) => {
+                const active = !hasQuery && activeGroupId === group.id;
+                return (
+                  <button
+                    key={group.id}
+                    type="button"
+                    aria-label={group.label}
+                    aria-pressed={active}
+                    onClick={() => {
+                      setTreeQuery("");
+                      setActiveGroupId(group.id);
+                    }}
+                    className={`flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                      active
+                        ? "bg-accent font-semibold text-accent-fg shadow-2xs"
+                        : "bg-panel text-slate-400 ring-1 ring-slate-800/80 hover:text-slate-100"
+                    }`}
+                  >
+                    <span className="truncate">{group.label}</span>
+                    <span
+                      aria-hidden="true"
+                      className={`font-mono text-[10px] tabular-nums ${
+                        active ? "text-white/80" : "text-slate-500"
+                      }`}
+                    >
+                      {group.items.length}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 扁平工具列表 */}
+          <div className="flex-1 space-y-1 overflow-y-auto px-2.5 py-2.5 text-sm">
+            {visibleItems.length === 0 ? (
+              <div className="px-3 py-8 text-center text-xs text-slate-500">
+                未找到匹配的工具
               </div>
-            );
-          })}
+            ) : (
+              visibleItems.map(({ id, label, icon: Icon }) => {
+                const active = activeTab === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setActiveTab(id)}
+                    className={`relative flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm transition ${
+                      active
+                        ? "bg-panel font-semibold text-slate-100 shadow-2xs ring-1 ring-slate-800/80"
+                        : "font-medium text-slate-400 hover:bg-panel/60 hover:text-slate-100"
+                    }`}
+                  >
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-accent"
+                      />
+                    )}
+                    <Icon className={`h-4 w-4 shrink-0 ${active ? "text-accent" : ""}`} />
+                    <span className="truncate">{label}</span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </aside>
+      )}
+
+      {/* 右侧主工作区（顶栏内嵌侧栏收起/展开开关） */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-canvas/45">
+        <div className="flex h-10 shrink-0 items-center justify-between border-b border-slate-800/70 bg-panel px-4 text-xs">
+          <button
+            type="button"
+            title={sidebarOpen ? "折叠工具目录" : "展开工具目录"}
+            aria-label={sidebarOpen ? "折叠工具目录" : "展开工具目录"}
+            onClick={() => setSidebarOpen((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-800 bg-canvas/70 px-2 py-1 text-slate-400 transition hover:bg-elevated hover:text-slate-100"
+          >
+            {sidebarOpen ? (
+              <PanelLeftClose className="h-3.5 w-3.5" />
+            ) : (
+              <PanelLeftOpen className="h-3.5 w-3.5" />
+            )}
+            <span>{sidebarOpen ? "收起目录" : "展开目录"}</span>
+          </button>
+          <span className="text-slate-500">本地离线执行 · 零数据外传</span>
         </div>
-      </aside>
 
-      {/* 目录折叠悬浮小圆钮 */}
-      <button
-        type="button"
-        title={sidebarOpen ? "折叠工具目录" : "展开工具目录"}
-        onClick={() => setSidebarOpen((v) => !v)}
-        style={{ left: sidebarOpen ? 212 : 4 }}
-        className="absolute top-1/2 z-10 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full border border-slate-700 bg-panel text-slate-400 shadow-xs transition hover:border-accent hover:text-accent"
-      >
-        {sidebarOpen ? (
-          <ChevronLeft className="h-3.5 w-3.5" />
-        ) : (
-          <ChevronRight className="h-3.5 w-3.5" />
-        )}
-      </button>
-
-      {/* 右侧主工作区 */}
-      <div className="min-h-0 flex-1 overflow-y-auto bg-canvas/45 p-7">
-        <div className="mx-auto max-w-5xl space-y-5">
+        <div className="min-h-0 flex-1 overflow-y-auto p-7">
+          <div className="mx-auto max-w-5xl space-y-5">
           {/* ====== 日常办公 ====== */}
           {activeTab === "wechat" && <WechatMultiPanel onNotify={onNotify} />}
 
@@ -499,7 +528,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
               <div className="space-y-2">
                 <div className="flex flex-wrap gap-2">
                   <div className="relative min-w-60 flex-1">
-                    <Search className="pointer-events-none absolute left-3 top-2 h-3.5 w-3.5 text-slate-500" />
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
                     <input
                       type="text"
                       value={portQuery}
@@ -807,6 +836,7 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
           {activeTab === "image_compress" && <ImageCompressPanel />}
           {activeTab === "image_bg_remove" && <ImageBgRemovePanel />}
           {activeTab === "wifi_qr" && <WifiQrPanel />}
+          </div>
         </div>
       </div>
 

@@ -17,6 +17,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { ModalBackdrop } from "../components/ModalBackdrop";
 import { RiskConfirmModal } from "../components/RiskConfirmModal";
 import { oxiBridge } from "../lib/bridge";
 import { LoadTestPanel, type LoadTestDraft } from "./LoadTestPanel";
@@ -606,8 +607,8 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
   };
 
   const modeSwitchBar = (
-    <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-panel px-4">
-      <div className="flex items-center gap-6 text-xs">
+    <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-canvas/55 px-4 py-2">
+      <div className="inline-flex items-center gap-1 overflow-x-auto rounded-xl border border-slate-800/80 bg-elevated/75 p-1 text-xs">
         {[
           { id: "api" as const, label: "API 调试 & cURL", icon: Send },
           { id: "capture" as const, label: "MITM 抓包", icon: Radar },
@@ -620,10 +621,10 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
               key={id}
               type="button"
               onClick={() => setTestMode(id)}
-              className={`inline-flex items-center gap-1.5 border-b-2 py-2.5 font-medium transition ${
+              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 font-medium transition ${
                 active
-                  ? "border-accent font-semibold text-accent"
-                  : "border-transparent text-slate-400 hover:text-slate-100"
+                  ? "bg-panel font-semibold text-accent shadow-2xs ring-1 ring-slate-800/80"
+                  : "text-slate-500 hover:text-slate-100"
               }`}
             >
               <Icon className="h-3.5 w-3.5" />
@@ -895,9 +896,9 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
             </div>
           </div>
 
-          {/* 复合 Method + URL 请求栏（支持直接粘贴 cURL 自动识别） */}
-          <div className="flex shrink-0 items-center gap-2 border-b border-slate-800 bg-panel px-4 py-2">
-            <div className="flex min-w-0 flex-1 items-center overflow-hidden rounded-lg border border-slate-700 bg-code transition focus-within:border-accent focus-within:bg-panel">
+          {/* 一体化复合 Method + URL + 环境 + 发送栏（支持直接粘贴 cURL 自动识别） */}
+          <div className="flex shrink-0 items-center gap-2 border-b border-slate-800 bg-panel px-4 py-2.5">
+            <div className="flex min-w-0 flex-1 items-center overflow-hidden rounded-xl border border-slate-700 bg-code transition focus-within:border-accent focus-within:bg-panel focus-within:ring-2 focus-within:ring-accent/15">
               <select
                 value={activeTab.method}
                 onChange={(e) => updateActiveTab({ method: e.target.value })}
@@ -933,21 +934,21 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
                 placeholder="输入请求 URL，或直接粘贴 cURL 自动解析"
                 className="min-w-0 flex-1 bg-transparent px-3 py-2 font-mono text-xs text-slate-100 outline-none placeholder:font-sans placeholder:text-slate-500"
               />
+              <button
+                type="button"
+                disabled={sending}
+                onClick={() => void handleSend()}
+                className="m-1 inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg transition hover:bg-accent-hover disabled:opacity-50"
+              >
+                <Send className="h-3.5 w-3.5" />
+                {sending ? "发送中..." : "发送"}
+              </button>
             </div>
-            <button
-              type="button"
-              disabled={sending}
-              onClick={() => void handleSend()}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-accent px-5 py-2 text-xs font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-50"
-            >
-              <Send className="h-3.5 w-3.5" />
-              {sending ? "发送中..." : "发送"}
-            </button>
             <button
               type="button"
               title={respCollapsed ? "展开响应栏" : "折叠响应栏"}
               onClick={() => setRespCollapsed((v) => !v)}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-800 bg-panel text-slate-400 hover:bg-elevated hover:text-slate-100"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-800 bg-panel text-slate-400 hover:bg-elevated hover:text-slate-100"
             >
               {respCollapsed ? (
                 <PanelRightOpen className="h-4 w-4" />
@@ -1251,9 +1252,9 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
 
       {/* 导入 cURL 弹窗 */}
       {curlModalOpen && (
-        <div
+        <ModalBackdrop
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
-          onClick={() => setCurlModalOpen(false)}
+          onClose={() => setCurlModalOpen(false)}
         >
           <div
             className="w-full max-w-lg rounded-2xl border border-slate-800 bg-surface p-5 shadow-2xl"
@@ -1294,7 +1295,7 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
               </button>
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
 
       {pendingRisk && (

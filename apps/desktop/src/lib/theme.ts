@@ -8,6 +8,7 @@ export type ThemeAppearanceMode = "light" | "dark" | "system";
 
 /** 支持的独立强调色标识。 */
 export type AccentColorId =
+  | "cobalt"
   | "emerald"
   | "ink"
   | "slate"
@@ -41,7 +42,7 @@ export type NavLayout = "top" | "sidebar";
 /** SQL 格式化关键字大小写策略。 */
 export type SqlKeywordCase = "upper" | "lower" | "preserve";
 
-/** 数据库编辑器、结果表与 AI 二次确认偏好（与 Xboard 数据库设置完整对齐）。 */
+/** 数据库编辑器、结果表与 AI 二次确认偏好。 */
 export interface DbPreferences {
   // 表与查询结果
   showTableComments: boolean;
@@ -85,8 +86,8 @@ export const THEME_CHANGE_EVENT = "oxihelm-theme-change";
 export const DB_PREFS_CHANGE_EVENT = "oxihelm-db-prefs-change";
 export const DEFAULT_THEME_ID: ThemeId = "clean-light";
 export const DEFAULT_APPEARANCE_MODE: ThemeAppearanceMode = "light";
-export const DEFAULT_ACCENT: AccentSpec = { id: "emerald" };
-export const DEFAULT_NAV_LAYOUT: NavLayout = "top";
+export const DEFAULT_ACCENT: AccentSpec = { id: "teal" };
+export const DEFAULT_NAV_LAYOUT: NavLayout = "sidebar";
 export const DEFAULT_DB_PREFS: DbPreferences = {
   showTableComments: true,
   showColumnTypes: true,
@@ -108,18 +109,18 @@ export const DEFAULT_DB_PREFS: DbPreferences = {
 export const APP_THEMES: ThemeDefinition[] = [
   {
     id: "clean-light",
-    name: "清爽浅色",
+    name: "冷瓷浅色",
     shortName: "浅色",
     mode: "light",
-    description: "纯白卡片配极浅冷灰画布，清爽锐利",
-    previewColors: ["#F4F5F7", "#FFFFFF", "#16A34A"],
+    description: "纯白工作表面配柔和冷雾侧栏与海洋青黛主色",
+    previewColors: ["#F5F7FA", "#FFFFFF", "#0D9488"],
     xtermTheme: {
-      background: "#0B0F0D",
-      foreground: "#E6F4EA",
-      cursor: "#22C55E",
-      green: "#4ADE80",
+      background: "#0B1117",
+      foreground: "#E6F4F1",
+      cursor: "#14B8A6",
+      green: "#34D399",
       blue: "#60A5FA",
-      selectionBackground: "rgba(34, 197, 94, 0.28)",
+      selectionBackground: "rgba(20, 184, 166, 0.30)",
     },
   },
   {
@@ -154,28 +155,29 @@ export const APP_THEMES: ThemeDefinition[] = [
   },
   {
     id: "charcoal-emerald",
-    name: "炭灰翡翠绿",
-    shortName: "炭灰",
+    name: "深海夜幕",
+    shortName: "深色",
     mode: "dark",
-    description: "中性深炭灰底，低饱和护眼暗色",
-    previewColors: ["#111315", "#16191D", "#10B981"],
+    description: "中性深靛炭灰底，海洋青高对比护眼暗色",
+    previewColors: ["#0B101B", "#162032", "#14B8A6"],
     xtermTheme: {
-      background: "#0C0E10",
-      foreground: "#E5E7EB",
-      cursor: "#10B981",
-      selectionBackground: "rgba(16, 185, 129, 0.32)",
+      background: "#080C15",
+      foreground: "#E5F2F0",
+      cursor: "#14B8A6",
+      selectionBackground: "rgba(20, 184, 166, 0.32)",
     },
   },
 ];
 
-/** 11 种独立强调色色卡预设（默认翠绿，保持视频同款色调）。 */
+/** 12 种独立强调色色卡预设（默认海洋青黛）。 */
 export const ACCENT_PRESETS: AccentPreset[] = [
+  { id: "teal", name: "青黛", hex: "#0D9488", hoverHex: "#0F766E" },
+  { id: "cobalt", name: "靛海蓝", hex: "#2563EB", hoverHex: "#1D4ED8" },
   { id: "emerald", name: "翠绿", hex: "#16A34A", hoverHex: "#15803D" },
   { id: "ink", name: "墨黑", hex: "#111827", hoverHex: "#030712" },
   { id: "slate", name: "石板", hex: "#475569", hoverHex: "#334155" },
   { id: "indigo", name: "靛蓝", hex: "#4F46E5", hoverHex: "#4338CA" },
   { id: "sky", name: "海蓝", hex: "#0284C7", hoverHex: "#0369A1" },
-  { id: "teal", name: "青绿", hex: "#0D9488", hoverHex: "#0F766E" },
   { id: "amber", name: "琥珀", hex: "#D97706", hoverHex: "#B45309" },
   { id: "orange", name: "橙红", hex: "#EA580C", hoverHex: "#C2410C" },
   { id: "red", name: "朱红", hex: "#DC2626", hoverHex: "#B91C1C" },

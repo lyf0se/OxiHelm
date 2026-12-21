@@ -337,7 +337,7 @@ export function MitmCapturePanel({
               type="button"
               disabled={busy}
               onClick={() => void handleStart()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-50"
             >
               <Play className="h-3.5 w-3.5 fill-current" />
               启动抓包代理
@@ -641,7 +641,7 @@ export function MitmCapturePanel({
               <button
                 type="button"
                 onClick={() => onReplayToApi(detail)}
-                className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1 text-xs font-semibold text-white hover:bg-accent-hover"
+                className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1 text-xs font-semibold text-accent-fg hover:bg-accent-hover"
               >
                 <ArrowRightLeft className="h-3.5 w-3.5" />
                 回放到 API

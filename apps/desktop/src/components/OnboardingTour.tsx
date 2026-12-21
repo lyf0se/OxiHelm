@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, ArrowRight, Sparkles, X } from "lucide-react";
+import { ModalBackdrop } from "./ModalBackdrop";
 
 export const TOUR_STORAGE_KEY = "oxihelm.tourDone";
 
@@ -71,9 +72,9 @@ export function OnboardingTour({ open, onClose }: OnboardingTourProps) {
   const isLast = stepIndex === TOUR_STEPS.length - 1;
 
   return (
-    <div
+    <ModalBackdrop
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-[1px]"
-      onClick={onClose}
+      onClose={onClose}
     >
       <div
         role="dialog"
@@ -152,6 +153,6 @@ export function OnboardingTour({ open, onClose }: OnboardingTourProps) {
           </div>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

@@ -356,7 +356,7 @@ export function TestSuitePanel({ draft, onNotify }: TestSuitePanelProps) {
             type="button"
             disabled={running || cases.length === 0}
             onClick={() => void handleRunSuite()}
-            className="inline-flex items-center gap-1 rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
+            className="inline-flex items-center gap-1 rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-50"
           >
             <Play className="h-3.5 w-3.5 fill-current" />
             {running ? "执行中..." : "执行全部用例"}

@@ -823,7 +823,7 @@ export function AiCopilotDrawer({
                                   <button
                                     type="button"
                                     onClick={() => void handleClickRunAction(act)}
-                                    className="inline-flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-accent-hover"
+                                    className="inline-flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-[10px] font-semibold text-accent-fg hover:bg-accent-hover"
                                   >
                                     <Play className="h-2.5 w-2.5 fill-current" />
                                     执行
@@ -850,7 +850,7 @@ export function AiCopilotDrawer({
                             execResultPreview.output,
                           )
                         }
-                        className="rounded-md bg-accent px-2 py-0.5 text-[10px] font-medium text-white hover:bg-accent-hover"
+                        className="rounded-md bg-accent px-2 py-0.5 text-[10px] font-medium text-accent-fg hover:bg-accent-hover"
                       >
                         发给 AI 分析
                       </button>
@@ -1009,7 +1009,7 @@ export function AiCopilotDrawer({
             <button
               type="button"
               onClick={() => void handleEvaluateSandbox()}
-              className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-accent py-2 text-xs font-semibold text-white hover:bg-accent-hover"
+              className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-accent py-2 text-xs font-semibold text-accent-fg hover:bg-accent-hover"
             >
               <Play className="h-3.5 w-3.5 fill-current" />
               运行 Rust 风控预检并触发确认闭环

@@ -18,19 +18,24 @@
     "Microsoft YaHei UI", monospace;
 }
 
-/* 默认：清爽浅色（极浅冷灰画布 + 纯白圆角卡片 + 克制翡翠绿主色） */
+/* 默认：冷瓷浅白 + 海洋青黛主色 + 柔和冷雾侧边栏 */
 :root,
 :root[data-theme="clean-light"] {
-  --oxi-canvas: #f4f5f7;
+  --oxi-canvas: #f5f7fa;
   --oxi-panel: #ffffff;
   --oxi-surface: #ffffff;
-  --oxi-elevated: #f3f4f6;
-  --oxi-code: #f9fafb;
-  --oxi-accent: #16a34a;
-  --oxi-accent-hover: #15803d;
-  --oxi-accent-soft: rgba(22, 163, 74, 0.1);
-  --oxi-accent-border: rgba(22, 163, 74, 0.28);
+  --oxi-elevated: #edf1f6;
+  --oxi-code: #f8fafc;
+  --oxi-accent: #0d9488;
+  --oxi-accent-hover: #0f766e;
+  --oxi-accent-soft: rgba(13, 148, 136, 0.1);
+  --oxi-accent-border: rgba(13, 148, 136, 0.28);
   --oxi-accent-fg: #ffffff;
+  --oxi-rail-bg: linear-gradient(180deg, #f3f6f9 0%, #eaeff5 100%);
+  --oxi-rail-border: #e2e8f0;
+  --oxi-rail-text: #475569;
+  --oxi-rail-text-strong: #0f172a;
+  --oxi-rail-hover: rgba(15, 23, 42, 0.05);
   --oxi-scrollbar: rgba(15, 23, 42, 0.16);
 }
 
@@ -45,6 +50,11 @@
   --oxi-accent-hover: #166534;
   --oxi-accent-soft: #ebf7ef;
   --oxi-accent-border: #bbf7d0;
+  --oxi-rail-bg: linear-gradient(180deg, #f2efe8 0%, #ebe6dc 100%);
+  --oxi-rail-border: #e4ded3;
+  --oxi-rail-text: #57534e;
+  --oxi-rail-text-strong: #1c1917;
+  --oxi-rail-hover: rgba(28, 25, 23, 0.05);
   --oxi-hero-glow-inner: rgba(21, 128, 61, 0.1);
   --oxi-hero-glow-mid: rgba(21, 128, 61, 0.03);
   --oxi-scrollbar: rgba(28, 25, 23, 0.2);
@@ -61,24 +71,34 @@
   --oxi-accent-hover: #2563eb;
   --oxi-accent-soft: rgba(59, 130, 246, 0.16);
   --oxi-accent-border: rgba(59, 130, 246, 0.35);
+  --oxi-rail-bg: linear-gradient(180deg, #0d1526 0%, #090f1d 100%);
+  --oxi-rail-border: rgba(255, 255, 255, 0.08);
+  --oxi-rail-text: #94a3b8;
+  --oxi-rail-text-strong: #f8fafc;
+  --oxi-rail-hover: rgba(255, 255, 255, 0.07);
   --oxi-hero-glow-inner: rgba(59, 130, 246, 0.14);
   --oxi-hero-glow-mid: rgba(59, 130, 246, 0.04);
   --oxi-scrollbar: rgba(148, 163, 184, 0.28);
 }
 
-/* 炭灰翡翠绿（中性深炭灰 + 清爽翡翠青绿主色） */
+/* 深海夜幕（中性深靛炭灰 + 高对比度海洋青主色） */
 :root[data-theme="charcoal-emerald"] {
-  --oxi-canvas: #111315;
-  --oxi-panel: #16191d;
-  --oxi-surface: #1c2026;
-  --oxi-elevated: #252a32;
-  --oxi-code: #0c0e10;
-  --oxi-accent: #10b981;
-  --oxi-accent-hover: #059669;
-  --oxi-accent-soft: rgba(16, 185, 129, 0.16);
-  --oxi-accent-border: rgba(16, 185, 129, 0.35);
-  --oxi-hero-glow-inner: rgba(16, 185, 129, 0.14);
-  --oxi-hero-glow-mid: rgba(16, 185, 129, 0.04);
+  --oxi-canvas: #0b101b;
+  --oxi-panel: #111827;
+  --oxi-surface: #162032;
+  --oxi-elevated: #1f2b40;
+  --oxi-code: #080c15;
+  --oxi-accent: #14b8a6;
+  --oxi-accent-hover: #0d9488;
+  --oxi-accent-soft: rgba(20, 184, 166, 0.16);
+  --oxi-accent-border: rgba(20, 184, 166, 0.36);
+  --oxi-rail-bg: linear-gradient(180deg, #0f1724 0%, #0c121e 100%);
+  --oxi-rail-border: rgba(255, 255, 255, 0.08);
+  --oxi-rail-text: #94a3b8;
+  --oxi-rail-text-strong: #f8fafc;
+  --oxi-rail-hover: rgba(255, 255, 255, 0.08);
+  --oxi-hero-glow-inner: rgba(20, 184, 166, 0.14);
+  --oxi-hero-glow-mid: rgba(20, 184, 166, 0.04);
   --oxi-scrollbar: rgba(148, 163, 184, 0.26);
 }
 
@@ -90,9 +110,9 @@
   --color-slate-400: #475569;
   --color-slate-500: #64748b;
   --color-slate-600: #94a3b8;
-  --color-slate-700: #d5dae1;
-  --color-slate-800: #eaecef;
-  --color-slate-900: #f3f4f6;
+  --color-slate-700: #cbd5e1;
+  --color-slate-800: #e5e9f0;
+  --color-slate-900: #f1f5f9;
   --color-slate-950: #f8fafc;
 
   --color-emerald-200: #166534;
@@ -152,4 +172,36 @@
 /* 统一采用干净纯色工作台画布，避免大面积径向光晕干扰视线 */
 .oxi-hero-glow {
   background: transparent;
+}
+
+/* 自适应柔和精工左侧导航坞（随亮/暗主题平滑切换，告别生硬黑边割裂感） */
+.oxi-rail {
+  background: var(--oxi-rail-bg);
+  border-right: 1px solid var(--oxi-rail-border);
+  color: var(--oxi-rail-text);
+}
+
+.oxi-rail-btn {
+  color: var(--oxi-rail-text);
+}
+
+.oxi-rail-btn:hover {
+  background: var(--oxi-rail-hover);
+  color: var(--oxi-rail-text-strong);
+}
+
+/* 暗色模式下为深黑/深藏青官方品牌图标提供柔和浅白底板，保持高清晰度 */
+[data-color-mode="dark"] .oxi-brand-tile-dark-ink {
+  background-color: rgba(248, 250, 252, 0.92) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

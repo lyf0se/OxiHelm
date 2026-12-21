@@ -12,7 +12,7 @@ interface AddressGenPanelProps {
 }
 
 /**
- * 纯离线随机地址生成器面板（10 个国家/地区，含合规提示、全部复制与单项复制）。
+ * 纯离线随机测试地址面板（10 个国家/地区，含合规提示、全部复制与单项复制）。
  */
 export function AddressGenPanel({ onNotify }: AddressGenPanelProps) {
   const [country, setCountry] = useState<AddressCountryCode>("us");
@@ -44,12 +44,12 @@ export function AddressGenPanel({ onNotify }: AddressGenPanelProps) {
   return (
     <div className="space-y-4">
       <div>
-        <h2 className="text-2xl font-bold tracking-tight text-slate-100">地址生成器</h2>
+        <h2 className="text-2xl font-bold tracking-tight text-slate-100">随机测试地址</h2>
       </div>
 
       {/* 合规用途提示条 */}
       <div className="rounded-xl border border-slate-800 bg-panel px-4 py-2.5 text-sm text-slate-400">
-        该地址生成器的目的只是为了大家学习、了解各国地址格式与表单测试，请不要用于非法用途（所有数据均为纯离线随机生成）。
+        仅用于本地开发表单联调、国际化字段校验与自动化测试数据构造，所有字段均在本机离线随机生成。
       </div>
 
       {/* 工具操作栏 */}

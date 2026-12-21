@@ -6,8 +6,6 @@ import {
   FlaskConical,
   Home,
   Lock,
-  Maximize2,
-  Minimize2,
   Search,
   Settings,
   Shield,
@@ -18,6 +16,7 @@ import {
 } from "lucide-react";
 import { AiCopilotDrawer } from "./components/AiCopilotDrawer";
 import { ConnectionModal } from "./components/ConnectionModal";
+import { ModalBackdrop } from "./components/ModalBackdrop";
 import { OnboardingTour, TOUR_STORAGE_KEY } from "./components/OnboardingTour";
 import { OxiHelmLogo } from "./components/OxiHelmLogo";
 import { VaultGate } from "./components/VaultGate";
@@ -64,55 +63,24 @@ const NAV_ITEMS: { id: NavModuleId; label: string; icon: typeof Home }[] = [
 
 const KIND_BADGE: Record<ConnectionKind, string> = {
   mysql: "MySQL",
+  mariadb: "MariaDB",
   sqlite: "SQLite",
   redis: "Redis",
   postgres: "PG",
+  mongodb: "MongoDB",
+  sqlserver: "SQL Server",
+  oracle: "Oracle",
   ssh: "SSH",
+  ssh_tunnel: "SSH 隧道",
+  rdp: "RDP",
+  telnet: "Telnet",
+  serial: "串口",
   http_env: "HTTP",
-};
-
-const MODULE_TIPS: Record<NavModuleId, string[]> = {
-  home: [
-    "双击左侧任意连接可直接进入对应开发或运维工作台",
-    "选中连接后再向右侧助手提问，回答将自动贴合当前环境",
-    "按 Ctrl+K 快速跳转至任意模块或加密连接",
-  ],
-  dev: [
-    "Ctrl+Enter 执行 SQL，选中片段时仅执行选中内容",
-    "输入中文需求后点击「AI 生成 SQL」即可转为标准查询",
-    "所有写操作与生产变更均会弹出二次确认保护框",
-    "查询结果支持一键导出 CSV 与 JSON 格式",
-  ],
-  ops: [
-    "支持多标签远程终端、SFTP 文件浏览与并排分屏协同操作",
-    "切换至「Docker 本地引擎」可零配置管理容器、镜像与日志",
-    "SFTP 文件保存与删除均经过本地安全确认",
-  ],
-  test: [
-    "抓包代理仅监听 127.0.0.1，不会自动改动系统全局代理",
-    "抓包详情可一键「回放到 API」或「加入压测」",
-    "在 URL 输入框直接粘贴 cURL 命令可自动解析填充",
-  ],
-  services: [
-    "点击「安装目录」查看或修改本地软件默认安装目录",
-    "已安装的 Git 与 AI 编码工具支持在线编辑真实配置文件",
-    "点击「托管进程」可管理自定义守护服务并查看实时日志",
-  ],
-  toolbox: [
-    "全部运算在本机离线完成，2FA 密钥经 AES-256-GCM 加密",
-    "左侧工具目录可随时折叠，释放更大操作画布",
-    "强杀端口进程 (-9) 须手动输入 PID 口令解锁",
-  ],
-  settings: [
-    "可切换亮色 / 暗色 / 跟随系统，并独立定制 11 种强调色",
-    "支持顶部导航与侧边导航双布局自由切换",
-    "导出 .oxhvault 备份使用独立口令端到端加密",
-  ],
 };
 
 /**
  * OxiHelm 主工作台入口。
- * 支持顶部导航与侧边导航双布局，外灰内白圆角卡片框体，集成克制顶栏与分步新手引导。
+ * 默认采用柔和精工左侧导航坞 + 极简画布布局（无冗余顶栏/底栏状态条），可选居中悬浮药丸顶栏布局。
  */
 export function App() {
   const [activeNav, setActiveNav] = useState<NavModuleId>("home");
@@ -128,7 +96,6 @@ export function App() {
   const [connections, setConnections] = useState<ConnectionSummary[]>([]);
   const [selectedConnId, setSelectedConnId] = useState<string | null>(null);
   const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
-  const [focusMode, setFocusMode] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [modalDefaultKind, setModalDefaultKind] = useState<ConnectionKind>("mysql");
   const [editingConn, setEditingConn] = useState<ConnectionSummary | null>(null);
@@ -136,7 +103,6 @@ export function App() {
   const [paletteQuery, setPaletteQuery] = useState("");
   const [aiConfigTick, setAiConfigTick] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
-  const [tipIndex, setTipIndex] = useState(0);
   const [themeId, setThemeId] = useState<ThemeId>(() => loadSavedTheme());
   const [appearanceMode, setAppearanceMode] = useState<ThemeAppearanceMode>(() =>
     loadSavedAppearanceMode(),
@@ -286,17 +252,6 @@ export function App() {
     setSettingsSectionRequest((prev) => ({ section, tick: (prev?.tick ?? 0) + 1 }));
   }, []);
 
-  // 底部情境提示每 6 秒轮播
-  useEffect(() => {
-    setTipIndex(0);
-    const tips = MODULE_TIPS[activeNav];
-    if (tips.length <= 1) return;
-    const timer = window.setInterval(() => {
-      setTipIndex((i) => (i + 1) % tips.length);
-    }, 6000);
-    return () => window.clearInterval(timer);
-  }, [activeNav]);
-
   // 键盘优先：全局 Ctrl+K / Cmd+K 唤起统一命令面板
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -421,7 +376,7 @@ export function App() {
 
   const handleOpenConnection = useCallback((conn: ConnectionSummary) => {
     setSelectedConnId(conn.id);
-    if (conn.kind === "ssh") {
+    if (["ssh", "ssh_tunnel", "rdp", "telnet", "serial"].includes(conn.kind)) {
       setActiveNav("ops");
     } else if (conn.kind === "http_env") {
       setActiveNav("test");
@@ -432,7 +387,6 @@ export function App() {
   }, []);
 
   const unlocked = Boolean(overview?.vault.unlocked);
-  const currentTip = MODULE_TIPS[activeNav][tipIndex % MODULE_TIPS[activeNav].length];
   const showProdBanner =
     unlocked &&
     selectedConn?.env === "prod" &&
@@ -449,8 +403,8 @@ export function App() {
     </button>
   );
 
-  const renderUtilityButtons = (vertical = false) => (
-    <div className={vertical ? "flex flex-col gap-1.5" : "flex items-center gap-2"}>
+  const renderTopUtilityButtons = () => (
+    <div className="flex items-center gap-2">
       <button
         type="button"
         aria-label="快速跳转 Ctrl+K"
@@ -459,12 +413,12 @@ export function App() {
           setPaletteOpen(true);
           setPaletteQuery("");
         }}
-        className={`flex items-center gap-1.5 rounded-lg border border-slate-800 bg-panel px-2.5 py-1.5 text-[13px] text-slate-400 transition hover:border-slate-700 hover:text-slate-100 ${
-          vertical ? "w-full justify-between" : ""
-        }`}
+        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-800 bg-panel px-2.5 text-xs leading-none text-slate-400 transition hover:border-slate-700 hover:text-slate-100"
       >
         <Search className="h-3.5 w-3.5 shrink-0" />
-        <kbd className="font-mono text-[11px] text-slate-500">Ctrl+K</kbd>
+        <kbd className="inline-flex items-center font-sans text-xs font-medium leading-none text-slate-500">
+          Ctrl+K
+        </kbd>
       </button>
 
       {unlocked ? (
@@ -473,19 +427,13 @@ export function App() {
           onClick={handleLockVault}
           aria-label="已解锁 · 锁定"
           title="点击立即锁定保险库并擦除内存密钥"
-          className={`flex items-center gap-1.5 rounded-lg border border-slate-800 bg-panel px-2.5 py-1.5 text-[13px] font-medium text-slate-400 transition hover:border-amber-500/40 hover:text-amber-400 ${
-            vertical ? "w-full" : ""
-          }`}
+          className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-panel px-2.5 py-1.5 text-[13px] font-medium text-slate-400 transition hover:border-amber-500/40 hover:text-amber-500"
         >
           <Unlock className="h-3.5 w-3.5 shrink-0" />
-          <span className="truncate">{vertical ? "锁定保险库" : "已解锁 · 锁定"}</span>
+          <span className="whitespace-nowrap">已解锁 · 锁定</span>
         </button>
       ) : (
-        <span
-          className={`flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[13px] font-medium text-amber-400 ${
-            vertical ? "w-full" : ""
-          }`}
-        >
+        <span className="flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[13px] font-medium text-amber-500">
           <Lock className="h-3.5 w-3.5 shrink-0" />
           <span>已锁定</span>
         </span>
@@ -502,8 +450,6 @@ export function App() {
           setAiDrawerOpen((v) => !v);
         }}
         className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[13px] font-medium transition ${
-          vertical ? "w-full" : ""
-        } ${
           activeNav !== "home" && aiDrawerOpen
             ? "border-accent-border bg-accent-soft text-accent"
             : "border-slate-800 bg-panel text-slate-200 hover:border-slate-700 hover:bg-elevated/60"
@@ -517,70 +463,63 @@ export function App() {
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-canvas text-slate-100">
-      {/* 顶部一级主导航栏（顶部布局模式下展示，克制留白） */}
-      {!focusMode && navLayout === "top" && (
+      {/* 可选顶部导航：居中悬浮药丸分段栏 */}
+      {navLayout === "top" && (
         <header className="flex h-14 shrink-0 items-center justify-between border-b border-slate-800 bg-panel px-5">
-          <div className="flex items-center gap-8">
-            {brandLogo}
+          {brandLogo}
 
-            <nav className="flex items-center gap-6">
-              {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
-                const active = activeNav === id;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => setActiveNav(id)}
-                    className={`flex items-center gap-1.5 text-sm transition ${
-                      active
-                        ? "font-semibold text-accent"
-                        : "font-medium text-slate-400 hover:text-slate-100"
-                    }`}
-                  >
-                    <Icon className="h-4 w-4" strokeWidth={active ? 2 : 1.75} />
-                    <span>{label}</span>
-                  </button>
-                );
-              })}
-            </nav>
-          </div>
+          <nav className="flex items-center gap-1 rounded-full border border-slate-800 bg-canvas/80 p-1">
+            {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+              const active = activeNav === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setActiveNav(id)}
+                  className={`flex items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-1.5 text-sm transition ${
+                    active
+                      ? "bg-accent font-semibold text-accent-fg shadow-xs"
+                      : "font-medium text-slate-400 hover:bg-panel hover:text-slate-100"
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" strokeWidth={active ? 2.2 : 1.75} />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </nav>
 
-          {renderUtilityButtons(false)}
+          {renderTopUtilityButtons()}
         </header>
       )}
 
       {/* 浏览器纯预览模式提示条 */}
       {!isTauriRuntime() && (
-        <div className="border-b border-amber-500/20 bg-amber-500/10 px-4 py-1 text-center text-[11px] text-amber-400">
+        <div className="border-b border-amber-500/20 bg-amber-500/10 px-4 py-1 text-center text-[11px] text-amber-500">
           当前处于纯浏览器预览模式（内存模拟）；运行{" "}
           <code className="font-mono">pnpm tauri:dev</code> 可启用完整本地加密保险库。
         </div>
       )}
 
-      {/* 生产环境全局红线保护条 */}
-      {showProdBanner && selectedConn && (
-        <div className="flex shrink-0 items-center justify-between border-b border-red-500/30 bg-red-500/10 px-4 py-1.5 text-xs text-red-400">
-          <div className="flex items-center gap-2 font-medium">
-            <Shield className="h-3.5 w-3.5 shrink-0" />
-            <span>
-              生产环境红线保护已激活：当前选中「{selectedConn.name}」，所有写操作将强制升级为
-              L2 高危二次口令确认。
-            </span>
-          </div>
-          <span className="shrink-0 font-mono text-[11px] font-bold">PROD GUARD ON</span>
-        </div>
-      )}
-
-      {/* 主体区域（支持顶部导航 / 侧边导航双模式） */}
+      {/* 主体区域（默认柔和精工左侧导航坞 + 全幅工作区） */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {!focusMode && navLayout === "sidebar" && (
+        {navLayout === "sidebar" && (
           <header
             aria-label="侧边主导航"
-            className="flex w-47 shrink-0 flex-col justify-between border-r border-slate-800 bg-panel p-3"
+            className="oxi-rail flex w-[82px] shrink-0 flex-col items-center justify-between py-3"
           >
-            <div className="space-y-5">
-              <div className="px-1.5 pt-1">{brandLogo}</div>
-              <nav className="space-y-1">
+            <div className="flex w-full flex-col items-center gap-4">
+              <button
+                type="button"
+                aria-label="OxiHelm 首页"
+                title="OxiHelm 首页"
+                onClick={() => setActiveNav("home")}
+                className="rounded-xl transition hover:scale-[1.03]"
+              >
+                <OxiHelmLogo className="h-9 w-9 shrink-0" />
+              </button>
+
+              <nav className="flex w-full flex-col items-center gap-1 px-2">
                 {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
                   const active = activeNav === id;
                   return (
@@ -588,37 +527,108 @@ export function App() {
                       key={id}
                       type="button"
                       onClick={() => setActiveNav(id)}
-                      className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm transition ${
+                      className={`flex w-full flex-col items-center justify-center gap-1 rounded-xl py-2 text-[11px] leading-none transition ${
                         active
-                          ? "bg-accent-soft font-semibold text-accent"
-                          : "font-medium text-slate-400 hover:bg-elevated hover:text-slate-100"
+                          ? "bg-accent-soft font-semibold text-accent shadow-2xs ring-1 ring-accent-border"
+                          : "oxi-rail-btn font-medium"
                       }`}
                     >
-                      <Icon className="h-4 w-4 shrink-0" strokeWidth={active ? 2 : 1.75} />
-                      <span>{label}</span>
+                      <Icon className="h-[18px] w-[18px] shrink-0" strokeWidth={active ? 2.1 : 1.75} />
+                      <span className="whitespace-nowrap">{label}</span>
                     </button>
                   );
                 })}
               </nav>
             </div>
-            <div className="border-t border-slate-800 pt-3">{renderUtilityButtons(true)}</div>
+
+            {/* 底部快捷控制区（自适应柔和侧栏，亮暗双模式对比度清晰） */}
+            <div className="flex w-full flex-col items-center gap-1.5 border-t border-slate-800/80 px-2 pt-3">
+              <button
+                type="button"
+                aria-label="快速跳转 Ctrl+K"
+                title="快速跳转 (Ctrl+K)"
+                onClick={() => {
+                  setPaletteOpen(true);
+                  setPaletteQuery("");
+                }}
+                className="oxi-rail-btn flex w-full flex-col items-center gap-0.5 rounded-xl py-1.5 text-[10px] transition"
+              >
+                <Search className="h-4 w-4" />
+                <span className="font-mono">Ctrl+K</span>
+              </button>
+
+              {unlocked ? (
+                <button
+                  type="button"
+                  onClick={handleLockVault}
+                  aria-label="已解锁 · 锁定"
+                  title="点击立即锁定保险库并擦除内存密钥"
+                  className="oxi-rail-btn flex w-full flex-col items-center gap-0.5 rounded-xl py-1.5 text-[10px] transition hover:text-amber-500"
+                >
+                  <Unlock className="h-4 w-4" />
+                  <span>锁定</span>
+                </button>
+              ) : (
+                <span className="flex w-full flex-col items-center gap-0.5 rounded-xl bg-amber-500/12 py-1.5 text-[10px] text-amber-500">
+                  <Lock className="h-4 w-4" />
+                  <span>已锁</span>
+                </span>
+              )}
+
+              <button
+                type="button"
+                aria-label="AI 助手"
+                title="AI 助手（根据当前页面自动切换上下文）"
+                onClick={() => {
+                  if (activeNav === "home") {
+                    showToast("首页右侧已展开智能助手主画布");
+                    return;
+                  }
+                  setAiDrawerOpen((v) => !v);
+                }}
+                className={`flex w-full flex-col items-center gap-0.5 rounded-xl py-2 text-[10px] font-semibold transition ${
+                  activeNav !== "home" && aiDrawerOpen
+                    ? "bg-accent text-accent-fg shadow-xs"
+                    : "border border-slate-700/70 bg-panel text-slate-200 hover:border-accent-border hover:text-accent"
+                }`}
+              >
+                <Sparkles className="h-4 w-4" />
+                <span>AI 助手</span>
+              </button>
+            </div>
           </header>
         )}
 
-        {/* 主工作区 */}
-        {!overview ? (
-          <div className="flex flex-1 items-center justify-center bg-canvas text-sm text-slate-400">
-            正在加载 OxiHelm...
-          </div>
-        ) : !unlocked ? (
-          <VaultGate
-            vault={overview.vault}
-            onInitialize={handleInitVault}
-            onUnlock={handleUnlockVault}
-          />
-        ) : (
-          <div className="flex min-h-0 flex-1 gap-3 overflow-hidden bg-canvas p-3">
-            <main className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-800 bg-panel">
+        {/* 右侧主体容器 */}
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-canvas">
+          {/* 生产环境全局红线保护条 */}
+          {showProdBanner && selectedConn && (
+            <div className="flex shrink-0 items-center justify-between border-b border-red-500/30 bg-red-500/10 px-4 py-1.5 text-xs text-red-500">
+              <div className="flex items-center gap-2 font-medium">
+                <Shield className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  生产环境红线保护已激活：当前选中「{selectedConn.name}」，所有写操作将强制升级为
+                  L2 高危二次口令确认。
+                </span>
+              </div>
+              <span className="shrink-0 font-mono text-[11px] font-bold">PROD GUARD ON</span>
+            </div>
+          )}
+
+          {/* 主工作区 */}
+          {!overview ? (
+            <div className="flex flex-1 items-center justify-center bg-canvas text-sm text-slate-400">
+              正在加载 OxiHelm...
+            </div>
+          ) : !unlocked ? (
+            <VaultGate
+              vault={overview.vault}
+              onInitialize={handleInitVault}
+              onUnlock={handleUnlockVault}
+            />
+          ) : (
+            <div className="flex min-h-0 flex-1 gap-2.5 overflow-hidden bg-canvas p-2.5">
+              <main className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-slate-800/90 bg-panel shadow-2xs">
               {activeNav === "home" && (
                 <HomeWorkbench
                   connections={connections}
@@ -709,29 +719,10 @@ export function App() {
                 onClose={() => setAiDrawerOpen(false)}
               />
             )}
-          </div>
-        )}
-      </div>
-
-      {/* 底部极简情境状态栏 */}
-      <footer className="flex h-6.5 shrink-0 items-center justify-between border-t border-slate-800/70 bg-canvas px-3 text-[11px] text-slate-500">
-        <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            title={focusMode ? "退出专注模式" : "切换专注模式"}
-            onClick={() => setFocusMode((v) => !v)}
-            className="rounded p-0.5 text-slate-500 hover:bg-elevated hover:text-slate-200"
-          >
-            {focusMode ? (
-              <Minimize2 className="h-3 w-3" />
-            ) : (
-              <Maximize2 className="h-3 w-3" />
-            )}
-          </button>
-          <span>本地加密 · {overview?.vault.connectionCount ?? 0}</span>
+            </div>
+          )}
         </div>
-        <div className="truncate pl-4 text-right text-slate-500">{currentTip}</div>
-      </footer>
+      </div>
 
       {/* 新手引导非阻塞悬浮卡片 */}
       {unlocked && <OnboardingTour open={tourOpen} onClose={handleCloseTour} />}
@@ -748,9 +739,9 @@ export function App() {
 
       {/* 全局 Ctrl+K 命令面板 */}
       {paletteOpen && (
-        <div
+        <ModalBackdrop
           className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 pt-24 backdrop-blur-[2px]"
-          onClick={() => setPaletteOpen(false)}
+          onClose={() => setPaletteOpen(false)}
         >
           <div
             className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-800 bg-surface shadow-2xl"
@@ -807,12 +798,12 @@ export function App() {
                   ))}
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
 
-      {/* 全局顶部居中悬浮 Toast */}
+      {/* 全局正上方居中悬浮 Toast */}
       {toast && (
-        <div className="fixed left-1/2 top-3 z-50 flex -translate-x-1/2 items-center gap-2 rounded-xl border border-slate-800 bg-surface px-4 py-2 text-xs font-medium text-slate-100 shadow-lg">
+        <div className="pointer-events-none fixed left-1/2 top-4 z-[100] flex -translate-x-1/2 items-center gap-2 rounded-xl border border-slate-700/80 bg-surface px-4 py-2.5 text-xs font-medium text-slate-100 shadow-lg">
           <CheckCircle2 className="h-4 w-4 shrink-0 text-accent" />
           <span>{toast}</span>
         </div>

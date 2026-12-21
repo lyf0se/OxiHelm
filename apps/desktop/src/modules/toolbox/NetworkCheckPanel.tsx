@@ -9,12 +9,12 @@ import type {
 } from "../../types/oxihelm";
 
 const RISK_SEGMENTS = [
-  { label: "极度纯净", color: "bg-emerald-500" },
-  { label: "纯净", color: "bg-lime-500" },
-  { label: "中性", color: "bg-yellow-500" },
-  { label: "轻微", color: "bg-amber-500" },
-  { label: "稍高", color: "bg-orange-500" },
-  { label: "极高", color: "bg-rose-500" },
+  { label: "极低风险", color: "bg-emerald-500" },
+  { label: "低风险", color: "bg-teal-500" },
+  { label: "中等", color: "bg-amber-500" },
+  { label: "偏高", color: "bg-orange-500" },
+  { label: "高风险", color: "bg-rose-500" },
+  { label: "极高风险", color: "bg-red-600" },
 ] as const;
 
 const REGION_ORDER = ["本机", "国内", "港澳台", "海外"] as const;
@@ -144,60 +144,59 @@ export function NetworkCheckPanel(_props: NetworkCheckPanelProps) {
         </p>
       </div>
 
-      {/* 出口 IP 纯净度卡片（仅手动触发） */}
-      <div className="rounded-2xl border border-slate-800 bg-surface p-5">
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="min-w-0 space-y-2">
-            <div className="text-sm font-medium text-slate-500">当前出口</div>
+      {/* 双栏遥测横幅（仅在用户手动触发检测时请求） */}
+      <div className="grid grid-cols-1 gap-4 rounded-2xl border border-slate-800 bg-surface p-5 lg:grid-cols-12">
+        <div className="min-w-0 space-y-2 lg:col-span-7">
+          <div className="text-sm font-medium text-slate-500">出口地址与归属</div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-mono text-base font-bold text-slate-100">
-                {egress ? egress.ip : "—"}
-              </span>
-              <span className="rounded-full border border-slate-800 bg-panel px-2.5 py-0.5 text-xs text-slate-400">
-                {egress?.asn || "ASN"}
-              </span>
-              <span className="rounded-full border border-slate-800 bg-panel px-2.5 py-0.5 text-xs text-slate-400">
-                {egress?.lineType || "线路类型"}
-              </span>
-              <span className="rounded-full border border-slate-800 bg-panel px-2.5 py-0.5 text-xs text-slate-400">
-                {egress?.isNativeIp === true
-                  ? "原生 IP"
-                  : egress?.isNativeIp === false
-                    ? "非原生/机房"
-                    : "原生 IP"}
-              </span>
-              <span className="rounded-full border border-slate-800 bg-panel px-2.5 py-0.5 text-xs text-slate-400">
-                {egress?.isShared === true
-                  ? "可能共享"
-                  : egress?.isShared === false
-                    ? "低共享风险"
-                    : "共享"}
-              </span>
-            </div>
-
-            <div className="text-sm text-slate-500">
-              {egressLoading
-                ? "正在检测出口..."
-                : egress
-                  ? `${[egress.country, egress.region, egress.city].filter(Boolean).join(" · ")} — ${egress.isp}`
-                  : egressError
-                    ? `检测失败：${egressError}`
-                    : "运营商信息会显示在这里"}
-            </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-lg font-bold tabular-nums text-slate-100">
+              {egress ? egress.ip : "—"}
+            </span>
+            <span className="rounded-md bg-elevated px-2 py-0.5 font-mono text-xs text-slate-400">
+              {egress?.asn || "ASN"}
+            </span>
+            <span className="rounded-md bg-elevated px-2 py-0.5 text-xs text-slate-400">
+              {egress?.lineType || "线路类型"}
+            </span>
+            <span className="rounded-md bg-elevated px-2 py-0.5 text-xs text-slate-400">
+              {egress?.isNativeIp === true
+                ? "原生 IP"
+                : egress?.isNativeIp === false
+                  ? "非原生/机房"
+                  : "原生 IP"}
+            </span>
+            <span className="rounded-md bg-elevated px-2 py-0.5 text-xs text-slate-400">
+              {egress?.isShared === true
+                ? "可能共享"
+                : egress?.isShared === false
+                  ? "低共享风险"
+                  : "共享"}
+            </span>
           </div>
 
-          {/* 6 段纯净度风险条 */}
-          <div className="w-full max-w-xs space-y-1.5">
-            <div className="flex items-center justify-between text-sm">
-              <span className="font-semibold text-slate-200">
-                风控值 {egress ? egress.riskScore : "—"}
-              </span>
-              <span className="text-slate-500">
-                {egressLoading ? "检测中..." : egress ? egress.riskLabel : "未检测"}
-              </span>
-            </div>
-            <div className="grid grid-cols-6 gap-0.5 overflow-hidden rounded-full">
+          <div className="text-sm text-slate-500">
+            {egressLoading
+              ? "正在检测出口..."
+              : egress
+                ? `${[egress.country, egress.region, egress.city].filter(Boolean).join(" · ")} — ${egress.isp}`
+                : egressError
+                  ? `检测失败：${egressError}`
+                  : "点击「开始检测」后并行采集本机出口与运营商信息"}
+          </div>
+        </div>
+
+        {/* 右侧紧凑风险评分条 */}
+        <div className="flex flex-col justify-center space-y-2 border-t border-slate-800/80 pt-4 lg:col-span-5 lg:border-l lg:border-t-0 lg:pl-5 lg:pt-0">
+          <div className="flex items-center justify-between text-sm">
+            <span className="font-semibold tabular-nums text-slate-200">
+              风控值 {egress ? egress.riskScore : "—"}
+            </span>
+            <span className="text-slate-500">
+              {egressLoading ? "检测中..." : egress ? egress.riskLabel : "未检测"}
+            </span>
+          </div>
+          <div className="grid grid-cols-6 gap-0.5 overflow-hidden rounded-full">
               {RISK_SEGMENTS.map((seg, idx) => (
                 <div
                   key={seg.label}
@@ -218,7 +217,6 @@ export function NetworkCheckPanel(_props: NetworkCheckPanelProps) {
                 </span>
               ))}
             </div>
-          </div>
         </div>
       </div>
 
