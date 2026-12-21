@@ -3,7 +3,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, KeyInit, Mac};
-use oxihelm_types::{OxiError, OxiResult, ParsedOtpAuthUri, TotpAlgorithm};
+use oxihelm_types::{OxiError, OxiResult, ParsedOtpAuthUri, TotpAlgorithm, TotpEphemeralResult};
 use sha1::Sha1;
 use sha2::{Sha256, Sha512};
 use url::Url;
@@ -214,6 +214,79 @@ pub fn parse_otpauth_uri(uri: &str) -> OxiResult<ParsedOtpAuthUri> {
     })
 }
 
+/// 基于 Base32 密钥或 `otpauth://totp/...` URI 仅在内存中计算临时动态口令（不写入保险库）。
+pub fn compute_totp_ephemeral(raw_input: &str) -> OxiResult<TotpEphemeralResult> {
+    let trimmed = raw_input.trim();
+    if trimmed.is_empty() {
+        return Err(OxiError::Validation(
+            "请输入 Base32 密钥或 otpauth://totp/... 链接".to_string(),
+        ));
+    }
+
+    let parsed = if trimmed.to_ascii_lowercase().starts_with("otpauth://") {
+        parse_otpauth_uri(trimmed)?
+    } else {
+        // 先校验合法性，再清洗成紧凑大写 Base32 字符串
+        decode_base32(trimmed)?;
+        let cleaned: String = trimmed
+            .chars()
+            .filter(|c| !matches!(c, ' ' | '-' | '\t' | '\r' | '\n' | '='))
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
+        ParsedOtpAuthUri {
+            issuer: "OxiHelm".to_string(),
+            account: "temporary".to_string(),
+            secret_base32: cleaned,
+            algorithm: TotpAlgorithm::Sha1,
+            digits: 6,
+            period: 30,
+        }
+    };
+
+    let (code, remaining_secs) = generate_totp_now(
+        &parsed.secret_base32,
+        parsed.algorithm,
+        parsed.digits,
+        parsed.period,
+    )?;
+
+    let algo_upper = match parsed.algorithm {
+        TotpAlgorithm::Sha1 => "SHA1",
+        TotpAlgorithm::Sha256 => "SHA256",
+        TotpAlgorithm::Sha512 => "SHA512",
+    };
+    let enc_issuer = encode_uri_component(&parsed.issuer);
+    let enc_account = encode_uri_component(&parsed.account);
+    let otpauth_uri = format!(
+        "otpauth://totp/{enc_issuer}:{enc_account}?secret={}&issuer={enc_issuer}&algorithm={algo_upper}&digits={}&period={}",
+        parsed.secret_base32, parsed.digits, parsed.period
+    );
+
+    Ok(TotpEphemeralResult {
+        secret_base32: parsed.secret_base32,
+        issuer: parsed.issuer,
+        account: parsed.account,
+        algorithm: parsed.algorithm,
+        digits: parsed.digits,
+        period: parsed.period,
+        code,
+        remaining_secs,
+        otpauth_uri,
+    })
+}
+
+fn encode_uri_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 fn percent_decode(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -283,5 +356,27 @@ mod tests {
         assert_eq!(parsed.algorithm, TotpAlgorithm::Sha256);
         assert_eq!(parsed.digits, 8);
         assert_eq!(parsed.period, 60);
+    }
+
+    #[test]
+    fn test_compute_totp_ephemeral() {
+        let from_secret = compute_totp_ephemeral("jbsw y3dp ehpk 3pxp").unwrap();
+        assert_eq!(from_secret.secret_base32, "JBSWY3DPEHPK3PXP");
+        assert_eq!(from_secret.code.len(), 6);
+        assert!(from_secret.remaining_secs >= 1 && from_secret.remaining_secs <= 30);
+        assert!(from_secret
+            .otpauth_uri
+            .starts_with("otpauth://totp/OxiHelm:temporary?secret=JBSWY3DPEHPK3PXP"));
+
+        let from_uri = compute_totp_ephemeral(
+            "otpauth://totp/GitHub:alice%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub&digits=8&period=60",
+        )
+        .unwrap();
+        assert_eq!(from_uri.issuer, "GitHub");
+        assert_eq!(from_uri.code.len(), 8);
+        assert!(from_uri.otpauth_uri.contains("digits=8"));
+
+        assert!(compute_totp_ephemeral("").is_err());
+        assert!(compute_totp_ephemeral("INVALID189").is_err());
     }
 }

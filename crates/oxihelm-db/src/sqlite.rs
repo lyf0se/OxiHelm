@@ -5,7 +5,8 @@
 use std::time::Instant;
 
 use oxihelm_types::{
-    DbDatabaseNode, DbQueryResult, DbSchemaTree, DbTableNode, DbTestResult, OxiError, OxiResult,
+    DbColumnMeta, DbDatabaseNode, DbQueryResult, DbSchemaTree, DbTableNode, DbTableStructure,
+    DbTestResult, OxiError, OxiResult,
 };
 use rusqlite::types::ValueRef;
 use rusqlite::Connection;
@@ -73,6 +74,90 @@ pub async fn fetch_schema_tree(path: String) -> OxiResult<DbSchemaTree> {
                 name: "main".to_string(),
                 tables,
             }],
+        })
+    })
+    .await
+    .map_err(|e| OxiError::Execution(format!("SQLite 任务执行异常: {e}")))?
+}
+
+/// 按库读取 SQLite 表与视图列表（统一返回 `main` 库）。
+pub async fn list_database_tables(path: String, _database: String) -> OxiResult<Vec<DbTableNode>> {
+    let tree = fetch_schema_tree(path).await?;
+    Ok(tree
+        .databases
+        .into_iter()
+        .next()
+        .map(|d| d.tables)
+        .unwrap_or_default())
+}
+
+/// 读取 SQLite 指定表或视图的字段结构与 DDL。
+pub async fn fetch_table_structure(
+    path: String,
+    database: Option<String>,
+    table: String,
+) -> OxiResult<DbTableStructure> {
+    tokio::task::spawn_blocking(move || {
+        let table_name = table.trim().to_string();
+        if table_name.is_empty() {
+            return Err(OxiError::Validation("表名不能为空".to_string()));
+        }
+        let db_name = database
+            .map(|d| d.trim().to_string())
+            .filter(|d| !d.is_empty())
+            .unwrap_or_else(|| "main".to_string());
+
+        let conn = Connection::open(&path)
+            .map_err(|e| OxiError::Execution(format!("打开 SQLite 文件失败 ({path}): {e}")))?;
+
+        let escaped = table_name.replace('"', "\"\"");
+        let pragma_sql = format!("PRAGMA table_info(\"{escaped}\")");
+        let mut stmt = conn
+            .prepare(&pragma_sql)
+            .map_err(|e| OxiError::Execution(format!("读取 SQLite 表结构失败: {e}")))?;
+        let rows = stmt
+            .query_map([], |row| {
+                let name: String = row.get(1)?;
+                let data_type: String = row.get(2)?;
+                let notnull: i64 = row.get(3)?;
+                let default_value: Option<String> = row.get(4).ok();
+                let pk: i64 = row.get(5)?;
+                Ok(DbColumnMeta {
+                    name,
+                    data_type,
+                    nullable: notnull == 0,
+                    is_primary_key: pk > 0,
+                    default_value,
+                    extra: if pk > 0 {
+                        Some("PRIMARY KEY".to_string())
+                    } else {
+                        None
+                    },
+                    comment: None,
+                })
+            })
+            .map_err(|e| OxiError::Execution(format!("遍历 SQLite 表字段失败: {e}")))?;
+
+        let mut columns = Vec::new();
+        for item in rows {
+            columns.push(
+                item.map_err(|e| OxiError::Execution(format!("解析 SQLite 表字段失败: {e}")))?,
+            );
+        }
+
+        let ddl: Option<String> = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name = ?1 AND type IN ('table', 'view')",
+                [&table_name],
+                |r| r.get(0),
+            )
+            .ok();
+
+        Ok(DbTableStructure {
+            database: db_name,
+            table: table_name,
+            columns,
+            ddl,
         })
     })
     .await

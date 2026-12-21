@@ -3,10 +3,16 @@
 pub mod catalog;
 pub mod detect;
 pub mod manager;
+pub mod software;
 
 pub use catalog::builtin_service_templates;
 pub use detect::detect_local_runtimes;
 pub use manager::RuntimeServiceManager;
+pub use software::{
+    get_install_dir, install_software, open_install_dir, open_software_homepage,
+    parse_concise_version, probe_software_catalog, read_software_config, set_install_dir,
+    write_software_config,
+};
 
 #[cfg(test)]
 mod tests {
@@ -116,6 +122,63 @@ mod tests {
 
         mgr.delete_service(&saved.id).unwrap();
         assert!(mgr.list_services().await.unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_software_catalog_39_and_install_dir_and_config() {
+        let dir = unique_dir("software39");
+        let items = probe_software_catalog(&dir, &[]).await;
+        assert_eq!(items.len(), 39);
+
+        // 校验唯一 ID、HTTPS 官网及 6 大分类精确数量
+        let mut ids = std::collections::HashSet::new();
+        let mut counts = std::collections::HashMap::<&str, usize>::new();
+        for item in &items {
+            assert!(ids.insert(item.id.as_str()), "重复软件 ID: {}", item.id);
+            assert!(
+                item.homepage.starts_with("https://"),
+                "非 HTTPS 官网: {}",
+                item.homepage
+            );
+            *counts.entry(item.category.as_str()).or_insert(0) += 1;
+        }
+        assert_eq!(counts.get("Web 服务器").copied(), Some(6));
+        assert_eq!(counts.get("数据库服务器").copied(), Some(6));
+        assert_eq!(counts.get("缓存 & 消息队列").copied(), Some(3));
+        assert_eq!(counts.get("语言 & 运行时").copied(), Some(16));
+        assert_eq!(counts.get("AI 编码").copied(), Some(6));
+        assert_eq!(counts.get("对象存储").copied(), Some(2));
+
+        // 验证安装目录读写 roundtrip
+        let custom_apps = dir.join("custom-apps");
+        let saved_dir = set_install_dir(&dir, &custom_apps.to_string_lossy()).unwrap();
+        assert!(saved_dir.exists);
+        assert_eq!(saved_dir.install_dir, custom_apps.to_string_lossy());
+        assert_eq!(get_install_dir(&dir).install_dir, saved_dir.install_dir);
+
+        // 验证受控配置文件读写 roundtrip（Nginx 默认模板 + 写入覆盖）
+        let cfg_initial = read_software_config(&dir, "nginx").unwrap();
+        assert!(!cfg_initial.exists);
+        assert!(cfg_initial.content.contains("worker_processes"));
+        let updated = write_software_config(&dir, "nginx", "worker_processes 2;\n").unwrap();
+        assert!(updated.exists);
+        let cfg_reloaded = read_software_config(&dir, "nginx").unwrap();
+        assert!(cfg_reloaded.exists);
+        assert_eq!(cfg_reloaded.content, "worker_processes 2;\n");
+
+        // 验证简洁版本号解析
+        assert_eq!(parse_concise_version("v24.22.0"), "v24.22.0");
+        assert_eq!(
+            parse_concise_version("go version go1.24.2 windows/amd64"),
+            "v1.24.2"
+        );
+        assert_eq!(
+            parse_concise_version("git version 2.56.0.windows.2"),
+            "v2.56.0.windows.2"
+        );
+        assert_eq!(parse_concise_version("Python 3.12.15"), "v3.12.15");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

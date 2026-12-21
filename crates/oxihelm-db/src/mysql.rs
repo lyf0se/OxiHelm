@@ -6,8 +6,8 @@ use mysql_async::consts::{ColumnFlags, ColumnType};
 use mysql_async::prelude::*;
 use mysql_async::{Conn, OptsBuilder, Row, Value as MysqlValue};
 use oxihelm_types::{
-    ConnectionSummary, DbDatabaseNode, DbQueryResult, DbSchemaTree, DbTableNode, DbTestResult,
-    OxiError, OxiResult,
+    ConnectionSummary, DbColumnMeta, DbDatabaseNode, DbQueryResult, DbSchemaTree, DbTableNode,
+    DbTableStructure, DbTestResult, OxiError, OxiResult,
 };
 use serde_json::Value as JsonValue;
 
@@ -87,6 +87,34 @@ pub async fn test_connection(
     })
 }
 
+/// 查询指定 MySQL 数据库下的表与视图列表。
+async fn query_db_tables(conn: &mut Conn, db_name: &str) -> OxiResult<Vec<DbTableNode>> {
+    let rows: Vec<(String, String, Option<u64>, Option<String>)> = conn
+        .exec(
+            "SELECT TABLE_NAME, TABLE_TYPE, TABLE_ROWS, TABLE_COMMENT
+             FROM information_schema.TABLES
+             WHERE TABLE_SCHEMA = ?
+             ORDER BY TABLE_TYPE ASC, TABLE_NAME ASC",
+            (db_name,),
+        )
+        .await
+        .map_err(|e| OxiError::Execution(format!("读取数据库 `{db_name}` 表列表失败: {e}")))?;
+
+    Ok(rows
+        .into_iter()
+        .map(|(name, ttype, row_estimate, comment)| DbTableNode {
+            name,
+            table_type: if ttype.contains("VIEW") {
+                "VIEW".to_string()
+            } else {
+                "TABLE".to_string()
+            },
+            row_estimate,
+            comment: comment.filter(|c| !c.is_empty()),
+        })
+        .collect())
+}
+
 /// 读取 MySQL 数据库列表及表/视图对象树。
 pub async fn fetch_schema_tree(
     conn_info: &ConnectionSummary,
@@ -118,29 +146,9 @@ pub async fn fetch_schema_tree(
     let mut databases = Vec::with_capacity(db_names.len());
     for db_name in db_names {
         let tables = if target_dbs.contains(&db_name) {
-            let rows: Vec<(String, String, Option<u64>, Option<String>)> = conn
-                .exec(
-                    "SELECT TABLE_NAME, TABLE_TYPE, TABLE_ROWS, TABLE_COMMENT
-                     FROM information_schema.TABLES
-                     WHERE TABLE_SCHEMA = ?
-                     ORDER BY TABLE_TYPE ASC, TABLE_NAME ASC",
-                    (&db_name,),
-                )
+            query_db_tables(&mut conn, &db_name)
                 .await
-                .unwrap_or_default();
-
-            rows.into_iter()
-                .map(|(name, ttype, row_estimate, comment)| DbTableNode {
-                    name,
-                    table_type: if ttype.contains("VIEW") {
-                        "VIEW".to_string()
-                    } else {
-                        "TABLE".to_string()
-                    },
-                    row_estimate,
-                    comment: comment.filter(|c| !c.is_empty()),
-                })
-                .collect()
+                .unwrap_or_default()
         } else {
             vec![]
         };
@@ -153,6 +161,127 @@ pub async fn fetch_schema_tree(
 
     let _ = conn.disconnect().await;
     Ok(DbSchemaTree { databases })
+}
+
+/// 按库懒加载指定 MySQL 数据库（含系统库）的表与视图列表。
+pub async fn list_database_tables(
+    conn_info: &ConnectionSummary,
+    password: Option<&str>,
+    database: &str,
+) -> OxiResult<Vec<DbTableNode>> {
+    let target = database.trim();
+    if target.is_empty() {
+        return Err(OxiError::Validation("数据库名不能为空".to_string()));
+    }
+    let mut conn = open_conn(conn_info, password, Some(target)).await?;
+    let tables = query_db_tables(&mut conn, target).await?;
+    let _ = conn.disconnect().await;
+    Ok(tables)
+}
+
+/// 读取 MySQL 协议行中指定列的文本值（兼容 NULL 与 Bytes）。
+fn mysql_row_string(row: &Row, idx: usize) -> Option<String> {
+    match row.get_opt::<MysqlValue, _>(idx)?.ok()? {
+        MysqlValue::NULL => None,
+        MysqlValue::Bytes(bytes) => String::from_utf8(bytes).ok(),
+        MysqlValue::Int(i) => Some(i.to_string()),
+        MysqlValue::UInt(u) => Some(u.to_string()),
+        MysqlValue::Float(f) => Some(f.to_string()),
+        MysqlValue::Double(d) => Some(d.to_string()),
+        _ => None,
+    }
+}
+
+/// 将 MySQL 标识符以反引号包裹并翻倍内部反引号。
+fn quote_mysql_ident(ident: &str) -> String {
+    format!("`{}`", ident.replace('`', "``"))
+}
+
+/// 读取 MySQL 指定表的字段结构与建表 DDL。
+pub async fn fetch_table_structure(
+    conn_info: &ConnectionSummary,
+    password: Option<&str>,
+    database: Option<&str>,
+    table: &str,
+) -> OxiResult<DbTableStructure> {
+    let table_name = table.trim();
+    if table_name.is_empty() {
+        return Err(OxiError::Validation("表名不能为空".to_string()));
+    }
+
+    let mut conn = open_conn(conn_info, password, database).await?;
+    let db_name = if let Some(d) = database.map(str::trim).filter(|s| !s.is_empty()) {
+        d.to_string()
+    } else if let Some(d) = conn_info
+        .database
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        d.to_string()
+    } else {
+        let current: Option<String> = conn.query_first("SELECT DATABASE()").await.unwrap_or(None);
+        current
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| OxiError::Validation("未指定目标数据库名".to_string()))?
+    };
+
+    let rows: Vec<Row> = conn
+        .exec(
+            "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_DEFAULT, EXTRA, COLUMN_COMMENT
+             FROM information_schema.COLUMNS
+             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+             ORDER BY ORDINAL_POSITION ASC",
+            (&db_name, table_name),
+        )
+        .await
+        .map_err(|e| OxiError::Execution(format!("读取表结构失败: {e}")))?;
+
+    let columns: Vec<DbColumnMeta> = rows
+        .iter()
+        .map(|row| {
+            let name = mysql_row_string(row, 0).unwrap_or_default();
+            let data_type = mysql_row_string(row, 1).unwrap_or_default();
+            let is_nullable = mysql_row_string(row, 2)
+                .map(|s| s.eq_ignore_ascii_case("YES"))
+                .unwrap_or(true);
+            let is_primary_key = mysql_row_string(row, 3)
+                .map(|s| s.eq_ignore_ascii_case("PRI"))
+                .unwrap_or(false);
+            let default_value = mysql_row_string(row, 4);
+            let extra = mysql_row_string(row, 5).filter(|s| !s.is_empty());
+            let comment = mysql_row_string(row, 6).filter(|s| !s.is_empty());
+            DbColumnMeta {
+                name,
+                data_type,
+                nullable: is_nullable,
+                is_primary_key,
+                default_value,
+                extra,
+                comment,
+            }
+        })
+        .collect();
+
+    let ddl_sql = format!(
+        "SHOW CREATE TABLE {}.{}",
+        quote_mysql_ident(&db_name),
+        quote_mysql_ident(table_name)
+    );
+    let ddl = conn
+        .query_first::<Row, _>(&ddl_sql)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|row| mysql_row_string(&row, 1));
+
+    let _ = conn.disconnect().await;
+    Ok(DbTableStructure {
+        database: db_name,
+        table: table_name.to_string(),
+        columns,
+        ddl,
+    })
 }
 
 /// 执行 MySQL 查询或变更语句并返回统一结构化结果。

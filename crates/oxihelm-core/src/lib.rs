@@ -14,23 +14,26 @@ use oxihelm_test::MitmProxyManager;
 use oxihelm_types::{
     ActionDomain, AiChatInput, AiChatReply, AiConfigView, AppOverview, AuditLogEntry,
     CapturedHttpDetail, CapturedHttpSummary, ConnectionSummary, DbQueryInput, DbQueryResult,
-    DbSchemaTree, DbTestResult, DockerContainerAction, DockerContainerActionInput,
-    DockerContainerLogsInput, DockerContainerLogsResult, DockerContainerSummary,
-    DockerImageSummary, DockerOverview, DockerRemoveImageInput, EnvironmentTag,
-    GenerateTestCasesInput, GenerateTestCasesResult, HashDigestResult, HostMetricsSnapshot,
-    HttpRequestInput, HttpResponseResult, JwtDecodeResult, KillProcessInput, KillProcessResult,
-    LoadTestInput, LoadTestResult, LocalRuntimeInfo, ManagedServiceConfig, ManagedServiceStatus,
-    McpClientConfigInfo, McpToolBrief, MitmCaInfo, MitmListFilter, MitmProxyStatus, MitmStartInput,
-    ModuleCapability, OxiError, OxiResult, ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo,
-    RedisCommandInput, RedisCommandResult, RedisKeyDetail, RedisKeyEntry, RedisScanInput,
-    RegisterServiceConnectionInput, RiskAssessInput, RiskAssessment, RiskLevel, RunTestSuiteInput,
-    RuntimeDeleteServiceInput, RuntimeServiceAction, RuntimeServiceActionInput,
-    RuntimeServiceLogsResult, SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput,
-    SaveManagedServiceInput, SaveTotpInput, SavedHttpRequest, ServiceTemplateItem, SftpDeleteInput,
-    SftpListResult, SftpWriteTextInput, SshExecInput, SshExecResult, SshTerminalOpened,
-    SshTestResult, TcpProbeResult, TestSuiteRunResult, TotpAccountView, TotpCodeSnapshot,
+    DbSchemaTree, DbTableNode, DbTableStructure, DbTestResult, DockerContainerAction,
+    DockerContainerActionInput, DockerContainerLogsInput, DockerContainerLogsResult,
+    DockerContainerSummary, DockerImageSummary, DockerOverview, DockerRemoveImageInput,
+    EnvironmentTag, GenerateTestCasesInput, GenerateTestCasesResult, HashDigestResult,
+    HostMetricsSnapshot, HttpRequestInput, HttpResponseResult, HttpSpeedTestResult,
+    JwtDecodeResult, KillProcessInput, KillProcessResult, LoadTestInput, LoadTestResult,
+    LocalRuntimeInfo, ManagedServiceConfig, ManagedServiceStatus, McpClientConfigInfo,
+    McpToolBrief, MitmCaInfo, MitmListFilter, MitmProxyStatus, MitmStartInput, ModuleCapability,
+    NetworkDiagnoseResult, NetworkEgressInfo, OxiError, OxiResult, ParsedOtpAuthUri,
+    PasswordGenOptions, PortProcessInfo, RedisCommandInput, RedisCommandResult, RedisKeyDetail,
+    RedisKeyEntry, RedisScanInput, RegisterServiceConnectionInput, RiskAssessInput, RiskAssessment,
+    RiskLevel, RunTestSuiteInput, RuntimeDeleteServiceInput, RuntimeServiceAction,
+    RuntimeServiceActionInput, RuntimeServiceLogsResult, SaveAiConfigInput, SaveConnectionInput,
+    SaveHttpRequestInput, SaveManagedServiceInput, SaveTotpInput, SavedHttpRequest,
+    ServiceTemplateItem, SftpDeleteInput, SftpListResult, SftpWriteTextInput, SoftwareCatalogItem,
+    SoftwareConfigFile, SoftwareInstallDirInfo, SoftwareInstallInput, SoftwareInstallResult,
+    SshExecInput, SshExecResult, SshTerminalOpened, SshTestResult, TcpProbeResult,
+    TestSuiteRunResult, TotpAccountView, TotpCodeSnapshot, TotpEphemeralResult,
     VaultChangePasswordInput, VaultExportResult, VaultImportInput, VaultImportMode,
-    VaultImportResult, VaultStatus,
+    VaultImportResult, VaultStatus, WechatActionResult, WechatLaunchInput, WechatStatusInfo,
 };
 use oxihelm_vault::VaultStore;
 
@@ -49,6 +52,7 @@ impl Drop for ActiveLoadTestGuard {
 
 /// OxiHelm 应用核心实例，持有受互斥锁保护的本地加密保险库、SSH 交互会话池、压测取消通道、MITM 抓包代理与本地托管服务管理器。
 pub struct OxiHelmCore {
+    data_dir: PathBuf,
     vault: Mutex<VaultStore>,
     ssh_sessions: SshSessionManager,
     load_test_cancel: Arc<Mutex<Option<tokio::sync::watch::Sender<bool>>>>,
@@ -68,6 +72,7 @@ impl OxiHelmCore {
         let dir_buf = data_dir.as_ref().to_path_buf();
         let store = VaultStore::open(&dir_buf)?;
         Ok(Self {
+            data_dir: dir_buf.clone(),
             vault: Mutex::new(store),
             ssh_sessions: SshSessionManager::new(),
             load_test_cancel: Arc::new(Mutex::new(None)),
@@ -429,6 +434,27 @@ impl OxiHelmCore {
     pub async fn db_schema_tree(&self, connection_id: &str) -> OxiResult<DbSchemaTree> {
         let (conn, secret) = self.load_conn_with_secret(connection_id)?;
         oxihelm_db::fetch_schema_tree(&conn, secret.as_deref()).await
+    }
+
+    /// 按库懒加载指定数据库的表与视图列表。
+    pub async fn db_list_database_tables(
+        &self,
+        connection_id: &str,
+        database: &str,
+    ) -> OxiResult<Vec<DbTableNode>> {
+        let (conn, secret) = self.load_conn_with_secret(connection_id)?;
+        oxihelm_db::list_database_tables(&conn, secret.as_deref(), database).await
+    }
+
+    /// 读取指定表的字段结构与 DDL。
+    pub async fn db_table_structure(
+        &self,
+        connection_id: &str,
+        database: Option<&str>,
+        table: &str,
+    ) -> OxiResult<DbTableStructure> {
+        let (conn, secret) = self.load_conn_with_secret(connection_id)?;
+        oxihelm_db::fetch_table_structure(&conn, secret.as_deref(), database, table).await
     }
 
     /// 执行 SQL 语句（强制经 Rust 服务端风控校验）。
@@ -1069,6 +1095,57 @@ impl OxiHelmCore {
         oxihelm_toolbox::devtools::probe_tcp(host, port, timeout_ms).await
     }
 
+    /// 检测本机微信安装路径与当前运行实例数。
+    pub fn toolbox_wechat_status(&self) -> WechatStatusInfo {
+        oxihelm_toolbox::wechat::detect_wechat_status()
+    }
+
+    /// 弹出系统文件选择框定位微信主程序。
+    pub fn toolbox_wechat_pick_exe(&self) -> OxiResult<Option<String>> {
+        oxihelm_toolbox::wechat::pick_wechat_exe_dialog()
+    }
+
+    /// 一键多开指定数量微信实例（用户主动触发，不再弹出风控确认窗）。
+    pub fn toolbox_wechat_launch(&self, input: WechatLaunchInput) -> OxiResult<WechatActionResult> {
+        oxihelm_toolbox::wechat::launch_wechat_instances(
+            &input.exe_path,
+            input.count,
+            input.close_existing_first,
+        )
+    }
+
+    /// 一键关闭本机全部微信实例（用户主动触发，不再弹出风控确认窗）。
+    pub fn toolbox_wechat_close_all(&self, _confirmed: bool) -> OxiResult<WechatActionResult> {
+        oxihelm_toolbox::wechat::close_all_wechat()
+    }
+
+    /// 内存即时计算临时 2FA 动态口令与二维码 URI（不写入加密保险库）。
+    pub fn toolbox_compute_totp_ephemeral(
+        &self,
+        raw_input: &str,
+    ) -> OxiResult<TotpEphemeralResult> {
+        oxihelm_toolbox::totp::compute_totp_ephemeral(raw_input)
+    }
+
+    /// 手动触发检测当前公网出口信息与纯净度估算。
+    pub async fn toolbox_network_egress(&self) -> OxiResult<NetworkEgressInfo> {
+        oxihelm_toolbox::network::detect_egress_info().await
+    }
+
+    /// 执行 DNS、ICMP Ping、目标端口与多地参考延迟综合诊断。
+    pub async fn toolbox_network_diagnose(
+        &self,
+        host: &str,
+        port: Option<u16>,
+    ) -> OxiResult<NetworkDiagnoseResult> {
+        oxihelm_toolbox::network::diagnose_network(host, port).await
+    }
+
+    /// 执行网页 TTFB 与下载总耗时测速。
+    pub async fn toolbox_http_speed_test(&self, url: &str) -> OxiResult<HttpSpeedTestResult> {
+        oxihelm_toolbox::network::http_speed_test(url).await
+    }
+
     // -----------------------------------------------------------------------
     // 本地 Docker 容器与镜像运维中心（Phase 2.2，基于纯 Rust bollard）
     // -----------------------------------------------------------------------
@@ -1254,6 +1331,72 @@ impl OxiHelmCore {
             secret_payload: input.password,
         };
         self.save_connection(conn_input)
+    }
+
+    /// 并发探测 39 款内置本地软件与服务目录。
+    pub async fn runtime_software_catalog(&self) -> Vec<SoftwareCatalogItem> {
+        let services = self
+            .runtime_manager
+            .list_services()
+            .await
+            .unwrap_or_default();
+        oxihelm_runtime::probe_software_catalog(&self.data_dir, &services).await
+    }
+
+    /// 查询当前本地软件安装目录设置。
+    pub fn runtime_get_install_dir(&self) -> SoftwareInstallDirInfo {
+        oxihelm_runtime::get_install_dir(&self.data_dir)
+    }
+
+    /// 更新并持久化本地软件安装目录。
+    pub fn runtime_set_install_dir(&self, install_dir: &str) -> OxiResult<SoftwareInstallDirInfo> {
+        oxihelm_runtime::set_install_dir(&self.data_dir, install_dir)
+    }
+
+    /// 在操作系统文件管理器中打开本地软件安装目录。
+    pub fn runtime_open_install_dir(&self) -> OxiResult<()> {
+        oxihelm_runtime::open_install_dir(&self.data_dir)
+    }
+
+    /// 经本地风控确认后，调用本机包管理器静默安装白名单软件。
+    pub async fn runtime_install_software(
+        &self,
+        input: SoftwareInstallInput,
+    ) -> OxiResult<SoftwareInstallResult> {
+        let pseudo_cmd = format!("runtime install {}", input.software_id);
+        self.enforce_risk_guard(
+            ActionDomain::Shell,
+            &pseudo_cmd,
+            EnvironmentTag::Dev,
+            &input.software_id,
+            input.confirmed,
+            input.confirm_phrase.as_deref(),
+        )?;
+        oxihelm_runtime::install_software(
+            &self.data_dir,
+            &input.software_id,
+            input.version.as_deref(),
+        )
+        .await
+    }
+
+    /// 读取白名单软件对应的受控配置文件。
+    pub fn runtime_read_software_config(&self, software_id: &str) -> OxiResult<SoftwareConfigFile> {
+        oxihelm_runtime::read_software_config(&self.data_dir, software_id)
+    }
+
+    /// 写回白名单软件对应的受控配置文件。
+    pub fn runtime_write_software_config(
+        &self,
+        software_id: &str,
+        content: &str,
+    ) -> OxiResult<SoftwareConfigFile> {
+        oxihelm_runtime::write_software_config(&self.data_dir, software_id, content)
+    }
+
+    /// 在系统默认浏览器中安全打开白名单软件官网。
+    pub fn runtime_open_homepage(&self, software_id: &str) -> OxiResult<()> {
+        oxihelm_runtime::open_software_homepage(software_id)
     }
 }
 

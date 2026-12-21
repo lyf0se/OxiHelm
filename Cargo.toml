@@ -73,8 +73,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "logg
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
 rustls-pki-types = "1"
 
-# Tauri 2 桌面框架
-tauri = { version = "2", features = [] }
+# Tauri 2 桌面框架（开启 tray-icon 以支持原生系统托盘与菜单）
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-build = { version = "2", features = [] }
 
 # 内部工作区 crates

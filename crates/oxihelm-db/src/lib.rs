@@ -6,8 +6,8 @@ pub mod redis_driver;
 pub mod sqlite;
 
 use oxihelm_types::{
-    ConnectionKind, ConnectionSummary, DbQueryResult, DbSchemaTree, DbTestResult, OxiError,
-    OxiResult, RedisCommandResult, RedisKeyDetail, RedisKeyEntry,
+    ConnectionKind, ConnectionSummary, DbQueryResult, DbSchemaTree, DbTableNode, DbTableStructure,
+    DbTestResult, OxiError, OxiResult, RedisCommandResult, RedisKeyDetail, RedisKeyEntry,
 };
 
 /// 当前已支持的数据库与缓存引擎清单。
@@ -47,6 +47,54 @@ pub async fn fetch_schema_tree(
         ConnectionKind::Postgres => postgres::fetch_schema_tree(conn_info, secret).await,
         other => Err(OxiError::NotImplemented(format!(
             "{other:?} 不支持关系型 Schema 对象树"
+        ))),
+    }
+}
+
+/// 按库懒加载指定数据库的表与视图列表。
+pub async fn list_database_tables(
+    conn_info: &ConnectionSummary,
+    secret: Option<&str>,
+    database: &str,
+) -> OxiResult<Vec<DbTableNode>> {
+    match conn_info.kind {
+        ConnectionKind::Sqlite => {
+            sqlite::list_database_tables(conn_info.host.clone(), database.to_string()).await
+        }
+        ConnectionKind::Mysql => mysql::list_database_tables(conn_info, secret, database).await,
+        ConnectionKind::Postgres => {
+            postgres::list_database_tables(conn_info, secret, database).await
+        }
+        other => Err(OxiError::NotImplemented(format!(
+            "{other:?} 不支持按库读取表列表"
+        ))),
+    }
+}
+
+/// 读取指定表的字段结构与 DDL。
+pub async fn fetch_table_structure(
+    conn_info: &ConnectionSummary,
+    secret: Option<&str>,
+    database: Option<&str>,
+    table: &str,
+) -> OxiResult<DbTableStructure> {
+    match conn_info.kind {
+        ConnectionKind::Sqlite => {
+            sqlite::fetch_table_structure(
+                conn_info.host.clone(),
+                database.map(str::to_string),
+                table.to_string(),
+            )
+            .await
+        }
+        ConnectionKind::Mysql => {
+            mysql::fetch_table_structure(conn_info, secret, database, table).await
+        }
+        ConnectionKind::Postgres => {
+            postgres::fetch_table_structure(conn_info, secret, database, table).await
+        }
+        other => Err(OxiError::NotImplemented(format!(
+            "{other:?} 不支持读取表结构"
         ))),
     }
 }
@@ -146,6 +194,27 @@ mod tests {
         let tree = sqlite::fetch_schema_tree(path_str.clone()).await.unwrap();
         assert_eq!(tree.databases.len(), 1);
         assert_eq!(tree.databases[0].tables[0].name, "users");
+
+        let lazy_tables = sqlite::list_database_tables(path_str.clone(), "main".to_string())
+            .await
+            .unwrap();
+        assert_eq!(lazy_tables.len(), 1);
+        assert_eq!(lazy_tables[0].name, "users");
+
+        let structure = sqlite::fetch_table_structure(
+            path_str.clone(),
+            Some("main".to_string()),
+            "users".to_string(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(structure.columns.len(), 4);
+        assert!(structure.columns[0].is_primary_key);
+        assert_eq!(structure.columns[0].name, "id");
+        assert!(structure
+            .ddl
+            .as_deref()
+            .is_some_and(|s| s.contains("CREATE TABLE users")));
 
         let res = sqlite::execute_query(
             path_str.clone(),

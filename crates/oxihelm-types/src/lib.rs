@@ -305,6 +305,40 @@ pub struct DbSchemaTree {
     pub databases: Vec<DbDatabaseNode>,
 }
 
+/// 数据库表的单个字段元数据。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbColumnMeta {
+    /// 字段名称。
+    pub name: String,
+    /// 数据库原生字段类型（如 `varchar(200)`、`int`、`bigint`）。
+    pub data_type: String,
+    /// 是否允许为 NULL。
+    pub nullable: bool,
+    /// 是否为主键列。
+    pub is_primary_key: bool,
+    /// 默认值表达式（可选）。
+    pub default_value: Option<String>,
+    /// 附加属性（如 `auto_increment`）。
+    pub extra: Option<String>,
+    /// 字段注释（可选）。
+    pub comment: Option<String>,
+}
+
+/// 数据库表结构与建表 DDL 详情。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbTableStructure {
+    /// 所属数据库名（SQLite 固定为 `main`）。
+    pub database: String,
+    /// 表或视图名称。
+    pub table: String,
+    /// 字段元数据列表。
+    pub columns: Vec<DbColumnMeta>,
+    /// 建表或建视图 DDL 文本（可选）。
+    pub ddl: Option<String>,
+}
+
 /// 执行 SQL 查询输入参数（带服务端强制风控确认字段）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1794,6 +1828,120 @@ pub struct RegisterServiceConnectionInput {
     pub password: Option<String>,
 }
 
+/// 软件包可选安装版本选项。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoftwareVersionOption {
+    /// 显示版本号（如 `v24.22.0`）。
+    pub version: String,
+    /// 中文标签说明（如 `24.22.0（最新）`）。
+    pub label: String,
+    /// 传给包管理器的精确版本参数（可选）。
+    pub package_version: Option<String>,
+}
+
+/// 本地软件与服务目录条目（含实时探测状态）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoftwareCatalogItem {
+    /// 唯一软件 ID。
+    pub id: String,
+    /// 显示名称。
+    pub name: String,
+    /// 所属分类（6 大分类之一）。
+    pub category: String,
+    /// 简洁中文描述。
+    pub description: String,
+    /// 官方主页 HTTPS 地址。
+    pub homepage: String,
+    /// 类型：`server` 或 `runtime`。
+    pub kind: String,
+    /// 目录推荐最新版本。
+    pub latest_version: String,
+    /// 本机是否已检测到安装。
+    pub installed: bool,
+    /// 本机实际检测到的版本号。
+    pub installed_version: Option<String>,
+    /// 本机检测到的可执行文件绝对路径。
+    pub executable_path: Option<String>,
+    /// 是否正在由 OxiHelm 托管运行。
+    pub running: bool,
+    /// 关联的托管本地服务 ID（如存在）。
+    pub managed_service_id: Option<String>,
+    /// 服务默认监听端口（可选）。
+    pub default_port: Option<u16>,
+    /// 若可注册到开发工作台，对应连接类型。
+    pub connect_kind: Option<ConnectionKind>,
+    /// 是否支持在线编辑配置文件。
+    pub has_config: bool,
+    /// 受控配置文件路径提示（可选）。
+    pub config_path_hint: Option<String>,
+    /// 本机包管理器安装命令预览。
+    pub install_command_preview: String,
+    /// 可选 Docker 一键部署命令。
+    pub docker_command: Option<String>,
+    /// 可选版本清单。
+    pub available_versions: Vec<SoftwareVersionOption>,
+}
+
+/// 本地软件默认安装目录信息。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoftwareInstallDirInfo {
+    /// 当前生效的安装目录。
+    pub install_dir: String,
+    /// 内置默认安装目录。
+    pub default_install_dir: String,
+    /// 目录当前是否已存在。
+    pub exists: bool,
+}
+
+/// 触发软件包安装输入参数（须经风控确认）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoftwareInstallInput {
+    /// 目标软件白名单 ID。
+    pub software_id: String,
+    /// 可选指定版本号。
+    pub version: Option<String>,
+    /// 用户是否已完成风控弹窗确认。
+    pub confirmed: bool,
+    /// 可选确认口令。
+    pub confirm_phrase: Option<String>,
+}
+
+/// 软件包安装执行结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoftwareInstallResult {
+    /// 目标软件 ID。
+    pub software_id: String,
+    /// 是否成功完成安装。
+    pub ok: bool,
+    /// 实际执行或建议的安装命令。
+    pub command: String,
+    /// 命令输出日志或指引说明。
+    pub output: String,
+    /// 面向用户的中文结果摘要。
+    pub message: String,
+}
+
+/// 受控本地软件配置文件内容。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoftwareConfigFile {
+    /// 目标软件 ID。
+    pub software_id: String,
+    /// 配置文件绝对路径。
+    pub file_path: String,
+    /// 磁盘文件是否已存在。
+    pub exists: bool,
+    /// 文件文本内容（不存在时为默认模板）。
+    pub content: String,
+    /// 语法标识（如 `ini` / `json` / `toml` / `yaml` / `xml`）。
+    pub language: String,
+}
+
 // ===========================================================================
 // E2EE 加密保险库备份/恢复（.oxhvault）与内置 MCP Server 共享模型（Phase 3.3）
 // ===========================================================================
@@ -1919,5 +2067,167 @@ pub struct AuditLogEntry {
     /// 是否放行执行（`false` 表示被风控拦截）。
     pub allowed: bool,
     /// 结果说明信息。
+    pub message: String,
+}
+
+// ===========================================================================
+// 日常办公工具箱扩展模型（微信多开 / 临时 2FA 计算 / 网络检测与测速）
+// ===========================================================================
+
+/// 本机微信安装路径与运行实例状态。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WechatStatusInfo {
+    /// 检测到的微信主程序路径（`Weixin.exe` 或 `WeChat.exe`）。
+    pub installed_path: Option<String>,
+    /// 当前运行中的微信进程数量。
+    pub running_count: u32,
+    /// 当前运行中的微信进程路径列表（去重）。
+    pub running_paths: Vec<String>,
+    /// 识别状态中文提示。
+    pub detected_hint: String,
+}
+
+/// 一键多开微信请求参数。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WechatLaunchInput {
+    /// 微信主程序完整路径。
+    pub exe_path: String,
+    /// 目标多开数量（1~10）。
+    pub count: u32,
+    /// 是否先关闭已运行的微信进程再重新多开（为 true 时强制经 L1 风控确认）。
+    pub close_existing_first: bool,
+    /// 用户是否已完成风控弹窗确认。
+    pub confirmed: bool,
+    /// 预留确认口令字段。
+    pub confirm_phrase: Option<String>,
+}
+
+/// 微信多开或全部关闭操作结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WechatActionResult {
+    /// 新拉起的实例数量。
+    pub launched_count: u32,
+    /// 关闭的旧实例数量。
+    pub closed_count: u32,
+    /// 结果说明消息。
+    pub message: String,
+}
+
+/// 临时 2FA 密钥实时计算结果（仅内存计算，不落盘）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TotpEphemeralResult {
+    /// 规范化后的大写 Base32 密钥。
+    pub secret_base32: String,
+    /// 签发方名称。
+    pub issuer: String,
+    /// 账号标识。
+    pub account: String,
+    /// 摘要算法。
+    pub algorithm: TotpAlgorithm,
+    /// 动态口令位数（6 或 8）。
+    pub digits: u8,
+    /// 刷新周期（秒）。
+    pub period: u64,
+    /// 当前周期动态口令。
+    pub code: String,
+    /// 当前窗口剩余秒数。
+    pub remaining_secs: u64,
+    /// 供前端纯离线渲染二维码的标准 `otpauth://totp/...` URI。
+    pub otpauth_uri: String,
+}
+
+/// 当前出口 IP 与纯净度估算结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkEgressInfo {
+    /// 出口公网 IP。
+    pub ip: String,
+    /// 国家/地区。
+    pub country: String,
+    /// 省/州。
+    pub region: String,
+    /// 城市。
+    pub city: String,
+    /// 运营商或组织名。
+    pub isp: String,
+    /// ASN 自治域编号与名称。
+    pub asn: String,
+    /// 线路类型（如 `住宅/宽带` / `机房/托管` / `移动网络`）。
+    pub line_type: String,
+    /// 是否疑似原生 IP（无法判定时为 `None`）。
+    pub is_native_ip: Option<bool>,
+    /// 是否疑似共享/代理/机房出口（无法判定时为 `None`）。
+    pub is_shared: Option<bool>,
+    /// 风险估算分值（0~100，越低越纯净）。
+    pub risk_score: u8,
+    /// 风险档位标签（如 `极度纯净` / `纯净` / `中性`）。
+    pub risk_label: String,
+    /// 检测时间戳（毫秒）。
+    pub checked_at_ms: u64,
+}
+
+/// 单个地区或目标节点的延迟检测记录。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkLatencyNode {
+    /// 所属区域分组（`本机` / `国内` / `港澳台` / `海外`）。
+    pub region: String,
+    /// 节点名称。
+    pub label: String,
+    /// 探测目标（IP:Port 或主机名）。
+    pub target: String,
+    /// 是否连通。
+    pub reachable: bool,
+    /// 往返或握手延迟（毫秒）。
+    pub latency_ms: Option<u64>,
+    /// 状态说明。
+    pub message: String,
+}
+
+/// 网络综合诊断结果（DNS + ICMP Ping + 目标端口 + 多地参考延迟）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkDiagnoseResult {
+    /// 规范化后的目标主机或 IP。
+    pub target: String,
+    /// 用户指定的公网端口（未填写时默认探测 80/443）。
+    pub port: Option<u16>,
+    /// DNS 解析得到的 IP 列表。
+    pub resolved_ips: Vec<String>,
+    /// Ping 成功次数。
+    pub ping_success_count: u32,
+    /// Ping 总探测次数。
+    pub ping_total_count: u32,
+    /// 国内参考节点平均延迟（毫秒）。
+    pub domestic_avg_ms: Option<u64>,
+    /// 海外参考节点平均延迟（毫秒）。
+    pub overseas_avg_ms: Option<u64>,
+    /// 中文综合诊断结论。
+    pub summary: String,
+    /// 结论级别（`ok` / `warn` / `error`）。
+    pub level: String,
+    /// 各区域检测节点明细。
+    pub nodes: Vec<NetworkLatencyNode>,
+}
+
+/// 网页 TTFB 与下载耗时测速结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HttpSpeedTestResult {
+    /// 实际请求的完整 URL。
+    pub url: String,
+    /// HTTP 响应状态码。
+    pub status: u16,
+    /// 首字节时间 TTFB（毫秒）。
+    pub ttfb_ms: u64,
+    /// 完整读取响应体耗时（毫秒，最多采样 2 MB）。
+    pub total_ms: u64,
+    /// 采样读取到的字节数。
+    pub size_bytes: usize,
+    /// 测速摘要说明。
     pub message: String,
 }

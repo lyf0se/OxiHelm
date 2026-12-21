@@ -3528,8 +3528,12 @@ dependencies = [
  "base64 0.22.1",
  "oxihelm-core",
  "oxihelm-types",
+ "reqwest",
+ "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
+ "uuid",
 ]
 
 [[package]]
@@ -3564,6 +3568,7 @@ name = "oxihelm-runtime"
 version = "0.1.0-alpha.0"
 dependencies = [
  "chrono",
+ "dirs 6.0.0",
  "oxihelm-types",
  "serde",
  "serde_json",
@@ -3603,6 +3608,7 @@ dependencies = [
  "hmac",
  "oxihelm-types",
  "rand 0.8.8",
+ "reqwest",
  "serde_json",
  "sha1 0.11.0",
  "sha2 0.11.3",

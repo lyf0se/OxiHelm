@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use oxihelm_types::{
-    ConnectionSummary, DbDatabaseNode, DbQueryResult, DbSchemaTree, DbTableNode, DbTestResult,
-    OxiError, OxiResult,
+    ConnectionSummary, DbColumnMeta, DbDatabaseNode, DbQueryResult, DbSchemaTree, DbTableNode,
+    DbTableStructure, DbTestResult, OxiError, OxiResult,
 };
 use postgres_native_tls::MakeTlsConnector;
 use serde_json::Value as JsonValue;
@@ -128,6 +128,51 @@ pub async fn test_connection(
     })
 }
 
+/// 读取当前已连接 PostgreSQL 数据库下的用户表与视图列表。
+async fn query_current_db_tables(client: &Client) -> OxiResult<Vec<DbTableNode>> {
+    let table_rows = client
+        .query(
+            "SELECT n.nspname, c.relname, c.relkind::text,
+                    GREATEST(c.reltuples::bigint, 0) AS est_rows,
+                    obj_description(c.oid) AS comment
+             FROM pg_catalog.pg_class c
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE c.relkind IN ('r', 'v', 'm', 'p')
+               AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+               AND n.nspname NOT LIKE 'pg_toast%'
+             ORDER BY n.nspname ASC, c.relkind ASC, c.relname ASC",
+            &[],
+        )
+        .await
+        .map_err(|e| OxiError::Execution(format!("读取 PostgreSQL 表列表失败: {e}")))?;
+
+    Ok(table_rows
+        .into_iter()
+        .map(|row| {
+            let schema: String = row.try_get(0).unwrap_or_default();
+            let relname: String = row.try_get(1).unwrap_or_default();
+            let relkind: String = row.try_get(2).unwrap_or_default();
+            let est_rows: Option<i64> = row.try_get(3).ok();
+            let comment: Option<String> = row.try_get(4).ok().flatten();
+            let display_name = if schema == "public" {
+                relname
+            } else {
+                format!("{schema}.{relname}")
+            };
+            let table_type = match relkind.as_str() {
+                "v" | "m" => "VIEW".to_string(),
+                _ => "TABLE".to_string(),
+            };
+            DbTableNode {
+                name: display_name,
+                table_type,
+                row_estimate: est_rows.map(|n| n.max(0) as u64),
+                comment: comment.filter(|c| !c.is_empty()),
+            }
+        })
+        .collect())
+}
+
 /// 读取 PostgreSQL 数据库列表及当前目标库下的用户表与视图对象树。
 pub async fn fetch_schema_tree(
     conn_info: &ConnectionSummary,
@@ -154,47 +199,7 @@ pub async fn fetch_schema_tree(
         .await
         .map_err(|e| OxiError::Execution(format!("获取 PostgreSQL 数据库列表失败: {e}")))?;
 
-    let table_rows = client
-        .query(
-            "SELECT n.nspname, c.relname, c.relkind::text,
-                    GREATEST(c.reltuples::bigint, 0) AS est_rows,
-                    obj_description(c.oid) AS comment
-             FROM pg_catalog.pg_class c
-             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-             WHERE c.relkind IN ('r', 'v', 'm', 'p')
-               AND n.nspname NOT IN ('pg_catalog', 'information_schema')
-               AND n.nspname NOT LIKE 'pg_toast%'
-             ORDER BY n.nspname ASC, c.relkind ASC, c.relname ASC",
-            &[],
-        )
-        .await
-        .unwrap_or_default();
-
-    let current_tables: Vec<DbTableNode> = table_rows
-        .into_iter()
-        .map(|row| {
-            let schema: String = row.try_get(0).unwrap_or_default();
-            let relname: String = row.try_get(1).unwrap_or_default();
-            let relkind: String = row.try_get(2).unwrap_or_default();
-            let est_rows: Option<i64> = row.try_get(3).ok();
-            let comment: Option<String> = row.try_get(4).ok().flatten();
-            let display_name = if schema == "public" {
-                relname
-            } else {
-                format!("{schema}.{relname}")
-            };
-            let table_type = match relkind.as_str() {
-                "v" | "m" => "VIEW".to_string(),
-                _ => "TABLE".to_string(),
-            };
-            DbTableNode {
-                name: display_name,
-                table_type,
-                row_estimate: est_rows.map(|n| n.max(0) as u64),
-                comment: comment.filter(|c| !c.is_empty()),
-            }
-        })
-        .collect();
+    let current_tables = query_current_db_tables(&client).await.unwrap_or_default();
 
     let mut databases = Vec::with_capacity(db_rows.len());
     for row in db_rows {
@@ -208,6 +213,160 @@ pub async fn fetch_schema_tree(
     }
 
     Ok(DbSchemaTree { databases })
+}
+
+/// 按库懒加载指定 PostgreSQL 数据库的表与视图列表。
+pub async fn list_database_tables(
+    conn_info: &ConnectionSummary,
+    password: Option<&str>,
+    database: &str,
+) -> OxiResult<Vec<DbTableNode>> {
+    let target = database.trim();
+    if target.is_empty() {
+        return Err(OxiError::Validation("数据库名不能为空".to_string()));
+    }
+    let client = open_client(conn_info, password, Some(target)).await?;
+    query_current_db_tables(&client).await
+}
+
+/// 将 PostgreSQL 标识符以双引号包裹并翻倍内部双引号。
+fn quote_pg_ident(ident: &str) -> String {
+    format!("\"{}\"", ident.replace('"', "\"\""))
+}
+
+/// 读取 PostgreSQL 指定表的字段结构与生成 DDL / 视图定义。
+pub async fn fetch_table_structure(
+    conn_info: &ConnectionSummary,
+    password: Option<&str>,
+    database: Option<&str>,
+    table: &str,
+) -> OxiResult<DbTableStructure> {
+    let raw_table = table.trim();
+    if raw_table.is_empty() {
+        return Err(OxiError::Validation("表名不能为空".to_string()));
+    }
+    let (schema_name, relname) = match raw_table.split_once('.') {
+        Some((s, r)) if !s.trim().is_empty() && !r.trim().is_empty() => (s.trim(), r.trim()),
+        _ => ("public", raw_table),
+    };
+
+    let client = open_client(conn_info, password, database).await?;
+    let current_db: String = client
+        .query_one("SELECT current_database()", &[])
+        .await
+        .ok()
+        .and_then(|r| r.try_get(0).ok())
+        .unwrap_or_else(|| {
+            database
+                .or(conn_info.database.as_deref())
+                .unwrap_or("postgres")
+                .to_string()
+        });
+
+    let rows = client
+        .query(
+            "SELECT
+                a.attname,
+                pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type,
+                NOT a.attnotnull AS is_nullable,
+                EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_index i
+                    WHERE i.indrelid = c.oid AND i.indisprimary AND a.attnum = ANY(i.indkey)
+                ) AS is_pk,
+                pg_catalog.pg_get_expr(ad.adbin, ad.adrelid) AS default_value,
+                pg_catalog.col_description(c.oid, a.attnum) AS col_comment
+             FROM pg_catalog.pg_attribute a
+             JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             LEFT JOIN pg_catalog.pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
+             WHERE n.nspname = $1
+               AND c.relname = $2
+               AND a.attnum > 0
+               AND NOT a.attisdropped
+             ORDER BY a.attnum ASC",
+            &[&schema_name, &relname],
+        )
+        .await
+        .map_err(|e| OxiError::Execution(format!("读取 PostgreSQL 表结构失败: {e}")))?;
+
+    let columns: Vec<DbColumnMeta> = rows
+        .into_iter()
+        .map(|row| DbColumnMeta {
+            name: row.try_get(0).unwrap_or_default(),
+            data_type: row.try_get(1).unwrap_or_default(),
+            nullable: row.try_get(2).unwrap_or(true),
+            is_primary_key: row.try_get(3).unwrap_or(false),
+            default_value: row.try_get::<_, Option<String>>(4).ok().flatten(),
+            extra: None,
+            comment: row
+                .try_get::<_, Option<String>>(5)
+                .ok()
+                .flatten()
+                .filter(|s| !s.is_empty()),
+        })
+        .collect();
+
+    let kind_row = client
+        .query_opt(
+            "SELECT c.relkind::text, pg_catalog.pg_get_viewdef(c.oid, true)
+             FROM pg_catalog.pg_class c
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = $1 AND c.relname = $2",
+            &[&schema_name, &relname],
+        )
+        .await
+        .ok()
+        .flatten();
+
+    let q_full = format!(
+        "{}.{}",
+        quote_pg_ident(schema_name),
+        quote_pg_ident(relname)
+    );
+    let ddl = match kind_row {
+        Some(row) => {
+            let relkind: String = row.try_get(0).unwrap_or_default();
+            let view_def: Option<String> = row.try_get(1).ok().flatten();
+            if relkind == "v" {
+                view_def.map(|def| format!("CREATE OR REPLACE VIEW {q_full} AS\n{def}"))
+            } else if relkind == "m" {
+                view_def.map(|def| format!("CREATE MATERIALIZED VIEW {q_full} AS\n{def}"))
+            } else if !columns.is_empty() {
+                let mut defs: Vec<String> = columns
+                    .iter()
+                    .map(|col| {
+                        let mut line = format!("  {} {}", quote_pg_ident(&col.name), col.data_type);
+                        if !col.nullable {
+                            line.push_str(" NOT NULL");
+                        }
+                        if let Some(def) = &col.default_value {
+                            line.push_str(&format!(" DEFAULT {def}"));
+                        }
+                        line
+                    })
+                    .collect();
+                let pk_cols: Vec<String> = columns
+                    .iter()
+                    .filter(|c| c.is_primary_key)
+                    .map(|c| quote_pg_ident(&c.name))
+                    .collect();
+                if !pk_cols.is_empty() {
+                    defs.push(format!("  PRIMARY KEY ({})", pk_cols.join(", ")));
+                }
+                Some(format!("CREATE TABLE {q_full} (\n{}\n);", defs.join(",\n")))
+            } else {
+                None
+            }
+        }
+        None => None,
+    };
+
+    Ok(DbTableStructure {
+        database: current_db,
+        table: raw_table.to_string(),
+        columns,
+        ddl,
+    })
 }
 
 /// 执行 PostgreSQL 查询或变更语句（多语句脚本自动降级为 Simple Query 协议）。
