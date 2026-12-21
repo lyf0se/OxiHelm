@@ -527,3 +527,73 @@ export interface DockerRemoveImageInput {
   confirmed: boolean;
   confirmPhrase?: string | null;
 }
+
+// ===========================================================================
+// 高并发 HTTP 压测引擎共享类型（Phase 2.3）
+// ===========================================================================
+
+export type LoadTestMode = "total_requests" | "duration_secs";
+
+export interface LoadTestInput {
+  name: string;
+  method: string;
+  url: string;
+  headers: HttpHeader[];
+  body?: string | null;
+  mode: LoadTestMode;
+  concurrency: number;
+  totalRequests?: number | null;
+  durationSecs?: number | null;
+  rampUpSecs?: number | null;
+  timeoutMs?: number | null;
+  followRedirects: boolean;
+  env: EnvironmentTag;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}
+
+export interface LatencyBucket {
+  label: string;
+  count: number;
+  ratioPct: number;
+}
+
+export interface LoadTestTimelinePoint {
+  sec: number;
+  rps: number;
+  avgMs: number;
+  errors: number;
+}
+
+export interface StatusCountEntry {
+  status: number;
+  count: number;
+}
+
+export interface LoadTestResult {
+  name: string;
+  method: string;
+  url: string;
+  concurrency: number;
+  aborted: boolean;
+  totalRequests: number;
+  successCount: number;
+  errorCount: number;
+  networkErrorCount: number;
+  successRatePct: number;
+  elapsedMs: number;
+  qps: number;
+  totalBytes: number;
+  avgMs: number;
+  minMs: number;
+  maxMs: number;
+  p50Ms: number;
+  p90Ms: number;
+  p95Ms: number;
+  p99Ms: number;
+  statusCounts: StatusCountEntry[];
+  latencyBuckets: LatencyBucket[];
+  timeline: LoadTestTimelinePoint[];
+  sampleErrors: string[];
+  markdownReport: string;
+}

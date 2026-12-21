@@ -17,8 +17,8 @@ oxihelm-ops.workspace = true
 oxihelm-test.workspace = true
 oxihelm-toolbox.workspace = true
 dirs.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
-tokio.workspace = true
 russh.workspace = true
 serde_json.workspace = true

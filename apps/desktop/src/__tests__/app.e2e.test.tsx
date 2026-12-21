@@ -36,6 +36,26 @@ const state = vi.hoisted(() => ({
 }));
 
 function evalRisk(input: RiskAssessInput): RiskAssessment {
+  const tokens = input.command.trim().split(/\s+/);
+  if ((tokens[0] || "").toUpperCase() === "LOADTEST") {
+    const httpMethod = (tokens[1] || "GET").toUpperCase();
+    const vuToken = tokens.find((t) => t.toUpperCase().startsWith("VU="));
+    const concurrency = vuToken ? Number(vuToken.slice(3)) || 1 : 1;
+    const isReadonly = httpMethod === "GET" || httpMethod === "HEAD" || httpMethod === "OPTIONS";
+    const highRisk =
+      concurrency >= 50 || (!isReadonly && concurrency >= 20) || input.env === "prod";
+    return {
+      level: highRisk ? "l2_destructive" : "l1_write_change",
+      summary: highRisk ? "高危破坏性操作（红线拦截）" : "数据变更操作（需二次确认）",
+      reasons: [
+        highRisk ? "触发高并发或生产环境压测红线" : "高并发接口压测至少需要二次确认",
+      ],
+      requiresConfirmation: true,
+      requiredConfirmPhrase: highRisk ? input.targetName : null,
+      detectedActions: ["LOADTEST", httpMethod],
+    };
+  }
+
   const upper = input.command.toUpperCase();
   const isDestructive =
     upper.includes("DROP ") ||
@@ -87,6 +107,8 @@ const mocks = vi.hoisted(() => ({
   toolboxKillProcess: vi.fn(),
   dockerContainerAction: vi.fn(),
   dockerRemoveImage: vi.fn(),
+  testRunLoadTest: vi.fn(),
+  testStopLoadTest: vi.fn(async () => true),
 }));
 
 vi.mock("../lib/bridge", () => ({
@@ -394,6 +416,8 @@ vi.mock("../lib/bridge", () => ({
       },
     ]),
     dockerRemoveImage: mocks.dockerRemoveImage,
+    testRunLoadTest: mocks.testRunLoadTest,
+    testStopLoadTest: mocks.testStopLoadTest,
     aiChat: vi.fn(async () => ({
       reply: "建议先查询表数据：",
       model: "deepseek-chat",
@@ -789,6 +813,86 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     await waitFor(() =>
       expect(mocks.dockerRemoveImage).toHaveBeenCalledWith(
         expect.objectContaining({ imageTag: "mysql:8.4", confirmed: true, confirmPhrase: "mysql:8.4" }),
+      ),
+    );
+  });
+
+  it("8. 测试实验室高并发压测：一键加入压测、L1 确认、L2 高并发红线与延迟报告渲染", async () => {
+    mocks.testRunLoadTest.mockResolvedValue({
+      name: "未命名请求",
+      method: "GET",
+      url: "https://httpbin.org/get",
+      concurrency: 10,
+      aborted: false,
+      totalRequests: 100,
+      successCount: 98,
+      errorCount: 2,
+      networkErrorCount: 0,
+      successRatePct: 98,
+      elapsedMs: 420,
+      qps: 238.1,
+      totalBytes: 24576,
+      avgMs: 38.4,
+      minMs: 12.1,
+      maxMs: 95.6,
+      p50Ms: 35.2,
+      p90Ms: 68.4,
+      p95Ms: 79.8,
+      p99Ms: 91.2,
+      statusCounts: [
+        { status: 200, count: 98 },
+        { status: 500, count: 2 },
+      ],
+      latencyBuckets: [
+        { label: "12.10-53.85 ms", count: 80, ratioPct: 80 },
+        { label: "53.85-95.60 ms", count: 20, ratioPct: 20 },
+      ],
+      timeline: [{ sec: 1, rps: 238.1, avgMs: 38.4, errors: 2 }],
+      sampleErrors: ["HTTP 500（×2）"],
+      markdownReport: "# OxiHelm HTTP 并发压测报告\n\n- QPS: 238.1",
+    });
+
+    const user = userEvent.setup();
+    await unlockFreshApp(user);
+
+    // 进入测试实验室 -> 一键加入压测
+    await user.click(screen.getByRole("button", { name: "测试" }));
+    await user.click(await screen.findByRole("button", { name: "加入压测" }));
+    expect(await screen.findByDisplayValue("https://httpbin.org/get")).toBeInTheDocument();
+
+    // 默认 DEV + VU=10 -> L1 二次确认
+    await user.click(screen.getByRole("button", { name: "开始压测" }));
+    await user.click(await screen.findByRole("button", { name: "确认执行变更" }));
+    await waitFor(() =>
+      expect(mocks.testRunLoadTest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          url: "https://httpbin.org/get",
+          concurrency: 10,
+          confirmed: true,
+        }),
+      ),
+    );
+
+    // 验证 KPI、直方图与 Markdown 导出按钮渲染
+    expect(await screen.findByText("238.10")).toBeInTheDocument();
+    expect(await screen.findByText("35.2 / 79.8 / 91.2 ms")).toBeInTheDocument();
+    expect(await screen.findByText("12.10-53.85 ms")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "复制 Markdown 报告" })).toBeInTheDocument();
+
+    // 切换高并发 VU=50 -> 必须触发 L2 口令解锁
+    await user.click(screen.getByRole("button", { name: "50" }));
+    await user.click(screen.getByRole("button", { name: "开始压测" }));
+    const confirmL2Btn = await screen.findByRole("button", { name: "确认解锁并执行高危操作" });
+    expect(confirmL2Btn).toBeDisabled();
+    await user.type(screen.getByPlaceholderText("请输入 未命名请求"), "未命名请求");
+    await user.click(confirmL2Btn);
+    await waitFor(() =>
+      expect(mocks.testRunLoadTest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          concurrency: 50,
+          confirmed: true,
+          confirmPhrase: "未命名请求",
+        }),
       ),
     );
   });

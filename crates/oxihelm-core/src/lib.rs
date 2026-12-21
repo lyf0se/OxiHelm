@@ -13,20 +13,34 @@ use oxihelm_types::{
     DockerContainerActionInput, DockerContainerLogsInput, DockerContainerLogsResult,
     DockerContainerSummary, DockerImageSummary, DockerOverview, DockerRemoveImageInput,
     EnvironmentTag, HashDigestResult, HostMetricsSnapshot, HttpRequestInput, HttpResponseResult,
-    JwtDecodeResult, KillProcessInput, KillProcessResult, ModuleCapability, OxiError, OxiResult,
-    ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo, RedisCommandInput, RedisCommandResult,
-    RedisKeyDetail, RedisKeyEntry, RedisScanInput, RiskAssessInput, RiskAssessment, RiskLevel,
-    SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput, SaveTotpInput, SavedHttpRequest,
-    SftpDeleteInput, SftpListResult, SftpWriteTextInput, SshExecInput, SshExecResult,
-    SshTerminalOpened, SshTestResult, TcpProbeResult, TotpAccountView, TotpCodeSnapshot,
-    VaultStatus,
+    JwtDecodeResult, KillProcessInput, KillProcessResult, LoadTestInput, LoadTestResult,
+    ModuleCapability, OxiError, OxiResult, ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo,
+    RedisCommandInput, RedisCommandResult, RedisKeyDetail, RedisKeyEntry, RedisScanInput,
+    RiskAssessInput, RiskAssessment, RiskLevel, SaveAiConfigInput, SaveConnectionInput,
+    SaveHttpRequestInput, SaveTotpInput, SavedHttpRequest, SftpDeleteInput, SftpListResult,
+    SftpWriteTextInput, SshExecInput, SshExecResult, SshTerminalOpened, SshTestResult,
+    TcpProbeResult, TotpAccountView, TotpCodeSnapshot, VaultStatus,
 };
 use oxihelm_vault::VaultStore;
 
-/// OxiHelm 应用核心实例，持有受互斥锁保护的本地加密保险库与 SSH 交互会话池。
+/// 活跃压测任务 RAII 槽位守卫，保证任意退出路径都会释放并发槽位。
+struct ActiveLoadTestGuard {
+    slot: Arc<Mutex<Option<tokio::sync::watch::Sender<bool>>>>,
+}
+
+impl Drop for ActiveLoadTestGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.slot.lock() {
+            *guard = None;
+        }
+    }
+}
+
+/// OxiHelm 应用核心实例，持有受互斥锁保护的本地加密保险库、SSH 交互会话池与压测取消通道。
 pub struct OxiHelmCore {
     vault: Mutex<VaultStore>,
     ssh_sessions: SshSessionManager,
+    load_test_cancel: Arc<Mutex<Option<tokio::sync::watch::Sender<bool>>>>,
 }
 
 impl OxiHelmCore {
@@ -42,6 +56,7 @@ impl OxiHelmCore {
         Ok(Self {
             vault: Mutex::new(store),
             ssh_sessions: SshSessionManager::new(),
+            load_test_cancel: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -317,6 +332,62 @@ impl OxiHelmCore {
             .lock()
             .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
         guard.delete_http_request(id)
+    }
+
+    /// 发起高并发 HTTP 接口压测（服务端强制执行参数校验与 L1/L2 风控守卫）。
+    pub async fn test_run_load_test(&self, input: LoadTestInput) -> OxiResult<LoadTestResult> {
+        oxihelm_test::validate_load_test_input(&input)?;
+        let pseudo_cmd = format!(
+            "LOADTEST {} VU={} {}",
+            input.method.trim().to_uppercase(),
+            input.concurrency,
+            input.url.trim()
+        );
+        let target = if input.name.trim().is_empty() {
+            input.url.trim()
+        } else {
+            input.name.trim()
+        };
+        self.enforce_risk_guard(
+            ActionDomain::Http,
+            &pseudo_cmd,
+            input.env,
+            target,
+            input.confirmed,
+            input.confirm_phrase.as_deref(),
+        )?;
+
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        {
+            let mut slot = self
+                .load_test_cancel
+                .lock()
+                .map_err(|_| OxiError::Execution("压测任务状态锁异常".to_string()))?;
+            if slot.is_some() {
+                return Err(OxiError::Validation(
+                    "已有压测任务正在执行，请等待完成或先点击停止".to_string(),
+                ));
+            }
+            *slot = Some(tx);
+        }
+        let _guard = ActiveLoadTestGuard {
+            slot: Arc::clone(&self.load_test_cancel),
+        };
+
+        oxihelm_test::run_load_test(&input, rx).await
+    }
+
+    /// 向当前运行中的压测任务发送即时停止信号；若无运行中任务则返回 `false`。
+    pub fn test_stop_load_test(&self) -> OxiResult<bool> {
+        let slot = self
+            .load_test_cancel
+            .lock()
+            .map_err(|_| OxiError::Execution("压测任务状态锁异常".to_string()))?;
+        if let Some(tx) = slot.as_ref() {
+            let _ = tx.send(true);
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     // -----------------------------------------------------------------------
@@ -817,11 +888,12 @@ fn default_module_capabilities() -> Vec<ModuleCapability> {
         },
         ModuleCapability {
             id: "test-api".to_string(),
-            name: "测试实验室（HTTP API & cURL）".to_string(),
-            phase: "Phase 1.1".to_string(),
+            name: "测试实验室（API / cURL & 并发压测）".to_string(),
+            phase: "Phase 2.3".to_string(),
             ready: true,
-            description: "已接入真实 HTTP 请求执行、cURL 导入导出与加密集合，后续叠加抓包与压测"
-                .to_string(),
+            description:
+                "已接入真实 HTTP 请求、cURL 双向转换、加密集合与高并发压测/P50-P99 分位报告"
+                    .to_string(),
         },
         ModuleCapability {
             id: "toolbox".to_string(),
@@ -836,8 +908,7 @@ fn default_module_capabilities() -> Vec<ModuleCapability> {
             name: "本地软件服务与生态扩展".to_string(),
             phase: "Phase 3".to_string(),
             ready: false,
-            description: "多版本本地服务管理、MITM 抓包回放、压测引擎、CLI 与内置 MCP Server"
-                .to_string(),
+            description: "多版本本地服务管理、MITM 抓包回放、CLI 与内置 MCP Server".to_string(),
         },
     ]
 }

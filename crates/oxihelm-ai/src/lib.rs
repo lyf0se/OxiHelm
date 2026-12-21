@@ -373,14 +373,55 @@ fn assess_redis(cmd: &str, env: EnvironmentTag, target_name: &str) -> RiskAssess
     finalize_assessment(level, env, target_name, reasons, actions)
 }
 
-/// 评估 HTTP 请求方法风险。
+/// 评估 HTTP 请求方法或高并发压测风险。
 fn assess_http(cmd: &str, env: EnvironmentTag, target_name: &str) -> RiskAssessment {
-    let method = cmd
-        .split_whitespace()
-        .next()
+    let tokens: Vec<&str> = cmd.split_whitespace().collect();
+    let first = tokens
+        .first()
         .map(|s| s.to_uppercase())
         .unwrap_or_else(|| "GET".to_string());
 
+    // 并发压测伪命令协议：LOADTEST <METHOD> VU=<N> <URL>
+    if first == "LOADTEST" {
+        let http_method = tokens
+            .get(1)
+            .map(|s| s.to_uppercase())
+            .unwrap_or_else(|| "GET".to_string());
+        let concurrency = tokens
+            .iter()
+            .find_map(|tok| {
+                let upper = tok.to_uppercase();
+                upper
+                    .strip_prefix("VU=")
+                    .and_then(|num| num.parse::<u32>().ok())
+            })
+            .unwrap_or(1);
+
+        let mut level = RiskLevel::L1WriteChange;
+        let mut reasons = vec![format!(
+            "高并发接口压测（{concurrency} 并发 {http_method}）会产生突发流量冲击，至少需要二次确认"
+        )];
+        let actions = vec!["LOADTEST".to_string(), http_method.clone()];
+
+        if concurrency >= 50 {
+            bump(&mut level, RiskLevel::L2Destructive);
+            reasons.push(format!(
+                "并发数 {concurrency} >= 50 触发高并发压测红线，必须输入目标名称口令解锁"
+            ));
+        }
+
+        let is_readonly = matches!(http_method.as_str(), "GET" | "HEAD" | "OPTIONS");
+        if !is_readonly && concurrency >= 20 {
+            bump(&mut level, RiskLevel::L2Destructive);
+            reasons.push(format!(
+                "非只读方法 {http_method} 在中高并发（{concurrency} >= 20）下可能产生大量数据写入或破坏"
+            ));
+        }
+
+        return finalize_assessment(level, env, target_name, reasons, actions);
+    }
+
+    let method = first;
     let mut level = RiskLevel::L0ReadOnly;
     let mut reasons = Vec::new();
     let actions = vec![method.clone()];
@@ -565,6 +606,58 @@ mod tests {
             target_name: "redis:8".to_string(),
         });
         assert_eq!(docker_rmi.level, RiskLevel::L2Destructive);
+    }
+
+    #[test]
+    fn test_http_loadtest_risk_guard() {
+        // DEV + GET + 低并发 -> 至少 L1 二次确认
+        let low_get = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Http,
+            command: "LOADTEST GET VU=10 https://dev.example.com/health".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "健康检查".to_string(),
+        });
+        assert_eq!(low_get.level, RiskLevel::L1WriteChange);
+        assert!(low_get.requires_confirmation);
+        assert!(low_get.required_confirm_phrase.is_none());
+        assert!(low_get.detected_actions.contains(&"LOADTEST".to_string()));
+        assert!(low_get.detected_actions.contains(&"GET".to_string()));
+
+        // DEV + GET + VU >= 50 -> 升级为 L2 红线确认
+        let high_vu = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Http,
+            command: "LOADTEST GET VU=50 https://dev.example.com/health".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "健康检查".to_string(),
+        });
+        assert_eq!(high_vu.level, RiskLevel::L2Destructive);
+        assert_eq!(high_vu.required_confirm_phrase.as_deref(), Some("健康检查"));
+
+        // DEV + POST + VU >= 20 -> 非只读中高并发升级 L2
+        let mid_post = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Http,
+            command: "LOADTEST POST VU=20 https://dev.example.com/orders".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "创建订单".to_string(),
+        });
+        assert_eq!(mid_post.level, RiskLevel::L2Destructive);
+        assert_eq!(
+            mid_post.required_confirm_phrase.as_deref(),
+            Some("创建订单")
+        );
+
+        // PROD + GET + VU=5 -> 生产红线升级 L2
+        let prod_get = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Http,
+            command: "LOADTEST GET VU=5 https://prod.example.com/health".to_string(),
+            env: EnvironmentTag::Prod,
+            target_name: "线上健康接口".to_string(),
+        });
+        assert_eq!(prod_get.level, RiskLevel::L2Destructive);
+        assert_eq!(
+            prod_get.required_confirm_phrase.as_deref(),
+            Some("线上健康接口")
+        );
     }
 
     #[test]

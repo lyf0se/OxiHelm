@@ -3,6 +3,7 @@ import {
   ClipboardCopy,
   Code2,
   FileCode2,
+  Gauge,
   Plus,
   Save,
   Send,
@@ -11,6 +12,7 @@ import {
 } from "lucide-react";
 import { RiskConfirmModal } from "../components/RiskConfirmModal";
 import { oxiBridge } from "../lib/bridge";
+import { LoadTestPanel, type LoadTestDraft } from "./LoadTestPanel";
 import type {
   EnvironmentTag,
   HttpHeader,
@@ -41,6 +43,8 @@ const METHOD_COLOR: Record<string, string> = {
  * 测试实验室：真实 HTTP API 请求调试、cURL 导入导出与 AES-256-GCM 加密集合管理。
  */
 export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
+  const [testMode, setTestMode] = useState<"api" | "loadtest">("api");
+  const [loadDraft, setLoadDraft] = useState<LoadTestDraft | null>(null);
   const [savedList, setSavedList] = useState<SavedHttpRequest[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [folder, setFolder] = useState("默认集合");
@@ -252,8 +256,71 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
         ? "bg-red-500/15 text-red-300 border-red-500/30"
         : "bg-amber-500/15 text-amber-300 border-amber-500/30";
 
+  const handleSendToLoadTest = () => {
+    setLoadDraft((prev) => ({
+      version: (prev?.version ?? 0) + 1,
+      name: name.trim() || "接口压测任务",
+      method,
+      url: url.trim(),
+      headers: headers.map((h) => ({ ...h })),
+      body,
+      timeoutMs: Number(timeoutMs) || 10000,
+      followRedirects,
+      env,
+    }));
+    setTestMode("loadtest");
+    onNotify("已将当前 API 请求载入并发压测面板");
+  };
+
+  const modeSwitchBar = (
+    <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-[#13161C] px-4 py-1.5">
+      <div className="flex items-center gap-1.5 text-xs">
+        <button
+          type="button"
+          onClick={() => setTestMode("api")}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 font-medium transition ${
+            testMode === "api"
+              ? "bg-[#E06C3A]/15 text-[#E06C3A]"
+              : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+          }`}
+        >
+          <Send className="h-3.5 w-3.5" />
+          API 调试 &amp; cURL
+        </button>
+        <button
+          type="button"
+          onClick={() => setTestMode("loadtest")}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 font-medium transition ${
+            testMode === "loadtest"
+              ? "bg-[#E06C3A]/15 text-[#E06C3A]"
+              : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+          }`}
+        >
+          <Gauge className="h-3.5 w-3.5" />
+          并发压测
+        </button>
+      </div>
+      <span className="text-[10px] text-slate-500">
+        {testMode === "loadtest"
+          ? "Rust 原生异步连接池压测 · 支持 P50/P95/P99 与 Markdown 报告"
+          : "AES-256-GCM 加密集合 · 支持 cURL 双向转换"}
+      </span>
+    </div>
+  );
+
+  if (testMode === "loadtest") {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {modeSwitchBar}
+        <LoadTestPanel draft={loadDraft} onNotify={onNotify} />
+      </div>
+    );
+  }
+
   return (
-    <div className="flex min-h-0 flex-1 overflow-hidden">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {modeSwitchBar}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
       {/* 左侧加密 API 集合栏 */}
       <div className="flex w-64 shrink-0 flex-col border-r border-slate-800 bg-[#11141A]">
         <div className="flex items-center justify-between border-b border-slate-800 px-3 py-2.5">
@@ -361,6 +428,14 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
             >
               <Code2 className="h-3.5 w-3.5" />
               导出 cURL
+            </button>
+            <button
+              type="button"
+              onClick={handleSendToLoadTest}
+              className="flex items-center gap-1 rounded-md border border-slate-700 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-800"
+            >
+              <Gauge className="h-3.5 w-3.5 text-[#E06C3A]" />
+              加入压测
             </button>
             <button
               type="button"
@@ -683,6 +758,7 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
           }}
         />
       )}
+      </div>
     </div>
   );
 }

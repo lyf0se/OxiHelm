@@ -16,8 +16,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use oxihelm_core::OxiHelmCore;
 use oxihelm_types::{
     ActionDomain, AiChatInput, AiChatMessage, AiProviderKind, ConnectionKind, DbQueryInput,
-    EnvironmentTag, HttpHeader, HttpRequestInput, RedisCommandInput, RedisScanInput, RiskLevel,
-    SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput, SshExecInput,
+    EnvironmentTag, HttpHeader, HttpRequestInput, LoadTestInput, LoadTestMode, RedisCommandInput,
+    RedisScanInput, RiskLevel, SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput,
+    SshExecInput,
 };
 use russh::keys::ssh_key::private::Ed25519Keypair;
 use russh::keys::ssh_key::LineEnding;
@@ -1240,5 +1241,100 @@ async fn e2e_toolbox_ports_totp_and_devtools_flow() {
         Some("oxihelm")
     );
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ===========================================================================
+// 8. 高并发 HTTP 压测引擎、L1/L2 风控红线拦截与报告生成端到端测试
+// ===========================================================================
+
+#[tokio::test]
+async fn e2e_http_load_test_risk_guard_and_report() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hit_count = Arc::new(AtomicUsize::new(0));
+    let hit_clone = Arc::clone(&hit_count);
+
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let counter = Arc::clone(&hit_clone);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                counter.fetch_add(1, Ordering::Relaxed);
+                let body = r#"{"ok":true,"engine":"oxihelm"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let dir = unique_temp_dir("loadtest");
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("LoadTestE2E#2026").unwrap();
+
+    let url = format!("http://{addr}/health");
+    let base = LoadTestInput {
+        name: "健康接口压测".to_string(),
+        method: "GET".to_string(),
+        url,
+        headers: vec![],
+        body: None,
+        mode: LoadTestMode::TotalRequests,
+        concurrency: 5,
+        total_requests: Some(25),
+        duration_secs: None,
+        ramp_up_secs: Some(0),
+        timeout_ms: Some(5000),
+        follow_redirects: false,
+        env: EnvironmentTag::Dev,
+        confirmed: false,
+        confirm_phrase: None,
+    };
+
+    // 1. DEV + VU=5 未确认必须被 L1 拦截
+    assert!(core.test_run_load_test(base.clone()).await.is_err());
+
+    // 2. DEV + VU=5 确认后成功执行 25 次并发请求
+    let mut ok_input = base.clone();
+    ok_input.confirmed = true;
+    let res = core.test_run_load_test(ok_input).await.unwrap();
+    assert_eq!(res.total_requests, 25);
+    assert_eq!(res.success_count, 25);
+    assert_eq!(res.error_count, 0);
+    assert!(res.qps > 0.0);
+    assert!(res.markdown_report.contains("QPS"));
+    assert!(res.markdown_report.contains("P95"));
+
+    // 3. DEV + VU=50 无口令或错口令必须被 L2 拦截
+    let mut high_vu = base.clone();
+    high_vu.concurrency = 50;
+    high_vu.confirmed = true;
+    assert!(core.test_run_load_test(high_vu.clone()).await.is_err());
+    high_vu.confirm_phrase = Some("WRONG".to_string());
+    assert!(core.test_run_load_test(high_vu).await.is_err());
+
+    // 4. PROD + VU=5 无口令必须被 L2 拦截，匹配正确目标名后放行成功
+    let mut prod_input = base;
+    prod_input.env = EnvironmentTag::Prod;
+    prod_input.total_requests = Some(10);
+    prod_input.confirmed = true;
+    assert!(core.test_run_load_test(prod_input.clone()).await.is_err());
+    prod_input.confirm_phrase = Some("健康接口压测".to_string());
+    let prod_res = core.test_run_load_test(prod_input).await.unwrap();
+    assert_eq!(prod_res.total_requests, 10);
+    assert_eq!(prod_res.success_count, 10);
+    assert_eq!(hit_count.load(Ordering::Relaxed), 35);
+
+    server.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }

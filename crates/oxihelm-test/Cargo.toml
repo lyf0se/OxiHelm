@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "OxiHelm 测试实验室引擎（HTTP API 调试与 cURL 双向引擎）"
+description = "OxiHelm 测试实验室引擎（HTTP API 调试、cURL 双向引擎与高并发压测引擎）"
 
 [dependencies]
 oxihelm-types.workspace = true
@@ -15,3 +15,4 @@ reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 base64.workspace = true
+chrono.workspace = true

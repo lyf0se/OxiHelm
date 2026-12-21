@@ -14,12 +14,12 @@ use oxihelm_types::{
     DockerContainerLogsInput, DockerContainerLogsResult, DockerContainerSummary,
     DockerImageSummary, DockerOverview, DockerRemoveImageInput, HashDigestResult,
     HostMetricsSnapshot, HttpRequestInput, HttpResponseResult, JwtDecodeResult, KillProcessInput,
-    KillProcessResult, ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo, RedisCommandInput,
-    RedisCommandResult, RedisKeyDetail, RedisKeyEntry, RedisScanInput, RiskAssessInput,
-    RiskAssessment, SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput, SaveTotpInput,
-    SavedHttpRequest, SftpDeleteInput, SftpListResult, SftpWriteTextInput, SshExecInput,
-    SshExecResult, SshTerminalOpened, SshTestResult, TcpProbeResult, TotpAccountView,
-    TotpCodeSnapshot, VaultStatus,
+    KillProcessResult, LoadTestInput, LoadTestResult, ParsedOtpAuthUri, PasswordGenOptions,
+    PortProcessInfo, RedisCommandInput, RedisCommandResult, RedisKeyDetail, RedisKeyEntry,
+    RedisScanInput, RiskAssessInput, RiskAssessment, SaveAiConfigInput, SaveConnectionInput,
+    SaveHttpRequestInput, SaveTotpInput, SavedHttpRequest, SftpDeleteInput, SftpListResult,
+    SftpWriteTextInput, SshExecInput, SshExecResult, SshTerminalOpened, SshTestResult,
+    TcpProbeResult, TotpAccountView, TotpCodeSnapshot, VaultStatus,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -203,6 +203,23 @@ fn delete_http_request(state: State<'_, AppState>, id: String) -> Result<(), Str
         .core
         .delete_http_request(&id)
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn test_run_load_test(
+    state: State<'_, AppState>,
+    input: LoadTestInput,
+) -> Result<LoadTestResult, String> {
+    state
+        .core
+        .test_run_load_test(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn test_stop_load_test(state: State<'_, AppState>) -> Result<bool, String> {
+    state.core.test_stop_load_test().map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -648,6 +665,8 @@ pub fn run() {
             list_http_requests,
             save_http_request,
             delete_http_request,
+            test_run_load_test,
+            test_stop_load_test,
             ssh_test_connection,
             ssh_open_terminal,
             ssh_write_terminal,

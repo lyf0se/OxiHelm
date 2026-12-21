@@ -24,6 +24,8 @@ import type {
   JwtDecodeResult,
   KillProcessInput,
   KillProcessResult,
+  LoadTestInput,
+  LoadTestResult,
   ParsedOtpAuthUri,
   PasswordGenOptions,
   PortProcessInfo,
@@ -98,6 +100,40 @@ function getMockVaultStatus(): VaultStatus {
 }
 
 function mockAssessRisk(input: RiskAssessInput): RiskAssessment {
+  const tokens = input.command.trim().split(/\s+/);
+  const first = (tokens[0] || "").toUpperCase();
+
+  // 完整镜像 Rust 侧 LOADTEST 风控红线规则
+  if (first === "LOADTEST") {
+    const httpMethod = (tokens[1] || "GET").toUpperCase();
+    const vuToken = tokens.find((t) => t.toUpperCase().startsWith("VU="));
+    const concurrency = vuToken ? Number(vuToken.slice(3)) || 1 : 1;
+    const isReadonly = httpMethod === "GET" || httpMethod === "HEAD" || httpMethod === "OPTIONS";
+    const highRisk =
+      concurrency >= 50 || (!isReadonly && concurrency >= 20) || input.env === "prod";
+    const level: RiskAssessment["level"] = highRisk ? "l2_destructive" : "l1_write_change";
+    const reasons = [
+      `高并发接口压测（${concurrency} 并发 ${httpMethod}）会产生突发流量冲击，至少需要二次确认`,
+    ];
+    if (concurrency >= 50) {
+      reasons.push(`并发数 ${concurrency} >= 50 触发高并发压测红线，必须输入目标名称口令解锁`);
+    }
+    if (!isReadonly && concurrency >= 20) {
+      reasons.push(`非只读方法 ${httpMethod} 在中高并发下可能产生大量数据写入或破坏`);
+    }
+    if (input.env === "prod") {
+      reasons.push("生产环境（PROD）红线保护已激活：所有变更操作必须手动输入确认口令");
+    }
+    return {
+      level,
+      summary: highRisk ? "高危破坏性操作（红线拦截）" : "数据变更操作（需二次确认）",
+      reasons,
+      requiresConfirmation: true,
+      requiredConfirmPhrase: highRisk ? input.targetName || "CONFIRM" : null,
+      detectedActions: ["LOADTEST", httpMethod],
+    };
+  }
+
   const upper = input.command.toUpperCase();
   const isDestructive =
     upper.includes("DROP ") ||
@@ -192,10 +228,10 @@ export const oxiBridge = {
         },
         {
           id: "test-api",
-          name: "测试实验室（HTTP API & cURL）",
-          phase: "Phase 1.1",
+          name: "测试实验室（API / cURL & 并发压测）",
+          phase: "Phase 2.3",
           ready: true,
-          description: "已接入真实 HTTP 请求执行、cURL 导入导出与加密集合，后续叠加抓包与压测",
+          description: "已接入真实 HTTP 请求、cURL 双向转换、加密集合与高并发压测/P50-P99 分位报告",
         },
         {
           id: "toolbox",
@@ -209,7 +245,7 @@ export const oxiBridge = {
           name: "本地软件服务与生态扩展",
           phase: "Phase 3",
           ready: false,
-          description: "多版本本地服务管理、MITM 抓包回放、压测引擎、CLI 与内置 MCP Server",
+          description: "多版本本地服务管理、MITM 抓包回放、CLI 与内置 MCP Server",
         },
       ],
     };
@@ -612,5 +648,18 @@ export const oxiBridge = {
   async dockerRemoveImage(input: DockerRemoveImageInput): Promise<string> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
     return invoke<string>("docker_remove_image", { input });
+  },
+
+  // -------------------------------------------------------------------------
+  // 高并发 HTTP 压测引擎（Phase 2.3）
+  // -------------------------------------------------------------------------
+  async testRunLoadTest(input: LoadTestInput): Promise<LoadTestResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<LoadTestResult>("test_run_load_test", { input });
+  },
+
+  async testStopLoadTest(): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("test_stop_load_test");
   },
 };

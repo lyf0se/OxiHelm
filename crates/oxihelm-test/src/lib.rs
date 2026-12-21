@@ -1,10 +1,12 @@
-//! OxiHelm 测试实验室引擎（Phase 1：HTTP API 调试与 cURL 双向引擎）。
+//! OxiHelm 测试实验室引擎（HTTP API 调试、cURL 双向引擎与高并发压测引擎）。
 
 pub mod curl;
 pub mod http_client;
+pub mod load_test;
 
 pub use curl::{export_curl, parse_curl};
 pub use http_client::send_request;
+pub use load_test::{run_load_test, validate_load_test_input};
 
 #[cfg(test)]
 mod tests {
