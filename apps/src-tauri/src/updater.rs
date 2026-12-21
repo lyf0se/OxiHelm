@@ -391,9 +391,9 @@ mod tests {
 
     #[test]
     fn test_pick_platform_installer_url() {
-        let base = "https://github.com/lyf0se/OxiHelm/releases/download/v0.2.0";
         #[cfg(target_os = "windows")]
         {
+            let base = "https://github.com/lyf0se/OxiHelm/releases/download/v0.2.0";
             let assets = vec![
                 (
                     "OxiHelm_0.2.0_x64_zh-CN.msi".to_string(),
