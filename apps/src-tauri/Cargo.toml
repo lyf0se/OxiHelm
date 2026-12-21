@@ -19,5 +19,11 @@ tauri-build.workspace = true
 [dependencies]
 tauri.workspace = true
 base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
 oxihelm-types.workspace = true
 oxihelm-core.workspace = true
+
+[dev-dependencies]
+uuid.workspace = true

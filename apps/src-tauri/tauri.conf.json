@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "OxiHelm（锈舵）— 开发 · 运维 · 测试一体化工作台",
+        "title": "OxiHelm",
         "width": 1360,
         "height": 860,
         "minWidth": 1024,

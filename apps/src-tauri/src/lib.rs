@@ -3,34 +3,113 @@
 //! 本模块只负责窗口启动、事件推流与 IPC 命令转发，所有业务逻辑、加密保险库与风控规则
 //! 均下沉在 `oxihelm-core` 中，确保桌面端、CLI 与 MCP 共享完全一致的内核。
 
-use std::sync::Arc;
+mod desktop_settings;
+mod updater;
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
+use desktop_settings::{
+    apply_autostart, is_autostart_enabled, load_desktop_settings, save_desktop_settings_file,
+    DesktopSettings,
+};
 use oxihelm_core::OxiHelmCore;
 use oxihelm_types::{
     AiChatInput, AiChatReply, AiConfigView, AppOverview, AuditLogEntry, CapturedHttpDetail,
-    CapturedHttpSummary, ConnectionSummary, DbQueryInput, DbQueryResult, DbSchemaTree,
-    DbTestResult, DockerContainerActionInput, DockerContainerLogsInput, DockerContainerLogsResult,
-    DockerContainerSummary, DockerImageSummary, DockerOverview, DockerRemoveImageInput,
-    GenerateTestCasesInput, GenerateTestCasesResult, HashDigestResult, HostMetricsSnapshot,
-    HttpRequestInput, HttpResponseResult, JwtDecodeResult, KillProcessInput, KillProcessResult,
-    LoadTestInput, LoadTestResult, LocalRuntimeInfo, ManagedServiceConfig, ManagedServiceStatus,
-    McpClientConfigInfo, MitmCaInfo, MitmListFilter, MitmProxyStatus, MitmStartInput,
+    CapturedHttpSummary, ConnectionSummary, DbQueryInput, DbQueryResult, DbSchemaTree, DbTableNode,
+    DbTableStructure, DbTestResult, DockerContainerActionInput, DockerContainerLogsInput,
+    DockerContainerLogsResult, DockerContainerSummary, DockerImageSummary, DockerOverview,
+    DockerRemoveImageInput, GenerateTestCasesInput, GenerateTestCasesResult, HashDigestResult,
+    HostMetricsSnapshot, HttpRequestInput, HttpResponseResult, HttpSpeedTestResult,
+    JwtDecodeResult, KillProcessInput, KillProcessResult, LoadTestInput, LoadTestResult,
+    LocalRuntimeInfo, ManagedServiceConfig, ManagedServiceStatus, McpClientConfigInfo, MitmCaInfo,
+    MitmListFilter, MitmProxyStatus, MitmStartInput, NetworkDiagnoseResult, NetworkEgressInfo,
     ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo, RedisCommandInput, RedisCommandResult,
     RedisKeyDetail, RedisKeyEntry, RedisScanInput, RegisterServiceConnectionInput, RiskAssessInput,
     RiskAssessment, RunTestSuiteInput, RuntimeDeleteServiceInput, RuntimeServiceActionInput,
     RuntimeServiceLogsResult, SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput,
     SaveManagedServiceInput, SaveTotpInput, SavedHttpRequest, ServiceTemplateItem, SftpDeleteInput,
-    SftpListResult, SftpWriteTextInput, SshExecInput, SshExecResult, SshTerminalOpened,
-    SshTestResult, TcpProbeResult, TestSuiteRunResult, TotpAccountView, TotpCodeSnapshot,
-    VaultChangePasswordInput, VaultExportResult, VaultImportInput, VaultImportResult, VaultStatus,
+    SftpListResult, SftpWriteTextInput, SoftwareCatalogItem, SoftwareConfigFile,
+    SoftwareInstallDirInfo, SoftwareInstallInput, SoftwareInstallResult, SshExecInput,
+    SshExecResult, SshTerminalOpened, SshTestResult, TcpProbeResult, TestSuiteRunResult,
+    TotpAccountView, TotpCodeSnapshot, TotpEphemeralResult, VaultChangePasswordInput,
+    VaultExportResult, VaultImportInput, VaultImportResult, VaultStatus, WechatActionResult,
+    WechatLaunchInput, WechatStatusInfo,
 };
-use tauri::{AppHandle, Emitter, State};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use updater::{check_github_update, open_external_url_safe, AppUpdateCheckResult};
 
 /// 共享应用状态包装。
 pub struct AppState {
     pub core: OxiHelmCore,
+    pub data_dir: PathBuf,
+    pub desktop_settings: Mutex<DesktopSettings>,
+    pub quitting: AtomicBool,
+}
+
+/// 唤醒并置顶聚焦主窗口。
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+#[tauri::command]
+fn get_desktop_settings(state: State<'_, AppState>) -> Result<DesktopSettings, String> {
+    let mut cfg = state
+        .desktop_settings
+        .lock()
+        .map_err(|_| "桌面设置状态锁异常".to_string())?
+        .clone();
+    // 启动时与操作系统真实自启动状态对齐，防止外部手动删除启动项导致不同步
+    cfg.auto_start = is_autostart_enabled();
+    Ok(cfg)
+}
+
+#[tauri::command]
+fn save_desktop_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: DesktopSettings,
+) -> Result<DesktopSettings, String> {
+    let prev_autostart = state
+        .desktop_settings
+        .lock()
+        .map_err(|_| "桌面设置状态锁异常".to_string())?
+        .auto_start;
+
+    if input.auto_start != prev_autostart {
+        apply_autostart(input.auto_start)?;
+    }
+
+    if let Some(tray) = app.tray_by_id("main-tray") {
+        let _ = tray.set_visible(input.tray_enabled);
+    }
+
+    save_desktop_settings_file(&state.data_dir, &input)?;
+    let mut guard = state
+        .desktop_settings
+        .lock()
+        .map_err(|_| "桌面设置状态锁异常".to_string())?;
+    *guard = input.clone();
+    Ok(input)
+}
+
+#[tauri::command]
+async fn check_app_update() -> Result<AppUpdateCheckResult, String> {
+    check_github_update(env!("CARGO_PKG_VERSION")).await
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    open_external_url_safe(&url)
 }
 
 #[tauri::command]
@@ -165,6 +244,33 @@ async fn db_schema_tree(
     state
         .core
         .db_schema_tree(&connection_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn db_list_database_tables(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: String,
+) -> Result<Vec<DbTableNode>, String> {
+    state
+        .core
+        .db_list_database_tables(&connection_id, &database)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn db_table_structure(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: Option<String>,
+    table: String,
+) -> Result<DbTableStructure, String> {
+    state
+        .core
+        .db_table_structure(&connection_id, database.as_deref(), &table)
         .await
         .map_err(|e| e.to_string())
 }
@@ -442,6 +548,80 @@ fn runtime_register_connection(
     state
         .core
         .runtime_register_connection(input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn runtime_software_catalog(
+    state: State<'_, AppState>,
+) -> Result<Vec<SoftwareCatalogItem>, String> {
+    Ok(state.core.runtime_software_catalog().await)
+}
+
+#[tauri::command]
+fn runtime_get_install_dir(state: State<'_, AppState>) -> SoftwareInstallDirInfo {
+    state.core.runtime_get_install_dir()
+}
+
+#[tauri::command]
+fn runtime_set_install_dir(
+    state: State<'_, AppState>,
+    install_dir: String,
+) -> Result<SoftwareInstallDirInfo, String> {
+    state
+        .core
+        .runtime_set_install_dir(&install_dir)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn runtime_open_install_dir(state: State<'_, AppState>) -> Result<(), String> {
+    state
+        .core
+        .runtime_open_install_dir()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn runtime_install_software(
+    state: State<'_, AppState>,
+    input: SoftwareInstallInput,
+) -> Result<SoftwareInstallResult, String> {
+    state
+        .core
+        .runtime_install_software(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn runtime_read_software_config(
+    state: State<'_, AppState>,
+    software_id: String,
+) -> Result<SoftwareConfigFile, String> {
+    state
+        .core
+        .runtime_read_software_config(&software_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn runtime_write_software_config(
+    state: State<'_, AppState>,
+    software_id: String,
+    content: String,
+) -> Result<SoftwareConfigFile, String> {
+    state
+        .core
+        .runtime_write_software_config(&software_id, &content)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn runtime_open_homepage(state: State<'_, AppState>, software_id: String) -> Result<(), String> {
+    state
+        .core
+        .runtime_open_homepage(&software_id)
         .map_err(|e| e.to_string())
 }
 
@@ -786,6 +966,86 @@ async fn toolbox_probe_tcp(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn toolbox_wechat_status(state: State<'_, AppState>) -> WechatStatusInfo {
+    state.core.toolbox_wechat_status()
+}
+
+#[tauri::command]
+fn toolbox_wechat_pick_exe(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    state
+        .core
+        .toolbox_wechat_pick_exe()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn toolbox_wechat_launch(
+    state: State<'_, AppState>,
+    input: WechatLaunchInput,
+) -> Result<WechatActionResult, String> {
+    state
+        .core
+        .toolbox_wechat_launch(input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn toolbox_wechat_close_all(
+    state: State<'_, AppState>,
+    confirmed: bool,
+) -> Result<WechatActionResult, String> {
+    state
+        .core
+        .toolbox_wechat_close_all(confirmed)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn toolbox_compute_totp_ephemeral(
+    state: State<'_, AppState>,
+    raw_input: String,
+) -> Result<TotpEphemeralResult, String> {
+    state
+        .core
+        .toolbox_compute_totp_ephemeral(&raw_input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn toolbox_network_egress(state: State<'_, AppState>) -> Result<NetworkEgressInfo, String> {
+    state
+        .core
+        .toolbox_network_egress()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn toolbox_network_diagnose(
+    state: State<'_, AppState>,
+    host: String,
+    port: Option<u16>,
+) -> Result<NetworkDiagnoseResult, String> {
+    state
+        .core
+        .toolbox_network_diagnose(&host, port)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn toolbox_http_speed_test(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<HttpSpeedTestResult, String> {
+    state
+        .core
+        .toolbox_http_speed_test(&url)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 // ---------------------------------------------------------------------------
 // 本地 Docker 容器与镜像运维 IPC 命令（Phase 2.2）
 // ---------------------------------------------------------------------------
@@ -864,12 +1124,80 @@ async fn docker_remove_image(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let core = OxiHelmCore::open_default().expect("初始化 OxiHelm 本地内核失败");
+    let data_dir = core
+        .vault_status()
+        .map(|s| PathBuf::from(s.data_dir))
+        .unwrap_or_else(|_| PathBuf::from("./oxihelm-data"));
+    let mut initial_settings = load_desktop_settings(&data_dir);
+    initial_settings.auto_start = is_autostart_enabled();
+    let initial_tray_visible = initial_settings.tray_enabled;
 
     tauri::Builder::default()
-        .manage(AppState { core })
+        .manage(AppState {
+            core,
+            data_dir,
+            desktop_settings: Mutex::new(initial_settings),
+            quitting: AtomicBool::new(false),
+        })
+        .setup(move |app| {
+            let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "退出 OxiHelm", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+
+            let mut tray_builder = TrayIconBuilder::with_id("main-tray")
+                .menu(&menu)
+                .tooltip("OxiHelm")
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app_handle, event| match event.id.as_ref() {
+                    "show" => show_main_window(app_handle),
+                    "quit" => {
+                        let state = app_handle.state::<AppState>();
+                        state.quitting.store(true, Ordering::SeqCst);
+                        app_handle.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        show_main_window(tray.app_handle());
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+
+            let tray = tray_builder.build(app)?;
+            let _ = tray.set_visible(initial_tray_visible);
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let state = window.state::<AppState>();
+                let quitting = state.quitting.load(Ordering::SeqCst);
+                let should_hide = state
+                    .desktop_settings
+                    .lock()
+                    .map(|cfg| cfg.tray_enabled && cfg.close_to_tray)
+                    .unwrap_or(false);
+                if !quitting && should_hide {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             get_app_overview,
             set_window_theme,
+            get_desktop_settings,
+            save_desktop_settings,
+            check_app_update,
+            open_external_url,
             vault_initialize,
             vault_unlock,
             vault_lock,
@@ -884,6 +1212,8 @@ pub fn run() {
             assess_command_risk,
             db_test_connection,
             db_schema_tree,
+            db_list_database_tables,
+            db_table_structure,
             db_execute_query,
             redis_scan_keys,
             redis_key_detail,
@@ -934,6 +1264,14 @@ pub fn run() {
             toolbox_generate_passwords,
             toolbox_generate_uuids,
             toolbox_probe_tcp,
+            toolbox_wechat_status,
+            toolbox_wechat_pick_exe,
+            toolbox_wechat_launch,
+            toolbox_wechat_close_all,
+            toolbox_compute_totp_ephemeral,
+            toolbox_network_egress,
+            toolbox_network_diagnose,
+            toolbox_http_speed_test,
             docker_overview,
             docker_list_containers,
             docker_container_logs,
@@ -948,6 +1286,14 @@ pub fn run() {
             runtime_delete_service,
             runtime_service_logs,
             runtime_register_connection,
+            runtime_software_catalog,
+            runtime_get_install_dir,
+            runtime_set_install_dir,
+            runtime_open_install_dir,
+            runtime_install_software,
+            runtime_read_software_config,
+            runtime_write_software_config,
+            runtime_open_homepage,
         ])
         .run(tauri::generate_context!())
         .expect("启动 OxiHelm 桌面客户端失败");
