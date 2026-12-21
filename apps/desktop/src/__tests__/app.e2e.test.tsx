@@ -107,6 +107,8 @@ function evalRisk(input: RiskAssessInput): RiskAssessment {
     upper.startsWith("RUNTIME STOP") ||
     upper.startsWith("RUNTIME RESTART") ||
     upper.startsWith("RUNTIME INSTALL") ||
+    upper.startsWith("NGINX DEPLOY") ||
+    upper.startsWith("CERTBOT ") ||
     upper.startsWith("WECHAT CLOSE") ||
     upper.startsWith("WECHAT LAUNCH") ||
     upper.startsWith("VAULT IMPORT") ||
@@ -192,6 +194,24 @@ const mocks = vi.hoisted(() => ({
   toolboxNetworkEgress: vi.fn(),
   toolboxNetworkDiagnose: vi.fn(),
   toolboxHttpSpeedTest: vi.fn(),
+  toolboxUrlTiming: vi.fn(),
+  opsListRemoteSites: vi.fn(),
+  opsDeploySite: vi.fn(),
+  opsInspectDomainSsl: vi.fn(),
+  opsListRemoteCerts: vi.fn(),
+  opsIssueOrRenewCert: vi.fn(),
+  opsMonitorSnapshot: vi.fn(),
+  opsMonitorSaveTask: vi.fn(),
+  opsMonitorDeleteTask: vi.fn(),
+  opsMonitorSaveChannel: vi.fn(),
+  opsMonitorDeleteChannel: vi.fn(),
+  opsMonitorTestChannel: vi.fn(),
+  opsMonitorCheckNow: vi.fn(),
+  opsTunnelOverview: vi.fn(),
+  opsTunnelSave: vi.fn(),
+  opsTunnelDelete: vi.fn(),
+  opsTunnelStart: vi.fn(),
+  opsTunnelStop: vi.fn(),
 }));
 
 vi.mock("../lib/bridge", () => ({
@@ -439,6 +459,7 @@ vi.mock("../lib/bridge", () => ({
     toolboxComputeHashes: vi.fn(async () => ({
       sha1: "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d",
       sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+      sha384: "59e1748777448c69de6b800d7a33bbfb9ff1b463e44354c3553bcdb9c666fa90125a3c79f90397bdf5f6a13de828684f",
       sha512: "9b71d224bd62f3785d96d46ad3ea3d73319bfbc2890caadae2dff72519673ca7",
       byteLen: 5,
     })),
@@ -539,6 +560,24 @@ vi.mock("../lib/bridge", () => ({
     toolboxNetworkEgress: mocks.toolboxNetworkEgress,
     toolboxNetworkDiagnose: mocks.toolboxNetworkDiagnose,
     toolboxHttpSpeedTest: mocks.toolboxHttpSpeedTest,
+    toolboxUrlTiming: mocks.toolboxUrlTiming,
+    opsListRemoteSites: mocks.opsListRemoteSites,
+    opsDeploySite: mocks.opsDeploySite,
+    opsInspectDomainSsl: mocks.opsInspectDomainSsl,
+    opsListRemoteCerts: mocks.opsListRemoteCerts,
+    opsIssueOrRenewCert: mocks.opsIssueOrRenewCert,
+    opsMonitorSnapshot: mocks.opsMonitorSnapshot,
+    opsMonitorSaveTask: mocks.opsMonitorSaveTask,
+    opsMonitorDeleteTask: mocks.opsMonitorDeleteTask,
+    opsMonitorSaveChannel: mocks.opsMonitorSaveChannel,
+    opsMonitorDeleteChannel: mocks.opsMonitorDeleteChannel,
+    opsMonitorTestChannel: mocks.opsMonitorTestChannel,
+    opsMonitorCheckNow: mocks.opsMonitorCheckNow,
+    opsTunnelOverview: mocks.opsTunnelOverview,
+    opsTunnelSave: mocks.opsTunnelSave,
+    opsTunnelDelete: mocks.opsTunnelDelete,
+    opsTunnelStart: mocks.opsTunnelStart,
+    opsTunnelStop: mocks.opsTunnelStop,
     aiChat: vi.fn(async () => ({
       reply: "建议先查询表数据：",
       model: "deepseek-chat",
@@ -733,6 +772,134 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
       totalMs: 120,
       sizeBytes: 1256,
       message: "HTTP 200 · 首字节 85 ms · 总耗时 120 ms",
+    });
+    mocks.toolboxUrlTiming.mockResolvedValue({
+      url: "https://example.com/",
+      finalUrl: "https://example.com/",
+      status: 200,
+      httpVersion: "HTTP/1.1",
+      resolvedIps: ["93.184.216.34"],
+      dnsMs: 12,
+      tcpMs: 24,
+      ttfbMs: 85,
+      downloadMs: 18,
+      totalMs: 139,
+      sizeBytes: 1256,
+      contentType: "text/html",
+      headers: [{ key: "content-type", value: "text/html" }],
+      message: "HTTP 200 · DNS 12 ms · TCP 24 ms · TTFB 85 ms · 下载 18 ms",
+    });
+    mocks.opsListRemoteSites.mockResolvedValue({
+      serverType: "nginx",
+      sites: [
+        {
+          name: "demo-site",
+          configPath: "/etc/nginx/sites-enabled/demo-site.conf",
+          domains: ["demo.example.com"],
+          listenPorts: ["80", "443"],
+          rootOrProxy: "/var/www/demo-site",
+          sslEnabled: true,
+        },
+      ],
+      message: "检测到 1 个 Nginx 站点",
+    });
+    mocks.opsDeploySite.mockResolvedValue({
+      ok: true,
+      configPath: "/etc/nginx/sites-enabled/demo-site.conf",
+      uploadedFiles: 0,
+      steps: ["已写入站点配置", "nginx -t 校验通过", "已执行重载"],
+      message: "站点 demo-site 发布完成",
+    });
+    mocks.opsInspectDomainSsl.mockResolvedValue({
+      domain: "github.com",
+      issuer: "CN=Sectigo ECC Domain Validation Secure Server CA",
+      notAfter: "2027-02-01 00:00:00 UTC",
+      daysRemaining: 120,
+      status: "valid",
+      sanDomains: ["github.com", "*.github.com"],
+      certPath: null,
+      message: "有效（剩余 120 天）",
+    });
+    mocks.opsListRemoteCerts.mockResolvedValue([
+      {
+        domain: "demo.example.com",
+        issuer: "Let's Encrypt",
+        notAfter: "2027-01-15 00:00:00 UTC",
+        daysRemaining: 25,
+        status: "expiring",
+        sanDomains: ["demo.example.com"],
+        certPath: "/etc/letsencrypt/live/demo.example.com/fullchain.pem",
+        message: "即将到期",
+      },
+    ]);
+    mocks.opsIssueOrRenewCert.mockResolvedValue({
+      ok: true,
+      stdout: "Congratulations! All renewals succeeded.",
+      stderr: "",
+      message: "证书续期成功",
+    });
+    mocks.opsMonitorSnapshot.mockResolvedValue({
+      upCount: 0,
+      downCount: 0,
+      totalCount: 0,
+      tasks: [],
+      channels: [],
+    });
+    mocks.opsMonitorSaveTask.mockResolvedValue({
+      upCount: 0,
+      downCount: 0,
+      totalCount: 0,
+      tasks: [],
+      channels: [],
+    });
+    mocks.opsMonitorDeleteTask.mockResolvedValue({
+      upCount: 0,
+      downCount: 0,
+      totalCount: 0,
+      tasks: [],
+      channels: [],
+    });
+    mocks.opsMonitorSaveChannel.mockResolvedValue({
+      upCount: 0,
+      downCount: 0,
+      totalCount: 0,
+      tasks: [],
+      channels: [],
+    });
+    mocks.opsMonitorDeleteChannel.mockResolvedValue({
+      upCount: 0,
+      downCount: 0,
+      totalCount: 0,
+      tasks: [],
+      channels: [],
+    });
+    mocks.opsMonitorTestChannel.mockResolvedValue("测试通知已发送");
+    mocks.opsMonitorCheckNow.mockResolvedValue({
+      upCount: 0,
+      downCount: 0,
+      totalCount: 0,
+      tasks: [],
+      channels: [],
+    });
+    mocks.opsTunnelOverview.mockResolvedValue({
+      tunnels: [],
+      tools: { cloudflared: true, ssh: true, frpc: false },
+    });
+    mocks.opsTunnelSave.mockResolvedValue({
+      tunnels: [],
+      tools: { cloudflared: true, ssh: true, frpc: false },
+    });
+    mocks.opsTunnelDelete.mockResolvedValue({
+      tunnels: [],
+      tools: { cloudflared: true, ssh: true, frpc: false },
+    });
+    mocks.opsTunnelStart.mockResolvedValue({
+      tunnels: [],
+      tools: { cloudflared: true, ssh: true, frpc: false },
+    });
+    mocks.opsTunnelStop.mockResolvedValue({
+      tunnels: [],
+      tools: { cloudflared: true, ssh: true, frpc: false },
     });
     mocks.runtimeListServices.mockResolvedValue([]);
     mocks.runtimeServiceTemplates.mockResolvedValue([]);
@@ -1120,14 +1287,20 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     expect(await screen.findByText("654 321")).toBeInTheDocument();
     expect(await screen.findByAltText("2FA 绑定二维码")).toBeInTheDocument();
 
-    // JWT · 哈希 · 密钥：验证哈希计算与安全密码生成
-    await user.click(screen.getByRole("button", { name: "JWT · 哈希 · 密钥" }));
-    await user.type(screen.getByPlaceholderText("输入任意 UTF-8 文本..."), "hello");
+    // 加密分类：展开目录并验证文本 Hash 与 Token 生成器
+    const navAside = screen.getByLabelText("工具箱目录");
+    await user.click(within(navAside).getByRole("button", { name: "加密" }));
+    await user.click(within(navAside).getByRole("button", { name: "文本 Hash" }));
+    const hashInput = screen.getByPlaceholderText("输入文本实时计算...") as HTMLTextAreaElement;
+    expect(hashInput.value).toBe("hello oxihelm");
+    await user.clear(hashInput);
+    await user.type(hashInput, "hello");
     await user.click(screen.getByRole("button", { name: "计算摘要" }));
     expect(
       await screen.findByText("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"),
     ).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "生成密码" }));
+    await user.click(within(navAside).getByRole("button", { name: "Token 生成器" }));
+    await user.click(screen.getByRole("button", { name: "生成 Token" }));
     expect(await screen.findByText("Oxi#Pass!2026AbCd")).toBeInTheDocument();
   });
 
@@ -1139,7 +1312,7 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     await unlockFreshApp(user);
 
     await clickTopNav(user, "运维");
-    await user.click(await screen.findByRole("button", { name: "Docker 本地引擎" }));
+    await user.click(await screen.findByRole("button", { name: "Docker" }));
 
     expect(await screen.findByText("Docker 28.0.0")).toBeInTheDocument();
     expect(await screen.findByText("mysql")).toBeInTheDocument();
@@ -2003,14 +2176,17 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     await user.click(screen.getByRole("button", { name: "下载安装包" }));
     expect(mocks.openExternalUrl).toHaveBeenCalledWith(installerUrl);
 
-    // 5. 工具箱：验证时间戳转换与正则测试
+    // 5. 工具箱：展开分类后验证时间戳转换与正则测试
     await clickTopNav(user, "工具箱");
-    await user.click(await screen.findByRole("button", { name: "时间戳转换" }));
-    expect(await screen.findByText("当前秒级时间戳")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "正则测试" }));
-    expect(await screen.findByText("匹配结果（2 项）")).toBeInTheDocument();
-    expect(screen.getByText("dev@oxihelm.local")).toBeInTheDocument();
-    expect(screen.getByText("ops@example.com")).toBeInTheDocument();
+    const toolsAside = screen.getByLabelText("工具箱目录");
+    await user.click(within(toolsAside).getByRole("button", { name: "转换器" }));
+    await user.click(within(toolsAside).getByRole("button", { name: "时间戳转换" }));
+    expect(await screen.findByText("当前 Unix 秒（点击复制）")).toBeInTheDocument();
+    await user.click(within(toolsAside).getByRole("button", { name: "开发" }));
+    await user.click(within(toolsAside).getByRole("button", { name: "正则测试" }));
+    expect(await screen.findByText("匹配 2 处")).toBeInTheDocument();
+    expect(screen.getByText("admin@oxihelm.local")).toBeInTheDocument();
+    expect(screen.getByText("support@example.org")).toBeInTheDocument();
   });
 
   it("16. 开发工作台：连接/库节点双击开关、系统库懒加载与表查看器筛选分页闭环", async () => {
@@ -2216,4 +2392,340 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     await user.click(screen.getByRole("button", { name: "网页测速" }));
     expect(await screen.findByText(/首字节 85 ms/)).toBeInTheDocument();
   });
+
+  it("18. 工具箱全分类：开发、加密、转换器、Web 与图片视频核心工具闭环", async () => {
+    const user = userEvent.setup();
+    await unlockFreshApp(user);
+
+    await clickTopNav(user, "工具箱");
+    const aside = screen.getByLabelText("工具箱目录");
+
+    // 1) 开发分类
+    await user.click(within(aside).getByRole("button", { name: "开发" }));
+    await user.click(within(aside).getByRole("button", { name: "JSON 解析" }));
+    await user.click(await screen.findByRole("button", { name: "格式化（2 空格）" }));
+    expect((screen.getByLabelText("处理结果") as HTMLTextAreaElement).value).toContain('"OxiHelm"');
+
+    await user.click(within(aside).getByRole("button", { name: "Git 备忘录" }));
+    await user.type(await screen.findByPlaceholderText("搜索命令或说明..."), "rebase");
+    expect(await screen.findByText("git rebase main")).toBeInTheDocument();
+
+    await user.click(within(aside).getByRole("button", { name: "Chmod 计算器" }));
+    await user.click(await screen.findByRole("button", { name: "644" }));
+    expect(await screen.findByText("rw-r--r--")).toBeInTheDocument();
+
+    await user.click(within(aside).getByRole("button", { name: "Cron 表达式解析器" }));
+    expect(await screen.findByText("接下来 10 次触发时间")).toBeInTheDocument();
+    expect(screen.getByText("#1")).toBeInTheDocument();
+
+    await user.click(within(aside).getByRole("button", { name: "Diff 差异对比" }));
+    expect((await screen.findAllByText(/listen 443 ssl/)).length).toBeGreaterThanOrEqual(2);
+
+    await user.click(within(aside).getByRole("button", { name: "URL 请求计时分析" }));
+    await user.click(await screen.findByRole("button", { name: "分析耗时" }));
+    await waitFor(() => expect(mocks.toolboxUrlTiming).toHaveBeenCalledWith("https://example.com"));
+    expect(await screen.findByText("DNS 解析")).toBeInTheDocument();
+    expect(screen.getByText("TTFB 首字节")).toBeInTheDocument();
+
+    // 2) 加密分类：AES-GCM 加解密闭环与 RSA 密钥对生成
+    await user.click(within(aside).getByRole("button", { name: "加密" }));
+    await user.click(within(aside).getByRole("button", { name: "文本加解密 (AES)" }));
+    await user.click(await screen.findByRole("button", { name: "加密 →" }));
+    await waitFor(() => {
+      expect((screen.getByLabelText("Base64 密文") as HTMLTextAreaElement).value.length).toBeGreaterThan(20);
+    });
+    const plainInput = screen.getByLabelText("AES 明文") as HTMLTextAreaElement;
+    await user.clear(plainInput);
+    await user.click(screen.getByRole("button", { name: "← 解密" }));
+    await waitFor(() => expect(plainInput.value).toBe("敏感配置内容"));
+
+    await user.click(within(aside).getByRole("button", { name: "RSA 密钥对生成" }));
+    await user.click(await screen.findByRole("button", { name: "生成密钥对" }));
+    await waitFor(
+      () => {
+        expect((screen.getByPlaceholderText("点击「生成密钥对」输出公钥...") as HTMLTextAreaElement).value).toContain(
+          "BEGIN PUBLIC KEY",
+        );
+        expect((screen.getByPlaceholderText("点击「生成密钥对」输出私钥...") as HTMLTextAreaElement).value).toContain(
+          "BEGIN PRIVATE KEY",
+        );
+      },
+      { timeout: 10000 },
+    );
+
+    // 3) 转换器分类
+    await user.click(within(aside).getByRole("button", { name: "转换器" }));
+    await user.click(within(aside).getByRole("button", { name: "时间戳转换" }));
+    expect(await screen.findByText("时间戳 → 日期时间")).toBeInTheDocument();
+
+    await user.click(within(aside).getByRole("button", { name: "Base64 字符串转换" }));
+    await user.click(await screen.findByRole("button", { name: "编码 →" }));
+    expect((screen.getByLabelText("Base64 结果文本") as HTMLTextAreaElement).value.length).toBeGreaterThan(5);
+
+    await user.click(within(aside).getByRole("button", { name: "URL 编解码" }));
+    await user.click(await screen.findByRole("button", { name: "编码 →" }));
+    expect((screen.getByLabelText("URL 编码结果") as HTMLTextAreaElement).value).toContain("%3A%2F%2F");
+
+    await user.click(within(aside).getByRole("button", { name: "HTML 转义" }));
+    await user.click(await screen.findByRole("button", { name: "转义 →" }));
+    expect((screen.getByLabelText("HTML 转义结果") as HTMLTextAreaElement).value).toContain("&lt;div");
+
+    await user.click(within(aside).getByRole("button", { name: "Markdown 预览" }));
+    expect(await screen.findByText("OxiHelm 工具箱")).toBeInTheDocument();
+    expect(screen.getByText("粗体")).toBeInTheDocument();
+
+    // 4) Web 分类
+    await user.click(within(aside).getByRole("button", { name: "Web" }));
+    await user.click(within(aside).getByRole("button", { name: "JWT 解析器" }));
+    expect(await screen.findByText(/"alg": "HS256"/)).toBeInTheDocument();
+
+    await user.click(within(aside).getByRole("button", { name: "URL 解析器" }));
+    expect(await screen.findByText(/Query 参数（/)).toBeInTheDocument();
+
+    await user.click(within(aside).getByRole("button", { name: "HTTP 状态码速查" }));
+    await user.type(await screen.findByPlaceholderText("搜索状态码或说明..."), "404");
+    expect(await screen.findByText("Not Found")).toBeInTheDocument();
+
+    await user.click(within(aside).getByRole("button", { name: "MIME 类型速查" }));
+    await user.type(await screen.findByPlaceholderText("搜索扩展名或 MIME..."), "wasm");
+    expect(await screen.findByText("application/wasm")).toBeInTheDocument();
+
+    await user.click(within(aside).getByRole("button", { name: "键盘 Keycode 信息" }));
+    expect(await screen.findByText("按下键盘任意按键即可查看 Keycode 信息")).toBeInTheDocument();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13 }));
+    expect((await screen.findAllByText("Enter")).length).toBeGreaterThanOrEqual(2);
+
+    // 5) 图片和视频分类
+    await user.click(within(aside).getByRole("button", { name: "图片和视频" }));
+    await user.click(within(aside).getByRole("button", { name: "压缩图片" }));
+    expect(await screen.findByText("点击选择图片，或拖到这里")).toBeInTheDocument();
+
+    await user.click(within(aside).getByRole("button", { name: "去背景" }));
+    expect(await screen.findByText(/边缘连通抠图/)).toBeInTheDocument();
+
+    await user.click(within(aside).getByRole("button", { name: "Wi-Fi 二维码生成" }));
+    await user.type(await screen.findByPlaceholderText("例如 MyWiFi"), "OxiHelm-5G");
+    expect(await screen.findByAltText("Wi-Fi 二维码预览")).toBeInTheDocument();
+  }, 15000);
+
+  it("19. 运维六标签页：网站部署、SSL 证书、网页监控与内网穿透闭环", async () => {
+    state.connections = [
+      {
+        id: "ssh-1",
+        name: "线上主机",
+        kind: "ssh",
+        env: "dev",
+        host: "10.0.0.8",
+        port: 22,
+        username: "root",
+        hasSecret: true,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    ];
+
+    let monChannels: {
+      id: string;
+      name: string;
+      kind: "feishu" | "webhook";
+      webhookUrl: string;
+      enabled: boolean;
+    }[] = [];
+    let monTasks: {
+      id: string;
+      name: string;
+      url: string;
+      intervalSecs: number;
+      timeoutSecs: number;
+      failThreshold: number;
+      keyword: string | null;
+      channelIds: string[];
+      enabled: boolean;
+      status: "unknown" | "up" | "down";
+      lastStatusCode: number | null;
+      lastLatencyMs: number | null;
+      lastMessage: string;
+      lastCheckedAt: string | null;
+      consecutiveFailures: number;
+      uptimePercent: number;
+      history: { checkedAt: string; ok: boolean; statusCode: number | null; latencyMs: number; message: string }[];
+    }[] = [];
+    const monSnap = () => ({
+      upCount: monTasks.filter((t) => t.status === "up").length,
+      downCount: monTasks.filter((t) => t.status === "down").length,
+      totalCount: monTasks.length,
+      tasks: [...monTasks],
+      channels: [...monChannels],
+    });
+    mocks.opsMonitorSnapshot.mockImplementation(async () => monSnap());
+    mocks.opsMonitorSaveChannel.mockImplementation(async (input) => {
+      monChannels = [{ id: "ch-1", name: input.name, kind: input.kind, webhookUrl: input.webhookUrl, enabled: true }];
+      return monSnap();
+    });
+    mocks.opsMonitorSaveTask.mockImplementation(async (input) => {
+      monTasks = [
+        {
+          id: "mon-1",
+          name: input.name,
+          url: input.url,
+          intervalSecs: input.intervalSecs,
+          timeoutSecs: input.timeoutSecs,
+          failThreshold: input.failThreshold,
+          keyword: input.keyword,
+          channelIds: input.channelIds,
+          enabled: input.enabled,
+          status: "unknown",
+          lastStatusCode: null,
+          lastLatencyMs: null,
+          lastMessage: "尚未检测",
+          lastCheckedAt: null,
+          consecutiveFailures: 0,
+          uptimePercent: 100,
+          history: [],
+        },
+      ];
+      return monSnap();
+    });
+    mocks.opsMonitorCheckNow.mockImplementation(async () => {
+      monTasks = monTasks.map((t) => ({
+        ...t,
+        status: "up",
+        lastStatusCode: 200,
+        lastLatencyMs: 42,
+        lastMessage: "HTTP 200 正常",
+        lastCheckedAt: "2026-12-21T23:20:00Z",
+        history: [{ checkedAt: "2026-12-21T23:20:00Z", ok: true, statusCode: 200, latencyMs: 42, message: "HTTP 200" }],
+      }));
+      return monSnap();
+    });
+
+    let tunnels: {
+      config: {
+        id: string;
+        name: string;
+        provider: "cloudflare" | "ssh_reverse" | "frpc";
+        localPort: number;
+        subdomain: string | null;
+        sshTarget: string | null;
+        remotePort: number | null;
+        frpServer: string | null;
+        frpToken: string | null;
+      };
+      status: "stopped" | "starting" | "running" | "error";
+      publicUrl: string | null;
+      pid: number | null;
+      lastError: string | null;
+      logsTail: string[];
+    }[] = [];
+    const tunOverview = () => ({
+      tunnels: [...tunnels],
+      tools: { cloudflared: true, ssh: true, frpc: false },
+    });
+    mocks.opsTunnelOverview.mockImplementation(async () => tunOverview());
+    mocks.opsTunnelSave.mockImplementation(async (input) => {
+      tunnels = [
+        {
+          config: {
+            id: "tun-1",
+            name: input.name,
+            provider: input.provider,
+            localPort: input.localPort,
+            subdomain: input.subdomain,
+            sshTarget: input.sshTarget,
+            remotePort: input.remotePort,
+            frpServer: input.frpServer,
+            frpToken: input.frpToken,
+          },
+          status: "running",
+          publicUrl: "https://demo.trycloudflare.com",
+          pid: 12345,
+          lastError: null,
+          logsTail: ["Registered tunnel connection"],
+        },
+      ];
+      return tunOverview();
+    });
+    mocks.opsTunnelStop.mockImplementation(async () => {
+      tunnels = tunnels.map((t) => ({ ...t, status: "stopped", pid: null }));
+      return tunOverview();
+    });
+
+    const user = userEvent.setup();
+    await unlockFreshApp(user);
+    await clickTopNav(user, "运维");
+
+    // 1) 网站部署：初始空态 -> 双击左侧 SSH 连接 -> 站点表格 -> 新建部署触发 L1 风控确认
+    await user.click(await screen.findByRole("button", { name: "网站部署" }));
+    expect(await screen.findByText("双击左侧连接，管理站点配置和项目发布")).toBeInTheDocument();
+    await user.dblClick(screen.getByText("线上主机"));
+    expect(await screen.findByText("demo.example.com")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "新建部署" }));
+    await user.click(await screen.findByRole("button", { name: "发布站点" }));
+    await user.click(await screen.findByRole("button", { name: "确认执行变更" }));
+    await waitFor(() =>
+      expect(mocks.opsDeploySite).toHaveBeenCalledWith(
+        expect.objectContaining({ connectionId: "ssh-1", siteName: "demo-site", confirmed: true }),
+      ),
+    );
+    expect(
+      await within(screen.getByRole("main")).findByText("站点 demo-site 发布完成"),
+    ).toBeInTheDocument();
+
+    // 2) SSL 证书：公网域名实时检测 + 远端证书一键续期触发 L1 风控确认
+    await user.click(screen.getByRole("button", { name: "SSL 证书" }));
+    await user.click(await screen.findByRole("button", { name: "检测证书" }));
+    await waitFor(() => expect(mocks.opsInspectDomainSsl).toHaveBeenCalledWith("github.com", 443));
+    expect(await screen.findByText(/Sectigo ECC/)).toBeInTheDocument();
+    expect(await screen.findByText("25 天")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "一键续期" }));
+    await user.click(await screen.findByRole("button", { name: "确认执行变更" }));
+    await waitFor(() =>
+      expect(mocks.opsIssueOrRenewCert).toHaveBeenCalledWith(
+        expect.objectContaining({ connectionId: "ssh-1", renewOnly: true, confirmed: true }),
+      ),
+    );
+
+    // 3) 网页监控：添加飞书通知通道 -> 添加监控任务 -> 刷新探测并校验状态与耗时
+    await user.click(screen.getByRole("button", { name: "网页监控" }));
+    await user.click(await screen.findByRole("button", { name: "通知设置" }));
+    await user.click(await screen.findByRole("button", { name: "添加通知" }));
+    await user.type(screen.getByPlaceholderText("通道名称（如 飞书运维群）"), "飞书运维群");
+    await user.type(
+      screen.getByPlaceholderText("https://open.feishu.cn/open-apis/bot/v2/hook/..."),
+      "https://open.feishu.cn/open-apis/bot/v2/hook/demo",
+    );
+    await user.click(screen.getByRole("button", { name: "保存通道" }));
+    expect(await screen.findByText("飞书运维群")).toBeInTheDocument();
+    await user.click(screen.getByLabelText("关闭通知弹窗"));
+
+    await user.click(screen.getByRole("button", { name: "添加监控" }));
+    await user.type(screen.getByPlaceholderText("官网"), "公司官网");
+    const urlInput = screen.getByPlaceholderText("https://example.com");
+    await user.clear(urlInput);
+    await user.type(urlInput, "https://example.com");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(await screen.findByText("公司官网")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() => expect(mocks.opsMonitorCheckNow).toHaveBeenCalledWith(null));
+    expect(await screen.findByText("42 ms")).toBeInTheDocument();
+    expect(screen.getByText("正常 1")).toBeInTheDocument();
+
+    // 4) 内网穿透：创建并启动 -> 显示公网 HTTPS 地址 -> 停止
+    await user.click(screen.getByRole("button", { name: "内网穿透" }));
+    await user.click(await screen.findByRole("button", { name: "新建连接" }));
+    await user.type(screen.getByPlaceholderText("例如 本地网站"), "本地演示");
+    await user.click(screen.getByRole("button", { name: "创建并启动" }));
+    await waitFor(() =>
+      expect(mocks.opsTunnelSave).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "本地演示", provider: "cloudflare", startImmediately: true }),
+      ),
+    );
+    expect(await screen.findByText("https://demo.trycloudflare.com")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "停止" }));
+    await waitFor(() => expect(mocks.opsTunnelStop).toHaveBeenCalledWith("tun-1"));
+    expect(await screen.findByText("已停止")).toBeInTheDocument();
+  }, 15000);
 });
