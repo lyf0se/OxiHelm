@@ -19,6 +19,7 @@ import {
 import { AiCopilotDrawer } from "./components/AiCopilotDrawer";
 import { ConnectionModal } from "./components/ConnectionModal";
 import { OnboardingTour, TOUR_STORAGE_KEY } from "./components/OnboardingTour";
+import { OxiHelmLogo } from "./components/OxiHelmLogo";
 import { VaultGate } from "./components/VaultGate";
 import { isTauriRuntime, oxiBridge } from "./lib/bridge";
 import {
@@ -443,17 +444,7 @@ export function App() {
       onClick={() => setActiveNav("home")}
       className="flex items-center gap-2.5 text-left"
     >
-      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent text-accent-fg shadow-xs">
-        <svg viewBox="0 0 128 128" aria-hidden="true" className="h-5 w-5">
-          <g stroke="currentColor" strokeWidth="10" strokeLinecap="round">
-            <line x1="64" y1="18" x2="64" y2="110" />
-            <line x1="24" y1="41" x2="104" y2="87" />
-            <line x1="104" y1="41" x2="24" y2="87" />
-          </g>
-          <circle cx="64" cy="64" r="31" fill="none" stroke="currentColor" strokeWidth="10" />
-          <circle cx="64" cy="64" r="11" className="fill-accent stroke-current" strokeWidth="7" />
-        </svg>
-      </span>
+      <OxiHelmLogo className="h-8 w-8 shrink-0" />
       <span className="text-[15px] font-bold tracking-tight text-slate-100">OxiHelm</span>
     </button>
   );

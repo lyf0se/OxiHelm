@@ -28,6 +28,7 @@ import {
   Terminal,
   Upload,
 } from "lucide-react";
+import { OxiHelmLogo } from "../components/OxiHelmLogo";
 import { RiskConfirmModal } from "../components/RiskConfirmModal";
 import { oxiBridge } from "../lib/bridge";
 import {
@@ -1736,17 +1737,7 @@ export function SettingsWorkbench({
             <div className="space-y-4 rounded-2xl border border-slate-800 bg-surface p-6">
               <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-800 bg-panel px-5 py-4">
                 <div className="flex items-center gap-3.5">
-                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-accent text-accent-fg shadow-xs">
-                    <svg viewBox="0 0 128 128" aria-hidden="true" className="h-6 w-6">
-                      <g stroke="currentColor" strokeWidth="10" strokeLinecap="round">
-                        <line x1="64" y1="18" x2="64" y2="110" />
-                        <line x1="24" y1="41" x2="104" y2="87" />
-                        <line x1="104" y1="41" x2="24" y2="87" />
-                      </g>
-                      <circle cx="64" cy="64" r="31" fill="none" stroke="currentColor" strokeWidth="10" />
-                      <circle cx="64" cy="64" r="11" className="fill-accent stroke-current" strokeWidth="7" />
-                    </svg>
-                  </div>
+                  <OxiHelmLogo className="h-11 w-11 shrink-0" />
                   <div>
                     <div className="text-sm font-bold text-slate-100">OxiHelm</div>
                     <div className="mt-0.5 text-xs text-slate-500">
@@ -1880,17 +1871,7 @@ export function SettingsWorkbench({
           {shouldShow("about") && (
             <div className="space-y-4 rounded-2xl border border-slate-800 bg-surface p-6">
               <div className="flex items-start gap-4 rounded-xl border border-slate-800 bg-panel p-5">
-                <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-accent text-white shadow-sm">
-                  <svg viewBox="0 0 128 128" aria-hidden="true" className="h-8 w-8">
-                    <g stroke="currentColor" strokeWidth="10" strokeLinecap="round">
-                      <line x1="64" y1="18" x2="64" y2="110" />
-                      <line x1="24" y1="41" x2="104" y2="87" />
-                      <line x1="104" y1="41" x2="24" y2="87" />
-                    </g>
-                    <circle cx="64" cy="64" r="31" fill="none" stroke="currentColor" strokeWidth="10" />
-                    <circle cx="64" cy="64" r="11" className="fill-accent stroke-current" strokeWidth="7" />
-                  </svg>
-                </div>
+                <OxiHelmLogo className="h-14 w-14 shrink-0" />
                 <div className="space-y-1">
                   <h2 className="text-lg font-bold text-slate-100">OxiHelm（锈舵）</h2>
                   <div className="text-xs font-medium text-slate-300">

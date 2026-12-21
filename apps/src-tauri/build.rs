@@ -24,6 +24,13 @@ const WINDOWS_MANIFEST: &str = r#"
 "#;
 
 fn main() {
+    // 监听图标文件变更，避免更换 icon.ico / icon.png 后 Cargo 复用旧的 Windows resource.lib 缓存
+    println!("cargo:rerun-if-changed=icons");
+    println!("cargo:rerun-if-changed=icons/icon.ico");
+    println!("cargo:rerun-if-changed=icons/icon.png");
+    println!("cargo:rerun-if-changed=icons/32x32.png");
+    println!("cargo:rerun-if-changed=icons/128x128.png");
+
     // 驱动 Tauri 2 资源打包、图标嵌入、DPI 感知清单与权限能力校验
     let windows = tauri_build::WindowsAttributes::new().app_manifest(WINDOWS_MANIFEST);
     tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows))
