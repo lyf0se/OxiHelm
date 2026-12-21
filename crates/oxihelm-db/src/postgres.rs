@@ -234,10 +234,9 @@ pub async fn execute_query(
                 .collect();
 
             if columns.is_empty() {
-                let affected = client
-                    .execute(&stmt, &[])
-                    .await
-                    .map_err(|e| OxiError::Execution(format!("PostgreSQL 执行失败: {e}")))?;
+                let affected = client.execute(&stmt, &[]).await.map_err(|e| {
+                    OxiError::Execution(format!("PostgreSQL 执行失败: {}", format_pg_error(&e)))
+                })?;
                 let elapsed_ms = start.elapsed().as_millis() as u64;
                 return Ok(DbQueryResult {
                     columns: vec![],
@@ -249,10 +248,9 @@ pub async fn execute_query(
                 });
             }
 
-            let raw_rows = client
-                .query(&stmt, &[])
-                .await
-                .map_err(|e| OxiError::Execution(format!("PostgreSQL 查询失败: {e}")))?;
+            let raw_rows = client.query(&stmt, &[]).await.map_err(|e| {
+                OxiError::Execution(format!("PostgreSQL 查询失败: {}", format_pg_error(&e)))
+            })?;
             let truncated = raw_rows.len() > MAX_PREVIEW_ROWS;
             let col_len = columns.len();
             let mut rows = Vec::with_capacity(raw_rows.len().min(MAX_PREVIEW_ROWS));
@@ -281,16 +279,38 @@ pub async fn execute_query(
             })
         }
         Err(prep_err) => {
-            let err_str = prep_err.to_string();
-            // 多语句脚本无法走 Extended Prepared Statement，回落至 Simple Query 协议
-            if err_str.contains("multiple commands") {
+            // 读取真实 SQLSTATE 与服务端 detail/message，避免只输出笼统的 `db error`
+            let pg_code = prep_err.code().map(|c| c.code()).unwrap_or("");
+            let err_detail = format_pg_error(&prep_err);
+            // 多语句脚本（SQLSTATE 42601: cannot insert multiple commands into a prepared statement）
+            // 无法走 Extended Prepared Statement，回落至 Simple Query 协议
+            if pg_code == "42601"
+                || err_detail.contains("multiple commands")
+                || trimmed.contains(';')
+            {
                 execute_simple_query(&client, trimmed, start).await
             } else {
                 Err(OxiError::Execution(format!(
-                    "PostgreSQL 执行失败: {err_str}"
+                    "PostgreSQL 执行失败: {err_detail}"
                 )))
             }
         }
+    }
+}
+
+fn format_pg_error(err: &tokio_postgres::Error) -> String {
+    if let Some(db_err) = err.as_db_error() {
+        if let Some(detail) = db_err.detail() {
+            format!(
+                "[{}] {}（{detail}）",
+                db_err.code().code(),
+                db_err.message()
+            )
+        } else {
+            format!("[{}] {}", db_err.code().code(), db_err.message())
+        }
+    } else {
+        err.to_string()
     }
 }
 
@@ -299,10 +319,12 @@ async fn execute_simple_query(
     sql: &str,
     start: Instant,
 ) -> OxiResult<DbQueryResult> {
-    let msgs = client
-        .simple_query(sql)
-        .await
-        .map_err(|e| OxiError::Execution(format!("PostgreSQL 多语句执行失败: {e}")))?;
+    let msgs = client.simple_query(sql).await.map_err(|e| {
+        OxiError::Execution(format!(
+            "PostgreSQL 多语句执行失败: {}",
+            format_pg_error(&e)
+        ))
+    })?;
 
     let mut columns: Vec<String> = Vec::new();
     let mut rows: Vec<Vec<JsonValue>> = Vec::new();

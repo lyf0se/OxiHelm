@@ -1109,22 +1109,33 @@ async fn live_postgres_full_flow() {
     let core = OxiHelmCore::open_at(&dir).unwrap();
     core.vault_initialize("LivePgVault#2026").unwrap();
 
+    let target_name = "真机 PostgreSQL";
     let conn = core
         .save_connection(SaveConnectionInput {
             id: None,
-            name: "真机 PostgreSQL".to_string(),
+            name: target_name.to_string(),
             kind: ConnectionKind::Postgres,
             env: EnvironmentTag::Dev,
             host,
             port,
             username: Some(user),
-            database: Some(db),
-            secret_payload: pass,
+            database: Some(db.clone()),
+            secret_payload: pass.clone(),
             color: Some("#336791".to_string()),
             notes: None,
         })
         .unwrap();
 
+    // 1. 保险库零明文落盘检查
+    if let Some(ref p) = pass {
+        if !p.is_empty() {
+            let disk_bytes = std::fs::read(dir.join("oxihelm_vault.db")).unwrap();
+            assert_bytes_absent(&disk_bytes, p, "PostgreSQL 密码");
+            println!("[PG] 保险库零明文落盘验证通过");
+        }
+    }
+
+    // 2. 连通性探测
     let ping = core.db_test_connection(&conn.id).await.unwrap();
     assert!(ping.ok);
     println!(
@@ -1132,36 +1143,225 @@ async fn live_postgres_full_flow() {
         ping.server_version, ping.elapsed_ms
     );
 
-    let tree = core.db_schema_tree(&conn.id).await.unwrap();
-    assert!(!tree.databases.is_empty());
-    println!("[PG] 发现 {} 个数据库", tree.databases.len());
+    let schema = format!("oxihelm_live_{}", unique_suffix());
+    let conn_id = conn.id.clone();
+    let db_name = db.clone();
 
-    let query = core
-        .db_execute_query(DbQueryInput {
-            connection_id: conn.id.clone(),
-            database: None,
-            sql: "SELECT 1 AS ok, 12345.60::numeric(10,2) AS amt, 1864293847261923456::bigint AS big_id, NULL::text AS empty_col".to_string(),
-            confirmed: false,
+    let test_body = async {
+        // 3. 创建隔离临时 Schema 与全类型表
+        core.db_execute_query(DbQueryInput {
+            connection_id: conn_id.clone(),
+            database: Some(db_name.clone()),
+            sql: format!("CREATE SCHEMA \"{schema}\""),
+            confirmed: true,
             confirm_phrase: None,
         })
         .await
-        .unwrap();
-    assert_eq!(query.rows[0][0], json!(1));
-    assert_eq!(query.rows[0][1], json!("12345.60"));
-    assert_eq!(query.rows[0][2], json!("1864293847261923456"));
-    assert!(query.rows[0][3].is_null());
+        .map_err(|e| format!("创建临时 schema 失败: {e}"))?;
 
-    // L2 未确认 DROP 拦截验证
-    let blocked = core
+        core.db_execute_query(DbQueryInput {
+            connection_id: conn_id.clone(),
+            database: Some(db_name.clone()),
+            sql: format!(
+                "CREATE TABLE \"{schema}\".\"items\" (
+                    id SERIAL PRIMARY KEY,
+                    small_v SMALLINT NOT NULL,
+                    big_id BIGINT NOT NULL,
+                    flag BOOLEAN NOT NULL,
+                    score DOUBLE PRECISION NOT NULL,
+                    amount NUMERIC(12, 4) NOT NULL,
+                    meta JSONB NOT NULL,
+                    uid UUID NOT NULL,
+                    d DATE NOT NULL,
+                    ts TIMESTAMPTZ NOT NULL,
+                    raw_bin BYTEA NOT NULL,
+                    str_num TEXT NOT NULL,
+                    empty_note TEXT
+                )"
+            ),
+            confirmed: true,
+            confirm_phrase: None,
+        })
+        .await
+        .map_err(|e| format!("创建全类型验证表失败: {e}"))?;
+
+        core.db_execute_query(DbQueryInput {
+            connection_id: conn_id.clone(),
+            database: Some(db_name.clone()),
+            sql: format!("COMMENT ON TABLE \"{schema}\".\"items\" IS 'OxiHelm 真机验证表'"),
+            confirmed: true,
+            confirm_phrase: None,
+        })
+        .await
+        .map_err(|e| format!("设置表注释失败: {e}"))?;
+
+        // 4. 对象树发现验证
+        let tree = core
+            .db_schema_tree(&conn_id)
+            .await
+            .map_err(|e| format!("获取对象树失败: {e}"))?;
+        let cur_db = tree
+            .databases
+            .iter()
+            .find(|d| d.name == db_name)
+            .ok_or_else(|| format!("对象树中未找到当前库 {db_name}"))?;
+        let tbl_key = format!("{schema}.items");
+        let tbl_node = cur_db
+            .tables
+            .iter()
+            .find(|t| t.name == tbl_key)
+            .ok_or_else(|| format!("对象树中未发现新建表 {tbl_key}"))?;
+        if tbl_node.comment.as_deref() != Some("OxiHelm 真机验证表") {
+            return Err(format!("表注释不匹配: {:?}", tbl_node.comment));
+        }
+        println!(
+            "[PG] 对象树发现 `{tbl_key}` 且注释匹配（共 {} 个库）",
+            tree.databases.len()
+        );
+
+        // 5. 多语句脚本（触发 Simple Query 自动降级）
+        let insert_res = core
+            .db_execute_query(DbQueryInput {
+                connection_id: conn_id.clone(),
+                database: Some(db_name.clone()),
+                sql: format!(
+                    "INSERT INTO \"{schema}\".\"items\" (small_v, big_id, flag, score, amount, meta, uid, d, ts, raw_bin, str_num, empty_note)
+                     VALUES (7, 1864293847261923456, TRUE, 98.5, 12345.6000, '{{\"engine\":\"pg18\",\"ok\":true}}'::jsonb, 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', DATE '2026-12-21', TIMESTAMPTZ '2026-12-21 12:30:00+00', E'\\\\xdeadbeef', '42', NULL);
+                     INSERT INTO \"{schema}\".\"items\" (small_v, big_id, flag, score, amount, meta, uid, d, ts, raw_bin, str_num, empty_note)
+                     VALUES (-3, 42, FALSE, 0.25, -0.0050, '[]'::jsonb, '11111111-2222-3333-4444-555555555555', DATE '2026-01-02', NOW(), E'\\\\x0102', 'hello', 'note');"
+                ),
+                confirmed: true,
+                confirm_phrase: None,
+            })
+            .await
+            .map_err(|e| format!("多语句 INSERT 失败: {e}"))?;
+        if insert_res.affected_rows != 2 {
+            return Err(format!("期望影响 2 行，实际 {}", insert_res.affected_rows));
+        }
+        println!(
+            "[PG] 多语句 Simple Query 写入成功：影响 {} 行 ({} ms)",
+            insert_res.affected_rows, insert_res.elapsed_ms
+        );
+
+        // 6. 全类型 Extended Query 映射验证
+        let q = core
+            .db_execute_query(DbQueryInput {
+                connection_id: conn_id.clone(),
+                database: Some(db_name.clone()),
+                sql: format!(
+                    "SELECT id, small_v, big_id, flag, score, amount, meta, uid, d, ts, raw_bin, str_num, empty_note
+                     FROM \"{schema}\".\"items\" ORDER BY id ASC"
+                ),
+                confirmed: false,
+                confirm_phrase: None,
+            })
+            .await
+            .map_err(|e| format!("全类型查询失败: {e}"))?;
+        if q.rows.len() != 2 {
+            return Err(format!("期望返回 2 行，实际 {}", q.rows.len()));
+        }
+        let r0 = &q.rows[0];
+        let r1 = &q.rows[1];
+        if r0[0] != json!(1)
+            || r0[1] != json!(7)
+            || r0[2] != json!("1864293847261923456")
+            || r0[3] != json!(true)
+            || r0[4] != json!(98.5)
+            || r0[5] != json!("12345.6000")
+            || r0[6] != json!({"engine": "pg18", "ok": true})
+            || r0[7] != json!("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11")
+            || r0[8] != json!("2026-12-21")
+            || !r0[9].as_str().map(|s| !s.is_empty()).unwrap_or(false)
+            || r0[10] != json!("<BINARY 4 bytes>")
+            || r0[11] != json!("42")
+            || !r0[12].is_null()
+        {
+            return Err(format!("第一行类型映射不符合预期: {r0:?}"));
+        }
+        if r1[1] != json!(-3)
+            || r1[2] != json!(42)
+            || r1[3] != json!(false)
+            || r1[5] != json!("-0.0050")
+            || r1[6] != json!([])
+            || r1[10] != json!("<BINARY 2 bytes>")
+            || r1[12] != json!("note")
+        {
+            return Err(format!("第二行类型映射不符合预期: {r1:?}"));
+        }
+        println!("[PG] 全 13 列类型映射验证全部通过（NUMERIC/BIGINT/JSONB/UUID/DATE/TIMESTAMPTZ/BYTEA/NULL 零丢精度）");
+
+        // 7. L1 / L2 风控守卫验证
+        let update_blocked = core
+            .db_execute_query(DbQueryInput {
+                connection_id: conn_id.clone(),
+                database: Some(db_name.clone()),
+                sql: format!("UPDATE \"{schema}\".\"items\" SET empty_note = 'updated' WHERE id = 1"),
+                confirmed: false,
+                confirm_phrase: None,
+            })
+            .await;
+        if !matches!(update_blocked, Err(OxiError::RiskBlocked(_))) {
+            return Err(format!("期望未确认 UPDATE 被拦截，实际: {update_blocked:?}"));
+        }
+
+        let update_ok = core
+            .db_execute_query(DbQueryInput {
+                connection_id: conn_id.clone(),
+                database: Some(db_name.clone()),
+                sql: format!("UPDATE \"{schema}\".\"items\" SET empty_note = 'updated' WHERE id = 1"),
+                confirmed: true,
+                confirm_phrase: None,
+            })
+            .await
+            .map_err(|e| format!("已确认 UPDATE 失败: {e}"))?;
+        if update_ok.affected_rows != 1 {
+            return Err(format!("期望 UPDATE 影响 1 行，实际 {}", update_ok.affected_rows));
+        }
+
+        let drop_blocked = core
+            .db_execute_query(DbQueryInput {
+                connection_id: conn_id.clone(),
+                database: Some(db_name.clone()),
+                sql: format!("DROP SCHEMA \"{schema}\" CASCADE"),
+                confirmed: true,
+                confirm_phrase: Some("WRONG_PHRASE".to_string()),
+            })
+            .await;
+        if !matches!(drop_blocked, Err(OxiError::RiskBlocked(_))) {
+            return Err(format!("期望错口令 DROP SCHEMA 被拦截，实际: {drop_blocked:?}"));
+        }
+        println!("[PG] L1 UPDATE 与 L2 DROP SCHEMA 风控守卫全部命中");
+
+        Ok(())
+    }
+    .await;
+
+    // 8. 无论断言成功或失败均彻底清理临时 Schema
+    let cleanup = core
+        .db_execute_query(DbQueryInput {
+            connection_id: conn.id.clone(),
+            database: Some(db.clone()),
+            sql: format!("DROP SCHEMA IF EXISTS \"{schema}\" CASCADE"),
+            confirmed: true,
+            confirm_phrase: Some(target_name.to_string()),
+        })
+        .await;
+    let remain = core
         .db_execute_query(DbQueryInput {
             connection_id: conn.id,
-            database: None,
-            sql: "DROP TABLE oxihelm_nonexistent_guard_check".to_string(),
+            database: Some(db),
+            sql: format!(
+                "SELECT schema_name FROM information_schema.schemata WHERE schema_name = '{schema}'"
+            ),
             confirmed: false,
             confirm_phrase: None,
         })
         .await;
-    assert!(matches!(blocked, Err(OxiError::RiskBlocked(_))));
-
     let _ = std::fs::remove_dir_all(&dir);
+
+    test_body.unwrap();
+    cleanup.unwrap();
+    let remain_res = remain.unwrap();
+    assert_eq!(remain_res.rows.len(), 0, "临时 schema 清理后仍存在残留！");
+    println!("[PG] 临时 schema `{schema}` 已彻底清理，残留验证 0 行");
 }
