@@ -9,12 +9,14 @@ use oxihelm_ai::{assess_command_risk, chat_completion, test_provider_connection}
 use oxihelm_ops::SshSessionManager;
 use oxihelm_types::{
     ActionDomain, AiChatInput, AiChatReply, AiConfigView, AppOverview, ConnectionSummary,
-    DbQueryInput, DbQueryResult, DbSchemaTree, DbTestResult, EnvironmentTag, HostMetricsSnapshot,
-    HttpRequestInput, HttpResponseResult, ModuleCapability, OxiError, OxiResult, RedisCommandInput,
-    RedisCommandResult, RedisKeyDetail, RedisKeyEntry, RedisScanInput, RiskAssessInput,
-    RiskAssessment, RiskLevel, SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput,
-    SavedHttpRequest, SftpDeleteInput, SftpListResult, SftpWriteTextInput, SshExecInput,
-    SshExecResult, SshTerminalOpened, SshTestResult, VaultStatus,
+    DbQueryInput, DbQueryResult, DbSchemaTree, DbTestResult, EnvironmentTag, HashDigestResult,
+    HostMetricsSnapshot, HttpRequestInput, HttpResponseResult, JwtDecodeResult, KillProcessInput,
+    KillProcessResult, ModuleCapability, OxiError, OxiResult, ParsedOtpAuthUri, PasswordGenOptions,
+    PortProcessInfo, RedisCommandInput, RedisCommandResult, RedisKeyDetail, RedisKeyEntry,
+    RedisScanInput, RiskAssessInput, RiskAssessment, RiskLevel, SaveAiConfigInput,
+    SaveConnectionInput, SaveHttpRequestInput, SaveTotpInput, SavedHttpRequest, SftpDeleteInput,
+    SftpListResult, SftpWriteTextInput, SshExecInput, SshExecResult, SshTerminalOpened,
+    SshTestResult, TcpProbeResult, TotpAccountView, TotpCodeSnapshot, VaultStatus,
 };
 use oxihelm_vault::VaultStore;
 
@@ -547,6 +549,126 @@ impl OxiHelmCore {
         )
         .await
     }
+
+    // -----------------------------------------------------------------------
+    // 本地离线工具箱（Phase 2.1：端口查杀 / 加密 2FA / 开发转换器 / TCP 探测）
+    // -----------------------------------------------------------------------
+
+    /// 扫描本机当前监听 TCP 端口及进程信息。
+    pub fn toolbox_list_ports(
+        &self,
+        filter_port: Option<u16>,
+        query: Option<&str>,
+    ) -> OxiResult<Vec<PortProcessInfo>> {
+        oxihelm_toolbox::ports::list_listening_ports(filter_port, query)
+    }
+
+    /// 安全终止监听进程（强制经 Rust 服务端风控校验：`kill` 为 L1，`kill -9` 为 L2 需输入 `PID:<pid>`）。
+    pub fn toolbox_kill_process(&self, input: KillProcessInput) -> OxiResult<KillProcessResult> {
+        let pseudo_cmd = if input.force {
+            format!("kill -9 {}", input.pid)
+        } else {
+            format!("kill {}", input.pid)
+        };
+        let target_name = format!("PID:{}", input.pid);
+        self.enforce_risk_guard(
+            ActionDomain::Shell,
+            &pseudo_cmd,
+            EnvironmentTag::Dev,
+            &target_name,
+            input.confirmed,
+            input.confirm_phrase.as_deref(),
+        )?;
+        oxihelm_toolbox::ports::kill_process(input.pid, input.force)
+    }
+
+    /// 读取已加密保存的 2FA 账号并在内存中实时计算当前动态口令（绝不返回明文密钥）。
+    pub fn toolbox_list_totp_codes(&self) -> OxiResult<Vec<TotpCodeSnapshot>> {
+        let entries = {
+            let guard = self
+                .vault
+                .lock()
+                .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
+            guard.list_totp_entries_with_secret()?
+        };
+
+        let mut snapshots = Vec::with_capacity(entries.len());
+        for (view, secret) in entries {
+            let (code, remaining_secs) = oxihelm_toolbox::totp::generate_totp_now(
+                &secret,
+                view.algorithm,
+                view.digits,
+                view.period,
+            )?;
+            snapshots.push(TotpCodeSnapshot {
+                id: view.id,
+                issuer: view.issuer,
+                account: view.account,
+                code,
+                period: view.period,
+                remaining_secs,
+                digits: view.digits,
+            });
+        }
+        Ok(snapshots)
+    }
+
+    /// 保存或更新 2FA 账号（新建时先校验 Base32 密钥合法性，再 AES-256-GCM 加密入库）。
+    pub fn toolbox_save_totp(&self, input: SaveTotpInput) -> OxiResult<TotpAccountView> {
+        let trimmed = input.secret_base32.trim();
+        if !trimmed.is_empty() {
+            oxihelm_toolbox::totp::decode_base32(trimmed)?;
+        }
+        let guard = self
+            .vault
+            .lock()
+            .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
+        guard.save_totp_entry(input)
+    }
+
+    /// 删除指定 2FA 账号。
+    pub fn toolbox_delete_totp(&self, id: &str) -> OxiResult<()> {
+        let guard = self
+            .vault
+            .lock()
+            .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
+        guard.delete_totp_entry(id)
+    }
+
+    /// 解析 `otpauth://totp/...` 二维码 URI。
+    pub fn toolbox_parse_otpauth_uri(&self, uri: &str) -> OxiResult<ParsedOtpAuthUri> {
+        oxihelm_toolbox::totp::parse_otpauth_uri(uri)
+    }
+
+    /// 离线解码 JWT。
+    pub fn toolbox_decode_jwt(&self, token: &str) -> OxiResult<JwtDecodeResult> {
+        oxihelm_toolbox::devtools::decode_jwt(token)
+    }
+
+    /// 计算输入文本的 SHA-1 / SHA-256 / SHA-512 哈希摘要。
+    pub fn toolbox_compute_hashes(&self, text: &str) -> HashDigestResult {
+        oxihelm_toolbox::devtools::compute_hashes(text)
+    }
+
+    /// 使用系统安全随机源生成强密码列表。
+    pub fn toolbox_generate_passwords(&self, opts: PasswordGenOptions) -> OxiResult<Vec<String>> {
+        oxihelm_toolbox::devtools::generate_passwords(&opts)
+    }
+
+    /// 批量生成 UUID v4。
+    pub fn toolbox_generate_uuids(&self, count: usize) -> Vec<String> {
+        oxihelm_toolbox::devtools::generate_uuids(count)
+    }
+
+    /// 异步执行 DNS 解析与 TCP 端口连通性探测。
+    pub async fn toolbox_probe_tcp(
+        &self,
+        host: &str,
+        port: u16,
+        timeout_ms: u64,
+    ) -> OxiResult<TcpProbeResult> {
+        oxihelm_toolbox::devtools::probe_tcp(host, port, timeout_ms).await
+    }
 }
 
 /// 决定本地数据目录：若可执行文件或工作目录旁存在 `oxihelm-data` 则启用便携模式，
@@ -608,11 +730,20 @@ fn default_module_capabilities() -> Vec<ModuleCapability> {
                 .to_string(),
         },
         ModuleCapability {
+            id: "toolbox".to_string(),
+            name: "本地离线工具箱".to_string(),
+            phase: "Phase 2.1".to_string(),
+            ready: true,
+            description: "已接入端口查杀（风控守卫）、加密 2FA TOTP、JWT/哈希/密码生成与 TCP 探测"
+                .to_string(),
+        },
+        ModuleCapability {
             id: "runtime".to_string(),
-            name: "本地软件服务与工具箱".to_string(),
-            phase: "Phase 2/3".to_string(),
+            name: "本地软件服务与生态扩展".to_string(),
+            phase: "Phase 3".to_string(),
             ready: false,
-            description: "端口查杀、2FA、多版本本地服务管理、CLI 与内置 MCP Server".to_string(),
+            description: "多版本本地服务管理、MITM 抓包回放、压测引擎、CLI 与内置 MCP Server"
+                .to_string(),
         },
     ]
 }

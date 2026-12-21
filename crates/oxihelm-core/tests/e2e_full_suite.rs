@@ -1067,3 +1067,178 @@ async fn e2e_byok_ai_to_real_sqlite_execution_loop() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ===========================================================================
+// 7. Phase 2.1 本地离线工具箱全链路端到端测试（端口查杀风控 + 加密 2FA + 开发工具）
+// ===========================================================================
+
+#[tokio::test]
+async fn e2e_toolbox_ports_totp_and_devtools_flow() {
+    use oxihelm_types::{KillProcessInput, PasswordGenOptions, SaveTotpInput, TotpAlgorithm};
+
+    struct ChildGuard(Option<std::process::Child>);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut c) = self.0.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+
+    let dir = unique_temp_dir("toolbox");
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("ToolboxPass#2026").unwrap();
+
+    // 1. 加密 2FA TOTP 全闭环 + 磁盘零明文密钥校验
+    let secret = "JBSWY3DPEHPK3PXPOXIHELM2";
+    let parsed = core
+        .toolbox_parse_otpauth_uri(&format!(
+            "otpauth://totp/OxiHelm:tester@local?secret={secret}&issuer=OxiHelm&algorithm=SHA1&digits=6&period=30"
+        ))
+        .unwrap();
+    assert_eq!(parsed.issuer, "OxiHelm");
+    assert_eq!(parsed.secret_base32, secret);
+
+    let saved = core
+        .toolbox_save_totp(SaveTotpInput {
+            id: None,
+            issuer: parsed.issuer,
+            account: parsed.account,
+            secret_base32: parsed.secret_base32,
+            algorithm: TotpAlgorithm::Sha1,
+            digits: 6,
+            period: 30,
+        })
+        .unwrap();
+
+    let raw_db = std::fs::read(dir.join("oxihelm_vault.db")).unwrap();
+    assert_bytes_absent(&raw_db, secret, "2FA Base32 密钥");
+
+    let codes = core.toolbox_list_totp_codes().unwrap();
+    assert_eq!(codes.len(), 1);
+    assert_eq!(codes[0].code.len(), 6);
+    assert!(codes[0].code.chars().all(|c| c.is_ascii_digit()));
+    assert!(codes[0].remaining_secs >= 1 && codes[0].remaining_secs <= 30);
+
+    core.toolbox_delete_totp(&saved.id).unwrap();
+    assert!(core.toolbox_list_totp_codes().unwrap().is_empty());
+
+    // 2. 真实回环 TCP 监听 + TCP 探测 + 本机端口列表扫描
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listen_port = listener.local_addr().unwrap().port();
+    let probe = core
+        .toolbox_probe_tcp("127.0.0.1", listen_port, 2000)
+        .await
+        .unwrap();
+    assert!(probe.reachable);
+
+    let found_ports = core.toolbox_list_ports(Some(listen_port), None).unwrap();
+    assert!(
+        found_ports.iter().any(|p| p.port == listen_port),
+        "端口扫描未发现当前进程监听的真实回环端口 {listen_port}"
+    );
+    drop(listener);
+
+    // 3. 孤立占位子进程：验证 L1/L2 风控拦截与正确口令强杀闭环（无黑框、自动清理）
+    #[cfg(target_os = "windows")]
+    let mut spawn_cmd = {
+        use std::os::windows::process::CommandExt;
+        let mut c = std::process::Command::new("powershell");
+        c.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 30"]);
+        c.creation_flags(0x0800_0000);
+        c
+    };
+    #[cfg(not(target_os = "windows"))]
+    let mut spawn_cmd = {
+        let mut c = std::process::Command::new("sleep");
+        c.arg("30");
+        c
+    };
+
+    let child = spawn_cmd.spawn().unwrap();
+    let pid = child.id();
+    let mut guard = ChildGuard(Some(child));
+
+    // 未确认 L1 拦截
+    assert!(matches!(
+        core.toolbox_kill_process(KillProcessInput {
+            pid,
+            process_name: "dummy".to_string(),
+            force: false,
+            confirmed: false,
+            confirm_phrase: None,
+        }),
+        Err(oxihelm_types::OxiError::RiskBlocked(_))
+    ));
+
+    // L2 强杀错误口令拦截
+    assert!(matches!(
+        core.toolbox_kill_process(KillProcessInput {
+            pid,
+            process_name: "dummy".to_string(),
+            force: true,
+            confirmed: true,
+            confirm_phrase: Some("WRONG_PID".to_string()),
+        }),
+        Err(oxihelm_types::OxiError::RiskBlocked(_))
+    ));
+
+    // 正确口令 `PID:<pid>` 放行终止
+    let killed = core
+        .toolbox_kill_process(KillProcessInput {
+            pid,
+            process_name: "dummy".to_string(),
+            force: true,
+            confirmed: true,
+            confirm_phrase: Some(format!("PID:{pid}")),
+        })
+        .unwrap();
+    assert_eq!(killed.pid, pid);
+
+    // 等待子进程退出确认无残留
+    let mut exited = false;
+    if let Some(child_ref) = guard.0.as_mut() {
+        for _ in 0..30 {
+            if let Ok(Some(_)) = child_ref.try_wait() {
+                exited = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    assert!(exited, "目标占位子进程 {pid} 在强杀后未按预期退出");
+    guard.0 = None;
+
+    // 4. 离线开发工具校验（哈希 / 密码 / UUID / JWT）
+    let digest = core.toolbox_compute_hashes("hello");
+    assert_eq!(
+        digest.sha256,
+        "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+    );
+    let pwds = core
+        .toolbox_generate_passwords(PasswordGenOptions {
+            length: 16,
+            count: 2,
+            uppercase: true,
+            lowercase: true,
+            digits: true,
+            symbols: true,
+        })
+        .unwrap();
+    assert_eq!(pwds.len(), 2);
+    assert_eq!(pwds[0].len(), 16);
+    assert_eq!(core.toolbox_generate_uuids(3).len(), 3);
+
+    // JWT 合法解码验证
+    let jwt_res = core
+        .toolbox_decode_jwt("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJveGloZWxtIn0.sig")
+        .unwrap();
+    assert_eq!(jwt_res.algorithm.as_deref(), Some("HS256"));
+    assert_eq!(
+        jwt_res.payload.get("sub").and_then(|v| v.as_str()),
+        Some("oxihelm")
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

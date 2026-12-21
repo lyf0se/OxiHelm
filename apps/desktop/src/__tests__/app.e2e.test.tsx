@@ -16,6 +16,15 @@ const state = vi.hoisted(() => ({
   password: "",
   connections: [] as ConnectionSummary[],
   httpRequests: [] as SavedHttpRequest[],
+  totpCodes: [] as {
+    id: string;
+    issuer: string;
+    account: string;
+    code: string;
+    period: number;
+    remainingSecs: number;
+    digits: number;
+  }[],
   aiConfig: {
     provider: "deepseek",
     baseUrl: "https://api.deepseek.com/v1",
@@ -31,12 +40,14 @@ function evalRisk(input: RiskAssessInput): RiskAssessment {
   const isDestructive =
     upper.includes("DROP ") ||
     upper.includes("RM ") ||
+    upper.includes("KILL -9") ||
     upper.includes("FLUSHALL") ||
     (upper.includes("DELETE ") && !upper.includes("WHERE"));
   const isWrite =
     isDestructive ||
     upper.startsWith("UPDATE ") ||
     upper.startsWith("DELETE ") ||
+    upper.startsWith("KILL ") ||
     upper.startsWith("POST ") ||
     upper.startsWith("ECHO WRITE");
 
@@ -68,6 +79,7 @@ const mocks = vi.hoisted(() => ({
   sshExecCommand: vi.fn(),
   sftpDelete: vi.fn(),
   aiTestConfig: vi.fn(),
+  toolboxKillProcess: vi.fn(),
 }));
 
 vi.mock("../lib/bridge", () => ({
@@ -253,6 +265,86 @@ vi.mock("../lib/bridge", () => ({
       return { ...state.aiConfig };
     }),
     aiTestConfig: mocks.aiTestConfig,
+    toolboxListPorts: vi.fn(async () => [
+      {
+        protocol: "TCP",
+        localAddr: "127.0.0.1",
+        port: 8080,
+        state: "LISTENING",
+        pid: 4567,
+        processName: "demo-server.exe",
+        isProtected: false,
+      },
+      {
+        protocol: "TCP",
+        localAddr: "0.0.0.0",
+        port: 445,
+        state: "LISTENING",
+        pid: 4,
+        processName: "System",
+        isProtected: true,
+      },
+    ]),
+    toolboxKillProcess: mocks.toolboxKillProcess,
+    toolboxListTotpCodes: vi.fn(async () => [...state.totpCodes]),
+    toolboxSaveTotp: vi.fn(async (input) => {
+      const entry = {
+        id: "totp-1",
+        issuer: input.issuer,
+        account: input.account,
+        code: "123456",
+        period: input.period,
+        remainingSecs: 25,
+        digits: input.digits,
+      };
+      state.totpCodes = [entry];
+      return {
+        id: entry.id,
+        issuer: entry.issuer,
+        account: entry.account,
+        algorithm: input.algorithm,
+        digits: input.digits,
+        period: input.period,
+        createdAt: new Date().toISOString(),
+      };
+    }),
+    toolboxDeleteTotp: vi.fn(async (id: string) => {
+      state.totpCodes = state.totpCodes.filter((t) => t.id !== id);
+    }),
+    toolboxParseOtpAuthUri: vi.fn(async () => ({
+      issuer: "GitHub",
+      account: "dev@oxihelm.local",
+      secretBase32: "JBSWY3DPEHPK3PXP",
+      algorithm: "sha1",
+      digits: 6,
+      period: 30,
+    })),
+    toolboxDecodeJwt: vi.fn(async () => ({
+      header: { alg: "HS256", typ: "JWT" },
+      payload: { sub: "oxihelm" },
+      signatureB64: "sig",
+      algorithm: "HS256",
+      issuedAt: null,
+      expiresAt: null,
+      expired: false,
+      remainingHint: "剩余有效 1 小时 0 分钟",
+    })),
+    toolboxComputeHashes: vi.fn(async () => ({
+      sha1: "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d",
+      sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+      sha512: "9b71d224bd62f3785d96d46ad3ea3d73319bfbc2890caadae2dff72519673ca7",
+      byteLen: 5,
+    })),
+    toolboxGeneratePasswords: vi.fn(async () => ["Oxi#Pass!2026AbCd"]),
+    toolboxGenerateUuids: vi.fn(async () => ["550e8400-e29b-41d4-a716-446655440000"]),
+    toolboxProbeTcp: vi.fn(async (host: string, port: number) => ({
+      host,
+      port,
+      reachable: true,
+      elapsedMs: 3,
+      resolvedIps: ["127.0.0.1"],
+      message: "端口可达",
+    })),
     aiChat: vi.fn(async () => ({
       reply: "建议先查询表数据：",
       model: "deepseek-chat",
@@ -565,5 +657,49 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     await user.click(runActionBtn);
     await user.click(await screen.findByRole("button", { name: "放行执行" }));
     expect(await within(aiPanel).findByRole("button", { name: "发给 AI 分析" })).toBeInTheDocument();
+  });
+
+  it("6. 本地离线工具箱：端口强杀 L2 风控弹窗、2FA URI 解析与哈希/密码生成", async () => {
+    state.totpCodes = [];
+    mocks.toolboxKillProcess.mockResolvedValue({ pid: 4567, message: "已发送强制终止信号给进程 PID 4567" });
+
+    const user = userEvent.setup();
+    await unlockFreshApp(user);
+
+    await user.click(screen.getByRole("button", { name: "工具箱" }));
+    expect(await screen.findByText("demo-server.exe")).toBeInTheDocument();
+    expect(screen.getByText("系统保护")).toBeInTheDocument();
+
+    // 触发强杀 -9 -> L2 口令 PID:4567 确认后调用后端
+    await user.click(screen.getByRole("button", { name: "强杀 -9" }));
+    const confirmKillBtn = await screen.findByRole("button", { name: "确认解锁并执行高危操作" });
+    expect(confirmKillBtn).toBeDisabled();
+    await user.type(screen.getByPlaceholderText("请输入 PID:4567"), "PID:4567");
+    await user.click(confirmKillBtn);
+    await waitFor(() =>
+      expect(mocks.toolboxKillProcess).toHaveBeenCalledWith(
+        expect.objectContaining({ pid: 4567, force: true, confirmed: true, confirmPhrase: "PID:4567" }),
+      ),
+    );
+
+    // 2FA 验证器：解析 URI 并保存后显示动态口令
+    await user.click(screen.getByRole("button", { name: "2FA 验证器" }));
+    await user.type(
+      screen.getByPlaceholderText(/otpauth:\/\/totp/),
+      "otpauth://totp/GitHub:dev@oxihelm.local?secret=JBSWY3DPEHPK3PXP",
+    );
+    await user.click(screen.getByRole("button", { name: "解析 URI" }));
+    await user.click(screen.getByRole("button", { name: "加密保存账号" }));
+    expect(await screen.findByText("123 456")).toBeInTheDocument();
+
+    // JWT · 哈希 · 密钥：验证哈希计算与安全密码生成
+    await user.click(screen.getByRole("button", { name: "JWT · 哈希 · 密钥" }));
+    await user.type(screen.getByPlaceholderText("输入任意 UTF-8 文本..."), "hello");
+    await user.click(screen.getByRole("button", { name: "计算摘要" }));
+    expect(
+      await screen.findByText("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "生成密码" }));
+    expect(await screen.findByText("Oxi#Pass!2026AbCd")).toBeInTheDocument();
   });
 });

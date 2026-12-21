@@ -1,0 +1,14 @@
+//! OxiHelm 本地离线工具箱核心引擎（零 UI 依赖）。
+//!
+//! 包含：
+//! - `ports`：本机监听端口扫描与进程安全终止（Windows 无黑框 `CREATE_NO_WINDOW`）；
+//! - `totp`：RFC 4648 Base32、RFC 6238 TOTP 动态口令与 `otpauth://` URI 解析；
+//! - `devtools`：JWT 离线解码、SHA-1/256/512 摘要、密码/UUID 生成与 TCP 连通探测。
+
+pub mod devtools;
+pub mod ports;
+pub mod totp;
+
+pub use devtools::{compute_hashes, decode_jwt, generate_passwords, generate_uuids, probe_tcp};
+pub use ports::{is_protected_pid, kill_process, list_listening_ports};
+pub use totp::{decode_base32, generate_totp_at, generate_totp_now, parse_otpauth_uri};

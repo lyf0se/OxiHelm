@@ -7,6 +7,7 @@ members = [
     "crates/oxihelm-db",
     "crates/oxihelm-ops",
     "crates/oxihelm-test",
+    "crates/oxihelm-toolbox",
     "crates/oxihelm-core",
     "apps/src-tauri",
 ]
@@ -35,6 +36,10 @@ argon2 = "0.5"
 aes-gcm = "0.10"
 rand = "0.8"
 zeroize = { version = "1.8", features = ["derive"] }
+hmac = "0.13"
+sha1 = "0.11"
+sha2 = "0.11"
+url = "2.5"
 
 # SQL 解析（AI 安全风控）
 sqlparser = "0.53"
@@ -59,6 +64,7 @@ oxihelm-ai = { path = "crates/oxihelm-ai" }
 oxihelm-db = { path = "crates/oxihelm-db" }
 oxihelm-ops = { path = "crates/oxihelm-ops" }
 oxihelm-test = { path = "crates/oxihelm-test" }
+oxihelm-toolbox = { path = "crates/oxihelm-toolbox" }
 oxihelm-core = { path = "crates/oxihelm-core" }
 
 [profile.dev]

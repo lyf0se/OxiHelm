@@ -10,11 +10,14 @@ use base64::Engine;
 use oxihelm_core::OxiHelmCore;
 use oxihelm_types::{
     AiChatInput, AiChatReply, AiConfigView, AppOverview, ConnectionSummary, DbQueryInput,
-    DbQueryResult, DbSchemaTree, DbTestResult, HostMetricsSnapshot, HttpRequestInput,
-    HttpResponseResult, RedisCommandInput, RedisCommandResult, RedisKeyDetail, RedisKeyEntry,
-    RedisScanInput, RiskAssessInput, RiskAssessment, SaveAiConfigInput, SaveConnectionInput,
-    SaveHttpRequestInput, SavedHttpRequest, SftpDeleteInput, SftpListResult, SftpWriteTextInput,
-    SshExecInput, SshExecResult, SshTerminalOpened, SshTestResult, VaultStatus,
+    DbQueryResult, DbSchemaTree, DbTestResult, HashDigestResult, HostMetricsSnapshot,
+    HttpRequestInput, HttpResponseResult, JwtDecodeResult, KillProcessInput, KillProcessResult,
+    ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo, RedisCommandInput, RedisCommandResult,
+    RedisKeyDetail, RedisKeyEntry, RedisScanInput, RiskAssessInput, RiskAssessment,
+    SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput, SaveTotpInput, SavedHttpRequest,
+    SftpDeleteInput, SftpListResult, SftpWriteTextInput, SshExecInput, SshExecResult,
+    SshTerminalOpened, SshTestResult, TcpProbeResult, TotpAccountView, TotpCodeSnapshot,
+    VaultStatus,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -430,6 +433,117 @@ async fn ai_chat(state: State<'_, AppState>, input: AiChatInput) -> Result<AiCha
     state.core.ai_chat(input).await.map_err(|e| e.to_string())
 }
 
+// ---------------------------------------------------------------------------
+// 本地离线工具箱 IPC 命令（Phase 2.1）
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+fn toolbox_list_ports(
+    state: State<'_, AppState>,
+    filter_port: Option<u16>,
+    query: Option<String>,
+) -> Result<Vec<PortProcessInfo>, String> {
+    state
+        .core
+        .toolbox_list_ports(filter_port, query.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn toolbox_kill_process(
+    state: State<'_, AppState>,
+    input: KillProcessInput,
+) -> Result<KillProcessResult, String> {
+    state
+        .core
+        .toolbox_kill_process(input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn toolbox_list_totp_codes(state: State<'_, AppState>) -> Result<Vec<TotpCodeSnapshot>, String> {
+    state
+        .core
+        .toolbox_list_totp_codes()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn toolbox_save_totp(
+    state: State<'_, AppState>,
+    input: SaveTotpInput,
+) -> Result<TotpAccountView, String> {
+    state
+        .core
+        .toolbox_save_totp(input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn toolbox_delete_totp(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state
+        .core
+        .toolbox_delete_totp(&id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn toolbox_parse_otpauth_uri(
+    state: State<'_, AppState>,
+    uri: String,
+) -> Result<ParsedOtpAuthUri, String> {
+    state
+        .core
+        .toolbox_parse_otpauth_uri(&uri)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn toolbox_decode_jwt(
+    state: State<'_, AppState>,
+    token: String,
+) -> Result<JwtDecodeResult, String> {
+    state
+        .core
+        .toolbox_decode_jwt(&token)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn toolbox_compute_hashes(state: State<'_, AppState>, text: String) -> HashDigestResult {
+    state.core.toolbox_compute_hashes(&text)
+}
+
+#[tauri::command]
+fn toolbox_generate_passwords(
+    state: State<'_, AppState>,
+    opts: PasswordGenOptions,
+) -> Result<Vec<String>, String> {
+    state
+        .core
+        .toolbox_generate_passwords(opts)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn toolbox_generate_uuids(state: State<'_, AppState>, count: usize) -> Vec<String> {
+    state.core.toolbox_generate_uuids(count)
+}
+
+#[tauri::command]
+async fn toolbox_probe_tcp(
+    state: State<'_, AppState>,
+    host: String,
+    port: u16,
+    timeout_ms: u64,
+) -> Result<TcpProbeResult, String> {
+    state
+        .core
+        .toolbox_probe_tcp(&host, port, timeout_ms)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// 启动 Tauri 2 桌面应用运行时。
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -476,6 +590,17 @@ pub fn run() {
             ai_save_config,
             ai_test_config,
             ai_chat,
+            toolbox_list_ports,
+            toolbox_kill_process,
+            toolbox_list_totp_codes,
+            toolbox_save_totp,
+            toolbox_delete_totp,
+            toolbox_parse_otpauth_uri,
+            toolbox_decode_jwt,
+            toolbox_compute_hashes,
+            toolbox_generate_passwords,
+            toolbox_generate_uuids,
+            toolbox_probe_tcp,
         ])
         .run(tauri::generate_context!())
         .expect("启动 OxiHelm 桌面客户端失败");

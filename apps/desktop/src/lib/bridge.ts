@@ -10,9 +10,16 @@ import type {
   DbQueryResult,
   DbSchemaTree,
   DbTestResult,
+  HashDigestResult,
   HostMetricsSnapshot,
   HttpRequestInput,
   HttpResponseResult,
+  JwtDecodeResult,
+  KillProcessInput,
+  KillProcessResult,
+  ParsedOtpAuthUri,
+  PasswordGenOptions,
+  PortProcessInfo,
   RedisCommandInput,
   RedisCommandResult,
   RedisKeyDetail,
@@ -23,6 +30,7 @@ import type {
   SaveAiConfigInput,
   SaveConnectionInput,
   SaveHttpRequestInput,
+  SaveTotpInput,
   SavedHttpRequest,
   SftpDeleteInput,
   SftpListResult,
@@ -31,6 +39,9 @@ import type {
   SshExecResult,
   SshTerminalOpened,
   SshTestResult,
+  TcpProbeResult,
+  TotpAccountView,
+  TotpCodeSnapshot,
   VaultStatus,
 } from "../types/oxihelm";
 
@@ -85,6 +96,7 @@ function mockAssessRisk(input: RiskAssessInput): RiskAssessment {
     upper.includes("DROP ") ||
     upper.includes("TRUNCATE ") ||
     upper.includes("RM -RF") ||
+    upper.includes("KILL -9") ||
     upper.includes("FLUSHALL") ||
     (upper.includes("DELETE ") && !upper.includes("WHERE")) ||
     (upper.includes("UPDATE ") && !upper.includes("WHERE"));
@@ -93,6 +105,7 @@ function mockAssessRisk(input: RiskAssessInput): RiskAssessment {
     upper.startsWith("UPDATE ") ||
     upper.startsWith("DELETE ") ||
     upper.startsWith("INSERT ") ||
+    upper.startsWith("KILL ") ||
     upper.startsWith("POST ") ||
     upper.startsWith("PUT ") ||
     upper.startsWith("SET ");
@@ -171,6 +184,20 @@ export const oxiBridge = {
           phase: "Phase 1.1",
           ready: true,
           description: "已接入真实 HTTP 请求执行、cURL 导入导出与加密集合，后续叠加抓包与压测",
+        },
+        {
+          id: "toolbox",
+          name: "本地离线工具箱",
+          phase: "Phase 2.1",
+          ready: true,
+          description: "已接入端口查杀（风控守卫）、加密 2FA TOTP、JWT/哈希/密码生成与 TCP 探测",
+        },
+        {
+          id: "runtime",
+          name: "本地软件服务与生态扩展",
+          phase: "Phase 3",
+          ready: false,
+          description: "多版本本地服务管理、MITM 抓包回放、压测引擎、CLI 与内置 MCP Server",
         },
       ],
     };
@@ -459,5 +486,68 @@ export const oxiBridge = {
   async aiChat(input: AiChatInput): Promise<AiChatReply> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
     return invoke<AiChatReply>("ai_chat", { input });
+  },
+
+  // -------------------------------------------------------------------------
+  // 本地离线工具箱（Phase 2.1）
+  // -------------------------------------------------------------------------
+  async toolboxListPorts(filterPort?: number | null, query?: string): Promise<PortProcessInfo[]> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<PortProcessInfo[]>("toolbox_list_ports", {
+      filterPort: filterPort ?? null,
+      query: query ?? null,
+    });
+  },
+
+  async toolboxKillProcess(input: KillProcessInput): Promise<KillProcessResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<KillProcessResult>("toolbox_kill_process", { input });
+  },
+
+  async toolboxListTotpCodes(): Promise<TotpCodeSnapshot[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<TotpCodeSnapshot[]>("toolbox_list_totp_codes");
+  },
+
+  async toolboxSaveTotp(input: SaveTotpInput): Promise<TotpAccountView> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<TotpAccountView>("toolbox_save_totp", { input });
+  },
+
+  async toolboxDeleteTotp(id: string): Promise<void> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<void>("toolbox_delete_totp", { id });
+  },
+
+  async toolboxParseOtpAuthUri(uri: string): Promise<ParsedOtpAuthUri> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<ParsedOtpAuthUri>("toolbox_parse_otpauth_uri", { uri });
+  },
+
+  async toolboxDecodeJwt(token: string): Promise<JwtDecodeResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<JwtDecodeResult>("toolbox_decode_jwt", { token });
+  },
+
+  async toolboxComputeHashes(text: string): Promise<HashDigestResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<HashDigestResult>("toolbox_compute_hashes", { text });
+  },
+
+  async toolboxGeneratePasswords(opts: PasswordGenOptions): Promise<string[]> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<string[]>("toolbox_generate_passwords", { opts });
+  },
+
+  async toolboxGenerateUuids(count: number): Promise<string[]> {
+    if (!isTauriRuntime()) {
+      return Array.from({ length: Math.min(Math.max(count, 1), 20) }, () => crypto.randomUUID());
+    }
+    return invoke<string[]>("toolbox_generate_uuids", { count });
+  },
+
+  async toolboxProbeTcp(host: string, port: number, timeoutMs = 3000): Promise<TcpProbeResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<TcpProbeResult>("toolbox_probe_tcp", { host, port, timeoutMs });
   },
 };

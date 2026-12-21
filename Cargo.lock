@@ -3173,6 +3173,7 @@ dependencies = [
  "oxihelm-db",
  "oxihelm-ops",
  "oxihelm-test",
+ "oxihelm-toolbox",
  "oxihelm-types",
  "oxihelm-vault",
  "russh",
@@ -3227,6 +3228,23 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "oxihelm-toolbox"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "hmac",
+ "oxihelm-types",
+ "rand 0.8.8",
+ "serde_json",
+ "sha1 0.11.0",
+ "sha2 0.11.3",
+ "tokio",
+ "url",
+ "uuid",
 ]
 
 [[package]]

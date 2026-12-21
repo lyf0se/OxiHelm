@@ -17,7 +17,7 @@ use chrono::{DateTime, Utc};
 use oxihelm_types::{
     AiConfigView, AiProviderKind, ConnectionKind, ConnectionSummary, EnvironmentTag, HttpHeader,
     OxiError, OxiResult, SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput,
-    SavedHttpRequest, VaultStatus,
+    SaveTotpInput, SavedHttpRequest, TotpAccountView, TotpAlgorithm, VaultStatus,
 };
 use rand::rngs::OsRng;
 use rand::RngCore;
@@ -97,6 +97,18 @@ impl VaultStore {
                 temperature REAL NOT NULL,
                 key_nonce_b64 TEXT,
                 key_ct_b64 TEXT,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS totp_entries (
+                id TEXT PRIMARY KEY,
+                issuer TEXT NOT NULL,
+                account TEXT NOT NULL,
+                algorithm TEXT NOT NULL,
+                digits INTEGER NOT NULL,
+                period INTEGER NOT NULL,
+                secret_nonce_b64 TEXT NOT NULL,
+                secret_ct_b64 TEXT NOT NULL,
+                created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
             ",
@@ -852,6 +864,199 @@ impl VaultStore {
         self.get_ai_config_view()
     }
 
+    // -----------------------------------------------------------------------
+    // 2FA TOTP 账号与密钥零知识加密存储（Phase 2.1）
+    // -----------------------------------------------------------------------
+
+    /// 列出已保存的 2FA 账号脱敏视图（不包含密钥明文）。
+    pub fn list_totp_entries(&self) -> OxiResult<Vec<TotpAccountView>> {
+        self.ensure_unlocked()?;
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, issuer, account, algorithm, digits, period, created_at
+                 FROM totp_entries
+                 ORDER BY LOWER(issuer) ASC, LOWER(account) ASC",
+            )
+            .map_err(|e| OxiError::Storage(format!("查询 2FA 列表失败: {e}")))?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(RawTotpRow {
+                    id: row.get(0)?,
+                    issuer: row.get(1)?,
+                    account: row.get(2)?,
+                    algorithm: row.get(3)?,
+                    digits: row.get::<_, i64>(4)? as u8,
+                    period: row.get::<_, i64>(5)? as u64,
+                    secret_nonce_b64: String::new(),
+                    secret_ct_b64: String::new(),
+                    created_at: row.get(6)?,
+                })
+            })
+            .map_err(|e| OxiError::Storage(format!("读取 2FA 记录失败: {e}")))?;
+
+        let mut list = Vec::new();
+        for item in rows {
+            let r = item.map_err(|e| OxiError::Storage(format!("解析 2FA 记录失败: {e}")))?;
+            list.push(raw_totp_to_view(r));
+        }
+        Ok(list)
+    }
+
+    /// 内部读取全部 2FA 账号及已解密的 Base32 密钥，仅用于内核实时计算动态口令。
+    pub fn list_totp_entries_with_secret(&self) -> OxiResult<Vec<(TotpAccountView, String)>> {
+        let key = self.require_master_key()?;
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, issuer, account, algorithm, digits, period, secret_nonce_b64, secret_ct_b64, created_at
+                 FROM totp_entries
+                 ORDER BY LOWER(issuer) ASC, LOWER(account) ASC",
+            )
+            .map_err(|e| OxiError::Storage(format!("查询 2FA 密文列表失败: {e}")))?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(RawTotpRow {
+                    id: row.get(0)?,
+                    issuer: row.get(1)?,
+                    account: row.get(2)?,
+                    algorithm: row.get(3)?,
+                    digits: row.get::<_, i64>(4)? as u8,
+                    period: row.get::<_, i64>(5)? as u64,
+                    secret_nonce_b64: row.get(6)?,
+                    secret_ct_b64: row.get(7)?,
+                    created_at: row.get(8)?,
+                })
+            })
+            .map_err(|e| OxiError::Storage(format!("读取 2FA 密文记录失败: {e}")))?;
+
+        let mut list = Vec::new();
+        for item in rows {
+            let r = item.map_err(|e| OxiError::Storage(format!("解析 2FA 密文记录失败: {e}")))?;
+            let aad = totp_aad(&r.id);
+            let plain =
+                decrypt_with_aad(key, &r.secret_nonce_b64, &r.secret_ct_b64, aad.as_bytes())?;
+            let secret = String::from_utf8(plain)
+                .map_err(|e| OxiError::Crypto(format!("2FA 密钥解码失败: {e}")))?;
+            list.push((raw_totp_to_view(r), secret));
+        }
+        Ok(list)
+    }
+
+    /// 新增或更新 2FA 账号（密钥使用 AES-256-GCM 绑定账号 ID AAD 加密落盘）。
+    pub fn save_totp_entry(&self, input: SaveTotpInput) -> OxiResult<TotpAccountView> {
+        let key = self.require_master_key()?;
+        let issuer = input.issuer.trim().to_string();
+        let account = input.account.trim().to_string();
+        if issuer.is_empty() {
+            return Err(OxiError::Validation("签发方名称不能为空".to_string()));
+        }
+        if account.is_empty() {
+            return Err(OxiError::Validation("账号标识不能为空".to_string()));
+        }
+        if !matches!(input.digits, 6 | 8) {
+            return Err(OxiError::Validation(
+                "动态口令位数仅支持 6 或 8".to_string(),
+            ));
+        }
+        if !(15..=120).contains(&input.period) {
+            return Err(OxiError::Validation(
+                "刷新周期需在 15 至 120 秒之间".to_string(),
+            ));
+        }
+
+        let is_update = input.id.as_deref().is_some_and(|s| !s.trim().is_empty());
+        let id = input
+            .id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let trimmed_secret = input.secret_base32.trim();
+        let algo_str = enum_to_snake(&input.algorithm)?;
+        let now_str = Utc::now().to_rfc3339();
+
+        let (nonce_b64, ct_b64, created_at_str) = if is_update {
+            let old: Option<(String, String, String)> = self
+                .conn
+                .query_row(
+                    "SELECT secret_nonce_b64, secret_ct_b64, created_at FROM totp_entries WHERE id = ?1",
+                    params![id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .map_err(|e| OxiError::Storage(format!("查询原 2FA 记录失败: {e}")))?;
+            let Some((old_nonce, old_ct, old_created)) = old else {
+                return Err(OxiError::NotFound(format!("2FA 账号 {id}")));
+            };
+            if trimmed_secret.is_empty() {
+                (old_nonce, old_ct, old_created)
+            } else {
+                let (n, c) =
+                    encrypt_with_aad(key, trimmed_secret.as_bytes(), totp_aad(&id).as_bytes())?;
+                (n, c, old_created)
+            }
+        } else {
+            if trimmed_secret.is_empty() {
+                return Err(OxiError::Validation("2FA Base32 密钥不能为空".to_string()));
+            }
+            let (n, c) =
+                encrypt_with_aad(key, trimmed_secret.as_bytes(), totp_aad(&id).as_bytes())?;
+            (n, c, now_str.clone())
+        };
+
+        self.conn
+            .execute(
+                "INSERT INTO totp_entries (id, issuer, account, algorithm, digits, period, secret_nonce_b64, secret_ct_b64, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT(id) DO UPDATE SET
+                     issuer = excluded.issuer,
+                     account = excluded.account,
+                     algorithm = excluded.algorithm,
+                     digits = excluded.digits,
+                     period = excluded.period,
+                     secret_nonce_b64 = excluded.secret_nonce_b64,
+                     secret_ct_b64 = excluded.secret_ct_b64,
+                     updated_at = excluded.updated_at",
+                params![
+                    id,
+                    issuer,
+                    account,
+                    algo_str,
+                    input.digits as i64,
+                    input.period as i64,
+                    nonce_b64,
+                    ct_b64,
+                    created_at_str,
+                    now_str
+                ],
+            )
+            .map_err(|e| OxiError::Storage(format!("保存 2FA 账号失败: {e}")))?;
+
+        let created_at = DateTime::parse_from_rfc3339(&created_at_str)
+            .map(|dt| dt.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now());
+
+        Ok(TotpAccountView {
+            id,
+            issuer,
+            account,
+            algorithm: input.algorithm,
+            digits: input.digits,
+            period: input.period,
+            created_at,
+        })
+    }
+
+    /// 删除指定 2FA 账号。
+    pub fn delete_totp_entry(&self, id: &str) -> OxiResult<()> {
+        self.ensure_unlocked()?;
+        self.conn
+            .execute("DELETE FROM totp_entries WHERE id = ?1", params![id])
+            .map_err(|e| OxiError::Storage(format!("删除 2FA 账号失败: {e}")))?;
+        Ok(())
+    }
+
     fn ensure_unlocked(&self) -> OxiResult<()> {
         if !self.is_initialized()? {
             return Err(OxiError::VaultNotInitialized);
@@ -908,6 +1113,42 @@ fn connection_aad(connection_id: &str) -> String {
 
 fn http_req_aad(id: &str) -> String {
     format!("oxihelm:http_req:{id}:v1")
+}
+
+struct RawTotpRow {
+    id: String,
+    issuer: String,
+    account: String,
+    algorithm: String,
+    digits: u8,
+    period: u64,
+    secret_nonce_b64: String,
+    secret_ct_b64: String,
+    created_at: String,
+}
+
+fn raw_totp_to_view(r: RawTotpRow) -> TotpAccountView {
+    let algorithm = match r.algorithm.as_str() {
+        "sha256" => TotpAlgorithm::Sha256,
+        "sha512" => TotpAlgorithm::Sha512,
+        _ => TotpAlgorithm::Sha1,
+    };
+    let created_at = DateTime::parse_from_rfc3339(&r.created_at)
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or_else(|_| Utc::now());
+    TotpAccountView {
+        id: r.id,
+        issuer: r.issuer,
+        account: r.account,
+        algorithm,
+        digits: r.digits,
+        period: r.period,
+        created_at,
+    }
+}
+
+fn totp_aad(id: &str) -> String {
+    format!("oxihelm:totp:{id}")
 }
 
 const AI_SETTINGS_AAD: &[u8] = b"oxihelm:ai_settings:v1";
@@ -1198,6 +1439,63 @@ mod tests {
             vault.get_ai_config_with_secret().unwrap().1.as_deref(),
             Some("sk-secret-deepseek-998877")
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_totp_encrypted_roundtrip_and_zero_plaintext() {
+        let dir = temp_dir("totp_vault");
+        let mut vault = VaultStore::open(&dir).unwrap();
+        vault.initialize("TotpVault!2026").unwrap();
+
+        let secret = "JBSWY3DPEHPK3PXPSECRET99";
+        let saved = vault
+            .save_totp_entry(SaveTotpInput {
+                id: None,
+                issuer: "GitHub".to_string(),
+                account: "dev@oxihelm.local".to_string(),
+                secret_base32: secret.to_string(),
+                algorithm: TotpAlgorithm::Sha256,
+                digits: 6,
+                period: 30,
+            })
+            .unwrap();
+        assert_eq!(saved.issuer, "GitHub");
+        assert_eq!(saved.algorithm, TotpAlgorithm::Sha256);
+
+        // 磁盘中绝不得出现明文 Base32 密钥
+        let raw_db = std::fs::read(dir.join("oxihelm_vault.db")).unwrap();
+        assert!(
+            !raw_db.windows(secret.len()).any(|w| w == secret.as_bytes()),
+            "2FA Base32 密钥不得以明文落盘"
+        );
+
+        let views = vault.list_totp_entries().unwrap();
+        assert_eq!(views.len(), 1);
+
+        let with_secret = vault.list_totp_entries_with_secret().unwrap();
+        assert_eq!(with_secret[0].1, secret);
+
+        // 更新账号信息但留空密钥，应保留原加密密钥
+        vault
+            .save_totp_entry(SaveTotpInput {
+                id: Some(saved.id.clone()),
+                issuer: "GitHub Enterprise".to_string(),
+                account: "dev@oxihelm.local".to_string(),
+                secret_base32: String::new(),
+                algorithm: TotpAlgorithm::Sha512,
+                digits: 8,
+                period: 30,
+            })
+            .unwrap();
+        let after = vault.list_totp_entries_with_secret().unwrap();
+        assert_eq!(after[0].0.issuer, "GitHub Enterprise");
+        assert_eq!(after[0].0.digits, 8);
+        assert_eq!(after[0].1, secret);
+
+        vault.delete_totp_entry(&saved.id).unwrap();
+        assert!(vault.list_totp_entries().unwrap().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -347,3 +347,107 @@ export interface AiChatReply {
   elapsedMs: number;
   actions: AiSuggestedAction[];
 }
+
+// ===========================================================================
+// 本地离线工具箱类型（Phase 2.1）
+// ===========================================================================
+
+export interface PortProcessInfo {
+  protocol: string;
+  localAddr: string;
+  port: number;
+  state: string;
+  pid: number;
+  processName: string;
+  isProtected: boolean;
+}
+
+export interface KillProcessInput {
+  pid: number;
+  processName: string;
+  force: boolean;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}
+
+export interface KillProcessResult {
+  pid: number;
+  message: string;
+}
+
+export type TotpAlgorithm = "sha1" | "sha256" | "sha512";
+
+export interface TotpAccountView {
+  id: string;
+  issuer: string;
+  account: string;
+  algorithm: TotpAlgorithm;
+  digits: number;
+  period: number;
+  createdAt: string;
+}
+
+export interface SaveTotpInput {
+  id?: string | null;
+  issuer: string;
+  account: string;
+  secretBase32: string;
+  algorithm: TotpAlgorithm;
+  digits: number;
+  period: number;
+}
+
+export interface TotpCodeSnapshot {
+  id: string;
+  issuer: string;
+  account: string;
+  code: string;
+  period: number;
+  remainingSecs: number;
+  digits: number;
+}
+
+export interface ParsedOtpAuthUri {
+  issuer: string;
+  account: string;
+  secretBase32: string;
+  algorithm: TotpAlgorithm;
+  digits: number;
+  period: number;
+}
+
+export interface JwtDecodeResult {
+  header: unknown;
+  payload: unknown;
+  signatureB64: string;
+  algorithm?: string | null;
+  issuedAt?: string | null;
+  expiresAt?: string | null;
+  expired?: boolean | null;
+  remainingHint?: string | null;
+}
+
+export interface HashDigestResult {
+  sha1: string;
+  sha256: string;
+  sha512: string;
+  byteLen: number;
+}
+
+export interface PasswordGenOptions {
+  length: number;
+  count: number;
+  uppercase: boolean;
+  lowercase: boolean;
+  digits: boolean;
+  symbols: boolean;
+}
+
+export interface TcpProbeResult {
+  host: string;
+  port: number;
+  reachable: boolean;
+  elapsedMs: number;
+  resolvedIps: string[];
+  message: string;
+}

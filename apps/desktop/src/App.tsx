@@ -26,6 +26,7 @@ import { DevWorkbench } from "./modules/DevWorkbench";
 import { OpsWorkbench } from "./modules/OpsWorkbench";
 import { SettingsWorkbench } from "./modules/SettingsWorkbench";
 import { TestWorkbench } from "./modules/TestWorkbench";
+import { ToolboxWorkbench } from "./modules/ToolboxWorkbench";
 import type {
   AppOverview,
   ConnectionKind,
@@ -274,8 +275,8 @@ export function App() {
           />
         ) : (
           <>
-            {/* 左侧统一连接管理栏（测试与设置模块自动隐藏避免拥挤） */}
-            {activeNav !== "test" && activeNav !== "settings" && (
+            {/* 左侧统一连接管理栏（测试、工具箱与设置模块自动隐藏避免拥挤） */}
+            {activeNav !== "test" && activeNav !== "toolbox" && activeNav !== "settings" && (
             <aside className="flex w-72 shrink-0 flex-col border-r border-slate-800 bg-[#13161C]">
               <div className="flex items-center gap-2 border-b border-slate-800 p-3">
                 <div className="relative flex-1">
@@ -387,12 +388,18 @@ export function App() {
             {/* 中央主工作区 */}
             <main
               className={
-                activeNav === "dev" || activeNav === "ops" || activeNav === "test"
+                activeNav === "dev" ||
+                activeNav === "ops" ||
+                activeNav === "test" ||
+                activeNav === "toolbox"
                   ? "flex min-w-0 flex-1 flex-col overflow-hidden"
                   : "flex min-w-0 flex-1 flex-col overflow-y-auto p-6"
               }
             >
-              {activeNav !== "test" && activeNav !== "settings" && selectedConn?.env === "prod" && (
+              {activeNav !== "test" &&
+                activeNav !== "toolbox" &&
+                activeNav !== "settings" &&
+                selectedConn?.env === "prod" && (
                 <div
                   className={`flex shrink-0 items-center justify-between border border-red-500/40 bg-red-500/10 px-4 py-2 text-xs text-red-200 ${
                     activeNav === "dev" || activeNav === "ops" ? "border-x-0 border-t-0" : "mb-4 rounded-xl"
@@ -480,6 +487,8 @@ export function App() {
 
               {activeNav === "test" && <TestWorkbench onNotify={showToast} />}
 
+              {activeNav === "toolbox" && <ToolboxWorkbench onNotify={showToast} />}
+
               {activeNav === "settings" && (
                 <SettingsWorkbench
                   vault={overview.vault}
@@ -492,6 +501,7 @@ export function App() {
                 activeNav !== "dev" &&
                 activeNav !== "ops" &&
                 activeNav !== "test" &&
+                activeNav !== "toolbox" &&
                 activeNav !== "settings" && (
                 <div className="mx-auto w-full max-w-4xl space-y-5">
                   <div className="rounded-2xl border border-slate-800 bg-[#161920] p-6">
@@ -504,8 +514,6 @@ export function App() {
                         <p className="text-xs text-slate-400">
                           {activeNav === "services" &&
                             "Phase 3 规划：本地多版本 MySQL / Redis / Nginx / Java / Node / Python 一键隔离安装与自动建连。"}
-                          {activeNav === "toolbox" &&
-                            "Phase 2 规划：端口查杀、本地离线 2FA、JSON/JWT/编解码套件与可插拔扩展机制。"}
                         </p>
                       </div>
                     </div>
@@ -559,7 +567,7 @@ export function App() {
         <div className="flex items-center gap-4">
           <span>内核：Rust Workspace ({overview?.version ?? "..."})</span>
           <span>已加密连接：{overview?.vault.connectionCount ?? 0}</span>
-          <span>Phase 1 MVP 全部完成：SQLite / MySQL / Redis / HTTP API / SSH / SFTP / BYOK AI</span>
+          <span>Phase 1 MVP &amp; Phase 2.1 工具箱已就绪：DB / SSH / API / AI / 端口查杀 / 2FA</span>
         </div>
         <div>Ctrl+K 快速跳转 · Apache-2.0 开源本地优先</div>
       </footer>
