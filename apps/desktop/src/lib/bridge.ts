@@ -5,6 +5,7 @@ import type {
   AiChatReply,
   AiConfigView,
   AppOverview,
+  AppUpdateCheckResult,
   AuditLogEntry,
   CapturedHttpDetail,
   CapturedHttpSummary,
@@ -12,7 +13,10 @@ import type {
   DbQueryInput,
   DbQueryResult,
   DbSchemaTree,
+  DbTableNode,
+  DbTableStructure,
   DbTestResult,
+  DesktopSettings,
   DockerContainerActionInput,
   DockerContainerLogsInput,
   DockerContainerLogsResult,
@@ -26,6 +30,7 @@ import type {
   HostMetricsSnapshot,
   HttpRequestInput,
   HttpResponseResult,
+  HttpSpeedTestResult,
   JwtDecodeResult,
   KillProcessInput,
   KillProcessResult,
@@ -39,6 +44,8 @@ import type {
   MitmListFilter,
   MitmProxyStatus,
   MitmStartInput,
+  NetworkDiagnoseResult,
+  NetworkEgressInfo,
   ParsedOtpAuthUri,
   PasswordGenOptions,
   PortProcessInfo,
@@ -64,6 +71,11 @@ import type {
   SftpDeleteInput,
   SftpListResult,
   SftpWriteTextInput,
+  SoftwareCatalogItem,
+  SoftwareConfigFile,
+  SoftwareInstallDirInfo,
+  SoftwareInstallInput,
+  SoftwareInstallResult,
   SshExecInput,
   SshExecResult,
   SshTerminalOpened,
@@ -72,11 +84,15 @@ import type {
   TestSuiteRunResult,
   TotpAccountView,
   TotpCodeSnapshot,
+  TotpEphemeralResult,
   VaultChangePasswordInput,
   VaultExportResult,
   VaultImportInput,
   VaultImportResult,
   VaultStatus,
+  WechatActionResult,
+  WechatLaunchInput,
+  WechatStatusInfo,
 } from "../types/oxihelm";
 
 /** UTF-8 文本编码为 Base64（用于 SSH 终端输入传输）。 */
@@ -425,6 +441,26 @@ export const oxiBridge = {
     return invoke<DbSchemaTree>("db_schema_tree", { connectionId });
   },
 
+  async dbListDatabaseTables(connectionId: string, database: string): Promise<DbTableNode[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<DbTableNode[]>("db_list_database_tables", { connectionId, database });
+  },
+
+  async dbTableStructure(
+    connectionId: string,
+    database: string | null,
+    table: string,
+  ): Promise<DbTableStructure> {
+    if (!isTauriRuntime()) {
+      return { database: database ?? "main", table, columns: [], ddl: null };
+    }
+    return invoke<DbTableStructure>("db_table_structure", {
+      connectionId,
+      database,
+      table,
+    });
+  },
+
   async dbExecuteQuery(input: DbQueryInput): Promise<DbQueryResult> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
     return invoke<DbQueryResult>("db_execute_query", { input });
@@ -679,6 +715,56 @@ export const oxiBridge = {
     return invoke<TcpProbeResult>("toolbox_probe_tcp", { host, port, timeoutMs });
   },
 
+  async toolboxWechatStatus(): Promise<WechatStatusInfo> {
+    if (!isTauriRuntime()) {
+      return {
+        installedPath: null,
+        runningCount: 0,
+        runningPaths: [],
+        detectedHint: DESKTOP_ONLY_MSG,
+      };
+    }
+    return invoke<WechatStatusInfo>("toolbox_wechat_status");
+  },
+
+  async toolboxWechatPickExe(): Promise<string | null> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<string | null>("toolbox_wechat_pick_exe");
+  },
+
+  async toolboxWechatLaunch(input: WechatLaunchInput): Promise<WechatActionResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<WechatActionResult>("toolbox_wechat_launch", { input });
+  },
+
+  async toolboxWechatCloseAll(confirmed: boolean): Promise<WechatActionResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<WechatActionResult>("toolbox_wechat_close_all", { confirmed });
+  },
+
+  async toolboxComputeTotpEphemeral(rawInput: string): Promise<TotpEphemeralResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<TotpEphemeralResult>("toolbox_compute_totp_ephemeral", { rawInput });
+  },
+
+  async toolboxNetworkEgress(): Promise<NetworkEgressInfo> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<NetworkEgressInfo>("toolbox_network_egress");
+  },
+
+  async toolboxNetworkDiagnose(host: string, port?: number | null): Promise<NetworkDiagnoseResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<NetworkDiagnoseResult>("toolbox_network_diagnose", {
+      host,
+      port: port ?? null,
+    });
+  },
+
+  async toolboxHttpSpeedTest(url: string): Promise<HttpSpeedTestResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<HttpSpeedTestResult>("toolbox_http_speed_test", { url });
+  },
+
   // -------------------------------------------------------------------------
   // 本地 Docker 容器与镜像运维中心（Phase 2.2）
   // -------------------------------------------------------------------------
@@ -856,6 +942,72 @@ export const oxiBridge = {
     return invoke<ConnectionSummary>("runtime_register_connection", { input });
   },
 
+  async runtimeSoftwareCatalog(): Promise<SoftwareCatalogItem[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<SoftwareCatalogItem[]>("runtime_software_catalog");
+  },
+
+  async runtimeGetInstallDir(): Promise<SoftwareInstallDirInfo> {
+    if (!isTauriRuntime()) {
+      return {
+        installDir: "./oxihelm-data/soft-services/apps",
+        defaultInstallDir: "./oxihelm-data/soft-services/apps",
+        exists: false,
+      };
+    }
+    return invoke<SoftwareInstallDirInfo>("runtime_get_install_dir");
+  },
+
+  async runtimeSetInstallDir(installDir: string): Promise<SoftwareInstallDirInfo> {
+    if (!isTauriRuntime()) {
+      return {
+        installDir,
+        defaultInstallDir: "./oxihelm-data/soft-services/apps",
+        exists: true,
+      };
+    }
+    return invoke<SoftwareInstallDirInfo>("runtime_set_install_dir", { installDir });
+  },
+
+  async runtimeOpenInstallDir(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke<void>("runtime_open_install_dir");
+  },
+
+  async runtimeInstallSoftware(input: SoftwareInstallInput): Promise<SoftwareInstallResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<SoftwareInstallResult>("runtime_install_software", { input });
+  },
+
+  async runtimeReadSoftwareConfig(softwareId: string): Promise<SoftwareConfigFile> {
+    if (!isTauriRuntime()) {
+      return {
+        softwareId,
+        filePath: `[浏览器预览模式] ${softwareId}`,
+        exists: false,
+        content: "",
+        language: "ini",
+      };
+    }
+    return invoke<SoftwareConfigFile>("runtime_read_software_config", { softwareId });
+  },
+
+  async runtimeWriteSoftwareConfig(
+    softwareId: string,
+    content: string,
+  ): Promise<SoftwareConfigFile> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<SoftwareConfigFile>("runtime_write_software_config", {
+      softwareId,
+      content,
+    });
+  },
+
+  async runtimeOpenHomepage(softwareId: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke<void>("runtime_open_homepage", { softwareId });
+  },
+
   // -------------------------------------------------------------------------
   // E2EE 加密保险库备份/恢复（.oxhvault）与内置 MCP Server（Phase 3.3）
   // -------------------------------------------------------------------------
@@ -887,6 +1039,63 @@ export const oxiBridge = {
   async setWindowTheme(mode: "light" | "dark"): Promise<void> {
     if (!isTauriRuntime()) return;
     await invoke<void>("set_window_theme", { mode });
+  },
+
+  async getDesktopSettings(): Promise<DesktopSettings> {
+    if (!isTauriRuntime()) {
+      try {
+        const raw = window.localStorage.getItem("oxihelm.desktopSettings");
+        if (raw) {
+          const parsed = JSON.parse(raw) as Partial<DesktopSettings>;
+          return {
+            trayEnabled: parsed.trayEnabled ?? true,
+            closeToTray: parsed.closeToTray ?? true,
+            autoStart: parsed.autoStart ?? false,
+          };
+        }
+      } catch {
+        // 忽略受限存储环境
+      }
+      return { trayEnabled: true, closeToTray: true, autoStart: false };
+    }
+    return invoke<DesktopSettings>("get_desktop_settings");
+  },
+
+  async saveDesktopSettings(input: DesktopSettings): Promise<DesktopSettings> {
+    if (!isTauriRuntime()) {
+      try {
+        window.localStorage.setItem("oxihelm.desktopSettings", JSON.stringify(input));
+      } catch {
+        // 忽略受限存储环境
+      }
+      return input;
+    }
+    return invoke<DesktopSettings>("save_desktop_settings", { input });
+  },
+
+  async checkAppUpdate(): Promise<AppUpdateCheckResult> {
+    if (!isTauriRuntime()) {
+      return {
+        currentVersion: "0.1.0-alpha.0",
+        latestVersion: "0.1.0-alpha.0",
+        hasUpdate: false,
+        releaseName: "",
+        releaseNotes: "",
+        publishedAt: null,
+        downloadUrl: "https://github.com/lyf0se/OxiHelm/releases",
+        installerUrl: null,
+        message: "浏览器预览模式：当前已是最新版本（v0.1.0-alpha.0）",
+      };
+    }
+    return invoke<AppUpdateCheckResult>("check_app_update");
+  },
+
+  async openExternalUrl(url: string): Promise<void> {
+    if (!isTauriRuntime()) {
+      window.open(url, "_blank", "noopener,noreferrer");
+      return;
+    }
+    await invoke<void>("open_external_url", { url });
   },
 
   async mcpClientConfig(): Promise<McpClientConfigInfo> {

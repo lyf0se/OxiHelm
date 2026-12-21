@@ -77,6 +77,13 @@ export interface AppOverview {
   modules: ModuleCapability[];
 }
 
+/** 桌面外壳常规与系统托盘设置（与 Rust `DesktopSettings` 对齐）。 */
+export interface DesktopSettings {
+  trayEnabled: boolean;
+  closeToTray: boolean;
+  autoStart: boolean;
+}
+
 export interface RiskAssessInput {
   domain: ActionDomain;
   command: string;
@@ -118,6 +125,23 @@ export interface DbDatabaseNode {
 
 export interface DbSchemaTree {
   databases: DbDatabaseNode[];
+}
+
+export interface DbColumnMeta {
+  name: string;
+  dataType: string;
+  nullable: boolean;
+  isPrimaryKey: boolean;
+  defaultValue?: string | null;
+  extra?: string | null;
+  comment?: string | null;
+}
+
+export interface DbTableStructure {
+  database: string;
+  table: string;
+  columns: DbColumnMeta[];
+  ddl?: string | null;
 }
 
 export interface DbQueryInput {
@@ -414,6 +438,85 @@ export interface ParsedOtpAuthUri {
   algorithm: TotpAlgorithm;
   digits: number;
   period: number;
+}
+
+export interface TotpEphemeralResult {
+  secretBase32: string;
+  issuer: string;
+  account: string;
+  algorithm: TotpAlgorithm;
+  digits: number;
+  period: number;
+  code: string;
+  remainingSecs: number;
+  otpauthUri: string;
+}
+
+export interface WechatStatusInfo {
+  installedPath: string | null;
+  runningCount: number;
+  runningPaths: string[];
+  detectedHint: string;
+}
+
+export interface WechatLaunchInput {
+  exePath: string;
+  count: number;
+  closeExistingFirst: boolean;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}
+
+export interface WechatActionResult {
+  launchedCount: number;
+  closedCount: number;
+  message: string;
+}
+
+export interface NetworkEgressInfo {
+  ip: string;
+  country: string;
+  region: string;
+  city: string;
+  isp: string;
+  asn: string;
+  lineType: string;
+  isNativeIp: boolean | null;
+  isShared: boolean | null;
+  riskScore: number;
+  riskLabel: string;
+  checkedAtMs: number;
+}
+
+export interface NetworkLatencyNode {
+  region: string;
+  label: string;
+  target: string;
+  reachable: boolean;
+  latencyMs: number | null;
+  message: string;
+}
+
+export interface NetworkDiagnoseResult {
+  target: string;
+  port: number | null;
+  resolvedIps: string[];
+  pingSuccessCount: number;
+  pingTotalCount: number;
+  domesticAvgMs: number | null;
+  overseasAvgMs: number | null;
+  summary: string;
+  level: "ok" | "warn" | "error" | string;
+  nodes: NetworkLatencyNode[];
+}
+
+export interface HttpSpeedTestResult {
+  url: string;
+  status: number;
+  ttfbMs: number;
+  totalMs: number;
+  sizeBytes: number;
+  message: string;
 }
 
 export interface JwtDecodeResult {
@@ -856,6 +959,63 @@ export interface RegisterServiceConnectionInput {
   password?: string | null;
 }
 
+export interface SoftwareVersionOption {
+  version: string;
+  label: string;
+  packageVersion?: string | null;
+}
+
+export interface SoftwareCatalogItem {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  homepage: string;
+  kind: "server" | "runtime" | string;
+  latestVersion: string;
+  installed: boolean;
+  installedVersion?: string | null;
+  executablePath?: string | null;
+  running: boolean;
+  managedServiceId?: string | null;
+  defaultPort?: number | null;
+  connectKind?: ConnectionKind | null;
+  hasConfig: boolean;
+  configPathHint?: string | null;
+  installCommandPreview: string;
+  dockerCommand?: string | null;
+  availableVersions: SoftwareVersionOption[];
+}
+
+export interface SoftwareInstallDirInfo {
+  installDir: string;
+  defaultInstallDir: string;
+  exists: boolean;
+}
+
+export interface SoftwareInstallInput {
+  softwareId: string;
+  version?: string | null;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}
+
+export interface SoftwareInstallResult {
+  softwareId: string;
+  ok: boolean;
+  command: string;
+  output: string;
+  message: string;
+}
+
+export interface SoftwareConfigFile {
+  softwareId: string;
+  filePath: string;
+  exists: boolean;
+  content: string;
+  language: string;
+}
+
 // ===========================================================================
 // E2EE 加密保险库备份/恢复（.oxhvault）与内置 MCP Server 共享类型（Phase 3.3）
 // ===========================================================================
@@ -918,5 +1078,21 @@ export interface AuditLogEntry {
   riskLevel: RiskLevel;
   commandPreview: string;
   allowed: boolean;
+  message: string;
+}
+
+// ===========================================================================
+// 手动检查更新（GitHub Releases）
+// ===========================================================================
+
+export interface AppUpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseName: string;
+  releaseNotes: string;
+  publishedAt: string | null;
+  downloadUrl: string;
+  installerUrl: string | null;
   message: string;
 }

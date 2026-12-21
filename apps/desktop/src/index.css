@@ -9,35 +9,45 @@
   --color-code: var(--oxi-code);
   --color-accent: var(--oxi-accent);
   --color-accent-hover: var(--oxi-accent-hover);
+  --color-accent-soft: var(--oxi-accent-soft);
+  --color-accent-border: var(--oxi-accent-border);
+  --color-accent-fg: var(--oxi-accent-fg);
   --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC",
     "Hiragino Sans GB", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "Consolas",
     "Microsoft YaHei UI", monospace;
 }
 
-/* 默认：清爽浅色（高对比白/微灰画布 + 科技蓝主色） */
+/* 默认：清爽浅色（极浅冷灰画布 + 纯白圆角卡片 + 克制翡翠绿主色） */
 :root,
 :root[data-theme="clean-light"] {
-  --oxi-canvas: #f4f6f9;
+  --oxi-canvas: #f4f5f7;
   --oxi-panel: #ffffff;
   --oxi-surface: #ffffff;
-  --oxi-elevated: #f1f5f9;
-  --oxi-code: #f8fafc;
-  --oxi-accent: #2563eb;
-  --oxi-accent-hover: #1d4ed8;
-  --oxi-scrollbar: rgba(15, 23, 42, 0.2);
+  --oxi-elevated: #f3f4f6;
+  --oxi-code: #f9fafb;
+  --oxi-accent: #16a34a;
+  --oxi-accent-hover: #15803d;
+  --oxi-accent-soft: rgba(22, 163, 74, 0.1);
+  --oxi-accent-border: rgba(22, 163, 74, 0.28);
+  --oxi-accent-fg: #ffffff;
+  --oxi-scrollbar: rgba(15, 23, 42, 0.16);
 }
 
-/* 暖白护眼（柔和米白底 + 沉稳群青主色） */
+/* 暖白护眼（柔和米白底 + 沉稳森绿主色） */
 :root[data-theme="warm-paper"] {
   --oxi-canvas: #f6f4ef;
   --oxi-panel: #fcfbf8;
   --oxi-surface: #ffffff;
   --oxi-elevated: #efebe2;
   --oxi-code: #f5f2eb;
-  --oxi-accent: #1d4ed8;
-  --oxi-accent-hover: #1e40af;
-  --oxi-scrollbar: rgba(28, 25, 23, 0.22);
+  --oxi-accent: #15803d;
+  --oxi-accent-hover: #166534;
+  --oxi-accent-soft: #ebf7ef;
+  --oxi-accent-border: #bbf7d0;
+  --oxi-hero-glow-inner: rgba(21, 128, 61, 0.1);
+  --oxi-hero-glow-mid: rgba(21, 128, 61, 0.03);
+  --oxi-scrollbar: rgba(28, 25, 23, 0.2);
 }
 
 /* 极夜科技蓝（深邃灰蓝底 + 亮科技蓝主色） */
@@ -49,6 +59,10 @@
   --oxi-code: #080d1a;
   --oxi-accent: #3b82f6;
   --oxi-accent-hover: #2563eb;
+  --oxi-accent-soft: rgba(59, 130, 246, 0.16);
+  --oxi-accent-border: rgba(59, 130, 246, 0.35);
+  --oxi-hero-glow-inner: rgba(59, 130, 246, 0.14);
+  --oxi-hero-glow-mid: rgba(59, 130, 246, 0.04);
   --oxi-scrollbar: rgba(148, 163, 184, 0.28);
 }
 
@@ -61,10 +75,14 @@
   --oxi-code: #0c0e10;
   --oxi-accent: #10b981;
   --oxi-accent-hover: #059669;
+  --oxi-accent-soft: rgba(16, 185, 129, 0.16);
+  --oxi-accent-border: rgba(16, 185, 129, 0.35);
+  --oxi-hero-glow-inner: rgba(16, 185, 129, 0.14);
+  --oxi-hero-glow-mid: rgba(16, 185, 129, 0.04);
   --oxi-scrollbar: rgba(148, 163, 184, 0.26);
 }
 
-/* 浅色模式下反转 slate 灰阶并加深状态文字色阶，保证全部文字满足 WCAG 高对比度 */
+/* 浅色模式下反转 slate 灰阶并校准线条与状态文字色阶，保证高对比与轻盈质感 */
 :root[data-color-mode="light"] {
   --color-slate-100: #0f172a;
   --color-slate-200: #1e293b;
@@ -72,14 +90,14 @@
   --color-slate-400: #475569;
   --color-slate-500: #64748b;
   --color-slate-600: #94a3b8;
-  --color-slate-700: #cbd5e1;
-  --color-slate-800: #e2e8f0;
-  --color-slate-900: #f1f5f9;
+  --color-slate-700: #d5dae1;
+  --color-slate-800: #eaecef;
+  --color-slate-900: #f3f4f6;
   --color-slate-950: #f8fafc;
 
-  --color-emerald-200: #065f46;
-  --color-emerald-300: #047857;
-  --color-emerald-400: #059669;
+  --color-emerald-200: #166534;
+  --color-emerald-300: #15803d;
+  --color-emerald-400: #16a34a;
 
   --color-amber-200: #92400e;
   --color-amber-300: #b45309;
@@ -107,7 +125,11 @@
 }
 
 @layer base {
-  html,
+  html {
+    /* 保持标准 16px 根字号，避免所有 rem/Tailwind 字阶被整体等比缩小 */
+    font-size: 16px;
+  }
+
   body {
     font-family: var(--font-sans);
     font-size: 14px;
@@ -121,8 +143,13 @@
     scrollbar-color: var(--oxi-scrollbar) transparent;
   }
 
-  /* 浅色模式下为卡片赋予干净微投影以增强层次 */
+  /* 浅色模式下为卡片赋予极轻投影以增强层次 */
   :root[data-color-mode="light"] .bg-surface.border {
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
   }
+}
+
+/* 统一采用干净纯色工作台画布，避免大面积径向光晕干扰视线 */
+.oxi-hero-glow {
+  background: transparent;
 }
