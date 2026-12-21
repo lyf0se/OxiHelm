@@ -8,10 +8,8 @@ import {
   Database,
   Download,
   Eye,
-  HardDrive,
   Hash,
   Key,
-  Layers,
   Pencil,
   Play,
   PlugZap,
@@ -27,6 +25,7 @@ import {
   X,
 } from "lucide-react";
 import { RiskConfirmModal } from "../components/RiskConfirmModal";
+import { ConnectionBrandIcon } from "../components/SoftwareBrandIcon";
 import { oxiBridge } from "../lib/bridge";
 import {
   DB_PREFS_CHANGE_EVENT,
@@ -87,14 +86,26 @@ interface TableViewerTab {
 
 type DevTab = SqlQueryTab | TableViewerTab;
 
-const DB_KIND_STYLE: Record<
-  string,
-  { badge: string; bg: string; icon: typeof Database }
-> = {
-  mysql: { badge: "MySQL", bg: "#16A34A", icon: Database },
-  postgres: { badge: "PG", bg: "#2563EB", icon: Database },
-  sqlite: { badge: "SQLite", bg: "#0891B2", icon: HardDrive },
-  redis: { badge: "Redis", bg: "#E11D48", icon: Layers },
+const DB_KINDS: ConnectionKind[] = [
+  "mysql",
+  "mariadb",
+  "sqlite",
+  "redis",
+  "postgres",
+  "mongodb",
+  "sqlserver",
+  "oracle",
+];
+
+const DB_KIND_STYLE: Record<string, { badge: string; bg: string }> = {
+  mysql: { badge: "MySQL", bg: "#00618A" },
+  mariadb: { badge: "MariaDB", bg: "#003545" },
+  postgres: { badge: "PG", bg: "#336791" },
+  sqlite: { badge: "SQLite", bg: "#0284C7" },
+  redis: { badge: "Redis", bg: "#DC382D" },
+  mongodb: { badge: "MongoDB", bg: "#13AA52" },
+  sqlserver: { badge: "SQL Server", bg: "#CC2927" },
+  oracle: { badge: "Oracle", bg: "#F80000" },
 };
 
 const REDIS_TYPE_BADGE: Record<string, string> = {
@@ -163,7 +174,7 @@ function defaultSqlForKind(kind: ConnectionKind): string {
   if (kind === "sqlite") {
     return "SELECT name, type FROM sqlite_master WHERE type IN ('table','view');";
   }
-  if (kind === "mysql") {
+  if (kind === "mysql" || kind === "mariadb") {
     return "SELECT VERSION() AS version, DATABASE() AS current_db;";
   }
   if (kind === "postgres") {
@@ -176,9 +187,25 @@ function defaultSqlTabs(kind: ConnectionKind): DevTab[] {
   return [{ id: "q-1", kind: "query", title: "查询 1", sql: defaultSqlForKind(kind) }];
 }
 
+/** 提取现有查询标签的最大递增序号，避免关闭前序标签后出现重复编号。 */
+function nextQueryTabNumber(tabs: DevTab[]): number {
+  let maxNum = 0;
+  for (const t of tabs) {
+    if (t.kind !== "query") continue;
+    const m = t.title.match(/^查询\s*(\d+)$/);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > maxNum) {
+        maxNum = n;
+      }
+    }
+  }
+  return maxNum + 1;
+}
+
 function isSystemDb(kind: ConnectionKind, dbName: string): boolean {
   const lower = dbName.toLowerCase();
-  if (kind === "mysql") {
+  if (kind === "mysql" || kind === "mariadb") {
     return ["information_schema", "performance_schema", "mysql", "sys"].includes(lower);
   }
   if (kind === "postgres") {
@@ -189,7 +216,7 @@ function isSystemDb(kind: ConnectionKind, dbName: string): boolean {
 
 /** 按数据库方言安全引用表标识符（内部引号翻倍转义）。 */
 function quoteTableIdent(kind: ConnectionKind, database: string, tableName: string): string {
-  if (kind === "mysql") {
+  if (kind === "mysql" || kind === "mariadb") {
     const qDb = `\`${database.replace(/`/g, "``")}\``;
     const qTbl = `\`${tableName.replace(/`/g, "``")}\``;
     return database.trim() ? `${qDb}.${qTbl}` : qTbl;
@@ -205,7 +232,7 @@ function quoteTableIdent(kind: ConnectionKind, database: string, tableName: stri
 
 /** 按数据库方言安全引用单个列名。 */
 function quoteColumnIdent(kind: ConnectionKind, col: string): string {
-  if (kind === "mysql") return `\`${col.replace(/`/g, "``")}\``;
+  if (kind === "mysql" || kind === "mariadb") return `\`${col.replace(/`/g, "``")}\``;
   return `"${col.replace(/"/g, '""')}"`;
 }
 
@@ -378,6 +405,7 @@ export function DevWorkbench({
   const sqlInputRef = useRef<HTMLTextAreaElement | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
   const lastHandledOpenTickRef = useRef<number>(0);
+  const tabSeqRef = useRef<number>(1);
 
   const [sidebarWidth, setSidebarWidth] = useState(264);
   const [editorHeight, setEditorHeight] = useState(210);
@@ -448,7 +476,7 @@ export function DevWorkbench({
   const dbConnections = useMemo(() => {
     const q = connQuery.trim().toLowerCase();
     return connections.filter((c) => {
-      if (!["mysql", "sqlite", "redis", "postgres"].includes(c.kind)) return false;
+      if (!DB_KINDS.includes(c.kind)) return false;
       if (!q) return true;
       const basicMatch =
         c.name.toLowerCase().includes(q) ||
@@ -476,7 +504,7 @@ export function DevWorkbench({
       connections.find(
         (c) =>
           c.id === selectedConnId &&
-          ["mysql", "sqlite", "redis", "postgres"].includes(c.kind),
+          DB_KINDS.includes(c.kind),
       ) ?? null,
     [connections, selectedConnId],
   );
@@ -709,7 +737,7 @@ export function DevWorkbench({
     const target = connections.find(
       (c) =>
         c.id === openRequest.connId &&
-        ["mysql", "sqlite", "redis", "postgres"].includes(c.kind),
+        DB_KINDS.includes(c.kind),
     );
     if (!target) return;
     lastHandledOpenTickRef.current = openRequest.tick;
@@ -955,22 +983,23 @@ export function DevWorkbench({
   const handleNewQueryTab = useCallback(
     (prefillSql = "") => {
       if (!connection) return;
-      const list = tabsByConn[connection.id] ?? defaultSqlTabs(connection.kind);
-      const queryCount = list.filter((t) => t.kind === "query").length + 1;
-      const id = `q-${Date.now()}`;
-      const tab: SqlQueryTab = {
-        id,
-        kind: "query",
-        title: `查询 ${queryCount}`,
-        sql: prefillSql,
-      };
-      setTabsByConn((prev) => ({
-        ...prev,
-        [connection.id]: [...ensureConnTabs(connection, prev), tab],
-      }));
+      const id = `q-${Date.now()}-${tabSeqRef.current++}`;
+      setTabsByConn((prev) => {
+        const list = ensureConnTabs(connection, prev);
+        const tab: SqlQueryTab = {
+          id,
+          kind: "query",
+          title: `查询 ${nextQueryTabNumber(list)}`,
+          sql: prefillSql,
+        };
+        return {
+          ...prev,
+          [connection.id]: [...list, tab],
+        };
+      });
       setActiveTabByConn((prev) => ({ ...prev, [connection.id]: id }));
     },
-    [connection, tabsByConn, ensureConnTabs],
+    [connection, ensureConnTabs],
   );
 
   const handleCloseTab = useCallback(
@@ -978,12 +1007,14 @@ export function DevWorkbench({
       if (!connection) return;
       const list = tabsByConn[connection.id] ?? defaultSqlTabs(connection.kind);
       if (list.length <= 1) return;
+      const closedIdx = list.findIndex((t) => t.id === id);
       const next = list.filter((t) => t.id !== id);
       setTabsByConn((prev) => ({ ...prev, [connection.id]: next }));
       if (activeTabId === id) {
+        const fallbackIdx = closedIdx >= 0 ? Math.min(closedIdx, next.length - 1) : next.length - 1;
         setActiveTabByConn((prev) => ({
           ...prev,
-          [connection.id]: next[next.length - 1].id,
+          [connection.id]: next[fallbackIdx].id,
         }));
       }
     },
@@ -1353,7 +1384,7 @@ export function DevWorkbench({
     );
   };
 
-  /** 渲染独立表查看器标签页（对齐 Xboard 面包屑、筛选栏、数据网格、分页栏及结构/DDL 视图）。 */
+  /** 渲染独立表查看器标签页（面包屑、筛选栏、数据网格、分页栏及结构/DDL 视图）。 */
   const renderTableViewer = (conn: ConnectionSummary, tab: TableViewerTab) => {
     const colMetaMap = new Map<string, DbColumnMeta>();
     for (const col of tab.structure?.columns ?? []) {
@@ -1847,23 +1878,23 @@ export function DevWorkbench({
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden bg-panel">
-      {/* 左侧融合连接与对象树侧栏 */}
-      <aside style={{ width: sidebarWidth }} className="flex shrink-0 flex-col bg-panel">
+      {/* 左侧冷瓷底融合连接与对象树侧栏 */}
+      <aside style={{ width: sidebarWidth }} className="flex shrink-0 flex-col bg-canvas/55">
         <div className="flex shrink-0 items-center gap-1.5 border-b border-slate-800 p-2.5">
           <div className="relative min-w-0 flex-1">
-            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
             <input
               type="text"
               value={connQuery}
               onChange={(e) => setConnQuery(e.target.value)}
               placeholder="搜索连接、表名或注释"
-              className="w-full rounded-lg border border-slate-800 bg-elevated/60 py-1.5 pl-8 pr-2 text-xs text-slate-100 outline-none focus:border-accent focus:bg-panel"
+              className="w-full rounded-lg border border-slate-800 bg-panel py-1.5 pl-8 pr-2 text-xs text-slate-100 outline-none focus:border-accent"
             />
           </div>
           <button
             type="button"
             onClick={() => onOpenNewConnection("mysql")}
-            className="inline-flex h-7.5 shrink-0 items-center gap-1 rounded-lg border border-accent-border bg-accent-soft px-2.5 text-xs font-semibold text-accent transition hover:brightness-95"
+            className="inline-flex h-7.5 shrink-0 items-center gap-1 rounded-lg bg-accent px-2.5 text-xs font-semibold text-accent-fg transition hover:bg-accent-hover"
           >
             <Plus className="h-3.5 w-3.5" />
             <span>新建</span>
@@ -1896,7 +1927,6 @@ export function DevWorkbench({
             dbConnections.map((conn) => {
               const active = conn.id === connection?.id;
               const style = DB_KIND_STYLE[conn.kind] ?? DB_KIND_STYLE.mysql;
-              const Icon = style.icon;
               const isOpen = Boolean(openConns[conn.id]);
               const isConnecting = Boolean(connectingConns[conn.id]);
               const isConnected = Boolean(isOpen && testInfoMap[conn.id]?.ok);
@@ -1907,13 +1937,18 @@ export function DevWorkbench({
                     onClick={() => onSelectConnection(conn.id)}
                     onDoubleClick={() => toggleConnection(conn)}
                     title={isOpen ? "双击关闭连接" : "双击打开连接"}
-                    className={`group flex cursor-pointer select-none items-center justify-between rounded-xl border px-1.5 py-2 transition ${
+                    className={`group relative flex cursor-pointer select-none items-center justify-between overflow-hidden rounded-xl border bg-panel px-2 py-2 transition ${
                       active
-                        ? "border-accent-border bg-accent-soft"
-                        : "border-transparent hover:bg-elevated/70"
+                        ? "border-accent-border bg-accent-soft/45 shadow-2xs"
+                        : "border-slate-800/75 hover:border-slate-700"
                     }`}
                   >
-                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                    <span
+                      aria-hidden="true"
+                      className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full"
+                      style={{ backgroundColor: conn.color || (isConnected ? "#10b981" : style.bg) }}
+                    />
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5 pl-1">
                       <button
                         type="button"
                         aria-label={isOpen ? `关闭连接 ${conn.name}` : `打开连接 ${conn.name}`}
@@ -1921,7 +1956,7 @@ export function DevWorkbench({
                           e.stopPropagation();
                           toggleConnection(conn);
                         }}
-                        className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-slate-500 hover:bg-panel hover:text-slate-100"
+                        className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-slate-500 hover:bg-elevated hover:text-slate-100"
                       >
                         {isConnecting ? (
                           <RefreshCw className="h-3 w-3 animate-spin text-accent" />
@@ -1933,15 +1968,10 @@ export function DevWorkbench({
                       </button>
 
                       <span className="relative shrink-0">
-                        <span
-                          className="flex h-7 w-7 items-center justify-center rounded-lg text-white"
-                          style={{ backgroundColor: style.bg }}
-                        >
-                          <Icon className="h-3.5 w-3.5" />
-                        </span>
+                        <ConnectionBrandIcon kind={conn.kind} size="sm" accentColor={conn.color} />
                         <span
                           className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-panel ${
-                            isConnected ? "bg-accent" : "bg-slate-600"
+                            isConnected ? "bg-emerald-500" : "bg-slate-400"
                           }`}
                         />
                       </span>
@@ -2051,20 +2081,23 @@ export function DevWorkbench({
           </p>
 
           {firstDbConn ? (
-            <div className="mt-5 flex w-full max-w-xs items-center justify-between gap-3 rounded-xl border border-slate-800 bg-surface p-3 text-left shadow-sm">
-              <div className="min-w-0">
-                <div className="truncate text-xs font-semibold text-slate-100">
-                  {firstDbConn.name}
-                </div>
-                <div className="truncate font-mono text-[10px] text-slate-500">
-                  {firstDbConn.host}
-                  {firstDbConn.port > 0 ? `:${firstDbConn.port}` : ""}
+            <div className="mt-5 flex w-full max-w-sm items-center justify-between gap-3 rounded-xl border border-slate-800 bg-surface p-3.5 text-left shadow-sm">
+              <div className="flex min-w-0 items-center gap-3">
+                <ConnectionBrandIcon kind={firstDbConn.kind} size="md" accentColor={firstDbConn.color} />
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-semibold text-slate-100">
+                    {firstDbConn.name}
+                  </div>
+                  <div className="truncate font-mono text-xs text-slate-500">
+                    {firstDbConn.host}
+                    {firstDbConn.port > 0 ? `:${firstDbConn.port}` : ""}
+                  </div>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => void openConnection(firstDbConn)}
-                className="shrink-0 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-fg hover:bg-accent-hover"
+                className="shrink-0 rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-fg hover:bg-accent-hover"
               >
                 打开 →
               </button>
@@ -2093,10 +2126,7 @@ export function DevWorkbench({
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-panel px-4 py-2">
                 <div className="flex min-w-0 items-center gap-2">
-                  <span
-                    className="h-2 w-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: connection.color || "#E11D48" }}
-                  />
+                  <ConnectionBrandIcon kind={connection.kind} size="xs" accentColor={connection.color} />
                   <span className="truncate text-xs font-bold text-slate-100">
                     {connection.name}
                   </span>
@@ -2313,8 +2343,9 @@ export function DevWorkbench({
                 <div className="flex shrink-0 items-center gap-1.5 py-1 pr-1 text-[11px]">
                   <span
                     className="h-2 w-2 shrink-0 rounded-full"
+                    title={testInfo?.ok ? "已连接" : "未连接"}
                     style={{
-                      backgroundColor: testInfo?.ok ? "#16A34A" : connection.color || "#94A3B8",
+                      backgroundColor: testInfo?.ok ? "#10B981" : "#94A3B8",
                     }}
                   />
                   <span className="hidden max-w-28 truncate font-semibold text-slate-200 md:inline">
@@ -2325,7 +2356,9 @@ export function DevWorkbench({
                       v{testInfo.serverVersion}
                     </span>
                   )}
-                  {(connection.kind === "mysql" || connection.kind === "postgres") &&
+                  {(connection.kind === "mysql" ||
+                    connection.kind === "mariadb" ||
+                    connection.kind === "postgres") &&
                     (currentSchema && currentSchema.databases.length > 0 ? (
                       <select
                         value={activeDatabase}

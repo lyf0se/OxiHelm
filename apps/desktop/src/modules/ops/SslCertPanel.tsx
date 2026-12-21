@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Plus, RefreshCw, ShieldCheck, X } from "lucide-react";
+import { ModalBackdrop } from "../../components/ModalBackdrop";
 import { RiskConfirmModal } from "../../components/RiskConfirmModal";
 import { oxiBridge } from "../../lib/bridge";
 import type {
@@ -13,6 +14,8 @@ import type {
 interface SslCertPanelProps {
   connection: ConnectionSummary | null;
   active: boolean;
+  sshConnections?: ConnectionSummary[];
+  onActivateConnection?: (id: string) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -29,7 +32,13 @@ function statusBadge(status: string) {
 /**
  * 运维 → SSL 证书面板：支持免 SSH 的公网域名证书检测 + 远端服务器证书列表/申请/续期。
  */
-export function SslCertPanel({ connection, active, onNotify }: SslCertPanelProps) {
+export function SslCertPanel({
+  connection,
+  active,
+  sshConnections = [],
+  onActivateConnection,
+  onNotify,
+}: SslCertPanelProps) {
   // 公网域名检测
   const [probeDomain, setProbeDomain] = useState("github.com");
   const [probing, setProbing] = useState(false);
@@ -144,7 +153,7 @@ export function SslCertPanel({ connection, active, onNotify }: SslCertPanelProps
             SSL 证书
           </h2>
           <p className="mt-1 text-sm text-slate-500">
-            实时检测公网 HTTPS 证书有效期与 SAN 域名；双击左侧 SSH 连接可查看远端证书并申请或续期。
+            实时检测公网 HTTPS 证书有效期与 SAN 域名；在右上角选择目标 SSH 服务器可查看远端证书并申请或续期。
           </p>
         </div>
 
@@ -202,10 +211,26 @@ export function SslCertPanel({ connection, active, onNotify }: SslCertPanelProps
 
         {/* 远端服务器证书管理 */}
         {!connection || !active ? (
-          <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-slate-800 bg-surface px-6 py-14 text-center">
+          <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-slate-800 bg-surface px-6 py-14 text-center">
             <ShieldCheck className="h-8 w-8 text-slate-400" />
             <div className="text-base font-bold text-slate-100">远端服务器证书</div>
-            <p className="text-sm text-slate-500">双击左侧连接，查看证书有效期、申请和续期</p>
+            <p className="text-sm text-slate-500">
+              在右上角或下方选择目标 SSH 服务器，查看证书有效期、申请和续期
+            </p>
+            {sshConnections.length > 0 && onActivateConnection && (
+              <div className="mt-1 flex flex-wrap justify-center gap-2">
+                {sshConnections.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => onActivateConnection(c.id)}
+                    className="rounded-xl border border-slate-700 bg-panel px-3.5 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-accent hover:text-accent"
+                  >
+                    {c.name} ({c.host})
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         ) : (
           <div className="space-y-3 rounded-2xl border border-slate-800 bg-surface p-5">
@@ -285,9 +310,9 @@ export function SslCertPanel({ connection, active, onNotify }: SslCertPanelProps
 
       {/* 申请 SSL 证书弹窗 */}
       {issueOpen && (
-        <div
+        <ModalBackdrop
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
-          onClick={() => setIssueOpen(false)}
+          onClose={() => setIssueOpen(false)}
         >
           <div
             className="w-full max-w-md space-y-4 rounded-2xl border border-slate-800 bg-surface p-6 shadow-2xl"
@@ -353,7 +378,7 @@ export function SslCertPanel({ connection, active, onNotify }: SslCertPanelProps
               </button>
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
 
       {pendingRisk && (

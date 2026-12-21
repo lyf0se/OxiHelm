@@ -57,18 +57,46 @@ pub enum OxiError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConnectionKind {
-    /// MySQL / MariaDB 关系型数据库。
+    /// MySQL 关系型数据库。
     Mysql,
+    /// MariaDB 关系型数据库（兼容 MySQL 线协议）。
+    Mariadb,
     /// SQLite 本地嵌入式数据库。
     Sqlite,
     /// Redis 内存键值数据库。
     Redis,
     /// PostgreSQL 关系型数据库。
     Postgres,
+    /// MongoDB 文档型数据库。
+    Mongodb,
+    /// Microsoft SQL Server 关系型数据库。
+    Sqlserver,
+    /// Oracle 关系型数据库。
+    Oracle,
     /// SSH / SFTP 远程服务器。
     Ssh,
+    /// SSH 端口转发隧道。
+    SshTunnel,
+    /// Windows RDP 远程桌面连接。
+    Rdp,
+    /// Telnet 远程明文终端连接。
+    Telnet,
+    /// 本地串口设备连接。
+    Serial,
     /// HTTP/HTTPS 接口环境配置。
     HttpEnv,
+}
+
+/// 本机 `~/.ssh` 目录下扫描到的私钥文件信息（绝不直接回传文件内容）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalSshKeyInfo {
+    /// 私钥文件名（仅单段文件名，防止路径穿越）。
+    pub name: String,
+    /// 私钥文件完整绝对路径（用于界面展示）。
+    pub path: String,
+    /// 文件字节数。
+    pub size_bytes: u64,
 }
 
 /// 环境标识：用于生产环境红线保护。
@@ -1840,6 +1868,12 @@ pub struct SoftwareVersionOption {
     pub label: String,
     /// 传给包管理器的精确版本参数（可选）。
     pub package_version: Option<String>,
+    /// 该版本是否已安装在受管目录中。
+    #[serde(default)]
+    pub installed: bool,
+    /// 该版本实际安装目录路径（如存在）。
+    #[serde(default)]
+    pub install_path: Option<String>,
 }
 
 /// 本地软件与服务目录条目（含实时探测状态）。
@@ -1880,6 +1914,9 @@ pub struct SoftwareCatalogItem {
     pub config_path_hint: Option<String>,
     /// 本机包管理器安装命令预览。
     pub install_command_preview: String,
+    /// 安装模式：`portable`（直链下载解压到选定目录）/ `package_manager`（npm / uv 全局安装）/ `manual`（官网或 Docker 指引）。
+    #[serde(default)]
+    pub install_mode: String,
     /// 可选 Docker 一键部署命令。
     pub docker_command: Option<String>,
     /// 可选版本清单。
@@ -1906,6 +1943,12 @@ pub struct SoftwareInstallInput {
     pub software_id: String,
     /// 可选指定版本号。
     pub version: Option<String>,
+    /// 用户指定的安装目标目录（可选，留空使用 `<默认根目录>/<id>/<version>`）。
+    #[serde(default)]
+    pub install_path: Option<String>,
+    /// 是否同时将该安装目录的上级目录设为所有软件的默认安装根目录。
+    #[serde(default)]
+    pub set_parent_as_default: bool,
     /// 用户是否已完成风控弹窗确认。
     pub confirmed: bool,
     /// 可选确认口令。
@@ -1940,8 +1983,55 @@ pub struct SoftwareConfigFile {
     pub exists: bool,
     /// 文件文本内容（不存在时为默认模板）。
     pub content: String,
+    /// 默认模板内容（用于「恢复默认」）。
+    #[serde(default)]
+    pub default_content: String,
     /// 语法标识（如 `ini` / `json` / `toml` / `yaml` / `xml`）。
     pub language: String,
+}
+
+/// 本地软件运行日志与错误日志输出。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoftwareLogsResult {
+    /// 目标软件 ID。
+    pub software_id: String,
+    /// 受控日志目录绝对路径。
+    pub log_dir: String,
+    /// 运行日志行列表。
+    pub stdout_lines: Vec<String>,
+    /// 错误日志行列表。
+    pub stderr_lines: Vec<String>,
+}
+
+/// 后台非阻塞软件下载/安装任务实时状态快照。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoftwareInstallTaskState {
+    /// 目标软件白名单 ID。
+    pub software_id: String,
+    /// 软件显示名称。
+    pub software_name: String,
+    /// 目标版本号。
+    pub version: String,
+    /// 阶段：`downloading` / `extracting` / `installing` / `completed` / `failed` / `cancelled`。
+    pub phase: String,
+    /// 已下载字节数。
+    pub downloaded_bytes: u64,
+    /// 总字节数（未知时为 0）。
+    pub total_bytes: u64,
+    /// 当前瞬时下载速率（字节/秒）。
+    pub speed_bps: u64,
+    /// 面向用户的中文状态摘要。
+    pub message: String,
+    /// 目标安装目录路径（可选）。
+    pub install_path: Option<String>,
+    /// 实际下载链接或安装命令。
+    pub command: String,
+    /// 安装输出或错误详情。
+    pub output: String,
+    /// 状态更新时间戳（毫秒）。
+    pub updated_at_ms: i64,
 }
 
 // ===========================================================================

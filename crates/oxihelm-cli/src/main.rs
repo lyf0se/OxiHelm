@@ -522,10 +522,19 @@ impl From<CliEnv> for EnvironmentTag {
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum CliConnKind {
     Mysql,
+    Mariadb,
     Sqlite,
     Redis,
     Postgres,
+    Mongodb,
+    Sqlserver,
+    Oracle,
     Ssh,
+    #[value(alias = "ssh_tunnel")]
+    SshTunnel,
+    Rdp,
+    Telnet,
+    Serial,
     #[value(alias = "http_env")]
     HttpEnv,
 }
@@ -534,21 +543,34 @@ impl CliConnKind {
     fn into_kind(self) -> ConnectionKind {
         match self {
             Self::Mysql => ConnectionKind::Mysql,
+            Self::Mariadb => ConnectionKind::Mariadb,
             Self::Sqlite => ConnectionKind::Sqlite,
             Self::Redis => ConnectionKind::Redis,
             Self::Postgres => ConnectionKind::Postgres,
+            Self::Mongodb => ConnectionKind::Mongodb,
+            Self::Sqlserver => ConnectionKind::Sqlserver,
+            Self::Oracle => ConnectionKind::Oracle,
             Self::Ssh => ConnectionKind::Ssh,
+            Self::SshTunnel => ConnectionKind::SshTunnel,
+            Self::Rdp => ConnectionKind::Rdp,
+            Self::Telnet => ConnectionKind::Telnet,
+            Self::Serial => ConnectionKind::Serial,
             Self::HttpEnv => ConnectionKind::HttpEnv,
         }
     }
 
     fn default_port(self) -> u16 {
         match self {
-            Self::Mysql => 3306,
-            Self::Sqlite => 0,
+            Self::Mysql | Self::Mariadb => 3306,
+            Self::Sqlite | Self::Serial => 0,
             Self::Redis => 6379,
             Self::Postgres => 5432,
-            Self::Ssh => 22,
+            Self::Mongodb => 27017,
+            Self::Sqlserver => 1433,
+            Self::Oracle => 1521,
+            Self::Ssh | Self::SshTunnel => 22,
+            Self::Rdp => 3389,
+            Self::Telnet => 23,
             Self::HttpEnv => 443,
         }
     }
@@ -698,7 +720,10 @@ async fn run(cli: Cli) -> Result<u8, (i32, String)> {
             let conn = resolve_connection(&core, &target).map_err(map_err)?;
             if !matches!(
                 conn.kind,
-                ConnectionKind::Mysql | ConnectionKind::Postgres | ConnectionKind::Sqlite
+                ConnectionKind::Mysql
+                    | ConnectionKind::Mariadb
+                    | ConnectionKind::Postgres
+                    | ConnectionKind::Sqlite
             ) {
                 return Err((
                     1,
@@ -825,7 +850,7 @@ async fn run(cli: Cli) -> Result<u8, (i32, String)> {
         Commands::Ssh { target, action } => {
             unlock_if_needed(&core, cli.password.as_deref())?;
             let conn = resolve_connection(&core, &target).map_err(map_err)?;
-            if conn.kind != ConnectionKind::Ssh {
+            if !matches!(conn.kind, ConnectionKind::Ssh | ConnectionKind::SshTunnel) {
                 return Err((1, format!("连接 `{}` 不是 SSH 类型", conn.name)));
             }
             match action {
@@ -1353,7 +1378,7 @@ async fn handle_conn(
         ConnAction::Test { target } => {
             let conn = resolve_connection(core, &target).map_err(map_err)?;
             match conn.kind {
-                ConnectionKind::Ssh => {
+                ConnectionKind::Ssh | ConnectionKind::SshTunnel => {
                     let res = core.ssh_test_connection(&conn.id).await.map_err(map_err)?;
                     if json_mode {
                         print_json(&res)?;

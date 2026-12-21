@@ -14,10 +14,41 @@ use oxihelm_types::{
 pub fn supported_engines() -> &'static [ConnectionKind] {
     &[
         ConnectionKind::Mysql,
+        ConnectionKind::Mariadb,
         ConnectionKind::Postgres,
         ConnectionKind::Sqlite,
         ConnectionKind::Redis,
     ]
+}
+
+/// 对暂未接入原生协议驱动的数据库执行真实 TCP 端口连通性探测。
+async fn tcp_probe_database(conn_info: &ConnectionSummary, label: &str) -> OxiResult<DbTestResult> {
+    let start = std::time::Instant::now();
+    let addr = (conn_info.host.as_str(), conn_info.port);
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        tokio::net::TcpStream::connect(addr),
+    )
+    .await
+    {
+        Ok(Ok(_stream)) => Ok(DbTestResult {
+            ok: true,
+            server_version: "TCP 可达".to_string(),
+            elapsed_ms: start.elapsed().as_millis() as u64,
+            message: format!(
+                "TCP 端口 {} 连通正常（{label} 原生查询视图规划中）",
+                conn_info.port
+            ),
+        }),
+        Ok(Err(e)) => Err(OxiError::Execution(format!(
+            "连接 {label} ({}:{}) 失败: {e}",
+            conn_info.host, conn_info.port
+        ))),
+        Err(_) => Err(OxiError::Execution(format!(
+            "连接 {label} ({}:{}) 超时（5 秒）",
+            conn_info.host, conn_info.port
+        ))),
+    }
 }
 
 /// 按连接类型统一测试连通性。
@@ -27,9 +58,14 @@ pub async fn test_connection(
 ) -> OxiResult<DbTestResult> {
     match conn_info.kind {
         ConnectionKind::Sqlite => sqlite::test_connection(conn_info.host.clone()).await,
-        ConnectionKind::Mysql => mysql::test_connection(conn_info, secret).await,
+        ConnectionKind::Mysql | ConnectionKind::Mariadb => {
+            mysql::test_connection(conn_info, secret).await
+        }
         ConnectionKind::Postgres => postgres::test_connection(conn_info, secret).await,
         ConnectionKind::Redis => redis_driver::test_connection(conn_info, secret).await,
+        ConnectionKind::Mongodb => tcp_probe_database(conn_info, "MongoDB").await,
+        ConnectionKind::Sqlserver => tcp_probe_database(conn_info, "SQL Server").await,
+        ConnectionKind::Oracle => tcp_probe_database(conn_info, "Oracle").await,
         other => Err(OxiError::NotImplemented(format!(
             "当前版本暂未接入 {other:?} 实时驱动，规划于后续阶段"
         ))),
@@ -43,7 +79,9 @@ pub async fn fetch_schema_tree(
 ) -> OxiResult<DbSchemaTree> {
     match conn_info.kind {
         ConnectionKind::Sqlite => sqlite::fetch_schema_tree(conn_info.host.clone()).await,
-        ConnectionKind::Mysql => mysql::fetch_schema_tree(conn_info, secret).await,
+        ConnectionKind::Mysql | ConnectionKind::Mariadb => {
+            mysql::fetch_schema_tree(conn_info, secret).await
+        }
         ConnectionKind::Postgres => postgres::fetch_schema_tree(conn_info, secret).await,
         other => Err(OxiError::NotImplemented(format!(
             "{other:?} 不支持关系型 Schema 对象树"
@@ -61,7 +99,9 @@ pub async fn list_database_tables(
         ConnectionKind::Sqlite => {
             sqlite::list_database_tables(conn_info.host.clone(), database.to_string()).await
         }
-        ConnectionKind::Mysql => mysql::list_database_tables(conn_info, secret, database).await,
+        ConnectionKind::Mysql | ConnectionKind::Mariadb => {
+            mysql::list_database_tables(conn_info, secret, database).await
+        }
         ConnectionKind::Postgres => {
             postgres::list_database_tables(conn_info, secret, database).await
         }
@@ -87,7 +127,7 @@ pub async fn fetch_table_structure(
             )
             .await
         }
-        ConnectionKind::Mysql => {
+        ConnectionKind::Mysql | ConnectionKind::Mariadb => {
             mysql::fetch_table_structure(conn_info, secret, database, table).await
         }
         ConnectionKind::Postgres => {
@@ -110,7 +150,9 @@ pub async fn execute_sql(
         ConnectionKind::Sqlite => {
             sqlite::execute_query(conn_info.host.clone(), sql.to_string()).await
         }
-        ConnectionKind::Mysql => mysql::execute_query(conn_info, secret, database, sql).await,
+        ConnectionKind::Mysql | ConnectionKind::Mariadb => {
+            mysql::execute_query(conn_info, secret, database, sql).await
+        }
         ConnectionKind::Postgres => postgres::execute_query(conn_info, secret, database, sql).await,
         other => Err(OxiError::NotImplemented(format!(
             "{other:?} 不支持 SQL 执行接口"

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Globe2, Plus, RefreshCw, Rocket, Server, X } from "lucide-react";
+import { ModalBackdrop } from "../../components/ModalBackdrop";
 import { RiskConfirmModal } from "../../components/RiskConfirmModal";
 import { oxiBridge } from "../../lib/bridge";
 import type {
@@ -14,13 +15,21 @@ import type {
 interface SiteDeployPanelProps {
   connection: ConnectionSummary | null;
   active: boolean;
+  sshConnections?: ConnectionSummary[];
+  onActivateConnection?: (id: string) => void;
   onNotify: (msg: string) => void;
 }
 
 /**
- * 运维 → 网站部署面板：联动左侧 SSH 服务器管理 Nginx/Caddy 站点配置与一键发布。
+ * 运维 → 网站部署面板：选择目标 SSH 服务器管理 Nginx/Caddy 站点配置与一键发布。
  */
-export function SiteDeployPanel({ connection, active, onNotify }: SiteDeployPanelProps) {
+export function SiteDeployPanel({
+  connection,
+  active,
+  sshConnections = [],
+  onActivateConnection,
+  onNotify,
+}: SiteDeployPanelProps) {
   const [overview, setOverview] = useState<RemoteSitesOverview | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -117,12 +126,32 @@ export function SiteDeployPanel({ connection, active, onNotify }: SiteDeployPane
 
   if (!connection || !active) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-canvas/45 p-8 text-center">
+      <div className="flex flex-1 flex-col items-center justify-center gap-4 bg-canvas/45 p-8 text-center">
         <span className="flex h-12 w-12 items-center justify-center rounded-2xl border border-slate-800 bg-surface text-accent">
           <Globe2 className="h-6 w-6" />
         </span>
-        <h2 className="text-2xl font-bold tracking-tight text-slate-100">网站部署</h2>
-        <p className="text-sm text-slate-500">双击左侧连接，管理站点配置和项目发布</p>
+        <div>
+          <h2 className="text-2xl font-bold tracking-tight text-slate-100">网站部署</h2>
+          <p className="mt-1 text-sm text-slate-500">
+            选择下方或右上角 SSH 服务器，管理站点配置和项目发布
+          </p>
+        </div>
+        {sshConnections.length > 0 && onActivateConnection && (
+          <div className="flex flex-wrap justify-center gap-2.5">
+            {sshConnections.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => onActivateConnection(c.id)}
+                className="inline-flex items-center gap-2 rounded-xl border border-slate-800 bg-surface px-4 py-2.5 text-sm font-semibold text-slate-100 shadow-2xs transition hover:border-accent hover:text-accent"
+              >
+                <Server className="h-4 w-4 text-accent" />
+                <span>{c.name}</span>
+                <span className="font-mono text-xs font-normal text-slate-500">{c.host}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     );
   }
@@ -233,9 +262,9 @@ export function SiteDeployPanel({ connection, active, onNotify }: SiteDeployPane
 
       {/* 新建站点 / 一键发布弹窗 */}
       {modalOpen && (
-        <div
+        <ModalBackdrop
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
-          onClick={() => setModalOpen(false)}
+          onClose={() => setModalOpen(false)}
         >
           <div
             className="w-full max-w-lg space-y-4 rounded-2xl border border-slate-800 bg-surface p-6 shadow-2xl"
@@ -363,7 +392,7 @@ export function SiteDeployPanel({ connection, active, onNotify }: SiteDeployPane
               </button>
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
 
       {pendingRisk && (

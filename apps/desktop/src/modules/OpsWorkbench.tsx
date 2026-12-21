@@ -6,6 +6,7 @@ import {
   Activity,
   ArrowUp,
   Box,
+  Copy,
   Download,
   FileText,
   Folder,
@@ -26,7 +27,9 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import { ModalBackdrop } from "../components/ModalBackdrop";
 import { RiskConfirmModal } from "../components/RiskConfirmModal";
+import { ConnectionBrandIcon } from "../components/SoftwareBrandIcon";
 import { oxiBridge } from "../lib/bridge";
 import {
   THEME_CHANGE_EVENT,
@@ -48,6 +51,20 @@ import type {
   SftpFileEntry,
 } from "../types/oxihelm";
 
+const OPS_KINDS: ConnectionKind[] = ["ssh", "ssh_tunnel", "rdp", "telnet", "serial"];
+
+const OPS_KIND_BADGE: Record<string, string> = {
+  ssh: "SSH",
+  ssh_tunnel: "隧道",
+  rdp: "RDP",
+  telnet: "Telnet",
+  serial: "串口",
+};
+
+function isSshCompatible(kind: ConnectionKind): boolean {
+  return kind === "ssh" || kind === "ssh_tunnel";
+}
+
 interface OpsWorkbenchProps {
   connections: ConnectionSummary[];
   selectedConnId: string | null;
@@ -61,7 +78,6 @@ interface OpsWorkbenchProps {
 interface TerminalTab {
   sessionId: string;
   label: string;
-  fingerprint: string;
   closedReason?: string;
 }
 
@@ -80,6 +96,9 @@ function SshTerminalPane({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const termRef = useRef<Terminal | null>(null);
+  // 用 ref 持有最新关闭回调，防止父组件重渲染（如 Toast 自动消失）触发终端销毁重建而清空内容
+  const onClosedRef = useRef(onClosed);
+  onClosedRef.current = onClosed;
 
   useEffect(() => {
     const el = containerRef.current;
@@ -126,7 +145,7 @@ function SshTerminalPane({
         (chunk) => term.write(chunk),
         (reason) => {
           term.writeln(`\r\n\x1b[33m[OxiHelm] ${reason}\x1b[0m`);
-          onClosed(reason);
+          onClosedRef.current(reason);
         },
       )
       .then((fn) => {
@@ -134,6 +153,7 @@ function SshTerminalPane({
           fn();
         } else {
           unlisten = fn;
+          window.setTimeout(doFit, 20);
         }
       });
 
@@ -151,7 +171,7 @@ function SshTerminalPane({
       fitRef.current = null;
       termRef.current = null;
     };
-  }, [sessionId, onClosed]);
+  }, [sessionId]);
 
   useEffect(() => {
     if (active && fitRef.current && termRef.current) {
@@ -191,8 +211,8 @@ function parentPath(path: string): string {
 }
 
 /**
- * 运维中枢：顶部横向绿下划线子导航（服务器 / Docker / 网站部署 / SSL 证书 / 网页监控 / 内网穿透）。
- * 服务器、网站部署与 SSL 证书共享左侧 SSH 连接列表；Docker、网页监控与内网穿透使用全宽画布。
+ * 运维中枢：顶部横向分段子导航（服务器 / Docker / 网站部署 / SSL 证书 / 网页监控 / 内网穿透）。
+ * 仅「服务器」子页展示左侧连接列表（并在切至其他子页时隐藏保留终端会话缓冲）；其余 5 个子页全部使用全宽画布。
  */
 export function OpsWorkbench({
   connections,
@@ -233,7 +253,6 @@ export function OpsWorkbench({
     };
   }, []);
   const [error, setError] = useState<string | null>(null);
-  const [lastFingerprint, setLastFingerprint] = useState<string | null>(null);
   const [metrics, setMetrics] = useState<HostMetricsSnapshot | null>(null);
   const [loadingMetrics, setLoadingMetrics] = useState(false);
 
@@ -263,14 +282,14 @@ export function OpsWorkbench({
   const sshConnections = useMemo(() => {
     const q = connQuery.trim().toLowerCase();
     return connections.filter((c) => {
-      if (c.kind !== "ssh") return false;
+      if (!OPS_KINDS.includes(c.kind)) return false;
       if (!q) return true;
       return c.name.toLowerCase().includes(q) || c.host.toLowerCase().includes(q);
     });
   }, [connections, connQuery]);
 
   const connection = useMemo(
-    () => connections.find((c) => c.id === selectedConnId && c.kind === "ssh") ?? null,
+    () => connections.find((c) => c.id === selectedConnId && OPS_KINDS.includes(c.kind)) ?? null,
     [connections, selectedConnId],
   );
 
@@ -279,11 +298,24 @@ export function OpsWorkbench({
     [sshConnections, connectedIds],
   );
 
+  const sshOnlyConnections = useMemo(
+    () => sshConnections.filter((c) => isSshCompatible(c.kind)),
+    [sshConnections],
+  );
+
+  const activateServerConnection = useCallback(
+    (id: string) => {
+      if (!id) return;
+      onSelectConnection(id);
+      setConnectedIds((prev) => ({ ...prev, [id]: true }));
+    },
+    [onSelectConnection],
+  );
+
   // 切换连接时清空旧显示状态
   useEffect(() => {
     setError(null);
     setMetrics(null);
-    setLastFingerprint(null);
     setSftpEntries([]);
     setSftpPath("");
     setEditingFile(null);
@@ -292,7 +324,7 @@ export function OpsWorkbench({
   }, [connection?.id]);
 
   const handleLoadMetrics = useCallback(async () => {
-    if (!connection || connection.kind !== "ssh") return;
+    if (!connection || !isSshCompatible(connection.kind)) return;
     setLoadingMetrics(true);
     try {
       const snap = await oxiBridge.sshHostMetrics(connection.id);
@@ -306,7 +338,7 @@ export function OpsWorkbench({
 
   const handleLoadSftp = useCallback(
     async (pathOverride?: string) => {
-      if (!connection || connection.kind !== "ssh") return;
+      if (!connection || !isSshCompatible(connection.kind)) return;
       setLoadingSftp(true);
       setError(null);
       try {
@@ -323,20 +355,27 @@ export function OpsWorkbench({
   );
 
   const handleOpenTerminal = async () => {
-    if (!connection || connection.kind !== "ssh") return;
+    if (!connection || !isSshCompatible(connection.kind)) return;
     setOpeningTab(true);
     setError(null);
     try {
       const opened = await oxiBridge.sshOpenTerminal(connection.id, 100, 28);
-      setLastFingerprint(opened.hostFingerprint);
       setConnectedIds((prev) => ({ ...prev, [connection.id]: true }));
-      const label = `${connection.name} #${tabs.length + 1}`;
-      setTabs((prev) => [
-        ...prev,
-        { sessionId: opened.sessionId, label, fingerprint: opened.hostFingerprint },
-      ]);
+      setTabs((prev) => {
+        const prefix = `${connection.name} #`;
+        let maxNum = 0;
+        for (const t of prev) {
+          if (!t.label.startsWith(prefix)) continue;
+          const n = Number(t.label.slice(prefix.length));
+          if (Number.isFinite(n) && n > maxNum) {
+            maxNum = n;
+          }
+        }
+        const label = `${prefix}${maxNum + 1}`;
+        return [...prev, { sessionId: opened.sessionId, label }];
+      });
       setActiveTabId(opened.sessionId);
-      onNotify(`已打开 SSH 终端会话（指纹 ${opened.hostFingerprint.slice(0, 18)}...）`);
+      onNotify("已打开 SSH 终端会话");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -347,21 +386,23 @@ export function OpsWorkbench({
   const handleCloseTab = async (sid: string) => {
     await oxiBridge.sshCloseTerminal(sid);
     setTabs((prev) => {
+      const closedIdx = prev.findIndex((t) => t.sessionId === sid);
       const next = prev.filter((t) => t.sessionId !== sid);
       if (activeTabId === sid) {
-        setActiveTabId(next[next.length - 1]?.sessionId ?? null);
+        const fallbackIdx =
+          closedIdx >= 0 ? Math.min(closedIdx, next.length - 1) : next.length - 1;
+        setActiveTabId(next[fallbackIdx]?.sessionId ?? null);
       }
       return next;
     });
   };
 
   const handleTestSsh = async () => {
-    if (!connection || connection.kind !== "ssh") return;
+    if (!connection || !isSshCompatible(connection.kind)) return;
     setTesting(true);
     setError(null);
     try {
       const res = await oxiBridge.sshTestConnection(connection.id);
-      setLastFingerprint(res.hostFingerprint);
       setConnectedIds((prev) => ({ ...prev, [connection.id]: true }));
       onNotify(`${res.message}（${res.elapsedMs} ms）`);
       await Promise.all([handleLoadMetrics(), handleLoadSftp(".")]);
@@ -480,8 +521,8 @@ export function OpsWorkbench({
   };
 
   const modeSwitchBar = (
-    <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-panel px-4">
-      <div className="flex items-center gap-6 overflow-x-auto text-sm">
+    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-canvas/55 px-4 py-2">
+      <div className="inline-flex items-center gap-1 overflow-x-auto rounded-xl border border-slate-800/80 bg-elevated/75 p-1 text-sm">
         {(
           [
             ["ssh", "服务器", TerminalIcon],
@@ -496,10 +537,10 @@ export function OpsWorkbench({
             key={id}
             type="button"
             onClick={() => setOpsMode(id)}
-            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 py-2.5 font-medium transition ${
+            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 font-medium transition ${
               opsMode === id
-                ? "border-accent font-semibold text-accent"
-                : "border-transparent text-slate-400 hover:text-slate-100"
+                ? "bg-panel font-semibold text-accent shadow-2xs ring-1 ring-slate-800/80"
+                : "text-slate-500 hover:text-slate-100"
             }`}
           >
             <Icon className="h-4 w-4" />
@@ -507,58 +548,59 @@ export function OpsWorkbench({
           </button>
         ))}
       </div>
+
+      {opsMode === "ssh" && connection && (
+        <span className="hidden items-center gap-1.5 rounded-full border border-slate-800 bg-panel px-2.5 py-1 font-mono text-xs text-slate-400 xl:inline-flex">
+          <span
+            className={`h-2 w-2 rounded-full ${
+              connectedIds[connection.id] ? "bg-emerald-500" : "bg-slate-400"
+            }`}
+          />
+          {connection.name}
+        </span>
+      )}
+
+      {(opsMode === "sites" || opsMode === "ssl") && sshOnlyConnections.length > 0 && (
+        <select
+          aria-label="选择目标服务器"
+          value={connection && connectedIds[connection.id] ? connection.id : ""}
+          onChange={(e) => activateServerConnection(e.target.value)}
+          className="rounded-lg border border-slate-800 bg-panel px-2.5 py-1 text-xs font-medium text-slate-200 outline-none focus:border-accent"
+        >
+          <option value="">选择目标服务器...</option>
+          {sshOnlyConnections.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name} ({c.host})
+            </option>
+          ))}
+        </select>
+      )}
     </div>
   );
-
-  if (opsMode === "docker") {
-    return (
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {modeSwitchBar}
-        <DockerPanel onNotify={onNotify} />
-      </div>
-    );
-  }
-
-  if (opsMode === "monitor") {
-    return (
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {modeSwitchBar}
-        <WebMonitorPanel onNotify={onNotify} />
-      </div>
-    );
-  }
-
-  if (opsMode === "tunnel") {
-    return (
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {modeSwitchBar}
-        <IntranetTunnelPanel onNotify={onNotify} />
-      </div>
-    );
-  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {modeSwitchBar}
 
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* 左侧单一 SSH 服务器列表栏 */}
-        <aside style={{ width: sidebarWidth }} className="flex shrink-0 flex-col bg-panel">
+      {/* 仅「服务器」子页展示左侧连接列表与终端工作区；切至其他子页时隐藏但保持挂载以保留 SSH 终端历史 */}
+      <div className={opsMode === "ssh" ? "flex min-h-0 flex-1 overflow-hidden" : "hidden"}>
+        {/* 左侧冷瓷底 SSH 服务器列表栏 */}
+        <aside style={{ width: sidebarWidth }} className="flex shrink-0 flex-col bg-canvas/55">
           <div className="flex shrink-0 items-center gap-1.5 border-b border-slate-800 p-2.5">
             <div className="relative min-w-0 flex-1">
-              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
               <input
                 type="text"
                 value={connQuery}
                 onChange={(e) => setConnQuery(e.target.value)}
                 placeholder="搜索连接"
-                className="w-full rounded-lg border border-slate-800 bg-elevated/60 py-1.5 pl-8 pr-2 text-xs text-slate-100 outline-none focus:border-accent focus:bg-panel"
+                className="w-full rounded-lg border border-slate-800 bg-panel py-1.5 pl-8 pr-2 text-xs text-slate-100 outline-none focus:border-accent"
               />
             </div>
             <button
               type="button"
               onClick={() => onOpenNewConnection("ssh")}
-              className="inline-flex h-7.5 shrink-0 items-center gap-1 rounded-lg border border-accent-border bg-accent-soft px-2.5 text-xs font-semibold text-accent transition hover:brightness-95"
+              className="inline-flex h-7.5 shrink-0 items-center gap-1 rounded-lg bg-accent px-2.5 text-xs font-semibold text-accent-fg transition hover:bg-accent-hover"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>新建</span>
@@ -587,20 +629,23 @@ export function OpsWorkbench({
                       onSelectConnection(conn.id);
                       setConnectedIds((prev) => ({ ...prev, [conn.id]: true }));
                     }}
-                    className={`group flex cursor-pointer items-center justify-between rounded-xl border px-2 py-2 transition ${
+                    className={`group relative flex cursor-pointer items-center justify-between overflow-hidden rounded-xl border bg-panel py-2.5 pl-3 pr-2 transition ${
                       active
-                        ? "border-accent-border bg-accent-soft"
-                        : "border-transparent hover:bg-elevated/70"
+                        ? "border-accent-border bg-accent-soft/45 shadow-2xs"
+                        : "border-slate-800/75 hover:border-slate-700"
                     }`}
                   >
+                    <span
+                      aria-hidden="true"
+                      className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full"
+                      style={{ backgroundColor: conn.color || (isConn ? "#10B981" : "#7C3AED") }}
+                    />
                     <div className="flex min-w-0 flex-1 items-center gap-2">
                       <span className="relative shrink-0">
-                        <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-800 bg-panel text-slate-200">
-                          <TerminalIcon className="h-3.5 w-3.5" />
-                        </span>
+                        <ConnectionBrandIcon kind={conn.kind} size="sm" accentColor={conn.color} />
                         <span
                           className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-panel ${
-                            isConn ? "bg-accent" : "bg-slate-600"
+                            isConn ? "bg-emerald-500" : "bg-slate-400"
                           }`}
                         />
                       </span>
@@ -623,10 +668,12 @@ export function OpsWorkbench({
                                 : "bg-elevated text-slate-500"
                             }`}
                           >
-                            SSH
+                            {OPS_KIND_BADGE[conn.kind] ?? conn.kind.toUpperCase()}
                           </span>
                           <span className="truncate font-mono">
-                            {conn.host}:{conn.port || 22}
+                            {conn.kind === "serial"
+                              ? `${conn.host}${conn.database ? ` · ${conn.database}` : ""}`
+                              : `${conn.host}:${conn.port || 22}`}
                           </span>
                         </div>
                       </div>
@@ -675,20 +722,8 @@ export function OpsWorkbench({
           className="w-px shrink-0 cursor-col-resize bg-slate-800 transition hover:w-1 hover:bg-accent/50"
         />
 
-        {/* 右侧工作区：网站部署 / SSL 证书 / 远程终端 & SFTP */}
-        {opsMode === "sites" ? (
-          <SiteDeployPanel
-            connection={connection}
-            active={Boolean(connection && connectedIds[connection.id])}
-            onNotify={onNotify}
-          />
-        ) : opsMode === "ssl" ? (
-          <SslCertPanel
-            connection={connection}
-            active={Boolean(connection && connectedIds[connection.id])}
-            onNotify={onNotify}
-          />
-        ) : !connection ? (
+        {/* 右侧工作区：远程终端 & SFTP / 非 SSH 摘要卡 / 空态 */}
+        {!connection ? (
           <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
             <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-accent-border bg-accent-soft text-accent">
               <Server className="h-7 w-7" />
@@ -706,6 +741,65 @@ export function OpsWorkbench({
               <span>新建 SSH 主机</span>
             </button>
           </div>
+        ) : !isSshCompatible(connection.kind) ? (
+          <div className="flex flex-1 flex-col items-center justify-center p-8">
+            <div className="w-full max-w-md space-y-4 rounded-2xl border border-slate-800 bg-surface p-6 shadow-sm">
+              <div className="flex items-center gap-3">
+                <ConnectionBrandIcon kind={connection.kind} size="md" accentColor={connection.color} />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <h3 className="truncate text-base font-bold text-slate-100">
+                      {connection.name}
+                    </h3>
+                    <span className="rounded bg-elevated px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-300">
+                      {OPS_KIND_BADGE[connection.kind] ?? connection.kind.toUpperCase()}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 truncate font-mono text-xs text-slate-500">
+                    {connection.kind === "serial"
+                      ? `${connection.host} · ${connection.database || "115200"} bps`
+                      : `${connection.username ? `${connection.username}@` : ""}${connection.host}:${connection.port}`}
+                  </div>
+                </div>
+              </div>
+
+              {connection.notes && (
+                <div className="rounded-xl border border-slate-800/80 bg-panel px-3.5 py-2.5 text-xs text-slate-400">
+                  {connection.notes}
+                </div>
+              )}
+
+              <div className="rounded-xl border border-slate-800/80 bg-elevated/45 px-3.5 py-2.5 text-xs text-slate-400">
+                当前凭证已通过 AES-256-GCM 加密保存在本地保险库；{OPS_KIND_BADGE[connection.kind]} 原生交互会话规划中。
+              </div>
+
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const addr =
+                      connection.kind === "serial"
+                        ? `${connection.host} (${connection.database || "115200"} bps)`
+                        : `${connection.host}:${connection.port}`;
+                    await navigator.clipboard?.writeText(addr);
+                    onNotify(`已复制连接地址：${addr}`);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-fg hover:bg-accent-hover"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>复制连接地址</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onEditConnection(connection)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-panel px-3.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-elevated"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  <span>编辑连接</span>
+                </button>
+              </div>
+            </div>
+          </div>
         ) : (
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
             {/* 顶部会话与视图切换工具栏 */}
@@ -721,14 +815,6 @@ export function OpsWorkbench({
                 <span className="font-mono text-[11px] text-slate-500">
                   {connection.username || "root"}@{connection.host}:{connection.port || 22}
                 </span>
-                {lastFingerprint && (
-                  <span
-                    className="hidden max-w-44 truncate rounded bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-slate-500 xl:inline"
-                    title={`主机 SHA-256 指纹：${lastFingerprint}`}
-                  >
-                    {lastFingerprint}
-                  </span>
-                )}
               </div>
 
               <div className="flex items-center gap-2">
@@ -746,7 +832,7 @@ export function OpsWorkbench({
                       onClick={() => setViewMode(id)}
                       className={`rounded-md px-2.5 py-1 font-medium transition ${
                         viewMode === id
-                          ? "bg-accent text-white"
+                          ? "bg-accent text-accent-fg"
                           : "text-slate-400 hover:text-slate-100"
                       }`}
                     >
@@ -769,7 +855,7 @@ export function OpsWorkbench({
                   type="button"
                   disabled={openingTab}
                   onClick={() => void handleOpenTerminal()}
-                  className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-50"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   {openingTab ? "建连中..." : "新建终端"}
@@ -863,7 +949,7 @@ export function OpsWorkbench({
                           type="button"
                           disabled={openingTab}
                           onClick={() => void handleOpenTerminal()}
-                          className="rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
+                          className="rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-50"
                         >
                           连接 {connection.host}
                         </button>
@@ -884,7 +970,7 @@ export function OpsWorkbench({
                             <SshTerminalPane
                               key={tab.sessionId}
                               sessionId={tab.sessionId}
-                              active={activeTabId === tab.sessionId}
+                              active={opsMode === "ssh" && activeTabId === tab.sessionId}
                               onClosed={(reason) =>
                                 setTabs((prev) =>
                                   prev.map((t) =>
@@ -1035,9 +1121,34 @@ export function OpsWorkbench({
         )}
       </div>
 
+      {opsMode === "docker" && <DockerPanel onNotify={onNotify} />}
+      {opsMode === "sites" && (
+        <SiteDeployPanel
+          connection={connection}
+          active={Boolean(connection && connectedIds[connection.id])}
+          sshConnections={sshOnlyConnections}
+          onActivateConnection={activateServerConnection}
+          onNotify={onNotify}
+        />
+      )}
+      {opsMode === "ssl" && (
+        <SslCertPanel
+          connection={connection}
+          active={Boolean(connection && connectedIds[connection.id])}
+          sshConnections={sshOnlyConnections}
+          onActivateConnection={activateServerConnection}
+          onNotify={onNotify}
+        />
+      )}
+      {opsMode === "monitor" && <WebMonitorPanel onNotify={onNotify} />}
+      {opsMode === "tunnel" && <IntranetTunnelPanel onNotify={onNotify} />}
+
       {/* 在线文本编辑弹窗 */}
       {editingFile && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]">
+        <ModalBackdrop
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
+          onClose={() => setEditingFile(null)}
+        >
           <div className="flex h-[75vh] w-full max-w-3xl flex-col rounded-2xl border border-slate-800 bg-surface shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
               <div className="truncate font-mono text-xs font-semibold text-slate-100">
@@ -1071,7 +1182,7 @@ export function OpsWorkbench({
                 <button
                   type="button"
                   onClick={() => void handleSaveEditedFile()}
-                  className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-hover"
+                  className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-fg hover:bg-accent-hover"
                 >
                   <Save className="h-3.5 w-3.5" />
                   保存到服务器
@@ -1079,12 +1190,15 @@ export function OpsWorkbench({
               </div>
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
 
       {/* 上传 / 下载 / 新建目录弹窗 */}
       {transferModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]">
+        <ModalBackdrop
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
+          onClose={() => setTransferModal(null)}
+        >
           <div className="w-full max-w-md space-y-3 rounded-2xl border border-slate-800 bg-surface p-5 shadow-2xl">
             <h3 className="text-sm font-bold text-slate-100">
               {transferModal.mode === "mkdir"
@@ -1130,13 +1244,13 @@ export function OpsWorkbench({
               <button
                 type="button"
                 onClick={() => void handleTransferConfirm()}
-                className="rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-hover"
+                className="rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-fg hover:bg-accent-hover"
               >
                 确定执行
               </button>
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
 
       {pendingRisk && (

@@ -4,11 +4,26 @@
 
 export type ConnectionKind =
   | "mysql"
+  | "mariadb"
   | "sqlite"
   | "redis"
   | "postgres"
+  | "mongodb"
+  | "sqlserver"
+  | "oracle"
   | "ssh"
+  | "ssh_tunnel"
+  | "rdp"
+  | "telnet"
+  | "serial"
   | "http_env";
+
+/** 本机 `~/.ssh` 目录下扫描到的私钥文件元信息。 */
+export interface LocalSshKeyInfo {
+  name: string;
+  path: string;
+  sizeBytes: number;
+}
 
 export type EnvironmentTag = "dev" | "test" | "staging" | "prod";
 
@@ -986,6 +1001,8 @@ export interface SoftwareVersionOption {
   version: string;
   label: string;
   packageVersion?: string | null;
+  installed?: boolean;
+  installPath?: string | null;
 }
 
 export interface SoftwareCatalogItem {
@@ -1006,6 +1023,7 @@ export interface SoftwareCatalogItem {
   hasConfig: boolean;
   configPathHint?: string | null;
   installCommandPreview: string;
+  installMode?: "portable" | "package_manager" | "manual";
   dockerCommand?: string | null;
   availableVersions: SoftwareVersionOption[];
 }
@@ -1019,6 +1037,8 @@ export interface SoftwareInstallDirInfo {
 export interface SoftwareInstallInput {
   softwareId: string;
   version?: string | null;
+  installPath?: string | null;
+  setParentAsDefault?: boolean;
   confirmed: boolean;
   confirmPhrase?: string | null;
 }
@@ -1036,7 +1056,30 @@ export interface SoftwareConfigFile {
   filePath: string;
   exists: boolean;
   content: string;
+  defaultContent?: string;
   language: string;
+}
+
+export interface SoftwareLogsResult {
+  softwareId: string;
+  logDir: string;
+  stdoutLines: string[];
+  stderrLines: string[];
+}
+
+export interface SoftwareInstallTaskState {
+  softwareId: string;
+  softwareName: string;
+  version: string;
+  phase: "downloading" | "extracting" | "installing" | "completed" | "failed" | "cancelled";
+  downloadedBytes: number;
+  totalBytes: number;
+  speedBps: number;
+  message: string;
+  installPath: string | null;
+  command: string;
+  output: string;
+  updatedAtMs: number;
 }
 
 // ===========================================================================

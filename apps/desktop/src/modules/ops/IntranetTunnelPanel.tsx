@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Copy, GitFork, Play, Plus, RefreshCw, Square, Trash2, X } from "lucide-react";
+import { ModalBackdrop } from "../../components/ModalBackdrop";
 import { oxiBridge } from "../../lib/bridge";
 import type { IntranetTunnelOverview, TunnelProviderKind } from "../../types/oxihelm";
 
@@ -301,9 +302,9 @@ export function IntranetTunnelPanel({ onNotify }: IntranetTunnelPanelProps) {
 
       {/* 创建公网穿透弹窗 */}
       {modalOpen && (
-        <div
+        <ModalBackdrop
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
-          onClick={() => setModalOpen(false)}
+          onClose={() => setModalOpen(false)}
         >
           <div
             className="w-full max-w-md space-y-4 rounded-2xl border border-slate-800 bg-surface p-6 shadow-2xl"
@@ -468,7 +469,7 @@ export function IntranetTunnelPanel({ onNotify }: IntranetTunnelPanelProps) {
               </button>
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
     </div>
   );

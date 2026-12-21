@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Activity, Bell, Plus, RefreshCw, Send, Trash2, X } from "lucide-react";
+import { ModalBackdrop } from "../../components/ModalBackdrop";
 import { oxiBridge } from "../../lib/bridge";
 import type {
   MonitorChannelKind,
@@ -350,9 +351,9 @@ export function WebMonitorPanel({ onNotify }: WebMonitorPanelProps) {
 
       {/* 添加/编辑监控任务弹窗 */}
       {taskModalOpen && (
-        <div
+        <ModalBackdrop
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
-          onClick={() => setTaskModalOpen(false)}
+          onClose={() => setTaskModalOpen(false)}
         >
           <div
             className="w-full max-w-lg space-y-4 rounded-2xl border border-slate-800 bg-surface p-6 shadow-2xl"
@@ -492,14 +493,14 @@ export function WebMonitorPanel({ onNotify }: WebMonitorPanelProps) {
               </button>
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
 
       {/* 通知设置弹窗 */}
       {notifyOpen && (
-        <div
+        <ModalBackdrop
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
-          onClick={() => setNotifyOpen(false)}
+          onClose={() => setNotifyOpen(false)}
         >
           <div
             className="w-full max-w-lg space-y-4 rounded-2xl border border-slate-800 bg-surface p-6 shadow-2xl"
@@ -618,7 +619,7 @@ export function WebMonitorPanel({ onNotify }: WebMonitorPanelProps) {
               </div>
             )}
           </div>
-        </div>
+        </ModalBackdrop>
       )}
     </div>
   );
