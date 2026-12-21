@@ -182,6 +182,8 @@ fn assess_shell(cmd: &str, env: EnvironmentTag, target_name: &str) -> RiskAssess
         ("userdel", "删除系统用户"),
         ("passwd", "修改系统密码"),
         ("chmod 777", "过度放开文件权限"),
+        ("docker rm", "删除 Docker 容器"),
+        ("docker rmi", "删除 Docker 镜像"),
         ("| sh", "远程脚本管道直接执行"),
         ("| bash", "远程脚本管道直接执行"),
     ];
@@ -531,6 +533,38 @@ mod tests {
             target_name: "prod-redis".to_string(),
         });
         assert_eq!(prod_keys.level, RiskLevel::L2Destructive);
+
+        let docker_ps = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Shell,
+            command: "docker ps".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "local-docker".to_string(),
+        });
+        assert_eq!(docker_ps.level, RiskLevel::L0ReadOnly);
+
+        let docker_restart = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Shell,
+            command: "docker restart mysql".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "mysql".to_string(),
+        });
+        assert_eq!(docker_restart.level, RiskLevel::L1WriteChange);
+
+        let docker_rm = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Shell,
+            command: "docker rm -f mysql".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "mysql".to_string(),
+        });
+        assert_eq!(docker_rm.level, RiskLevel::L2Destructive);
+
+        let docker_rmi = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Shell,
+            command: "docker rmi redis:8".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "redis:8".to_string(),
+        });
+        assert_eq!(docker_rmi.level, RiskLevel::L2Destructive);
     }
 
     #[test]

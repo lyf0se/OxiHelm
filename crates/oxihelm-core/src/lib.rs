@@ -9,14 +9,17 @@ use oxihelm_ai::{assess_command_risk, chat_completion, test_provider_connection}
 use oxihelm_ops::SshSessionManager;
 use oxihelm_types::{
     ActionDomain, AiChatInput, AiChatReply, AiConfigView, AppOverview, ConnectionSummary,
-    DbQueryInput, DbQueryResult, DbSchemaTree, DbTestResult, EnvironmentTag, HashDigestResult,
-    HostMetricsSnapshot, HttpRequestInput, HttpResponseResult, JwtDecodeResult, KillProcessInput,
-    KillProcessResult, ModuleCapability, OxiError, OxiResult, ParsedOtpAuthUri, PasswordGenOptions,
-    PortProcessInfo, RedisCommandInput, RedisCommandResult, RedisKeyDetail, RedisKeyEntry,
-    RedisScanInput, RiskAssessInput, RiskAssessment, RiskLevel, SaveAiConfigInput,
-    SaveConnectionInput, SaveHttpRequestInput, SaveTotpInput, SavedHttpRequest, SftpDeleteInput,
-    SftpListResult, SftpWriteTextInput, SshExecInput, SshExecResult, SshTerminalOpened,
-    SshTestResult, TcpProbeResult, TotpAccountView, TotpCodeSnapshot, VaultStatus,
+    DbQueryInput, DbQueryResult, DbSchemaTree, DbTestResult, DockerContainerAction,
+    DockerContainerActionInput, DockerContainerLogsInput, DockerContainerLogsResult,
+    DockerContainerSummary, DockerImageSummary, DockerOverview, DockerRemoveImageInput,
+    EnvironmentTag, HashDigestResult, HostMetricsSnapshot, HttpRequestInput, HttpResponseResult,
+    JwtDecodeResult, KillProcessInput, KillProcessResult, ModuleCapability, OxiError, OxiResult,
+    ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo, RedisCommandInput, RedisCommandResult,
+    RedisKeyDetail, RedisKeyEntry, RedisScanInput, RiskAssessInput, RiskAssessment, RiskLevel,
+    SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput, SaveTotpInput, SavedHttpRequest,
+    SftpDeleteInput, SftpListResult, SftpWriteTextInput, SshExecInput, SshExecResult,
+    SshTerminalOpened, SshTestResult, TcpProbeResult, TotpAccountView, TotpCodeSnapshot,
+    VaultStatus,
 };
 use oxihelm_vault::VaultStore;
 
@@ -669,6 +672,96 @@ impl OxiHelmCore {
     ) -> OxiResult<TcpProbeResult> {
         oxihelm_toolbox::devtools::probe_tcp(host, port, timeout_ms).await
     }
+
+    // -----------------------------------------------------------------------
+    // 本地 Docker 容器与镜像运维中心（Phase 2.2，基于纯 Rust bollard）
+    // -----------------------------------------------------------------------
+
+    /// 获取本地 Docker 引擎连通性与资源概览。
+    pub async fn docker_overview(&self) -> OxiResult<DockerOverview> {
+        oxihelm_ops::docker::fetch_docker_overview().await
+    }
+
+    /// 列出本地 Docker 容器。
+    pub async fn docker_list_containers(
+        &self,
+        include_all: bool,
+        query: Option<&str>,
+    ) -> OxiResult<Vec<DockerContainerSummary>> {
+        oxihelm_ops::docker::list_containers(include_all, query).await
+    }
+
+    /// 拉取指定容器最近日志（只读安全操作）。
+    pub async fn docker_container_logs(
+        &self,
+        input: DockerContainerLogsInput,
+    ) -> OxiResult<DockerContainerLogsResult> {
+        oxihelm_ops::docker::fetch_container_logs(&input).await
+    }
+
+    /// 执行容器启停、重启或删除（强制经服务端风控校验：启停/重启 L1，删除 L2 需输入容器名口令）。
+    pub async fn docker_container_action(
+        &self,
+        input: DockerContainerActionInput,
+    ) -> OxiResult<String> {
+        let target = input.container_name.trim();
+        let target_name = if target.is_empty() {
+            input.container_id.trim()
+        } else {
+            target
+        };
+        let pseudo_cmd = match input.action {
+            DockerContainerAction::Start => format!("docker start {target_name}"),
+            DockerContainerAction::Stop => format!("docker stop {target_name}"),
+            DockerContainerAction::Restart => format!("docker restart {target_name}"),
+            DockerContainerAction::Remove => {
+                format!(
+                    "docker rm{} {target_name}",
+                    if input.force { " -f" } else { "" }
+                )
+            }
+        };
+        self.enforce_risk_guard(
+            ActionDomain::Shell,
+            &pseudo_cmd,
+            EnvironmentTag::Dev,
+            target_name,
+            input.confirmed,
+            input.confirm_phrase.as_deref(),
+        )?;
+        oxihelm_ops::docker::container_action(&input.container_id, input.action, input.force).await
+    }
+
+    /// 列出本地 Docker 镜像。
+    pub async fn docker_list_images(
+        &self,
+        query: Option<&str>,
+    ) -> OxiResult<Vec<DockerImageSummary>> {
+        oxihelm_ops::docker::list_images(query).await
+    }
+
+    /// 删除本地 Docker 镜像（强制 L2 高危风控，须手动输入镜像标签口令）。
+    pub async fn docker_remove_image(&self, input: DockerRemoveImageInput) -> OxiResult<String> {
+        let target = input.image_tag.trim();
+        let target_name = if target.is_empty() {
+            input.image_id.trim()
+        } else {
+            target
+        };
+        let pseudo_cmd = format!(
+            "docker rmi{} {target_name}",
+            if input.force { " -f" } else { "" }
+        );
+        self.enforce_risk_guard(
+            ActionDomain::Shell,
+            &pseudo_cmd,
+            EnvironmentTag::Dev,
+            target_name,
+            input.confirmed,
+            input.confirm_phrase.as_deref(),
+        )?;
+        oxihelm_ops::docker::remove_image(&input.image_id, input.force).await
+    }
 }
 
 /// 决定本地数据目录：若可执行文件或工作目录旁存在 `oxihelm-data` 则启用便携模式，
@@ -715,11 +808,12 @@ fn default_module_capabilities() -> Vec<ModuleCapability> {
         },
         ModuleCapability {
             id: "ops-ssh".to_string(),
-            name: "运维中枢（SSH & SFTP）".to_string(),
-            phase: "Phase 1.2".to_string(),
+            name: "运维中枢（SSH / SFTP & Docker）".to_string(),
+            phase: "Phase 2.2".to_string(),
             ready: true,
-            description: "已接入纯 Rust russh 交互终端、SFTP 文件浏览编辑与无代理主机监控"
-                .to_string(),
+            description:
+                "已接入纯 Rust russh 终端、SFTP、主机监控及 bollard 本地 Docker 容器/镜像/日志"
+                    .to_string(),
         },
         ModuleCapability {
             id: "test-api".to_string(),

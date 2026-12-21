@@ -10,14 +10,16 @@ use base64::Engine;
 use oxihelm_core::OxiHelmCore;
 use oxihelm_types::{
     AiChatInput, AiChatReply, AiConfigView, AppOverview, ConnectionSummary, DbQueryInput,
-    DbQueryResult, DbSchemaTree, DbTestResult, HashDigestResult, HostMetricsSnapshot,
-    HttpRequestInput, HttpResponseResult, JwtDecodeResult, KillProcessInput, KillProcessResult,
-    ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo, RedisCommandInput, RedisCommandResult,
-    RedisKeyDetail, RedisKeyEntry, RedisScanInput, RiskAssessInput, RiskAssessment,
-    SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput, SaveTotpInput, SavedHttpRequest,
-    SftpDeleteInput, SftpListResult, SftpWriteTextInput, SshExecInput, SshExecResult,
-    SshTerminalOpened, SshTestResult, TcpProbeResult, TotpAccountView, TotpCodeSnapshot,
-    VaultStatus,
+    DbQueryResult, DbSchemaTree, DbTestResult, DockerContainerActionInput,
+    DockerContainerLogsInput, DockerContainerLogsResult, DockerContainerSummary,
+    DockerImageSummary, DockerOverview, DockerRemoveImageInput, HashDigestResult,
+    HostMetricsSnapshot, HttpRequestInput, HttpResponseResult, JwtDecodeResult, KillProcessInput,
+    KillProcessResult, ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo, RedisCommandInput,
+    RedisCommandResult, RedisKeyDetail, RedisKeyEntry, RedisScanInput, RiskAssessInput,
+    RiskAssessment, SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput, SaveTotpInput,
+    SavedHttpRequest, SftpDeleteInput, SftpListResult, SftpWriteTextInput, SshExecInput,
+    SshExecResult, SshTerminalOpened, SshTestResult, TcpProbeResult, TotpAccountView,
+    TotpCodeSnapshot, VaultStatus,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -544,6 +546,80 @@ async fn toolbox_probe_tcp(
         .map_err(|e| e.to_string())
 }
 
+// ---------------------------------------------------------------------------
+// 本地 Docker 容器与镜像运维 IPC 命令（Phase 2.2）
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+async fn docker_overview(state: State<'_, AppState>) -> Result<DockerOverview, String> {
+    state
+        .core
+        .docker_overview()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn docker_list_containers(
+    state: State<'_, AppState>,
+    include_all: bool,
+    query: Option<String>,
+) -> Result<Vec<DockerContainerSummary>, String> {
+    state
+        .core
+        .docker_list_containers(include_all, query.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn docker_container_logs(
+    state: State<'_, AppState>,
+    input: DockerContainerLogsInput,
+) -> Result<DockerContainerLogsResult, String> {
+    state
+        .core
+        .docker_container_logs(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn docker_container_action(
+    state: State<'_, AppState>,
+    input: DockerContainerActionInput,
+) -> Result<String, String> {
+    state
+        .core
+        .docker_container_action(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn docker_list_images(
+    state: State<'_, AppState>,
+    query: Option<String>,
+) -> Result<Vec<DockerImageSummary>, String> {
+    state
+        .core
+        .docker_list_images(query.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn docker_remove_image(
+    state: State<'_, AppState>,
+    input: DockerRemoveImageInput,
+) -> Result<String, String> {
+    state
+        .core
+        .docker_remove_image(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// 启动 Tauri 2 桌面应用运行时。
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -601,6 +677,12 @@ pub fn run() {
             toolbox_generate_passwords,
             toolbox_generate_uuids,
             toolbox_probe_tcp,
+            docker_overview,
+            docker_list_containers,
+            docker_container_logs,
+            docker_container_action,
+            docker_list_images,
+            docker_remove_image,
         ])
         .run(tauri::generate_context!())
         .expect("启动 OxiHelm 桌面客户端失败");

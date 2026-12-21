@@ -451,3 +451,79 @@ export interface TcpProbeResult {
   resolvedIps: string[];
   message: string;
 }
+
+// ===========================================================================
+// Docker 容器与镜像运维类型（Phase 2.2）
+// ===========================================================================
+
+export interface DockerOverview {
+  available: boolean;
+  endpoint: string;
+  serverVersion: string;
+  osInfo: string;
+  arch: string;
+  containersRunning: number;
+  containersStopped: number;
+  imagesCount: number;
+  message: string;
+}
+
+export interface DockerPortMapping {
+  ip?: string | null;
+  privatePort: number;
+  publicPort?: number | null;
+  protocol: string;
+}
+
+export interface DockerContainerSummary {
+  id: string;
+  shortId: string;
+  name: string;
+  image: string;
+  state: string;
+  status: string;
+  createdTs: number;
+  ports: DockerPortMapping[];
+  networks: string[];
+}
+
+export interface DockerImageSummary {
+  id: string;
+  shortId: string;
+  repoTags: string[];
+  sizeBytes: number;
+  createdTs: number;
+  containers: number;
+}
+
+export type DockerContainerAction = "start" | "stop" | "restart" | "remove";
+
+export interface DockerContainerActionInput {
+  containerId: string;
+  containerName: string;
+  action: DockerContainerAction;
+  force: boolean;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}
+
+export interface DockerContainerLogsInput {
+  containerId: string;
+  tail: number;
+  timestamps: boolean;
+}
+
+export interface DockerContainerLogsResult {
+  containerId: string;
+  lines: string[];
+  truncated: boolean;
+  elapsedMs: number;
+}
+
+export interface DockerRemoveImageInput {
+  imageId: string;
+  imageTag: string;
+  force: boolean;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}

@@ -41,6 +41,8 @@ function evalRisk(input: RiskAssessInput): RiskAssessment {
     upper.includes("DROP ") ||
     upper.includes("RM ") ||
     upper.includes("KILL -9") ||
+    upper.includes("DOCKER RM") ||
+    upper.includes("DOCKER RMI") ||
     upper.includes("FLUSHALL") ||
     (upper.includes("DELETE ") && !upper.includes("WHERE"));
   const isWrite =
@@ -48,6 +50,9 @@ function evalRisk(input: RiskAssessInput): RiskAssessment {
     upper.startsWith("UPDATE ") ||
     upper.startsWith("DELETE ") ||
     upper.startsWith("KILL ") ||
+    upper.startsWith("DOCKER START") ||
+    upper.startsWith("DOCKER STOP") ||
+    upper.startsWith("DOCKER RESTART") ||
     upper.startsWith("POST ") ||
     upper.startsWith("ECHO WRITE");
 
@@ -80,6 +85,8 @@ const mocks = vi.hoisted(() => ({
   sftpDelete: vi.fn(),
   aiTestConfig: vi.fn(),
   toolboxKillProcess: vi.fn(),
+  dockerContainerAction: vi.fn(),
+  dockerRemoveImage: vi.fn(),
 }));
 
 vi.mock("../lib/bridge", () => ({
@@ -345,6 +352,48 @@ vi.mock("../lib/bridge", () => ({
       resolvedIps: ["127.0.0.1"],
       message: "端口可达",
     })),
+    dockerOverview: vi.fn(async () => ({
+      available: true,
+      endpoint: "npipe:////./pipe/dockerDesktopLinuxEngine",
+      serverVersion: "28.0.0",
+      osInfo: "Docker Desktop",
+      arch: "x86_64",
+      containersRunning: 1,
+      containersStopped: 0,
+      imagesCount: 1,
+      message: "已连接",
+    })),
+    dockerListContainers: vi.fn(async () => [
+      {
+        id: "31e448029d05abcdef",
+        shortId: "31e448029d05",
+        name: "mysql",
+        image: "mysql:8.4",
+        state: "running",
+        status: "Up 20 minutes",
+        createdTs: 1700000000,
+        ports: [{ ip: "0.0.0.0", privatePort: 3306, publicPort: 3306, protocol: "tcp" }],
+        networks: ["bridge"],
+      },
+    ]),
+    dockerContainerLogs: vi.fn(async (input) => ({
+      containerId: input.containerId,
+      lines: ["ready for connections. Version: '8.4.13'"],
+      truncated: false,
+      elapsedMs: 8,
+    })),
+    dockerContainerAction: mocks.dockerContainerAction,
+    dockerListImages: vi.fn(async () => [
+      {
+        id: "sha256:1234567890abcdef",
+        shortId: "1234567890ab",
+        repoTags: ["mysql:8.4"],
+        sizeBytes: 1100000000,
+        createdTs: 1700000000,
+        containers: 1,
+      },
+    ]),
+    dockerRemoveImage: mocks.dockerRemoveImage,
     aiChat: vi.fn(async () => ({
       reply: "建议先查询表数据：",
       model: "deepseek-chat",
@@ -701,5 +750,46 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "生成密码" }));
     expect(await screen.findByText("Oxi#Pass!2026AbCd")).toBeInTheDocument();
+  });
+
+  it("7. 运维 Docker 本地引擎：容器列表、日志查看、L1 停止确认与 L2 镜像删除口令解锁", async () => {
+    mocks.dockerContainerAction.mockResolvedValue("容器 31e448029d05 已停止");
+    mocks.dockerRemoveImage.mockResolvedValue("镜像 1234567890ab 已删除");
+
+    const user = userEvent.setup();
+    await unlockFreshApp(user);
+
+    await user.click(screen.getByRole("button", { name: "运维" }));
+    await user.click(await screen.findByRole("button", { name: "Docker 本地引擎" }));
+
+    expect(await screen.findByText("Docker 28.0.0")).toBeInTheDocument();
+    expect(await screen.findByText("mysql")).toBeInTheDocument();
+
+    // 查看容器日志
+    await user.click(screen.getByRole("button", { name: "日志" }));
+    expect(await screen.findByText(/ready for connections/)).toBeInTheDocument();
+
+    // 触发 L1 停止确认
+    await user.click(screen.getByRole("button", { name: "停止" }));
+    await user.click(await screen.findByRole("button", { name: "确认执行变更" }));
+    await waitFor(() =>
+      expect(mocks.dockerContainerAction).toHaveBeenCalledWith(
+        expect.objectContaining({ containerName: "mysql", action: "stop", confirmed: true }),
+      ),
+    );
+
+    // 切换到本地镜像 -> L2 删除镜像口令解锁
+    await user.click(screen.getByRole("button", { name: "本地镜像" }));
+    expect(await screen.findByText("mysql:8.4")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "删除镜像" }));
+    const confirmRmiBtn = await screen.findByRole("button", { name: "确认解锁并执行高危操作" });
+    expect(confirmRmiBtn).toBeDisabled();
+    await user.type(screen.getByPlaceholderText("请输入 mysql:8.4"), "mysql:8.4");
+    await user.click(confirmRmiBtn);
+    await waitFor(() =>
+      expect(mocks.dockerRemoveImage).toHaveBeenCalledWith(
+        expect.objectContaining({ imageTag: "mysql:8.4", confirmed: true, confirmPhrase: "mysql:8.4" }),
+      ),
+    );
   });
 });

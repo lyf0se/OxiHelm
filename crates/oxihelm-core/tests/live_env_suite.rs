@@ -974,3 +974,122 @@ async fn live_ssh_and_sftp_full_flow() {
     assert!(check_gone.is_err(), "删除后仍可列举临时目录 `{remote_dir}`");
     println!("[SFTP] 已彻底清理远端临时目录 `{remote_dir}`，复核零残留");
 }
+
+// ===========================================================================
+// 4. 本地 Docker Desktop 真机只读探测与风控拦截测试（零破坏）
+// ===========================================================================
+
+#[tokio::test]
+#[ignore = "需本机运行 Docker Desktop / dockerd（仅只读探测与风控拦截，绝不启停或删除容器）"]
+async fn live_docker_full_flow() {
+    use oxihelm_types::{
+        DockerContainerAction, DockerContainerActionInput, DockerContainerLogsInput,
+        DockerRemoveImageInput,
+    };
+
+    let dir = unique_temp_dir("docker");
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("LiveVault#Docker2026").unwrap();
+
+    // 1. 引擎连通概览
+    let overview = core.docker_overview().await.unwrap();
+    println!(
+        "[Docker] 概览: available={}, endpoint={}, version={}, os={}, arch={}, running={}, stopped={}, images={}",
+        overview.available,
+        overview.endpoint,
+        overview.server_version,
+        overview.os_info,
+        overview.arch,
+        overview.containers_running,
+        overview.containers_stopped,
+        overview.images_count
+    );
+    assert!(
+        overview.available,
+        "本地 Docker 不可用: {}",
+        overview.message
+    );
+
+    // 2. 容器列表（断言包含用户运行中的 mysql 与 redis）
+    let containers = core.docker_list_containers(true, None).await.unwrap();
+    let names: Vec<&str> = containers.iter().map(|c| c.name.as_str()).collect();
+    println!("[Docker] 容器列表 ({} 个): {:?}", containers.len(), names);
+    let mysql_c = containers
+        .iter()
+        .find(|c| c.name == "mysql")
+        .expect("未在本地 Docker 容器列表中找到 mysql");
+    let redis_c = containers
+        .iter()
+        .find(|c| c.name == "redis")
+        .expect("未在本地 Docker 容器列表中找到 redis");
+
+    // 3. 只读拉取 redis 最近 20 行日志
+    let logs = core
+        .docker_container_logs(DockerContainerLogsInput {
+            container_id: redis_c.id.clone(),
+            tail: 20,
+            timestamps: true,
+        })
+        .await
+        .unwrap();
+    println!(
+        "[Docker] redis 日志只读拉取成功: lines={}, truncated={}, elapsed_ms={}",
+        logs.lines.len(),
+        logs.truncated,
+        logs.elapsed_ms
+    );
+    assert!(!logs.lines.is_empty(), "期望 redis 容器存在日志输出");
+
+    // 4. 本地镜像列表
+    let images = core.docker_list_images(None).await.unwrap();
+    println!("[Docker] 本地镜像数: {}", images.len());
+    assert!(!images.is_empty(), "期望本地存在至少 1 个镜像");
+
+    // 5. 严格风控拦截校验（绝不真正触达执行）
+    let stop_blocked = core
+        .docker_container_action(DockerContainerActionInput {
+            container_id: mysql_c.id.clone(),
+            container_name: mysql_c.name.clone(),
+            action: DockerContainerAction::Stop,
+            force: false,
+            confirmed: false,
+            confirm_phrase: None,
+        })
+        .await;
+    assert!(
+        matches!(stop_blocked, Err(OxiError::RiskBlocked(_))),
+        "期望未确认停止容器被风控拦截，实际: {stop_blocked:?}"
+    );
+
+    let rm_blocked = core
+        .docker_container_action(DockerContainerActionInput {
+            container_id: mysql_c.id.clone(),
+            container_name: mysql_c.name.clone(),
+            action: DockerContainerAction::Remove,
+            force: true,
+            confirmed: true,
+            confirm_phrase: Some("WRONG_NAME".to_string()),
+        })
+        .await;
+    assert!(
+        matches!(rm_blocked, Err(OxiError::RiskBlocked(_))),
+        "期望错口令删除容器被 L2 拦截，实际: {rm_blocked:?}"
+    );
+
+    let rmi_blocked = core
+        .docker_remove_image(DockerRemoveImageInput {
+            image_id: images[0].id.clone(),
+            image_tag: images[0].repo_tags[0].clone(),
+            force: false,
+            confirmed: true,
+            confirm_phrase: Some("WRONG_TAG".to_string()),
+        })
+        .await;
+    assert!(
+        matches!(rmi_blocked, Err(OxiError::RiskBlocked(_))),
+        "期望错口令删除镜像被 L2 拦截，实际: {rmi_blocked:?}"
+    );
+
+    println!("[Docker] 风控拦截全部命中（mysql/redis 容器及镜像未被改动）");
+    let _ = std::fs::remove_dir_all(&dir);
+}

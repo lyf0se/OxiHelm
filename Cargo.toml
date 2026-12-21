@@ -52,6 +52,9 @@ redis = { version = "1", default-features = false, features = ["tokio-comp", "to
 # SSH / SFTP 纯 Rust 引擎（显式使用 ring 后端，避免 Windows 下触发 aws-lc-rs/cmake）
 russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
 russh-sftp = "4"
+# 本地 Docker 引擎直连（Windows Named Pipe / Unix Socket，纯 Rust 零 OpenSSL/CMake 依赖）
+bollard = { version = "0.22", default-features = false, features = ["pipe", "http"] }
+futures-util = "0.3"
 
 # Tauri 2 桌面框架
 tauri = { version = "2", features = [] }

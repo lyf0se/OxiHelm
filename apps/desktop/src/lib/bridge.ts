@@ -10,6 +10,13 @@ import type {
   DbQueryResult,
   DbSchemaTree,
   DbTestResult,
+  DockerContainerActionInput,
+  DockerContainerLogsInput,
+  DockerContainerLogsResult,
+  DockerContainerSummary,
+  DockerImageSummary,
+  DockerOverview,
+  DockerRemoveImageInput,
   HashDigestResult,
   HostMetricsSnapshot,
   HttpRequestInput,
@@ -97,6 +104,8 @@ function mockAssessRisk(input: RiskAssessInput): RiskAssessment {
     upper.includes("TRUNCATE ") ||
     upper.includes("RM -RF") ||
     upper.includes("KILL -9") ||
+    upper.includes("DOCKER RM") ||
+    upper.includes("DOCKER RMI") ||
     upper.includes("FLUSHALL") ||
     (upper.includes("DELETE ") && !upper.includes("WHERE")) ||
     (upper.includes("UPDATE ") && !upper.includes("WHERE"));
@@ -106,6 +115,9 @@ function mockAssessRisk(input: RiskAssessInput): RiskAssessment {
     upper.startsWith("DELETE ") ||
     upper.startsWith("INSERT ") ||
     upper.startsWith("KILL ") ||
+    upper.startsWith("DOCKER START") ||
+    upper.startsWith("DOCKER STOP") ||
+    upper.startsWith("DOCKER RESTART") ||
     upper.startsWith("POST ") ||
     upper.startsWith("PUT ") ||
     upper.startsWith("SET ");
@@ -173,10 +185,10 @@ export const oxiBridge = {
         },
         {
           id: "ops-ssh",
-          name: "运维中枢（SSH & SFTP）",
-          phase: "Phase 1.2",
+          name: "运维中枢（SSH / SFTP & Docker）",
+          phase: "Phase 2.2",
           ready: true,
-          description: "已接入纯 Rust russh 交互终端、SFTP 文件浏览编辑与无代理主机监控",
+          description: "已接入纯 Rust russh 终端、SFTP、主机监控及 bollard 本地 Docker 容器/镜像/日志",
         },
         {
           id: "test-api",
@@ -549,5 +561,56 @@ export const oxiBridge = {
   async toolboxProbeTcp(host: string, port: number, timeoutMs = 3000): Promise<TcpProbeResult> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
     return invoke<TcpProbeResult>("toolbox_probe_tcp", { host, port, timeoutMs });
+  },
+
+  // -------------------------------------------------------------------------
+  // 本地 Docker 容器与镜像运维中心（Phase 2.2）
+  // -------------------------------------------------------------------------
+  async dockerOverview(): Promise<DockerOverview> {
+    if (!isTauriRuntime()) {
+      return {
+        available: false,
+        endpoint: "browser-preview",
+        serverVersion: "",
+        osInfo: "",
+        arch: "",
+        containersRunning: 0,
+        containersStopped: 0,
+        imagesCount: 0,
+        message: DESKTOP_ONLY_MSG,
+      };
+    }
+    return invoke<DockerOverview>("docker_overview");
+  },
+
+  async dockerListContainers(
+    includeAll = true,
+    query?: string,
+  ): Promise<DockerContainerSummary[]> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<DockerContainerSummary[]>("docker_list_containers", {
+      includeAll,
+      query: query ?? null,
+    });
+  },
+
+  async dockerContainerLogs(input: DockerContainerLogsInput): Promise<DockerContainerLogsResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<DockerContainerLogsResult>("docker_container_logs", { input });
+  },
+
+  async dockerContainerAction(input: DockerContainerActionInput): Promise<string> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<string>("docker_container_action", { input });
+  },
+
+  async dockerListImages(query?: string): Promise<DockerImageSummary[]> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<DockerImageSummary[]>("docker_list_images", { query: query ?? null });
+  },
+
+  async dockerRemoveImage(input: DockerRemoveImageInput): Promise<string> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<string>("docker_remove_image", { input });
   },
 };

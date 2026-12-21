@@ -1,6 +1,7 @@
 //! OxiHelm 远程运维引擎（Phase 1.2：基于纯 Rust `russh` 的 SSH 终端、SFTP 与主机监控）。
 
 pub mod auth;
+pub mod docker;
 pub mod session;
 pub mod sftp;
 

@@ -5,6 +5,7 @@ import "@xterm/xterm/css/xterm.css";
 import {
   Activity,
   ArrowUp,
+  Box,
   Download,
   FileText,
   Folder,
@@ -15,12 +16,14 @@ import {
   RefreshCw,
   Save,
   Server,
+  Terminal as TerminalIcon,
   Trash2,
   Upload,
   X,
 } from "lucide-react";
 import { RiskConfirmModal } from "../components/RiskConfirmModal";
 import { oxiBridge } from "../lib/bridge";
+import { DockerPanel } from "./DockerPanel";
 import type {
   ConnectionSummary,
   HostMetricsSnapshot,
@@ -167,6 +170,7 @@ function parentPath(path: string): string {
  * 运维中枢：基于纯 Rust russh 的多标签 PTY 终端、SFTP 文件浏览器与无代理主机监控。
  */
 export function OpsWorkbench({ connection, onNotify }: OpsWorkbenchProps) {
+  const [opsMode, setOpsMode] = useState<"ssh" | "docker">("ssh");
   const [viewMode, setViewMode] = useState<"terminal" | "sftp" | "split">("split");
   const [testing, setTesting] = useState(false);
   const [openingTab, setOpeningTab] = useState(false);
@@ -396,16 +400,70 @@ export function OpsWorkbench({ connection, onNotify }: OpsWorkbenchProps) {
     }
   };
 
+  const modeSwitchBar = (
+    <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-[#13161C] px-4 py-1.5">
+      <div className="flex items-center gap-1.5 text-xs">
+        <button
+          type="button"
+          onClick={() => setOpsMode("ssh")}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 font-medium transition ${
+            opsMode === "ssh"
+              ? "bg-[#E06C3A]/15 text-[#E06C3A]"
+              : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+          }`}
+        >
+          <TerminalIcon className="h-3.5 w-3.5" />
+          SSH 终端 &amp; SFTP
+        </button>
+        <button
+          type="button"
+          onClick={() => setOpsMode("docker")}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 font-medium transition ${
+            opsMode === "docker"
+              ? "bg-[#E06C3A]/15 text-[#E06C3A]"
+              : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+          }`}
+        >
+          <Box className="h-3.5 w-3.5" />
+          Docker 本地引擎
+        </button>
+      </div>
+      <span className="text-[11px] text-slate-500">
+        {opsMode === "docker" ? "纯 Rust bollard 直连本地 Docker" : "纯 Rust russh SSH / SFTP"}
+      </span>
+    </div>
+  );
+
+  if (opsMode === "docker") {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {modeSwitchBar}
+        <DockerPanel onNotify={onNotify} />
+      </div>
+    );
+  }
+
   if (!connection || connection.kind !== "ssh") {
     return (
-      <div className="flex flex-1 items-center justify-center p-8">
-        <div className="max-w-md rounded-2xl border border-dashed border-slate-800 bg-[#161920]/60 p-8 text-center">
-          <Server className="mx-auto mb-3 h-10 w-10 text-[#E06C3A]/80" />
-          <h3 className="text-base font-semibold text-slate-100">请选择或新建一台 SSH 服务器</h3>
-          <p className="mt-2 text-xs leading-relaxed text-slate-400">
-            基于纯 Rust <strong>russh</strong> 引擎，支持密码与 PEM 私钥认证、多标签{" "}
-            <strong>xterm.js</strong> 实时终端、并排 SFTP 文件编辑以及无代理资源监控。
-          </p>
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {modeSwitchBar}
+        <div className="flex flex-1 items-center justify-center p-8">
+          <div className="max-w-md rounded-2xl border border-dashed border-slate-800 bg-[#161920]/60 p-8 text-center">
+            <Server className="mx-auto mb-3 h-10 w-10 text-[#E06C3A]/80" />
+            <h3 className="text-base font-semibold text-slate-100">请选择或新建一台 SSH 服务器</h3>
+            <p className="mt-2 text-xs leading-relaxed text-slate-400">
+              基于纯 Rust <strong>russh</strong> 引擎，支持密码与 PEM 私钥认证、多标签{" "}
+              <strong>xterm.js</strong> 实时终端、并排 SFTP 文件编辑以及无代理资源监控。
+            </p>
+            <button
+              type="button"
+              onClick={() => setOpsMode("docker")}
+              className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-[#E06C3A] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#ea7d4f]"
+            >
+              <Box className="h-3.5 w-3.5" />
+              打开本地 Docker 容器中心
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -413,6 +471,7 @@ export function OpsWorkbench({ connection, onNotify }: OpsWorkbenchProps) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {modeSwitchBar}
       {/* 顶部工具栏 */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#13161C] px-4 py-2">
         <div className="flex items-center gap-2.5">
