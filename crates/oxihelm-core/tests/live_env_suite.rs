@@ -145,13 +145,12 @@ async fn live_mysql_full_flow() {
     assert_eq!(probe.rows.len(), 1);
     assert!(probe.rows[0][0].is_string());
     assert!(probe.rows[0][1].is_string());
-    // MySQL 文本协议（query_iter）将标量列以 Bytes 下发，因此整数可能序列化为字符串 "42" 或数字 42
-    let num_val = probe.rows[0][2].as_i64().or_else(|| {
+    assert_eq!(
+        probe.rows[0][2].as_i64(),
+        Some(42),
+        "期望 num 为原生 JSON 整数 42，实际: {:?}",
         probe.rows[0][2]
-            .as_str()
-            .and_then(|s| s.parse::<i64>().ok())
-    });
-    assert_eq!(num_val, Some(42), "num 字段值异常: {:?}", probe.rows[0][2]);
+    );
     assert!(probe.rows[0][3].is_null());
 
     // 4. 隔离临时库写/查/改/风控闭环（结尾务必 DROP 清理）
@@ -188,11 +187,11 @@ async fn live_mysql_full_flow() {
 
     // 使用独立异步块包裹写测试，确保无论断言是否失败都执行 DROP DATABASE 清理
     let flow_res: Result<(), String> = async {
-        // 建表
+        // 建表（覆盖 INT / VARCHAR / DOUBLE / DECIMAL / BIGINT 雪花 ID / BIT / JSON / DATETIME）
         core.db_execute_query(DbQueryInput {
             connection_id: conn.id.clone(),
             database: Some(temp_db.clone()),
-            sql: "CREATE TABLE items (id INT PRIMARY KEY AUTO_INCREMENT, name VARCHAR(64), score DOUBLE, created_at DATETIME)"
+            sql: "CREATE TABLE items (id INT PRIMARY KEY AUTO_INCREMENT, name VARCHAR(64), score DOUBLE, amount DECIMAL(12, 2), snowflake_id BIGINT, flags BIT(1), meta JSON, created_at DATETIME)"
                 .to_string(),
             confirmed: true,
             confirm_phrase: None,
@@ -200,12 +199,12 @@ async fn live_mysql_full_flow() {
         .await
         .map_err(|e| format!("建表失败: {e}"))?;
 
-        // 插入 3 条记录（含中文 UTF-8 与浮点、时间）
+        // 插入 3 条记录（含中文 UTF-8、浮点、精确小数、超 JS 安全范围大整数、BIT、JSON 与时间）
         let ins = core
             .db_execute_query(DbQueryInput {
                 connection_id: conn.id.clone(),
                 database: Some(temp_db.clone()),
-                sql: "INSERT INTO items (name, score, created_at) VALUES ('锈舵', 98.5, '2026-12-21 10:00:00'), ('beta', 87.25, '2026-12-21 11:30:00'), ('gamma', NULL, '2026-12-21 12:45:00')"
+                sql: r#"INSERT INTO items (name, score, amount, snowflake_id, flags, meta, created_at) VALUES ('锈舵', 98.5, 12345.60, 1864293847261923456, b'1', '{"env":"dev"}', '2026-12-21 10:00:00'), ('beta', 87.25, 0.50, 42, b'0', '{"env":"test"}', '2026-12-21 11:30:00'), ('gamma', NULL, NULL, NULL, NULL, NULL, '2026-12-21 12:45:00')"#
                     .to_string(),
                 confirmed: true,
                 confirm_phrase: None,
@@ -216,12 +215,12 @@ async fn live_mysql_full_flow() {
             return Err(format!("期望 affected_rows=3，实际 {}", ins.affected_rows));
         }
 
-        // L0 查询验证 3 行数据与类型转换
+        // L0 查询验证 3 行数据与原生 JSON 类型转换
         let sel = core
             .db_execute_query(DbQueryInput {
                 connection_id: conn.id.clone(),
                 database: Some(temp_db.clone()),
-                sql: "SELECT id, name, score, created_at FROM items ORDER BY id ASC".to_string(),
+                sql: "SELECT id, name, score, amount, snowflake_id, flags, meta, created_at FROM items ORDER BY id ASC".to_string(),
                 confirmed: false,
                 confirm_phrase: None,
             })
@@ -231,15 +230,47 @@ async fn live_mysql_full_flow() {
         if sel.rows.len() != 3 {
             return Err(format!("期望查询 3 行，实际 {}", sel.rows.len()));
         }
+        if sel.rows[0][0].as_i64() != Some(1) {
+            return Err(format!("期望 id 为原生 JSON 整数 1，实际: {:?}", sel.rows[0][0]));
+        }
         if sel.rows[0][1].as_str() != Some("锈舵") {
             return Err(format!("中文编码不匹配: {:?}", sel.rows[0][1]));
         }
         let score_val = sel.rows[0][2]
             .as_f64()
-            .or_else(|| sel.rows[0][2].as_str().and_then(|s| s.parse::<f64>().ok()))
-            .unwrap_or(0.0);
+            .ok_or_else(|| format!("期望 score 为原生 JSON 浮点，实际: {:?}", sel.rows[0][2]))?;
         if (score_val - 98.5).abs() > 1e-6 {
             return Err(format!("浮点数不匹配: {:?}", sel.rows[0][2]));
+        }
+        if sel.rows[0][3].as_str() != Some("12345.60") {
+            return Err(format!(
+                "期望 amount 保留精确 DECIMAL 字符串 \"12345.60\"，实际: {:?}",
+                sel.rows[0][3]
+            ));
+        }
+        if sel.rows[0][4].as_str() != Some("1864293847261923456") {
+            return Err(format!(
+                "期望超安全范围 snowflake_id 保留字符串，实际: {:?}",
+                sel.rows[0][4]
+            ));
+        }
+        if sel.rows[1][4].as_i64() != Some(42) {
+            return Err(format!(
+                "期望安全范围内 snowflake_id 为原生 JSON 整数 42，实际: {:?}",
+                sel.rows[1][4]
+            ));
+        }
+        if sel.rows[0][5].as_i64() != Some(1) || sel.rows[1][5].as_i64() != Some(0) {
+            return Err(format!(
+                "期望 flags BIT(1) 为原生整数 1/0，实际: {:?} / {:?}",
+                sel.rows[0][5], sel.rows[1][5]
+            ));
+        }
+        if sel.rows[0][6].get("env").and_then(|v| v.as_str()) != Some("dev") {
+            return Err(format!(
+                "期望 meta 为原生 JSON 对象 {{\"env\":\"dev\"}}，实际: {:?}",
+                sel.rows[0][6]
+            ));
         }
         if !sel.rows[2][2].is_null() {
             return Err(format!("NULL 保真失败: {:?}", sel.rows[2][2]));

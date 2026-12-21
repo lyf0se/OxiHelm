@@ -2,6 +2,7 @@
 
 use std::time::{Duration, Instant};
 
+use mysql_async::consts::{ColumnFlags, ColumnType};
 use mysql_async::prelude::*;
 use mysql_async::{Conn, OptsBuilder, Row, Value as MysqlValue};
 use oxihelm_types::{
@@ -16,6 +17,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_PREVIEW_ROWS: usize = 500;
 /// 对象树自动展开表信息的非系统库数量上限。
 const MAX_SCHEMA_DBS: usize = 10;
+/// JavaScript `Number.MAX_SAFE_INTEGER`（2^53 - 1），超出范围的 64 位整数保留字符串避免前端丢精度。
+const MAX_JS_SAFE_INT: i64 = 9_007_199_254_740_991;
+const MAX_JS_SAFE_UINT: u64 = 9_007_199_254_740_991;
 
 /// 构建单次 MySQL 连接（附带超时保护）。
 async fn open_conn(
@@ -170,11 +174,12 @@ pub async fn execute_query(
         .await
         .map_err(|e| OxiError::Execution(format!("MySQL 执行失败: {e}")))?;
 
-    let columns: Vec<String> = result
+    let col_meta: Vec<(String, ColumnType, ColumnFlags)> = result
         .columns_ref()
         .iter()
-        .map(|c| c.name_str().into_owned())
+        .map(|c| (c.name_str().into_owned(), c.column_type(), c.flags()))
         .collect();
+    let columns: Vec<String> = col_meta.iter().map(|(name, _, _)| name.clone()).collect();
 
     if columns.is_empty() {
         let affected = result.affected_rows();
@@ -201,9 +206,9 @@ pub async fn execute_query(
 
     for row in collected.into_iter().take(MAX_PREVIEW_ROWS) {
         let mut vals = Vec::with_capacity(col_len);
-        for i in 0..col_len {
+        for (i, (_, col_type, col_flags)) in col_meta.iter().enumerate() {
             let v: MysqlValue = row.get(i).unwrap_or(MysqlValue::NULL);
-            vals.push(mysql_val_to_json(v));
+            vals.push(mysql_val_to_json(v, *col_type, *col_flags));
         }
         rows.push(vals);
     }
@@ -226,18 +231,95 @@ pub async fn execute_query(
     })
 }
 
-fn mysql_val_to_json(v: MysqlValue) -> JsonValue {
+fn safe_i64_to_json(i: i64) -> JsonValue {
+    if (-MAX_JS_SAFE_INT..=MAX_JS_SAFE_INT).contains(&i) {
+        JsonValue::from(i)
+    } else {
+        JsonValue::String(i.to_string())
+    }
+}
+
+fn safe_u64_to_json(u: u64) -> JsonValue {
+    if u <= MAX_JS_SAFE_UINT {
+        JsonValue::from(u)
+    } else {
+        JsonValue::String(u.to_string())
+    }
+}
+
+/// 依据 MySQL 列元数据（`ColumnType` / `ColumnFlags`）将协议值转换为精确的 JSON 值。
+///
+/// MySQL 文本协议（`query_iter`）会将数字、JSON 与时间列均以 `Bytes` 下发；
+/// 此处仅在列类型明确时才转换原生数字或 JSON 对象，并对超出 JS 安全范围的 64 位整数
+/// 及 `DECIMAL` 金融小数保留字符串，避免前端精度丢失。
+fn mysql_val_to_json(v: MysqlValue, col_type: ColumnType, col_flags: ColumnFlags) -> JsonValue {
     match v {
         MysqlValue::NULL => JsonValue::Null,
-        MysqlValue::Bytes(bytes) => match String::from_utf8(bytes) {
-            Ok(s) => JsonValue::String(s),
-            Err(e) => {
-                let raw = e.into_bytes();
-                JsonValue::String(format!("<BINARY {} bytes>", raw.len()))
+        MysqlValue::Bytes(bytes) => match col_type {
+            ColumnType::MYSQL_TYPE_BIT => {
+                if bytes.is_empty() {
+                    JsonValue::from(0)
+                } else if bytes.len() <= 8 {
+                    let val = bytes.iter().fold(0u64, |acc, &b| (acc << 8) | b as u64);
+                    safe_u64_to_json(val)
+                } else {
+                    JsonValue::String(format!("<BINARY {} bytes>", bytes.len()))
+                }
             }
+            ColumnType::MYSQL_TYPE_TINY
+            | ColumnType::MYSQL_TYPE_SHORT
+            | ColumnType::MYSQL_TYPE_INT24
+            | ColumnType::MYSQL_TYPE_LONG
+            | ColumnType::MYSQL_TYPE_LONGLONG
+            | ColumnType::MYSQL_TYPE_YEAR => match String::from_utf8(bytes) {
+                Ok(s) => {
+                    if col_flags.contains(ColumnFlags::UNSIGNED_FLAG) {
+                        s.parse::<u64>()
+                            .map(safe_u64_to_json)
+                            .unwrap_or_else(|_| JsonValue::String(s))
+                    } else {
+                        s.parse::<i64>()
+                            .map(safe_i64_to_json)
+                            .unwrap_or_else(|_| JsonValue::String(s))
+                    }
+                }
+                Err(e) => {
+                    let raw = e.into_bytes();
+                    JsonValue::String(format!("<BINARY {} bytes>", raw.len()))
+                }
+            },
+            ColumnType::MYSQL_TYPE_FLOAT | ColumnType::MYSQL_TYPE_DOUBLE => {
+                match String::from_utf8(bytes) {
+                    Ok(s) => s
+                        .parse::<f64>()
+                        .ok()
+                        .and_then(serde_json::Number::from_f64)
+                        .map(JsonValue::Number)
+                        .unwrap_or_else(|| JsonValue::String(s)),
+                    Err(e) => {
+                        let raw = e.into_bytes();
+                        JsonValue::String(format!("<BINARY {} bytes>", raw.len()))
+                    }
+                }
+            }
+            ColumnType::MYSQL_TYPE_JSON => match String::from_utf8(bytes) {
+                Ok(s) => serde_json::from_str::<JsonValue>(&s).unwrap_or(JsonValue::String(s)),
+                Err(e) => {
+                    let raw = e.into_bytes();
+                    JsonValue::String(format!("<BINARY {} bytes>", raw.len()))
+                }
+            },
+            // DECIMAL / NEWDECIMAL 与其余文本、日期列保持精确字符串，避免精度或尾部 0 丢失
+            _ => match String::from_utf8(bytes) {
+                Ok(s) => JsonValue::String(s),
+                Err(e) => {
+                    let raw = e.into_bytes();
+                    JsonValue::String(format!("<BINARY {} bytes>", raw.len()))
+                }
+            },
         },
-        MysqlValue::Int(i) => JsonValue::from(i),
-        MysqlValue::UInt(u) => JsonValue::from(u),
+        MysqlValue::Int(i) => safe_i64_to_json(i),
+        MysqlValue::UInt(u) => safe_u64_to_json(u),
         MysqlValue::Float(f) => serde_json::Number::from_f64(f as f64)
             .map(JsonValue::Number)
             .unwrap_or(JsonValue::Null),
@@ -264,5 +346,202 @@ fn mysql_val_to_json(v: MysqlValue) -> JsonValue {
                 JsonValue::String(format!("{sign}{total_h:02}:{m:02}:{s:02}.{us:06}"))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn test_mysql_val_to_json_integers_and_safe_bigint() {
+        let empty = ColumnFlags::empty();
+        let unsigned = ColumnFlags::UNSIGNED_FLAG;
+
+        // 普通有符号/无符号整型 -> 原生 JSON Number
+        assert_eq!(
+            mysql_val_to_json(
+                MysqlValue::Bytes(b"42".to_vec()),
+                ColumnType::MYSQL_TYPE_LONG,
+                empty
+            ),
+            json!(42)
+        );
+        assert_eq!(
+            mysql_val_to_json(
+                MysqlValue::Bytes(b"-7".to_vec()),
+                ColumnType::MYSQL_TYPE_TINY,
+                empty
+            ),
+            json!(-7)
+        );
+        assert_eq!(
+            mysql_val_to_json(
+                MysqlValue::Bytes(b"65535".to_vec()),
+                ColumnType::MYSQL_TYPE_SHORT,
+                unsigned
+            ),
+            json!(65535)
+        );
+        assert_eq!(
+            mysql_val_to_json(
+                MysqlValue::Bytes(b"2026".to_vec()),
+                ColumnType::MYSQL_TYPE_YEAR,
+                empty
+            ),
+            json!(2026)
+        );
+
+        // 安全边界内 64 位整数仍转数字；超出 2^53 - 1 的雪花 ID 保留字符串防 JS 精度丢失
+        assert_eq!(
+            mysql_val_to_json(
+                MysqlValue::Bytes(b"9007199254740991".to_vec()),
+                ColumnType::MYSQL_TYPE_LONGLONG,
+                empty
+            ),
+            json!(9_007_199_254_740_991_i64)
+        );
+        assert_eq!(
+            mysql_val_to_json(
+                MysqlValue::Bytes(b"1864293847261923456".to_vec()),
+                ColumnType::MYSQL_TYPE_LONGLONG,
+                empty
+            ),
+            json!("1864293847261923456")
+        );
+        assert_eq!(
+            mysql_val_to_json(
+                MysqlValue::Bytes(b"-9007199254740992".to_vec()),
+                ColumnType::MYSQL_TYPE_LONGLONG,
+                empty
+            ),
+            json!("-9007199254740992")
+        );
+        assert_eq!(
+            mysql_val_to_json(
+                MysqlValue::Bytes(b"18446744073709551615".to_vec()),
+                ColumnType::MYSQL_TYPE_LONGLONG,
+                unsigned
+            ),
+            json!("18446744073709551615")
+        );
+        assert_eq!(
+            mysql_val_to_json(
+                MysqlValue::Int(1864293847261923456),
+                ColumnType::MYSQL_TYPE_LONGLONG,
+                empty
+            ),
+            json!("1864293847261923456")
+        );
+        assert_eq!(
+            mysql_val_to_json(
+                MysqlValue::UInt(u64::MAX),
+                ColumnType::MYSQL_TYPE_LONGLONG,
+                unsigned
+            ),
+            json!(u64::MAX.to_string())
+        );
+    }
+
+    #[test]
+    fn test_mysql_val_to_json_float_decimal_json_bit_and_strings() {
+        let empty = ColumnFlags::empty();
+
+        // FLOAT / DOUBLE -> 原生 JSON Number
+        assert_eq!(
+            mysql_val_to_json(
+                MysqlValue::Bytes(b"98.5".to_vec()),
+                ColumnType::MYSQL_TYPE_DOUBLE,
+                empty
+            ),
+            json!(98.5)
+        );
+        assert_eq!(
+            mysql_val_to_json(
+                MysqlValue::Bytes(b"3.25".to_vec()),
+                ColumnType::MYSQL_TYPE_FLOAT,
+                empty
+            ),
+            json!(3.25)
+        );
+
+        // DECIMAL / NEWDECIMAL -> 保留精确字符串与尾部 0
+        assert_eq!(
+            mysql_val_to_json(
+                MysqlValue::Bytes(b"12345.60".to_vec()),
+                ColumnType::MYSQL_TYPE_NEWDECIMAL,
+                empty
+            ),
+            json!("12345.60")
+        );
+        assert_eq!(
+            mysql_val_to_json(
+                MysqlValue::Bytes(b"99.00".to_vec()),
+                ColumnType::MYSQL_TYPE_DECIMAL,
+                empty
+            ),
+            json!("99.00")
+        );
+
+        // MYSQL_TYPE_JSON -> 原生 JSON 对象
+        assert_eq!(
+            mysql_val_to_json(
+                MysqlValue::Bytes(br#"{"env":"dev","ok":true}"#.to_vec()),
+                ColumnType::MYSQL_TYPE_JSON,
+                empty
+            ),
+            json!({"env": "dev", "ok": true})
+        );
+
+        // MYSQL_TYPE_BIT -> 原生 JSON 整数
+        assert_eq!(
+            mysql_val_to_json(
+                MysqlValue::Bytes(vec![1]),
+                ColumnType::MYSQL_TYPE_BIT,
+                empty
+            ),
+            json!(1)
+        );
+        assert_eq!(
+            mysql_val_to_json(
+                MysqlValue::Bytes(vec![0]),
+                ColumnType::MYSQL_TYPE_BIT,
+                empty
+            ),
+            json!(0)
+        );
+        assert_eq!(
+            mysql_val_to_json(
+                MysqlValue::Bytes(vec![0x01, 0x02]),
+                ColumnType::MYSQL_TYPE_BIT,
+                empty
+            ),
+            json!(258)
+        );
+
+        // VARCHAR 中的纯数字绝不误转
+        assert_eq!(
+            mysql_val_to_json(
+                MysqlValue::Bytes(b"42".to_vec()),
+                ColumnType::MYSQL_TYPE_VAR_STRING,
+                empty
+            ),
+            json!("42")
+        );
+
+        // NULL 与非法 UTF-8 二进制
+        assert_eq!(
+            mysql_val_to_json(MysqlValue::NULL, ColumnType::MYSQL_TYPE_NULL, empty),
+            JsonValue::Null
+        );
+        assert_eq!(
+            mysql_val_to_json(
+                MysqlValue::Bytes(vec![0xff, 0xfe, 0x01]),
+                ColumnType::MYSQL_TYPE_BLOB,
+                empty
+            ),
+            json!("<BINARY 3 bytes>")
+        );
     }
 }
