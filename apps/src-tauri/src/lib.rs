@@ -9,17 +9,18 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use oxihelm_core::OxiHelmCore;
 use oxihelm_types::{
-    AiChatInput, AiChatReply, AiConfigView, AppOverview, ConnectionSummary, DbQueryInput,
-    DbQueryResult, DbSchemaTree, DbTestResult, DockerContainerActionInput,
-    DockerContainerLogsInput, DockerContainerLogsResult, DockerContainerSummary,
-    DockerImageSummary, DockerOverview, DockerRemoveImageInput, HashDigestResult,
-    HostMetricsSnapshot, HttpRequestInput, HttpResponseResult, JwtDecodeResult, KillProcessInput,
-    KillProcessResult, LoadTestInput, LoadTestResult, ParsedOtpAuthUri, PasswordGenOptions,
-    PortProcessInfo, RedisCommandInput, RedisCommandResult, RedisKeyDetail, RedisKeyEntry,
-    RedisScanInput, RiskAssessInput, RiskAssessment, SaveAiConfigInput, SaveConnectionInput,
-    SaveHttpRequestInput, SaveTotpInput, SavedHttpRequest, SftpDeleteInput, SftpListResult,
-    SftpWriteTextInput, SshExecInput, SshExecResult, SshTerminalOpened, SshTestResult,
-    TcpProbeResult, TotpAccountView, TotpCodeSnapshot, VaultStatus,
+    AiChatInput, AiChatReply, AiConfigView, AppOverview, CapturedHttpDetail, CapturedHttpSummary,
+    ConnectionSummary, DbQueryInput, DbQueryResult, DbSchemaTree, DbTestResult,
+    DockerContainerActionInput, DockerContainerLogsInput, DockerContainerLogsResult,
+    DockerContainerSummary, DockerImageSummary, DockerOverview, DockerRemoveImageInput,
+    HashDigestResult, HostMetricsSnapshot, HttpRequestInput, HttpResponseResult, JwtDecodeResult,
+    KillProcessInput, KillProcessResult, LoadTestInput, LoadTestResult, MitmCaInfo, MitmListFilter,
+    MitmProxyStatus, MitmStartInput, ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo,
+    RedisCommandInput, RedisCommandResult, RedisKeyDetail, RedisKeyEntry, RedisScanInput,
+    RiskAssessInput, RiskAssessment, SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput,
+    SaveTotpInput, SavedHttpRequest, SftpDeleteInput, SftpListResult, SftpWriteTextInput,
+    SshExecInput, SshExecResult, SshTerminalOpened, SshTestResult, TcpProbeResult, TotpAccountView,
+    TotpCodeSnapshot, VaultStatus,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -220,6 +221,61 @@ async fn test_run_load_test(
 #[tauri::command]
 fn test_stop_load_test(state: State<'_, AppState>) -> Result<bool, String> {
     state.core.test_stop_load_test().map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// 本地 MITM HTTPS 抓包与一键回放 IPC 命令（Phase 2.4）
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+fn mitm_status(state: State<'_, AppState>) -> Result<MitmProxyStatus, String> {
+    state.core.mitm_status().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn mitm_start(
+    state: State<'_, AppState>,
+    input: MitmStartInput,
+) -> Result<MitmProxyStatus, String> {
+    state
+        .core
+        .mitm_start(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn mitm_stop(state: State<'_, AppState>) -> Result<MitmProxyStatus, String> {
+    state.core.mitm_stop().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn mitm_regenerate_ca(state: State<'_, AppState>) -> Result<MitmCaInfo, String> {
+    state.core.mitm_regenerate_ca().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn mitm_list_entries(
+    state: State<'_, AppState>,
+    filter: Option<MitmListFilter>,
+) -> Vec<CapturedHttpSummary> {
+    state.core.mitm_list_entries(filter)
+}
+
+#[tauri::command]
+fn mitm_get_entry_detail(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<CapturedHttpDetail, String> {
+    state
+        .core
+        .mitm_get_entry_detail(&id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn mitm_clear_entries(state: State<'_, AppState>) -> usize {
+    state.core.mitm_clear_entries()
 }
 
 // ---------------------------------------------------------------------------
@@ -667,6 +723,13 @@ pub fn run() {
             delete_http_request,
             test_run_load_test,
             test_stop_load_test,
+            mitm_status,
+            mitm_start,
+            mitm_stop,
+            mitm_regenerate_ca,
+            mitm_list_entries,
+            mitm_get_entry_detail,
+            mitm_clear_entries,
             ssh_test_connection,
             ssh_open_terminal,
             ssh_write_terminal,

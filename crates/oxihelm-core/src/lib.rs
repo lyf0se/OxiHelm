@@ -7,13 +7,15 @@ use std::sync::{Arc, Mutex};
 
 use oxihelm_ai::{assess_command_risk, chat_completion, test_provider_connection};
 use oxihelm_ops::SshSessionManager;
+use oxihelm_test::MitmProxyManager;
 use oxihelm_types::{
-    ActionDomain, AiChatInput, AiChatReply, AiConfigView, AppOverview, ConnectionSummary,
-    DbQueryInput, DbQueryResult, DbSchemaTree, DbTestResult, DockerContainerAction,
-    DockerContainerActionInput, DockerContainerLogsInput, DockerContainerLogsResult,
-    DockerContainerSummary, DockerImageSummary, DockerOverview, DockerRemoveImageInput,
-    EnvironmentTag, HashDigestResult, HostMetricsSnapshot, HttpRequestInput, HttpResponseResult,
-    JwtDecodeResult, KillProcessInput, KillProcessResult, LoadTestInput, LoadTestResult,
+    ActionDomain, AiChatInput, AiChatReply, AiConfigView, AppOverview, CapturedHttpDetail,
+    CapturedHttpSummary, ConnectionSummary, DbQueryInput, DbQueryResult, DbSchemaTree,
+    DbTestResult, DockerContainerAction, DockerContainerActionInput, DockerContainerLogsInput,
+    DockerContainerLogsResult, DockerContainerSummary, DockerImageSummary, DockerOverview,
+    DockerRemoveImageInput, EnvironmentTag, HashDigestResult, HostMetricsSnapshot,
+    HttpRequestInput, HttpResponseResult, JwtDecodeResult, KillProcessInput, KillProcessResult,
+    LoadTestInput, LoadTestResult, MitmCaInfo, MitmListFilter, MitmProxyStatus, MitmStartInput,
     ModuleCapability, OxiError, OxiResult, ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo,
     RedisCommandInput, RedisCommandResult, RedisKeyDetail, RedisKeyEntry, RedisScanInput,
     RiskAssessInput, RiskAssessment, RiskLevel, SaveAiConfigInput, SaveConnectionInput,
@@ -36,11 +38,12 @@ impl Drop for ActiveLoadTestGuard {
     }
 }
 
-/// OxiHelm 应用核心实例，持有受互斥锁保护的本地加密保险库、SSH 交互会话池与压测取消通道。
+/// OxiHelm 应用核心实例，持有受互斥锁保护的本地加密保险库、SSH 交互会话池、压测取消通道与 MITM 抓包代理。
 pub struct OxiHelmCore {
     vault: Mutex<VaultStore>,
     ssh_sessions: SshSessionManager,
     load_test_cancel: Arc<Mutex<Option<tokio::sync::watch::Sender<bool>>>>,
+    mitm_proxy: MitmProxyManager,
 }
 
 impl OxiHelmCore {
@@ -52,11 +55,13 @@ impl OxiHelmCore {
 
     /// 在指定目录打开或创建 OxiHelm 内核实例。
     pub fn open_at(data_dir: impl AsRef<Path>) -> OxiResult<Self> {
-        let store = VaultStore::open(data_dir)?;
+        let dir_buf = data_dir.as_ref().to_path_buf();
+        let store = VaultStore::open(&dir_buf)?;
         Ok(Self {
             vault: Mutex::new(store),
             ssh_sessions: SshSessionManager::new(),
             load_test_cancel: Arc::new(Mutex::new(None)),
+            mitm_proxy: MitmProxyManager::new(dir_buf),
         })
     }
 
@@ -388,6 +393,45 @@ impl OxiHelmCore {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    // -----------------------------------------------------------------------
+    // 本地 MITM HTTPS 抓包与一键回放（Phase 2.4）
+    // -----------------------------------------------------------------------
+
+    /// 查询本地 MITM 抓包代理状态与根 CA 信息。
+    pub fn mitm_status(&self) -> OxiResult<MitmProxyStatus> {
+        self.mitm_proxy.status()
+    }
+
+    /// 启动本地 `127.0.0.1` MITM 抓包代理。
+    pub async fn mitm_start(&self, input: MitmStartInput) -> OxiResult<MitmProxyStatus> {
+        self.mitm_proxy.start(input).await
+    }
+
+    /// 停止运行中的 MITM 抓包代理并释放端口。
+    pub fn mitm_stop(&self) -> OxiResult<MitmProxyStatus> {
+        self.mitm_proxy.stop()
+    }
+
+    /// 重新生成本地私有根 CA 证书（须在代理停止状态下执行）。
+    pub fn mitm_regenerate_ca(&self) -> OxiResult<MitmCaInfo> {
+        self.mitm_proxy.regenerate_ca()
+    }
+
+    /// 按筛选条件列出捕获请求摘要（最新优先）。
+    pub fn mitm_list_entries(&self, filter: Option<MitmListFilter>) -> Vec<CapturedHttpSummary> {
+        self.mitm_proxy.list_entries(filter)
+    }
+
+    /// 获取单条捕获请求的完整明细（用于检视与一键回放）。
+    pub fn mitm_get_entry_detail(&self, id: &str) -> OxiResult<CapturedHttpDetail> {
+        self.mitm_proxy.get_entry_detail(id)
+    }
+
+    /// 清空捕获缓冲区记录并返回清理条数。
+    pub fn mitm_clear_entries(&self) -> usize {
+        self.mitm_proxy.clear_entries()
     }
 
     // -----------------------------------------------------------------------
@@ -888,11 +932,11 @@ fn default_module_capabilities() -> Vec<ModuleCapability> {
         },
         ModuleCapability {
             id: "test-api".to_string(),
-            name: "测试实验室（API / cURL & 并发压测）".to_string(),
-            phase: "Phase 2.3".to_string(),
+            name: "测试实验室（抓包 / API / 压测）".to_string(),
+            phase: "Phase 2.4".to_string(),
             ready: true,
             description:
-                "已接入真实 HTTP 请求、cURL 双向转换、加密集合与高并发压测/P50-P99 分位报告"
+                "已打通本地 MITM HTTPS 抓包 → 一键回放 API / cURL → 高并发压测与分位报告全链路"
                     .to_string(),
         },
         ModuleCapability {
@@ -908,7 +952,7 @@ fn default_module_capabilities() -> Vec<ModuleCapability> {
             name: "本地软件服务与生态扩展".to_string(),
             phase: "Phase 3".to_string(),
             ready: false,
-            description: "多版本本地服务管理、MITM 抓包回放、CLI 与内置 MCP Server".to_string(),
+            description: "多版本本地服务管理、CLI（oxh）与内置 MCP Server".to_string(),
         },
     ]
 }

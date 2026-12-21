@@ -1,12 +1,16 @@
-//! OxiHelm 测试实验室引擎（HTTP API 调试、cURL 双向引擎与高并发压测引擎）。
+//! OxiHelm 测试实验室引擎（MITM 抓包、HTTP API 调试、cURL 双向引擎与高并发压测引擎）。
 
+pub mod ca;
 pub mod curl;
 pub mod http_client;
 pub mod load_test;
+pub mod mitm;
 
+pub use ca::LocalCaAuthority;
 pub use curl::{export_curl, parse_curl};
 pub use http_client::send_request;
 pub use load_test::{run_load_test, validate_load_test_input};
+pub use mitm::MitmProxyManager;
 
 #[cfg(test)]
 mod tests {

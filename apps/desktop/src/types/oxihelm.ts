@@ -597,3 +597,67 @@ export interface LoadTestResult {
   sampleErrors: string[];
   markdownReport: string;
 }
+
+// ===========================================================================
+// 本地 MITM HTTPS 抓包与一键回放共享类型（Phase 2.4）
+// ===========================================================================
+
+export interface MitmCaInfo {
+  certPath: string;
+  fingerprintSha256: string;
+  subjectCn: string;
+  notBefore: string;
+  notAfter: string;
+  certPem: string;
+}
+
+export interface MitmStartInput {
+  port: number;
+  maxEntries?: number | null;
+  allowInsecureUpstream: boolean;
+}
+
+export interface MitmProxyStatus {
+  running: boolean;
+  listenAddr: string;
+  port: number;
+  capturedCount: number;
+  totalSeen: number;
+  allowInsecureUpstream: boolean;
+  ca: MitmCaInfo;
+}
+
+export interface CapturedHttpSummary {
+  id: string;
+  seq: number;
+  scheme: string;
+  method: string;
+  host: string;
+  path: string;
+  url: string;
+  status: number;
+  elapsedMs: number;
+  reqSizeBytes: number;
+  respSizeBytes: number;
+  contentType?: string | null;
+  error?: string | null;
+  capturedAt: string;
+}
+
+export interface CapturedHttpDetail {
+  summary: CapturedHttpSummary;
+  reqHeaders: HttpHeader[];
+  reqBody?: string | null;
+  reqBodyTruncated: boolean;
+  respHeaders: HttpHeader[];
+  respBody?: string | null;
+  respBodyTruncated: boolean;
+  respIsJson: boolean;
+}
+
+export interface MitmListFilter {
+  query?: string | null;
+  method?: string | null;
+  statusGroup?: string | null;
+  limit?: number | null;
+}

@@ -5,6 +5,7 @@ import {
   FileCode2,
   Gauge,
   Plus,
+  Radar,
   Save,
   Send,
   Trash2,
@@ -13,7 +14,9 @@ import {
 import { RiskConfirmModal } from "../components/RiskConfirmModal";
 import { oxiBridge } from "../lib/bridge";
 import { LoadTestPanel, type LoadTestDraft } from "./LoadTestPanel";
+import { MitmCapturePanel } from "./MitmCapturePanel";
 import type {
+  CapturedHttpDetail,
   EnvironmentTag,
   HttpHeader,
   HttpRequestInput,
@@ -43,7 +46,7 @@ const METHOD_COLOR: Record<string, string> = {
  * 测试实验室：真实 HTTP API 请求调试、cURL 导入导出与 AES-256-GCM 加密集合管理。
  */
 export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
-  const [testMode, setTestMode] = useState<"api" | "loadtest">("api");
+  const [testMode, setTestMode] = useState<"api" | "capture" | "loadtest">("api");
   const [loadDraft, setLoadDraft] = useState<LoadTestDraft | null>(null);
   const [savedList, setSavedList] = useState<SavedHttpRequest[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -272,6 +275,48 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
     onNotify("已将当前 API 请求载入并发压测面板");
   };
 
+  const filterReplayHeaders = (raw: HttpHeader[]): HttpHeader[] => {
+    const skip = new Set([
+      "host",
+      "content-length",
+      "connection",
+      "transfer-encoding",
+      "accept-encoding",
+    ]);
+    return raw.filter((h) => !skip.has(h.key.toLowerCase()));
+  };
+
+  const handleReplayFromCaptureToApi = (detail: CapturedHttpDetail) => {
+    const cleaned = filterReplayHeaders(detail.reqHeaders);
+    setActiveId(null);
+    setName(`${detail.summary.method} ${detail.summary.path}`.slice(0, 60));
+    setMethod(detail.summary.method);
+    setUrl(detail.summary.url);
+    setHeaders(cleaned.length > 0 ? cleaned : [{ key: "Accept", value: "application/json", enabled: true }]);
+    setBody(detail.reqBodyTruncated ? "" : (detail.reqBody ?? ""));
+    setReqTab(detail.reqBody ? "body" : "headers");
+    setResponse(null);
+    setError(null);
+    setTestMode("api");
+    onNotify(`已从抓包回放至 API 调试：${detail.summary.method} ${detail.summary.path}`);
+  };
+
+  const handleReplayFromCaptureToLoadTest = (detail: CapturedHttpDetail) => {
+    setLoadDraft((prev) => ({
+      version: (prev?.version ?? 0) + 1,
+      name: `${detail.summary.method} ${detail.summary.path}`.slice(0, 60),
+      method: detail.summary.method,
+      url: detail.summary.url,
+      headers: filterReplayHeaders(detail.reqHeaders),
+      body: detail.reqBodyTruncated ? "" : (detail.reqBody ?? ""),
+      timeoutMs: 10000,
+      followRedirects: true,
+      env: "dev",
+    }));
+    setTestMode("loadtest");
+    onNotify(`已将抓包请求加入并发压测：${detail.summary.method} ${detail.summary.path}`);
+  };
+
   const modeSwitchBar = (
     <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-[#13161C] px-4 py-1.5">
       <div className="flex items-center gap-1.5 text-xs">
@@ -289,6 +334,18 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
         </button>
         <button
           type="button"
+          onClick={() => setTestMode("capture")}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 font-medium transition ${
+            testMode === "capture"
+              ? "bg-[#E06C3A]/15 text-[#E06C3A]"
+              : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+          }`}
+        >
+          <Radar className="h-3.5 w-3.5" />
+          MITM 抓包
+        </button>
+        <button
+          type="button"
           onClick={() => setTestMode("loadtest")}
           className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 font-medium transition ${
             testMode === "loadtest"
@@ -303,10 +360,25 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
       <span className="text-[10px] text-slate-500">
         {testMode === "loadtest"
           ? "Rust 原生异步连接池压测 · 支持 P50/P95/P99 与 Markdown 报告"
-          : "AES-256-GCM 加密集合 · 支持 cURL 双向转换"}
+          : testMode === "capture"
+            ? "纯 Rust ring 本地 MITM 代理 · 一键回放 API 与并发压测"
+            : "AES-256-GCM 加密集合 · 支持 cURL 双向转换"}
       </span>
     </div>
   );
+
+  if (testMode === "capture") {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {modeSwitchBar}
+        <MitmCapturePanel
+          onReplayToApi={handleReplayFromCaptureToApi}
+          onReplayToLoadTest={handleReplayFromCaptureToLoadTest}
+          onNotify={onNotify}
+        />
+      </div>
+    );
+  }
 
   if (testMode === "loadtest") {
     return (

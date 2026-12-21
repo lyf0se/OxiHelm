@@ -109,6 +109,13 @@ const mocks = vi.hoisted(() => ({
   dockerRemoveImage: vi.fn(),
   testRunLoadTest: vi.fn(),
   testStopLoadTest: vi.fn(async () => true),
+  mitmStatus: vi.fn(),
+  mitmStart: vi.fn(),
+  mitmStop: vi.fn(),
+  mitmRegenerateCa: vi.fn(),
+  mitmListEntries: vi.fn(),
+  mitmGetEntryDetail: vi.fn(),
+  mitmClearEntries: vi.fn(async () => 1),
 }));
 
 vi.mock("../lib/bridge", () => ({
@@ -418,6 +425,13 @@ vi.mock("../lib/bridge", () => ({
     dockerRemoveImage: mocks.dockerRemoveImage,
     testRunLoadTest: mocks.testRunLoadTest,
     testStopLoadTest: mocks.testStopLoadTest,
+    mitmStatus: mocks.mitmStatus,
+    mitmStart: mocks.mitmStart,
+    mitmStop: mocks.mitmStop,
+    mitmRegenerateCa: mocks.mitmRegenerateCa,
+    mitmListEntries: mocks.mitmListEntries,
+    mitmGetEntryDetail: mocks.mitmGetEntryDetail,
+    mitmClearEntries: mocks.mitmClearEntries,
     aiChat: vi.fn(async () => ({
       reply: "建议先查询表数据：",
       model: "deepseek-chat",
@@ -895,5 +909,106 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
         }),
       ),
     );
+  });
+
+  it("9. 测试实验室 MITM 抓包：启停代理、查看 CA 证书、过滤请求与一键回放到 API/压测", async () => {
+    const mockCa = {
+      certPath: "C:/oxihelm-data/mitm/oxihelm-ca.crt",
+      fingerprintSha256: "AA:BB:CC:DD:11:22:33:44",
+      subjectCn: "OxiHelm Local MITM Root CA",
+      notBefore: "2026-01-01 UTC",
+      notAfter: "2036-01-01 UTC",
+      certPem: "-----BEGIN CERTIFICATE-----\nMOCK\n-----END CERTIFICATE-----",
+    };
+    const mockSummary = {
+      id: "cap-1",
+      seq: 1,
+      scheme: "https",
+      method: "POST",
+      host: "api.demo.local",
+      path: "/v1/orders",
+      url: "https://api.demo.local/v1/orders",
+      status: 201,
+      elapsedMs: 18,
+      reqSizeBytes: 24,
+      respSizeBytes: 32,
+      contentType: "application/json",
+      error: null,
+      capturedAt: new Date().toISOString(),
+    };
+    mocks.mitmStatus.mockResolvedValue({
+      running: false,
+      listenAddr: "127.0.0.1（未启动）",
+      port: 0,
+      capturedCount: 0,
+      totalSeen: 0,
+      allowInsecureUpstream: false,
+      ca: mockCa,
+    });
+    mocks.mitmStart.mockImplementation(async () => {
+      const runningState = {
+        running: true,
+        listenAddr: "127.0.0.1:9090",
+        port: 9090,
+        capturedCount: 1,
+        totalSeen: 1,
+        allowInsecureUpstream: false,
+        ca: mockCa,
+      };
+      mocks.mitmStatus.mockResolvedValue(runningState);
+      return runningState;
+    });
+    mocks.mitmStop.mockResolvedValue({
+      running: false,
+      listenAddr: "127.0.0.1（未启动）",
+      port: 0,
+      capturedCount: 1,
+      totalSeen: 1,
+      allowInsecureUpstream: false,
+      ca: mockCa,
+    });
+    mocks.mitmListEntries.mockResolvedValue([mockSummary]);
+    mocks.mitmGetEntryDetail.mockResolvedValue({
+      summary: mockSummary,
+      reqHeaders: [
+        { key: "host", value: "api.demo.local", enabled: true },
+        { key: "content-type", value: "application/json", enabled: true },
+      ],
+      reqBody: '{"item":"oxi"}',
+      reqBodyTruncated: false,
+      respHeaders: [{ key: "content-type", value: "application/json", enabled: true }],
+      respBody: '{"created":true,"id":42}',
+      respBodyTruncated: false,
+      respIsJson: true,
+    });
+
+    const user = userEvent.setup();
+    await unlockFreshApp(user);
+
+    await user.click(screen.getByRole("button", { name: "测试" }));
+    await user.click(await screen.findByRole("button", { name: "MITM 抓包" }));
+
+    // 启动抓包代理并检查监听地址与列表
+    await user.click(await screen.findByRole("button", { name: "启动抓包代理" }));
+    expect(await screen.findByText(/代理运行中 127\.0\.0\.1:9090/)).toBeInTheDocument();
+    expect(await screen.findByText("/v1/orders")).toBeInTheDocument();
+
+    // 展开 CA 证书与接入指南
+    await user.click(screen.getByRole("button", { name: "CA 证书与接入指南" }));
+    expect(await screen.findByText("OxiHelm Local MITM Root CA")).toBeInTheDocument();
+    expect(await screen.findByText(/AA:BB:CC:DD:11:22:33:44/)).toBeInTheDocument();
+
+    // 选中抓包记录并一键回放到 API 调试
+    await user.click(screen.getByText("/v1/orders"));
+    expect(await screen.findByText(/"created": true/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "回放到 API" }));
+    expect(await screen.findByDisplayValue("https://api.demo.local/v1/orders")).toBeInTheDocument();
+
+    // 切回 MITM 抓包 -> 选中记录 -> 一键加入并发压测
+    await user.click(screen.getByRole("button", { name: "MITM 抓包" }));
+    await user.click(await screen.findByText("/v1/orders"));
+    await user.click(await screen.findByRole("button", { name: "加入压测" }));
+    expect(await screen.findByDisplayValue("https://api.demo.local/v1/orders")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "开始压测" })).toBeInTheDocument();
   });
 });

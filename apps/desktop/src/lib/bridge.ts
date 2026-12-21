@@ -5,6 +5,8 @@ import type {
   AiChatReply,
   AiConfigView,
   AppOverview,
+  CapturedHttpDetail,
+  CapturedHttpSummary,
   ConnectionSummary,
   DbQueryInput,
   DbQueryResult,
@@ -26,6 +28,10 @@ import type {
   KillProcessResult,
   LoadTestInput,
   LoadTestResult,
+  MitmCaInfo,
+  MitmListFilter,
+  MitmProxyStatus,
+  MitmStartInput,
   ParsedOtpAuthUri,
   PasswordGenOptions,
   PortProcessInfo,
@@ -228,10 +234,11 @@ export const oxiBridge = {
         },
         {
           id: "test-api",
-          name: "测试实验室（API / cURL & 并发压测）",
-          phase: "Phase 2.3",
+          name: "测试实验室（抓包 / API / 压测）",
+          phase: "Phase 2.4",
           ready: true,
-          description: "已接入真实 HTTP 请求、cURL 双向转换、加密集合与高并发压测/P50-P99 分位报告",
+          description:
+            "已打通本地 MITM HTTPS 抓包 → 一键回放 API / cURL → 高并发压测与分位报告全链路",
         },
         {
           id: "toolbox",
@@ -245,7 +252,7 @@ export const oxiBridge = {
           name: "本地软件服务与生态扩展",
           phase: "Phase 3",
           ready: false,
-          description: "多版本本地服务管理、MITM 抓包回放、CLI 与内置 MCP Server",
+          description: "多版本本地服务管理、CLI（oxh）与内置 MCP Server",
         },
       ],
     };
@@ -661,5 +668,60 @@ export const oxiBridge = {
   async testStopLoadTest(): Promise<boolean> {
     if (!isTauriRuntime()) return false;
     return invoke<boolean>("test_stop_load_test");
+  },
+
+  // -------------------------------------------------------------------------
+  // 本地 MITM HTTPS 抓包与一键回放（Phase 2.4）
+  // -------------------------------------------------------------------------
+  async mitmStatus(): Promise<MitmProxyStatus> {
+    if (!isTauriRuntime()) {
+      return {
+        running: false,
+        listenAddr: "browser-preview",
+        port: 0,
+        capturedCount: 0,
+        totalSeen: 0,
+        allowInsecureUpstream: false,
+        ca: {
+          certPath: "",
+          fingerprintSha256: "",
+          subjectCn: "OxiHelm Local MITM Root CA",
+          notBefore: "",
+          notAfter: "",
+          certPem: "",
+        },
+      };
+    }
+    return invoke<MitmProxyStatus>("mitm_status");
+  },
+
+  async mitmStart(input: MitmStartInput): Promise<MitmProxyStatus> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<MitmProxyStatus>("mitm_start", { input });
+  },
+
+  async mitmStop(): Promise<MitmProxyStatus> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<MitmProxyStatus>("mitm_stop");
+  },
+
+  async mitmRegenerateCa(): Promise<MitmCaInfo> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<MitmCaInfo>("mitm_regenerate_ca");
+  },
+
+  async mitmListEntries(filter?: MitmListFilter): Promise<CapturedHttpSummary[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<CapturedHttpSummary[]>("mitm_list_entries", { filter: filter ?? null });
+  },
+
+  async mitmGetEntryDetail(id: string): Promise<CapturedHttpDetail> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<CapturedHttpDetail>("mitm_get_entry_detail", { id });
+  },
+
+  async mitmClearEntries(): Promise<number> {
+    if (!isTauriRuntime()) return 0;
+    return invoke<number>("mitm_clear_entries");
   },
 };

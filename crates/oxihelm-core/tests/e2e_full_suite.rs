@@ -16,9 +16,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use oxihelm_core::OxiHelmCore;
 use oxihelm_types::{
     ActionDomain, AiChatInput, AiChatMessage, AiProviderKind, ConnectionKind, DbQueryInput,
-    EnvironmentTag, HttpHeader, HttpRequestInput, LoadTestInput, LoadTestMode, RedisCommandInput,
-    RedisScanInput, RiskLevel, SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput,
-    SshExecInput,
+    EnvironmentTag, HttpHeader, HttpRequestInput, LoadTestInput, LoadTestMode, MitmStartInput,
+    RedisCommandInput, RedisScanInput, RiskLevel, SaveAiConfigInput, SaveConnectionInput,
+    SaveHttpRequestInput, SshExecInput,
 };
 use russh::keys::ssh_key::private::Ed25519Keypair;
 use russh::keys::ssh_key::LineEnding;
@@ -1334,6 +1334,131 @@ async fn e2e_http_load_test_risk_guard_and_report() {
     assert_eq!(prod_res.total_requests, 10);
     assert_eq!(prod_res.success_count, 10);
     assert_eq!(hit_count.load(Ordering::Relaxed), 35);
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ===========================================================================
+// 9. 本地 MITM 抓包 → 检视明细 → 导出 cURL → 一键回放到 API（含 PROD 风控）
+// ===========================================================================
+
+#[tokio::test]
+async fn e2e_mitm_capture_to_api_replay_and_curl() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let body = r#"{"captured":true,"orderId":"OX-2026"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let dir = unique_temp_dir("mitm");
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("MitmE2E#2026").unwrap();
+
+    // 1. 首次查询自动生成根 CA 并落盘
+    let init_status = core.mitm_status().unwrap();
+    assert!(!init_status.running);
+    assert!(init_status.ca.fingerprint_sha256.contains(':'));
+    assert!(std::path::Path::new(&init_status.ca.cert_path).exists());
+
+    // 2. 启动随机端口 MITM 代理并发送真实 POST 流量
+    let started = core
+        .mitm_start(MitmStartInput {
+            port: 0,
+            max_entries: Some(100),
+            allow_insecure_upstream: false,
+        })
+        .await
+        .unwrap();
+    assert!(started.running);
+
+    let proxy_url = format!("http://127.0.0.1:{}", started.port);
+    let client = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::http(&proxy_url).unwrap())
+        .build()
+        .unwrap();
+    let target_url = format!("http://{addr}/api/capture-check");
+    let req_body = r#"{"item":"oxi-plan","qty":2}"#;
+    let proxied_resp = client
+        .post(&target_url)
+        .header("X-Client", "oxihelm-e2e")
+        .header("Content-Type", "application/json")
+        .body(req_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(proxied_resp.status().as_u16(), 200);
+    assert!(proxied_resp.text().await.unwrap().contains("OX-2026"));
+
+    // 3. 校验捕获列表与详情
+    let list = core.mitm_list_entries(None);
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].method, "POST");
+    assert_eq!(list[0].status, 200);
+
+    let detail = core.mitm_get_entry_detail(&list[0].id).unwrap();
+    assert_eq!(detail.req_body.as_deref(), Some(req_body));
+    assert!(detail.resp_is_json);
+    assert!(detail
+        .req_headers
+        .iter()
+        .any(|h| h.key.eq_ignore_ascii_case("x-client") && h.value == "oxihelm-e2e"));
+
+    // 4. 基于捕获明细组装回放请求并导出 cURL，同时验证 PROD POST 红线拦截
+    let replay_req = HttpRequestInput {
+        id: None,
+        name: "抓包回放订单接口".to_string(),
+        method: detail.summary.method.clone(),
+        url: detail.summary.url.clone(),
+        headers: detail
+            .req_headers
+            .into_iter()
+            .filter(|h| {
+                !h.key.eq_ignore_ascii_case("host") && !h.key.eq_ignore_ascii_case("content-length")
+            })
+            .collect(),
+        body: detail.req_body,
+        timeout_ms: Some(5000),
+        follow_redirects: false,
+        env: EnvironmentTag::Prod,
+        confirmed: false,
+        confirm_phrase: None,
+    };
+    let curl = core.http_export_curl(&replay_req);
+    assert!(curl.contains("curl -X POST"));
+    assert!(curl.contains("capture-check"));
+
+    // PROD 未确认必须拦截
+    assert!(core.http_send_request(replay_req.clone()).await.is_err());
+
+    // 输入正确口令后成功回放
+    let mut confirmed_replay = replay_req;
+    confirmed_replay.confirmed = true;
+    confirmed_replay.confirm_phrase = Some("抓包回放订单接口".to_string());
+    let replayed = core.http_send_request(confirmed_replay).await.unwrap();
+    assert_eq!(replayed.status, 200);
+    assert!(replayed.body.contains("OX-2026"));
+
+    // 5. 清空记录并停止代理
+    assert_eq!(core.mitm_clear_entries(), 1);
+    let stopped = core.mitm_stop().unwrap();
+    assert!(!stopped.running);
 
     server.abort();
     let _ = std::fs::remove_dir_all(&dir);

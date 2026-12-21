@@ -55,6 +55,15 @@ russh-sftp = "4"
 # 本地 Docker 引擎直连（Windows Named Pipe / Unix Socket，纯 Rust 零 OpenSSL/CMake 依赖）
 bollard = { version = "0.22", default-features = false, features = ["pipe", "http"] }
 futures-util = "0.3"
+# MITM 本地 HTTPS 抓包与私有 CA 签发（显式使用 ring 后端，零 aws-lc-rs/CMake/OpenSSL 依赖）
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "http1", "server"] }
+http-body-util = "0.1"
+bytes = "1"
+rcgen = { version = "0.14", default-features = false, features = ["pem", "ring", "x509-parser"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
+rustls-pki-types = "1"
 
 # Tauri 2 桌面框架
 tauri = { version = "2", features = [] }
