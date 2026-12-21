@@ -420,7 +420,7 @@ export function DevWorkbench({ connection, onNotify }: DevWorkbenchProps) {
       {!isSupported ? (
         <div className="flex flex-1 items-center justify-center p-6 text-xs text-slate-400">
           当前连接类型 <code className="mx-1 font-mono text-slate-200">{connection.kind}</code>{" "}
-          将在后续阶段接入实时驱动，当前已支持 SQLite、MySQL、PostgreSQL 与 Redis。
+          将在后续版本支持实时驱动，当前已支持 SQLite、MySQL、PostgreSQL 与 Redis。
         </div>
       ) : connection.kind === "redis" ? (
         /* ========================== Redis 工作台 ========================== */

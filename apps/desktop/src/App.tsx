@@ -608,7 +608,7 @@ export function App() {
 
                   <div>
                     <h2 className="mb-3 text-sm font-semibold text-slate-200">
-                      架构内核与分阶段能力看板
+                      核心能力一览
                     </h2>
                     <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                       {overview.modules.map((mod) => (
@@ -627,7 +627,7 @@ export function App() {
                                   : "bg-slate-800 text-slate-400"
                               }`}
                             >
-                              {mod.ready ? `${mod.phase} · 已就绪` : `${mod.phase} · 规划中`}
+                              {mod.ready ? "已就绪" : "规划中"}
                             </span>
                           </div>
                           <p className="mt-2 text-xs leading-relaxed text-slate-400">

@@ -528,6 +528,7 @@ async function unlockFreshApp(user: ReturnType<typeof userEvent.setup>) {
   await user.type(confirmInput, "OxiTest#2026");
   await user.click(screen.getByRole("button", { name: "创建并解锁保险库" }));
   await screen.findByText("欢迎来到 OxiHelm（锈舵）工作台");
+  expect(screen.queryByText(/Phase\s*\d/i)).not.toBeInTheDocument();
 }
 
 describe("OxiHelm 全功能 UI 端到端交互测试", () => {
