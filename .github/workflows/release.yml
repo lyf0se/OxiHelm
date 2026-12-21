@@ -115,6 +115,6 @@ jobs:
         with:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
           name: OxiHelm ${{ github.event.inputs.tag || github.ref_name }}
-          draft: true
+          draft: ${{ github.event_name == 'workflow_dispatch' }}
           generate_release_notes: true
           files: release-files/*

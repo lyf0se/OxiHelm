@@ -20,7 +20,6 @@ import {
   RefreshCw,
   Save,
   Search,
-  Settings,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
@@ -190,7 +189,7 @@ function SettingsToggle({
  */
 export function SettingsWorkbench({
   vault,
-  appVersion = "0.1.0-alpha.0",
+  appVersion = "0.1.0",
   onNotify,
   onAiConfigUpdated,
   onVaultRestored,
@@ -567,15 +566,34 @@ export function SettingsWorkbench({
   const activeMeta = SECTION_ITEMS.find((s) => s.id === activeSection) ?? SECTION_ITEMS[0];
 
   return (
-    <div className="flex min-h-0 flex-1 overflow-hidden bg-panel">
-      {/* 左侧垂直设置菜单 */}
-      <aside className="flex w-56 shrink-0 flex-col border-r border-slate-800 bg-panel p-3.5">
-        <div className="mb-3 flex items-center gap-2 px-2.5 pt-1">
-          <Settings className="h-4.5 w-4.5 text-accent" />
-          <h2 className="text-base font-bold text-slate-100">设置</h2>
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-panel">
+      {/* 顶部标题 + 搜索 + 单一柔和凹槽分页栏（告别按钮墙与冗余前缀） */}
+      <div className="shrink-0 space-y-3 border-b border-slate-800 bg-panel px-6 pt-5 pb-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight text-slate-100">
+              {isSearching ? `搜索设置：${searchQuery}` : activeMeta.label}
+            </h1>
+            <p className="mt-0.5 text-xs text-slate-500">
+              个性化界面外观、数据库连接行为、本地加密安全与更新策略
+            </p>
+          </div>
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="搜索设置项..."
+              className="w-60 rounded-xl border border-slate-800 bg-canvas/70 py-2 pl-9 pr-3 text-sm text-slate-100 outline-none transition focus:border-accent focus:bg-panel"
+            />
+          </div>
         </div>
 
-        <nav className="space-y-1">
+        <nav
+          aria-label="设置分组"
+          className="inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-xl border border-slate-800/80 bg-canvas/85 p-1"
+        >
           {SECTION_ITEMS.map(({ id, label, icon: Icon }) => {
             const active = !isSearching && activeSection === id;
             return (
@@ -586,44 +604,28 @@ export function SettingsWorkbench({
                   setSearchQuery("");
                   setActiveSection(id);
                 }}
-                className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm transition ${
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs transition ${
                   active
-                    ? "bg-elevated font-semibold text-slate-100"
-                    : "font-medium text-slate-400 hover:bg-elevated/60 hover:text-slate-100"
+                    ? "bg-panel font-semibold text-accent shadow-xs ring-1 ring-slate-800/60"
+                    : "font-medium text-slate-500 hover:bg-panel/50 hover:text-slate-100"
                 }`}
               >
-                <Icon className={`h-4 w-4 shrink-0 ${active ? "text-accent" : ""}`} />
+                <Icon className="h-3.5 w-3.5 shrink-0" />
                 <span>{label}</span>
               </button>
             );
           })}
         </nav>
-      </aside>
+      </div>
 
-      {/* 右侧聚焦配置画布 */}
+      {/* 居中宽幅配置画布 */}
       <div className="flex-1 overflow-y-auto bg-canvas/45 p-7">
         <div className="mx-auto max-w-4xl space-y-5">
-          {/* 顶栏标题 + 搜索框 */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h1 className="text-2xl font-bold tracking-tight text-slate-100">
-              {isSearching ? `搜索设置：${searchQuery}` : activeMeta.label}
-            </h1>
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="搜索设置项..."
-                className="w-60 rounded-lg border border-slate-700 bg-panel py-2 pl-9 pr-3 text-sm text-slate-100 outline-none focus:border-accent"
-              />
-            </div>
-          </div>
 
-          {/* 1. 外观主题（亮/暗/跟随系统 + 独立强调色色卡 + 顶部/侧边导航） */}
+          {/* 1. 外观主题（几何分栏缩略图 + 带名强调色芯片网格 + 布局切换） */}
           {shouldShow("appearance") && (
             <div className="space-y-6 rounded-2xl border border-slate-800 bg-surface p-6">
-              {/* 主题模式拟物缩略图三选一 */}
+              {/* 主题模式原创几何建筑分栏缩略图（无 macOS 红黄绿三点） */}
               <div className="space-y-3">
                 <div className="text-sm font-bold text-slate-100">主题</div>
                 <div className="grid grid-cols-3 gap-4">
@@ -650,44 +652,40 @@ export function SettingsWorkbench({
                       >
                         <div className="relative h-24 w-full overflow-hidden border-b border-slate-800/80">
                           {opt.id === "light" && (
-                            <div className="flex h-full items-center justify-center bg-[#ECEFF3] p-3 pb-0">
-                              <div className="flex h-full w-full flex-col overflow-hidden rounded-t-lg border border-b-0 border-[#DCE0E6] bg-white shadow-xs">
-                                <div className="flex h-4 items-center gap-1 border-b border-[#EEF0F3] px-2">
-                                  <span className="h-1.5 w-1.5 rounded-full bg-[#FF5F56]" />
-                                  <span className="h-1.5 w-1.5 rounded-full bg-[#FFBD2E]" />
-                                  <span className="h-1.5 w-1.5 rounded-full bg-[#27C93F]" />
-                                </div>
-                                <div className="flex flex-1 gap-2 p-2">
-                                  <div className="w-10 space-y-1 rounded bg-[#F5F6F8] p-1">
-                                    <div className="h-1.5 rounded bg-[#1F2937]" />
-                                    <div className="h-1 w-4/5 rounded bg-[#D1D5DB]" />
-                                    <div className="h-1 w-3/5 rounded bg-[#D1D5DB]" />
-                                  </div>
-                                  <div className="flex flex-1 flex-col gap-1.5 pt-0.5">
-                                    <div className="h-1.5 w-1/3 rounded bg-[#D1D5DB]" />
-                                    <div className="flex-1 rounded bg-[#F3F4F6]" />
+                            <div className="flex h-full bg-[#F5F7FA]">
+                              <div className="flex w-7 shrink-0 flex-col items-center gap-1.5 border-r border-[#E2E8F0] bg-[#EEF2F6] py-2.5">
+                                <div className="h-2.5 w-2.5 rounded-sm bg-[#0D9488]" />
+                                <div className="h-1 w-3 rounded bg-[#0D9488]/60" />
+                                <div className="h-1 w-3 rounded bg-[#94A3B8]/55" />
+                                <div className="h-1 w-3 rounded bg-[#94A3B8]/40" />
+                              </div>
+                              <div className="flex flex-1 flex-col gap-2 p-2.5">
+                                <div className="h-2.5 w-2/5 rounded bg-[#CBD5E1]" />
+                                <div className="grid flex-1 grid-cols-3 gap-1.5">
+                                  <div className="rounded-md border border-[#E5E9F0] bg-white" />
+                                  <div className="col-span-2 rounded-md border border-[#E5E9F0] bg-white p-1.5">
+                                    <div className="h-1.5 w-1/2 rounded bg-[#0D9488]/70" />
+                                    <div className="mt-1.5 h-1 w-4/5 rounded bg-[#E5E9F0]" />
                                   </div>
                                 </div>
                               </div>
                             </div>
                           )}
                           {opt.id === "dark" && (
-                            <div className="flex h-full items-center justify-center bg-[#1A1C20] p-3 pb-0">
-                              <div className="flex h-full w-full flex-col overflow-hidden rounded-t-lg border border-b-0 border-[#2D3138] bg-[#22252A]">
-                                <div className="flex h-4 items-center gap-1 border-b border-[#2D3138] px-2">
-                                  <span className="h-1.5 w-1.5 rounded-full bg-[#FF5F56]" />
-                                  <span className="h-1.5 w-1.5 rounded-full bg-[#FFBD2E]" />
-                                  <span className="h-1.5 w-1.5 rounded-full bg-[#27C93F]" />
-                                </div>
-                                <div className="flex flex-1 gap-2 p-2">
-                                  <div className="w-10 space-y-1 rounded bg-[#181A1E] p-1">
-                                    <div className="h-1.5 rounded bg-[#4B5563]" />
-                                    <div className="h-1 w-4/5 rounded bg-[#374151]" />
-                                    <div className="h-1 w-3/5 rounded bg-[#374151]" />
-                                  </div>
-                                  <div className="flex flex-1 flex-col gap-1.5 pt-0.5">
-                                    <div className="h-1.5 w-1/3 rounded bg-[#4B5563]" />
-                                    <div className="flex-1 rounded bg-[#2B2F36]" />
+                            <div className="flex h-full bg-[#0B101B]">
+                              <div className="flex w-7 shrink-0 flex-col items-center gap-1.5 border-r border-white/10 bg-[#0C121E] py-2.5">
+                                <div className="h-2.5 w-2.5 rounded-sm bg-[#14B8A6]" />
+                                <div className="h-1 w-3 rounded bg-[#14B8A6]/60" />
+                                <div className="h-1 w-3 rounded bg-white/25" />
+                                <div className="h-1 w-3 rounded bg-white/15" />
+                              </div>
+                              <div className="flex flex-1 flex-col gap-2 p-2.5">
+                                <div className="h-2.5 w-2/5 rounded bg-[#334155]" />
+                                <div className="grid flex-1 grid-cols-3 gap-1.5">
+                                  <div className="rounded-md border border-[#1E293B] bg-[#162032]" />
+                                  <div className="col-span-2 rounded-md border border-[#1E293B] bg-[#162032] p-1.5">
+                                    <div className="h-1.5 w-1/2 rounded bg-[#14B8A6]/80" />
+                                    <div className="mt-1.5 h-1 w-4/5 rounded bg-[#1E293B]" />
                                   </div>
                                 </div>
                               </div>
@@ -695,32 +693,20 @@ export function SettingsWorkbench({
                           )}
                           {opt.id === "system" && (
                             <div className="relative h-full w-full">
-                              <div className="absolute inset-0 flex items-center justify-center bg-[#ECEFF3] p-3 pb-0">
-                                <div className="flex h-full w-full flex-col overflow-hidden rounded-t-lg border border-b-0 border-[#DCE0E6] bg-white">
-                                  <div className="flex h-4 items-center gap-1 border-b border-[#EEF0F3] px-2">
-                                    <span className="h-1.5 w-1.5 rounded-full bg-[#FF5F56]" />
-                                    <span className="h-1.5 w-1.5 rounded-full bg-[#FFBD2E]" />
-                                    <span className="h-1.5 w-1.5 rounded-full bg-[#27C93F]" />
-                                  </div>
-                                  <div className="flex flex-1 gap-2 p-2">
-                                    <div className="w-10 space-y-1 rounded bg-[#F5F6F8] p-1">
-                                      <div className="h-1.5 rounded bg-[#1F2937]" />
-                                      <div className="h-1 w-4/5 rounded bg-[#D1D5DB]" />
-                                    </div>
-                                    <div className="flex-1 rounded bg-[#F3F4F6]" />
-                                  </div>
+                              <div className="absolute inset-0 flex bg-[#F5F7FA]">
+                                <div className="w-7 shrink-0 border-r border-[#E2E8F0] bg-[#EEF2F6]" />
+                                <div className="flex flex-1 flex-col gap-2 p-2.5">
+                                  <div className="h-2.5 w-2/5 rounded bg-[#CBD5E1]" />
+                                  <div className="flex-1 rounded-md border border-[#E5E9F0] bg-white" />
                                 </div>
                               </div>
                               <div
-                                className="absolute inset-0 flex items-center justify-center bg-[#1A1C20] p-3 pb-0"
-                                style={{ clipPath: "polygon(62% 0, 100% 0, 100% 100%, 42% 100%)" }}
+                                className="absolute inset-0 flex bg-[#0B101B]"
+                                style={{ clipPath: "polygon(58% 0, 100% 0, 100% 100%, 40% 100%)" }}
                               >
-                                <div className="flex h-full w-full flex-col overflow-hidden rounded-t-lg border border-b-0 border-[#2D3138] bg-[#22252A]">
-                                  <div className="h-4 border-b border-[#2D3138]" />
-                                  <div className="flex flex-1 gap-2 p-2">
-                                    <div className="w-10 rounded bg-[#181A1E]" />
-                                    <div className="flex-1 rounded bg-[#2B2F36]" />
-                                  </div>
+                                <div className="flex flex-1 flex-col gap-2 p-2.5 pl-14">
+                                  <div className="h-2.5 w-1/2 rounded bg-[#334155]" />
+                                  <div className="flex-1 rounded-md border border-[#1E293B] bg-[#162032]" />
                                 </div>
                               </div>
                             </div>
@@ -743,90 +729,67 @@ export function SettingsWorkbench({
                 </div>
               </div>
 
-              {/* 11 种独立强调色色卡 + 自定义取色器 */}
-              <div className="space-y-2.5 border-t border-slate-800/80 pt-5">
+              {/* 12 种强调色芯片网格（带中文色名） */}
+              <div className="space-y-3 border-t border-slate-800/80 pt-5">
                 <div className="flex items-center justify-between">
                   <span className="text-sm font-bold text-slate-100">配色主题</span>
                   <span className="text-xs text-slate-500">{getAccentDisplayName(accentSpec)}</span>
                 </div>
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-panel px-4 py-3">
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    {ACCENT_PRESETS.map((preset) => {
-                      const selected = accentSpec.id === preset.id;
-                      return (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          aria-label={preset.name}
-                          title={preset.name}
-                          aria-pressed={selected}
-                          onClick={() => onChangeAccent?.({ id: preset.id })}
+                <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-6">
+                  {ACCENT_PRESETS.map((preset) => {
+                    const selected = accentSpec.id === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        aria-label={preset.name}
+                        title={preset.name}
+                        aria-pressed={selected}
+                        onClick={() => onChangeAccent?.({ id: preset.id })}
+                        className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition ${
+                          selected
+                            ? "border-accent bg-accent-soft font-semibold text-accent"
+                            : "border-slate-800 bg-panel text-slate-300 hover:border-slate-700 hover:text-slate-100"
+                        }`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="h-3.5 w-3.5 shrink-0 rounded-full ring-1 ring-black/10"
                           style={{ backgroundColor: preset.hex }}
-                          className={`flex h-7 w-7 items-center justify-center rounded-full border-2 border-panel transition ${
-                            selected ? "scale-110 ring-2 ring-slate-300" : "hover:scale-105"
-                          }`}
-                        >
-                          {selected && <Check className="h-3.5 w-3.5 text-white" />}
-                        </button>
-                      );
-                    })}
-                    <label
-                      title="自定义配色"
-                      className="relative flex h-7 w-7 cursor-pointer items-center justify-center overflow-hidden rounded-full border border-slate-600 transition hover:scale-105"
+                        />
+                        <span className="truncate">{preset.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center justify-between rounded-xl border border-slate-800/80 bg-panel px-3.5 py-2 text-xs text-slate-500">
+                  <span>用于按钮、导航高亮条与焦点边框的主强调色</span>
+                  <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-slate-300 hover:text-slate-100">
+                    <span
+                      className="h-4 w-4 rounded-full border border-slate-600"
                       style={{
                         background:
                           "conic-gradient(#ef4444, #eab308, #22c55e, #06b6d4, #3b82f6, #a855f7, #ef4444)",
                       }}
-                    >
-                      <input
-                        type="color"
-                        aria-label="自定义配色"
-                        value={accentSpec.customHex ?? "#16A34A"}
-                        onChange={(e) =>
-                          onChangeAccent?.({ id: "custom", customHex: e.target.value })
-                        }
-                        className="absolute inset-0 cursor-pointer opacity-0"
-                      />
-                    </label>
-                  </div>
-                  <span className="text-xs text-slate-500">用于按钮、开关和选中高亮的强调色</span>
+                    />
+                    <span>自定义色值</span>
+                    <input
+                      type="color"
+                      aria-label="自定义配色"
+                      value={accentSpec.customHex ?? "#0D9488"}
+                      onChange={(e) =>
+                        onChangeAccent?.({ id: "custom", customHex: e.target.value })
+                      }
+                      className="sr-only"
+                    />
+                  </label>
                 </div>
               </div>
 
-              {/* 界面布局：顶部导航 / 侧边导航 */}
+              {/* 界面布局：侧边导航（默认深曜石导航坞） / 顶部导航（悬浮药丸栏） */}
               <div className="space-y-3 border-t border-slate-800/80 pt-5">
                 <div className="text-sm font-bold text-slate-100">界面布局</div>
                 <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-                  <button
-                    type="button"
-                    aria-pressed={navLayout === "top"}
-                    onClick={() => onChangeNavLayout?.("top")}
-                    className={`flex items-center justify-between gap-3 rounded-xl border-2 p-4 text-left transition ${
-                      navLayout === "top"
-                        ? "border-accent bg-elevated/35"
-                        : "border-slate-800 bg-panel hover:border-slate-700"
-                    }`}
-                  >
-                    <div className="flex items-center gap-3.5">
-                      <div className="flex h-12 w-16 shrink-0 flex-col overflow-hidden rounded-lg border border-slate-700 bg-elevated">
-                        <div className="h-3 bg-slate-200/80 dark:bg-slate-400" />
-                        <div className="flex-1 p-1.5">
-                          <div className="h-full rounded-sm bg-panel" />
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-sm font-semibold text-slate-100">顶部导航</div>
-                        <div className="mt-0.5 text-xs text-slate-500">
-                          为表格和编辑器留出更多宽度
-                        </div>
-                      </div>
-                    </div>
-                    {navLayout === "top" && (
-                      <span className="flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg">
-                        <Check className="h-3 w-3" />
-                      </span>
-                    )}
-                  </button>
                   <button
                     type="button"
                     aria-pressed={navLayout === "sidebar"}
@@ -839,19 +802,56 @@ export function SettingsWorkbench({
                   >
                     <div className="flex items-center gap-3.5">
                       <div className="flex h-12 w-16 shrink-0 overflow-hidden rounded-lg border border-slate-700 bg-elevated">
-                        <div className="w-4 bg-slate-200/80 dark:bg-slate-400" />
-                        <div className="flex-1 p-1.5">
-                          <div className="h-full rounded-sm bg-panel" />
+                        <div className="flex w-4 flex-col items-center gap-1 border-r border-slate-700/80 bg-[#EEF2F6] py-1.5">
+                          <span className="h-1.5 w-2 rounded-xs bg-[#0D9488]" />
+                          <span className="h-1 w-2 rounded-xs bg-[#94A3B8]/50" />
+                        </div>
+                        <div className="flex flex-1 flex-col gap-1 p-1.5">
+                          <div className="h-1.5 w-2/3 rounded bg-slate-500/35" />
+                          <div className="flex-1 rounded-sm bg-panel" />
                         </div>
                       </div>
                       <div>
                         <div className="text-sm font-semibold text-slate-100">侧边导航</div>
                         <div className="mt-0.5 text-xs text-slate-500">
-                          从左侧快速切换工作模块
+                          自适应冷雾精工导航坞（默认推荐）
                         </div>
                       </div>
                     </div>
                     {navLayout === "sidebar" && (
+                      <span className="flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg">
+                        <Check className="h-3 w-3" />
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-pressed={navLayout === "top"}
+                    onClick={() => onChangeNavLayout?.("top")}
+                    className={`flex items-center justify-between gap-3 rounded-xl border-2 p-4 text-left transition ${
+                      navLayout === "top"
+                        ? "border-accent bg-elevated/35"
+                        : "border-slate-800 bg-panel hover:border-slate-700"
+                    }`}
+                  >
+                    <div className="flex items-center gap-3.5">
+                      <div className="flex h-12 w-16 shrink-0 flex-col overflow-hidden rounded-lg border border-slate-700 bg-elevated">
+                        <div className="flex h-3.5 items-center justify-center bg-panel px-1">
+                          <div className="h-1.5 w-8 rounded-full bg-accent/60" />
+                        </div>
+                        <div className="flex-1 p-1.5">
+                          <div className="h-full rounded-sm bg-panel" />
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-sm font-semibold text-slate-100">顶部导航</div>
+                        <div className="mt-0.5 text-xs text-slate-500">
+                          居中悬浮药丸栏，释放横向宽度
+                        </div>
+                      </div>
+                    </div>
+                    {navLayout === "top" && (
                       <span className="flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg">
                         <Check className="h-3 w-3" />
                       </span>
@@ -978,7 +978,7 @@ export function SettingsWorkbench({
             </div>
           )}
 
-          {/* 1.3 数据库（1:1 对齐 Xboard 五大分组设置） */}
+          {/* 1.3 数据库（五大分组设置） */}
           {shouldShow("database") && (
             <div className="space-y-6 rounded-2xl border border-slate-800 bg-surface p-6">
               {/* 表与查询结果 */}
@@ -1568,7 +1568,7 @@ export function SettingsWorkbench({
                     type="button"
                     disabled={exporting}
                     onClick={() => void handleExportVault()}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50"
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-50"
                   >
                     <Download className="h-3.5 w-3.5" />
                     {exporting ? "加密打包中..." : "导出加密备份"}
@@ -1686,7 +1686,7 @@ export function SettingsWorkbench({
                   <button
                     type="button"
                     onClick={() => void handleCopyMcpConfig()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-hover"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-fg hover:bg-accent-hover"
                   >
                     <Copy className="h-3.5 w-3.5" />
                     复制 MCP 配置
@@ -1867,36 +1867,46 @@ export function SettingsWorkbench({
             </div>
           )}
 
-          {/* 7. 关于我们 */}
+          {/* 7. 关于我们（OxiHelm 开源工程宣言） */}
           {shouldShow("about") && (
-            <div className="space-y-4 rounded-2xl border border-slate-800 bg-surface p-6">
-              <div className="flex items-start gap-4 rounded-xl border border-slate-800 bg-panel p-5">
-                <OxiHelmLogo className="h-14 w-14 shrink-0" />
-                <div className="space-y-1">
-                  <h2 className="text-lg font-bold text-slate-100">OxiHelm（锈舵）</h2>
-                  <div className="text-xs font-medium text-slate-300">
-                    开源、本地优先、零知识加密的 Rust 开发·运维·测试一体化工作台
+            <div className="space-y-5 rounded-2xl border border-slate-800 bg-surface p-6">
+              <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-gradient-to-br from-[#0F2329] via-[#111C27] to-[#0E1520] p-6 text-white">
+                <div className="flex items-center gap-4">
+                  <OxiHelmLogo className="h-14 w-14 shrink-0" />
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-xl font-bold tracking-tight text-white">OxiHelm（锈舵）</h2>
+                      <span className="rounded-full bg-white/12 px-2.5 py-0.5 font-mono text-xs text-white/85">
+                        v{normalizedAppVersion}
+                      </span>
+                    </div>
+                    <div className="text-sm text-white/75">
+                      开源、本地优先、零知识加密的 Rust 开发 · 运维 · 测试精工工作台
+                    </div>
                   </div>
-                  <p className="text-xs leading-relaxed text-slate-500">
-                    集成 MySQL / PostgreSQL / SQLite / Redis、SSH / SFTP / Docker、MITM 抓包 / API 调试 /
-                    并发压测 / 自动化用例、本地软件服务、离线工具箱、BYOK AI 三级风控与内置 CLI / MCP Server，
-                    无连接数限制、无需云端订阅。
-                  </p>
                 </div>
+                <span className="rounded-lg border border-white/15 bg-white/8 px-3 py-1.5 font-mono text-xs text-white/85">
+                  Apache-2.0
+                </span>
               </div>
 
+              <p className="text-sm leading-relaxed text-slate-400">
+                以单一原生客户端集成 MySQL / PostgreSQL / SQLite / Redis、SSH / SFTP / Docker / 网站部署 / SSL / 监控 / 内网穿透、
+                MITM 抓包 / API 调试 / 并发压测 / 自动化套件、本地软件中心、离线工具箱与 BYOK AI 安全风控，无连接数限制、无需云端订阅。
+              </p>
+
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="space-y-2 rounded-xl border border-slate-800 bg-elevated/45 p-4 text-xs">
-                  <div className="font-bold text-slate-100">开源与隐私边界</div>
+                <div className="space-y-2 rounded-xl border border-slate-800 bg-panel p-4 text-xs">
+                  <div className="text-sm font-bold text-slate-100">开源与隐私边界</div>
                   <ul className="list-disc space-y-1 pl-4 text-slate-400">
                     <li>开源协议：Apache-2.0（完全本地优先，零遥测）</li>
                     <li>向大模型提问时仅传递连接元信息，绝不上传密码或私钥</li>
                     <li>所有非只读建议强制经 Rust AST 与规则引擎复核确认</li>
                   </ul>
                 </div>
-                <div className="space-y-2 rounded-xl border border-slate-800 bg-elevated/45 p-4 text-xs">
-                  <div className="font-bold text-slate-100">本地数据目录与便携模式</div>
-                  <div className="break-all rounded-lg border border-slate-800 bg-panel p-2.5 font-mono text-[11px] text-slate-300">
+                <div className="space-y-2 rounded-xl border border-slate-800 bg-panel p-4 text-xs">
+                  <div className="text-sm font-bold text-slate-100">本地数据目录与便携模式</div>
+                  <div className="break-all rounded-lg border border-slate-800 bg-canvas/70 p-2.5 font-mono text-[11px] text-slate-300">
                     {vault.dataDir}
                   </div>
                   <p className="text-slate-400">
@@ -1906,11 +1916,11 @@ export function SettingsWorkbench({
               </div>
 
               <div className="flex flex-wrap gap-2">
-                {["Rust Workspace", "Tauri 2", "React 19", "Apache-2.0", "零知识加密", "本地离线优先"].map(
+                {["Rust Workspace", "Tauri 2", "React 19", "SQLite", "零知识加密", "本地离线优先"].map(
                   (tag) => (
                     <span
                       key={tag}
-                      className="inline-flex items-center gap-1 rounded-full bg-elevated px-3 py-1 text-[11px] font-medium text-slate-400"
+                      className="inline-flex items-center gap-1 rounded-full border border-slate-800 bg-panel px-3 py-1 text-xs font-medium text-slate-400"
                     >
                       <ShieldCheck className="h-3 w-3 text-accent" />
                       {tag}

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -138,6 +138,13 @@ function evalRisk(input: RiskAssessInput): RiskAssessment {
 }
 
 const mocks = vi.hoisted(() => ({
+  testConnectionDraft: vi.fn(async () => ({
+    ok: true,
+    serverVersion: "Linux 6.8.0",
+    elapsedMs: 18,
+    message: "SSH 认证成功：Linux 6.8.0",
+  })),
+  subscribeSshOutput: vi.fn(async () => () => {}),
   dbSchemaTree: vi.fn(),
   dbListDatabaseTables: vi.fn(),
   dbTableStructure: vi.fn(),
@@ -173,9 +180,19 @@ const mocks = vi.hoisted(() => ({
   runtimeSetInstallDir: vi.fn(),
   runtimeOpenInstallDir: vi.fn(async () => {}),
   runtimeInstallSoftware: vi.fn(),
+  runtimeStartSoftwareInstall: vi.fn(),
+  runtimeCancelSoftwareInstall: vi.fn(async () => true),
+  runtimeListInstallTasks: vi.fn(async () => []),
+  runtimeDismissInstallTask: vi.fn(async () => {}),
+  subscribeSoftwareInstallProgress: vi.fn(),
   runtimeReadSoftwareConfig: vi.fn(),
   runtimeWriteSoftwareConfig: vi.fn(),
   runtimeOpenHomepage: vi.fn(async () => {}),
+  runtimeOpenSoftwareDir: vi.fn(async () => {}),
+  runtimeSoftwareLogs: vi.fn(),
+  runtimeClearSoftwareLogs: vi.fn(async () => {}),
+  runtimeUninstallSoftwareVersion: vi.fn(async () => {}),
+  runtimePickDirectory: vi.fn(async () => null),
   vaultExportBundle: vi.fn(),
   vaultImportBundle: vi.fn(),
   vaultChangePassword: vi.fn(),
@@ -219,7 +236,7 @@ vi.mock("../lib/bridge", () => ({
   oxiBridge: {
     getOverview: vi.fn(async () => ({
       appName: "OxiHelm（锈舵）",
-      version: "0.1.0-alpha.0",
+      version: "0.1.0",
       vault: {
         initialized: state.initialized,
         unlocked: state.unlocked,
@@ -333,6 +350,14 @@ vi.mock("../lib/bridge", () => ({
     deleteHttpRequest: vi.fn(async (id: string) => {
       state.httpRequests = state.httpRequests.filter((r) => r.id !== id);
     }),
+    testConnectionDraft: mocks.testConnectionDraft,
+    sshListLocalKeys: vi.fn(async () => [
+      { name: "id_ed25519_prod", path: "C:\\Users\\demo\\.ssh\\id_ed25519_prod", sizeBytes: 1680 },
+    ]),
+    sshReadLocalKey: vi.fn(
+      async () =>
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nMOCK\n-----END OPENSSH PRIVATE KEY-----",
+    ),
     sshTestConnection: vi.fn(async () => ({
       ok: true,
       hostFingerprint: "SHA256:abc123def456",
@@ -347,7 +372,7 @@ vi.mock("../lib/bridge", () => ({
     sshWriteTerminal: vi.fn(async () => {}),
     sshResizeTerminal: vi.fn(async () => {}),
     sshCloseTerminal: vi.fn(async () => {}),
-    subscribeSshOutput: vi.fn(async () => () => {}),
+    subscribeSshOutput: mocks.subscribeSshOutput,
     sshExecCommand: mocks.sshExecCommand,
     sshHostMetrics: vi.fn(async () => ({
       hostname: "prod-node-1",
@@ -539,9 +564,19 @@ vi.mock("../lib/bridge", () => ({
     runtimeSetInstallDir: mocks.runtimeSetInstallDir,
     runtimeOpenInstallDir: mocks.runtimeOpenInstallDir,
     runtimeInstallSoftware: mocks.runtimeInstallSoftware,
+    runtimeStartSoftwareInstall: mocks.runtimeStartSoftwareInstall,
+    runtimeCancelSoftwareInstall: mocks.runtimeCancelSoftwareInstall,
+    runtimeListInstallTasks: mocks.runtimeListInstallTasks,
+    runtimeDismissInstallTask: mocks.runtimeDismissInstallTask,
+    subscribeSoftwareInstallProgress: mocks.subscribeSoftwareInstallProgress,
     runtimeReadSoftwareConfig: mocks.runtimeReadSoftwareConfig,
     runtimeWriteSoftwareConfig: mocks.runtimeWriteSoftwareConfig,
     runtimeOpenHomepage: mocks.runtimeOpenHomepage,
+    runtimeOpenSoftwareDir: mocks.runtimeOpenSoftwareDir,
+    runtimeSoftwareLogs: mocks.runtimeSoftwareLogs,
+    runtimeClearSoftwareLogs: mocks.runtimeClearSoftwareLogs,
+    runtimeUninstallSoftwareVersion: mocks.runtimeUninstallSoftwareVersion,
+    runtimePickDirectory: mocks.runtimePickDirectory,
     vaultExportBundle: mocks.vaultExportBundle,
     vaultImportBundle: mocks.vaultImportBundle,
     vaultChangePassword: mocks.vaultChangePassword,
@@ -745,7 +780,7 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
       isNativeIp: true,
       isShared: false,
       riskScore: 10,
-      riskLabel: "极度纯净",
+      riskLabel: "极低风险",
       checkedAtMs: Date.now(),
     });
     mocks.toolboxNetworkDiagnose.mockResolvedValue({
@@ -922,11 +957,29 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
       output: "Successfully installed",
       message: "Nginx 安装完成",
     });
+    mocks.runtimeStartSoftwareInstall.mockImplementation(async (input) => ({
+      softwareId: input.softwareId,
+      softwareName: input.softwareId === "nginx" ? "Nginx" : input.softwareId,
+      version: input.version || "v1.26.3",
+      phase: "downloading",
+      downloadedBytes: 0,
+      totalBytes: 116 * 1024 * 1024,
+      speedBps: 0,
+      message: "正在准备下载...",
+      installPath: input.installPath ?? null,
+      command: "https://nginx.org/download/nginx-1.26.3.zip",
+      output: "",
+      updatedAtMs: Date.now(),
+    }));
+    mocks.runtimeListInstallTasks.mockResolvedValue([]);
+    mocks.runtimeCancelSoftwareInstall.mockResolvedValue(true);
+    mocks.subscribeSoftwareInstallProgress.mockResolvedValue(() => {});
     mocks.runtimeReadSoftwareConfig.mockResolvedValue({
       softwareId: "git",
       filePath: "C:\\Users\\demo\\.gitconfig",
       exists: true,
       content: "[user]\n\tname = demo\n",
+      defaultContent: "[user]\n\tname = default\n",
       language: "ini",
     });
     mocks.runtimeWriteSoftwareConfig.mockImplementation(async (id: string, content: string) => ({
@@ -934,8 +987,15 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
       filePath: "C:\\Users\\demo\\.gitconfig",
       exists: true,
       content,
+      defaultContent: "[user]\n\tname = default\n",
       language: "ini",
     }));
+    mocks.runtimeSoftwareLogs.mockResolvedValue({
+      softwareId: "nginx",
+      logDir: "C:\\Users\\demo\\AppData\\Local\\OxiHelm\\soft-services\\logs\\nginx",
+      stdoutLines: [],
+      stderrLines: [],
+    });
     mocks.vaultExportBundle.mockResolvedValue({
       bundleJson: '{"format":"oxihelm-vault-backup","version":1,"ciphertextB64":"MOCK"}',
       exportedAt: new Date().toISOString(),
@@ -965,15 +1025,15 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     });
     mocks.saveDesktopSettings.mockImplementation(async (input) => input);
     mocks.checkAppUpdate.mockResolvedValue({
-      currentVersion: "0.1.0-alpha.0",
-      latestVersion: "0.1.0-alpha.0",
+      currentVersion: "0.1.0",
+      latestVersion: "0.1.0",
       hasUpdate: false,
       releaseName: "",
       releaseNotes: "",
       publishedAt: null,
       downloadUrl: "https://github.com/lyf0se/OxiHelm/releases",
       installerUrl: null,
-      message: "当前已是最新版本（v0.1.0-alpha.0）",
+      message: "当前已是最新版本（v0.1.0）",
     });
     mocks.openExternalUrl.mockResolvedValue(undefined);
     mocks.mcpClientConfig.mockResolvedValue({
@@ -1061,7 +1121,7 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
 
     // 新建 SSH 私钥模式连接
     await user.click(screen.getByRole("button", { name: "新建" }));
-    await user.click(screen.getByRole("button", { name: /SSH/ }));
+    await user.click(screen.getByRole("button", { name: "SSH 远程终端与文件管理" }));
     await user.click(screen.getByRole("button", { name: "下一步" }));
     await user.click(screen.getByRole("button", { name: "私钥 (PEM)" }));
     expect(screen.getByPlaceholderText(/BEGIN OPENSSH PRIVATE KEY/)).toBeInTheDocument();
@@ -1216,6 +1276,14 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     await user.click(screen.getByRole("button", { name: "测试连接" }));
     expect(await screen.findByText(/prod-node-1/)).toBeInTheDocument();
     expect(await screen.findByText("nginx.conf")).toBeInTheDocument();
+    // 回归验证：不展示 SHA256 主机指纹，且打开终端后切换视图不重订阅销毁 xterm
+    expect(screen.queryByText(/SHA256:abc123def456/)).not.toBeInTheDocument();
+    mocks.subscribeSshOutput.mockClear();
+    await user.click(screen.getByRole("button", { name: "新建终端" }));
+    await waitFor(() => expect(mocks.subscribeSshOutput).toHaveBeenCalledTimes(1));
+    await user.click(screen.getByRole("button", { name: "终端" }));
+    await user.click(screen.getByRole("button", { name: "并排分屏" }));
+    expect(mocks.subscribeSshOutput).toHaveBeenCalledTimes(1);
 
     await user.click(screen.getByTitle("删除（触发风控确认）"));
     const delBtn = await screen.findByRole("button", { name: "确认解锁并执行高危操作" });
@@ -1244,7 +1312,7 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
 
     const runActionBtn = await within(aiPanel).findByRole("button", { name: "执行" });
     await user.click(runActionBtn);
-    // 默认「查询前确认」已与 Xboard 对齐为关闭，L0 只读 SELECT 免弹窗直接执行
+    // 默认「查询前确认」为关闭，L0 只读 SELECT 免弹窗直接执行
     expect(await within(aiPanel).findByRole("button", { name: "发给 AI 分析" })).toBeInTheDocument();
   });
 
@@ -1768,6 +1836,16 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
       return created;
     });
 
+    const progressListeners = new Set<(task: Record<string, unknown>) => void>();
+    mocks.subscribeSoftwareInstallProgress.mockImplementation(
+      async (cb: (task: Record<string, unknown>) => void) => {
+        progressListeners.add(cb);
+        return () => {
+          progressListeners.delete(cb);
+        };
+      },
+    );
+
     const user = userEvent.setup();
     await unlockFreshApp(user);
 
@@ -1797,19 +1875,90 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     await user.click(within(dirDialog).getByRole("button", { name: "保存" }));
     await waitFor(() => expect(mocks.runtimeSetInstallDir).toHaveBeenCalledWith("D:\\DevApps"));
 
-    // 3. 未安装软件 Nginx：选择版本 -> 一键安装（L1 确认）
+    // 3. 未安装软件 Nginx：选择版本 -> 统一 4 Tab 管理弹窗 -> 非阻塞后台安装 + 实时进度/取消 + 完成后自动刷新
     await user.click(screen.getByRole("button", { name: "Web 服务器" }));
     await user.click(await screen.findByRole("button", { name: "选择版本" }));
-    const verDialog = await screen.findByRole("dialog", { name: "选择 Nginx 版本" });
-    await user.click(within(verDialog).getByRole("button", { name: /1\.26\.3/ }));
-    await user.click(within(verDialog).getByRole("button", { name: "一键安装所选版本" }));
-    await user.click(await screen.findByRole("button", { name: "确认执行变更" }));
+    const nginxDrawer = await screen.findByRole("dialog", { name: "Nginx 管理抽屉" });
+    for (const tabName of ["服务", "版本管理", "配置文件", "日志"]) {
+      expect(within(nginxDrawer).getByRole("button", { name: tabName })).toBeInTheDocument();
+    }
+    await user.click(within(nginxDrawer).getByRole("button", { name: "服务" }));
+    expect(within(nginxDrawer).getByText("尚未安装任何 Nginx 版本")).toBeInTheDocument();
+    await user.click(within(nginxDrawer).getByRole("button", { name: "前往版本管理安装" }));
+    const verRow = within(nginxDrawer).getByText("Nginx-1.26.3").closest("tr");
+    expect(verRow).not.toBeNull();
+    await user.click(within(verRow!).getByRole("button", { name: "安装" }));
+    const installDialog = await screen.findByRole("dialog", { name: "安装 Nginx 1.26.3" });
+    expect(screen.queryByText("AI 执行前本地安全复核")).not.toBeInTheDocument();
+    await user.click(
+      within(installDialog).getByLabelText("同时将该目录的上级目录设为所有软件的默认安装根目录"),
+    );
+    const catalogCallsBefore = mocks.runtimeSoftwareCatalog.mock.calls.length;
+    await user.click(within(installDialog).getByRole("button", { name: "开始安装" }));
     await waitFor(() =>
-      expect(mocks.runtimeInstallSoftware).toHaveBeenCalledWith(
-        expect.objectContaining({ softwareId: "nginx", version: "v1.26.3", confirmed: true }),
+      expect(mocks.runtimeStartSoftwareInstall).toHaveBeenCalledWith(
+        expect.objectContaining({
+          softwareId: "nginx",
+          version: "v1.26.3",
+          installPath: expect.stringContaining("1.26.3"),
+          setParentAsDefault: true,
+          confirmed: true,
+        }),
       ),
     );
-    await user.click(within(verDialog).getByRole("button", { name: "关闭" }));
+    // 非阻塞：提交后安装路径确认弹窗应立即关闭
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "安装 Nginx 1.26.3" })).not.toBeInTheDocument(),
+    );
+    await user.click(within(nginxDrawer).getByRole("button", { name: "关闭管理抽屉" }));
+
+    // 推送流式下载进度，验证卡片实时展示下载速度与红色「取消」按钮
+    await act(async () => {
+      for (const cb of progressListeners) {
+        cb({
+          softwareId: "nginx",
+          softwareName: "Nginx",
+          version: "v1.26.3",
+          phase: "downloading",
+          downloadedBytes: 50.4 * 1024 * 1024,
+          totalBytes: 116.0 * 1024 * 1024,
+          speedBps: 16.8 * 1024 * 1024,
+          message: "正在下载 50.4 / 116.0 MB",
+          installPath: "D:\\DevApps\\nginx\\1.26.3",
+          command: "https://nginx.org/download/nginx-1.26.3.zip",
+          output: "",
+          updatedAtMs: Date.now(),
+        });
+      }
+    });
+    expect(await screen.findByText("正在下载 50.4 / 116.0 MB · 16.8 MB/s")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "取消" }));
+    await waitFor(() =>
+      expect(mocks.runtimeCancelSoftwareInstall).toHaveBeenCalledWith("nginx"),
+    );
+
+    // 推送完成事件，验证自动刷新软件目录
+    await act(async () => {
+      for (const cb of progressListeners) {
+        cb({
+          softwareId: "nginx",
+          softwareName: "Nginx",
+          version: "v1.26.3",
+          phase: "completed",
+          downloadedBytes: 116.0 * 1024 * 1024,
+          totalBytes: 116.0 * 1024 * 1024,
+          speedBps: 0,
+          message: "Nginx v1.26.3 安装完成",
+          installPath: "D:\\DevApps\\nginx\\1.26.3",
+          command: "https://nginx.org/download/nginx-1.26.3.zip",
+          output: "",
+          updatedAtMs: Date.now(),
+        });
+      }
+    });
+    await waitFor(() =>
+      expect(mocks.runtimeSoftwareCatalog.mock.calls.length).toBeGreaterThan(catalogCallsBefore),
+    );
 
     // 4. 已安装工具 Git：点击「配置」在线编辑并保存 .gitconfig
     await user.click(screen.getByRole("button", { name: "语言 & 运行时" }));
@@ -2007,16 +2156,17 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     await waitFor(() => expect(mocks.auditListLogs.mock.calls.length).toBeGreaterThanOrEqual(2));
   });
 
-  it("14. 多主题配色系统：默认清爽浅色与翠绿强调色、移除画布色调、模式切换、强调色色卡与导航布局切换", async () => {
+  it("14. 多主题配色系统：默认冷瓷浅色与靛海蓝强调色、默认深曜石侧边导航、模式切换与布局切换", async () => {
     const user = userEvent.setup();
     await unlockFreshApp(user);
 
-    // 1. 默认应启用清爽浅色 + 翠绿强调色 + 顶部导航
+    // 1. 默认应启用冷瓷浅色 + 青黛强调色 + 侧边精工导航坞
     expect(document.documentElement.dataset.theme).toBe("clean-light");
     expect(document.documentElement.dataset.colorMode).toBe("light");
     expect(document.documentElement.style.getPropertyValue("--oxi-accent").toLowerCase()).toBe(
-      "#16a34a",
+      "#0d9488",
     );
+    expect(screen.getByLabelText("侧边主导航")).toBeInTheDocument();
     expect(mocks.setWindowTheme).toHaveBeenCalledWith("light");
 
     // 2. 在设置页「外观主题」确认已移除「画布色调」并切换暗色 -> 亮色
@@ -2039,15 +2189,16 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     );
     expect(window.localStorage.getItem("oxihelm.accent")).toContain("ink");
 
-    // 4. 切换为「侧边导航」布局并切回「顶部导航」
+    // 4. 切换为「顶部导航」布局并切回「侧边导航」
+    await user.click(screen.getByRole("button", { name: /顶部导航/ }));
+    expect(window.localStorage.getItem("oxihelm.layout")).toBe("top");
+    expect(screen.queryByLabelText("侧边主导航")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /侧边导航/ }));
     expect(window.localStorage.getItem("oxihelm.layout")).toBe("sidebar");
     expect(screen.getByLabelText("侧边主导航")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /顶部导航/ }));
-    expect(window.localStorage.getItem("oxihelm.layout")).toBe("top");
   });
 
-  it("15. Xboard 对标新能力：URI 解析建连、常规与托盘、数据库偏好预览与工具箱时间戳/正则测试", async () => {
+  it("15. 核心联动能力：URI 解析建连、常规与托盘、数据库偏好预览与工具箱时间戳/正则测试", async () => {
     const user = userEvent.setup();
     await unlockFreshApp(user);
 
@@ -2156,7 +2307,7 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     const installerUrl =
       "https://github.com/lyf0se/OxiHelm/releases/download/v0.2.0/OxiHelm_0.2.0_x64-setup.exe";
     mocks.checkAppUpdate.mockResolvedValueOnce({
-      currentVersion: "0.1.0-alpha.0",
+      currentVersion: "0.1.0",
       latestVersion: "0.2.0",
       hasUpdate: true,
       releaseName: "OxiHelm v0.2.0",
@@ -2164,10 +2315,10 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
       publishedAt: "2026-12-21T10:00:00Z",
       downloadUrl: "https://github.com/lyf0se/OxiHelm/releases/tag/v0.2.0",
       installerUrl,
-      message: "发现新版本 v0.2.0（当前版本 v0.1.0-alpha.0）",
+      message: "发现新版本 v0.2.0（当前版本 v0.1.0）",
     });
     await user.click(screen.getByRole("button", { name: "更新管理" }));
-    expect(await screen.findByText("当前版本：v0.1.0-alpha.0")).toBeInTheDocument();
+    expect(await screen.findByText("当前版本：v0.1.0")).toBeInTheDocument();
     expect(mocks.checkAppUpdate).toHaveBeenCalledTimes(0);
     await user.click(screen.getByRole("button", { name: "检查更新" }));
     expect(mocks.checkAppUpdate).toHaveBeenCalledTimes(1);
@@ -2312,6 +2463,14 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
       await screen.findByText("CREATE TABLE `ai_message` (`id` int PRIMARY KEY, `content` varchar(500));"),
     ).toBeInTheDocument();
 
+    // 回归验证：关闭前序查询标签后再新建，序号必须递增且不重复（查询 2 -> 关 查询 1 -> 新建 查询 3）
+    await user.click(screen.getByTitle("新建查询标签"));
+    expect(await screen.findByText("查询 2")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "关闭标签 查询 1" }));
+    await user.click(screen.getByTitle("新建查询标签"));
+    expect(await screen.findByText("查询 3")).toBeInTheDocument();
+    expect(screen.getAllByText("查询 2")).toHaveLength(1);
+
     // 双击已打开的连接行关闭连接，库表树收起
     await user.dblClick(within(aside).getByText("MySQL本地"));
     expect(await within(aside).findByText(/已连接 0/)).toBeInTheDocument();
@@ -2331,7 +2490,7 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     expect(await screen.findByText("当前运行: 2 实例")).toBeInTheDocument();
     expect(screen.getByDisplayValue("D:\\Apps\\Weixin\\Weixin.exe")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "3 个微信" }));
-    await user.click(screen.getByRole("button", { name: "一键多开 3 个微信" }));
+    await user.click(screen.getByRole("button", { name: "启动 3 个微信实例" }));
     expect(screen.queryByText("AI 执行前本地安全复核")).not.toBeInTheDocument();
     await waitFor(() =>
       expect(mocks.toolboxWechatLaunch).toHaveBeenCalledWith(
@@ -2367,8 +2526,8 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     await user.click(screen.getByRole("button", { name: "批量生码" }));
     expect(await screen.findByAltText("批量二维码 1")).toBeInTheDocument();
 
-    // 4) 纯离线地址生成器（切换国家并随机生成）
-    await user.click(screen.getByRole("button", { name: "地址生成器" }));
+    // 4) 纯离线随机测试地址（切换国家并随机生成）
+    await user.click(screen.getByRole("button", { name: "随机测试地址" }));
     expect(await screen.findByText("基本资料")).toBeInTheDocument();
     expect(screen.getByText("地址")).toBeInTheDocument();
     await user.selectOptions(screen.getByLabelText("选择国家或地区"), "jp");
@@ -2654,10 +2813,13 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     await unlockFreshApp(user);
     await clickTopNav(user, "运维");
 
-    // 1) 网站部署：初始空态 -> 双击左侧 SSH 连接 -> 站点表格 -> 新建部署触发 L1 风控确认
+    // 1) 网站部署：切到非「服务器」子页时不展示左侧连接列表 -> 点击空态服务器按钮激活 -> 新建部署触发 L1 风控确认
     await user.click(await screen.findByRole("button", { name: "网站部署" }));
-    expect(await screen.findByText("双击左侧连接，管理站点配置和项目发布")).toBeInTheDocument();
-    await user.dblClick(screen.getByText("线上主机"));
+    expect(screen.getByText(/连接列表 ·/).closest(".hidden")).not.toBeNull();
+    expect(
+      await screen.findByText("选择下方或右上角 SSH 服务器，管理站点配置和项目发布"),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /线上主机\s*10\.0\.0\.8/ }));
     expect(await screen.findByText("demo.example.com")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "新建部署" }));
@@ -2672,8 +2834,9 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
       await within(screen.getByRole("main")).findByText("站点 demo-site 发布完成"),
     ).toBeInTheDocument();
 
-    // 2) SSL 证书：公网域名实时检测 + 远端证书一键续期触发 L1 风控确认
+    // 2) SSL 证书：不展示左侧连接列表 + 公网域名实时检测 + 远端证书一键续期触发 L1 风控确认
     await user.click(screen.getByRole("button", { name: "SSL 证书" }));
+    expect(screen.getByText(/连接列表 ·/).closest(".hidden")).not.toBeNull();
     await user.click(await screen.findByRole("button", { name: "检测证书" }));
     await waitFor(() => expect(mocks.opsInspectDomainSsl).toHaveBeenCalledWith("github.com", 443));
     expect(await screen.findByText(/Sectigo ECC/)).toBeInTheDocument();
@@ -2727,5 +2890,73 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     await user.click(screen.getByRole("button", { name: "停止" }));
     await waitFor(() => expect(mocks.opsTunnelStop).toHaveBeenCalledWith("tun-1"));
     expect(await screen.findByText("已停止")).toBeInTheDocument();
+  }, 15000);
+
+  it("20. 极简顶栏移除、14 种连接类型、SSH 本地私钥文件导入与弹窗防误关遮罩", async () => {
+    const user = userEvent.setup();
+    await unlockFreshApp(user);
+
+    // 1) 冗余顶部「工作台状态栏」已移除
+    expect(screen.queryByRole("region", { name: "工作台状态栏" })).not.toBeInTheDocument();
+
+    // 2) 新建连接 Step 1：展示「最近使用」与扩充的 14 种连接类型
+    await user.click(screen.getByRole("button", { name: "新建" }));
+    expect(await screen.findByText("最近使用")).toBeInTheDocument();
+    for (const label of ["MariaDB", "MongoDB", "SQL Server", "Oracle", "SSH 隧道", "RDP", "Telnet", "串口"]) {
+      expect(screen.getAllByText(label).length).toBeGreaterThanOrEqual(1);
+    }
+
+    // 3) 弹窗防误关验证：在弹窗内部 mousedown 后滑到遮罩层 click，弹窗必须保持打开
+    const searchInput = screen.getByPlaceholderText("搜索连接类型，如 MySQL、MariaDB、MongoDB、SSH");
+    const backdrop = searchInput.closest(".fixed.inset-0") as HTMLElement;
+    expect(backdrop).not.toBeNull();
+    fireEvent.mouseDown(searchInput);
+    fireEvent.click(backdrop);
+    expect(screen.getByText("新建连接")).toBeInTheDocument();
+
+    // 仅当直接在遮罩层上完成 mousedown + click 时才关闭弹窗
+    fireEvent.mouseDown(backdrop);
+    fireEvent.click(backdrop);
+    expect(screen.queryByText("新建连接")).not.toBeInTheDocument();
+
+    // 4) SSH 私钥凭证：隐藏无关「默认库」，支持本地文件选择与 ~/.ssh 扫描载入
+    await user.click(screen.getByRole("button", { name: "新建" }));
+    await user.click(screen.getByRole("button", { name: "SSH 远程终端与文件管理" }));
+    await user.click(screen.getByRole("button", { name: "下一步" }));
+    expect(screen.queryByText("默认库（可选）")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "私钥 (PEM)" }));
+    const fileInput = screen.getByLabelText("选择本地私钥文件") as HTMLInputElement;
+    const mockKeyFile = new File(
+      ["-----BEGIN OPENSSH PRIVATE KEY-----\nLOCALFILE\n-----END OPENSSH PRIVATE KEY-----"],
+      "my_id_ed25519",
+      { type: "text/plain" },
+    );
+    await user.upload(fileInput, mockKeyFile);
+    const pemBox = screen.getByPlaceholderText(/BEGIN OPENSSH PRIVATE KEY/) as HTMLTextAreaElement;
+    await waitFor(() => expect(pemBox.value).toContain("LOCALFILE"));
+    expect(screen.getByText("已载入：my_id_ed25519")).toBeInTheDocument();
+
+    // 再通过「从 ~/.ssh 读取」载入 mock 钥匙
+    await user.click(screen.getByRole("button", { name: "从 ~/.ssh 读取" }));
+    const scannedBtn = await screen.findByRole("button", { name: "id_ed25519_prod" });
+    await user.click(scannedBtn);
+    await waitFor(() => expect(pemBox.value).toContain("MOCK"));
+    expect(screen.getByText("已载入：id_ed25519_prod")).toBeInTheDocument();
+
+    // 5) 颜色标签联动：点击红色圆点后，顶部预览图标应立即切换为红色（#EF4444）
+    await user.click(screen.getByRole("button", { name: "颜色 #EF4444" }));
+    const preview = screen.getByRole("region", { name: "连接预览" });
+    const previewIcon = preview.querySelector('span[aria-hidden="true"]:not(.absolute)') as HTMLElement;
+    expect(previewIcon.style.color).toBe("rgb(239, 68, 68)");
+
+    // 6) 配置页「测试连接」按钮：触发无副作用草稿探测并在弹窗内展示结果
+    await user.click(screen.getByRole("button", { name: "测试连接" }));
+    await waitFor(() =>
+      expect(mocks.testConnectionDraft).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "ssh", color: "#EF4444" }),
+      ),
+    );
+    expect(await screen.findByText(/SSH 认证成功：Linux 6\.8\.0/)).toBeInTheDocument();
   }, 15000);
 });

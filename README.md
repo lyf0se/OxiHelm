@@ -1,130 +1,134 @@
+<div align="center">
+
+<img src="apps/src-tauri/icons/128x128@2x.png" width="92" alt="OxiHelm Logo" />
+
 # OxiHelm（锈舵）
 
-> **一舵统全局** —— 开源、轻量、本地优先、完全安全的 Rust 开发 · 运维 · 测试一体化桌面工作台。
+**一舵统全局 —— 开源、轻量、本地优先的 Rust 开发 · 运维 · 测试一体化桌面工作台**
 
-[![License](https://img.shields.io/badge/License-Apache--2.0-orange.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/Core-Rust%20Workspace-E06C3A.svg)](Cargo.toml)
-[![Frontend](https://img.shields.io/badge/UI-Tauri%202%20%2B%20React%2019%20%2B%20TS-3178C6.svg)](apps/desktop/package.json)
+[![Release](https://img.shields.io/badge/Release-v0.1.0-0D9488.svg?style=flat-square)](https://github.com/lyf0se/OxiHelm/releases/tag/v0.1.0)
+[![License](https://img.shields.io/badge/License-Apache--2.0-334155.svg?style=flat-square)](LICENSE)
+[![Rust](https://img.shields.io/badge/Core-Rust%201.82%2B-E06C3A.svg?style=flat-square)](Cargo.toml)
+[![Tauri](https://img.shields.io/badge/Desktop-Tauri%202%20%2B%20React%2019-24C8DB.svg?style=flat-square)](apps/src-tauri/tauri.conf.json)
+[![Security](https://img.shields.io/badge/Security-Argon2id%20%2B%20AES--256--GCM-10B981.svg?style=flat-square)](SECURITY.md)
+[![Telemetry](https://img.shields.io/badge/Telemetry-Zero-64748B.svg?style=flat-square)](SECURITY.md)
 
-## 为什么做 OxiHelm？
+[快速下载](#-下载与安装) · [核心能力](#-核心工作台) · [安全架构](#-安全与风控体系) · [CLI 与 MCP](#-cli-与-mcp-生态) · [使用指南](docs/USER_GUIDE.md) · [系统架构](docs/ARCHITECTURE.md)
 
-日常研发中，桌面常常同时塞满 Navicat、Xshell、RedisManager、Postman、抓包工具、压测工具与一堆零散脚本：内存占用高、窗口来回切换割裂，许多商业一体化客户端还会通过连接数、设备数和核心功能设置付费墙。
+</div>
 
-**OxiHelm** 提供一个**完全开源（Apache-2.0）、纯本地部署运行、零遥测上报、无连接数限制**的一体化工作台：
+---
 
-- **纯本地优先与零知识加密**：连接凭证、SSH 私钥、HTTP 请求敏感头/体、AI API Key 与 2FA Base32 密钥全部通过 `Argon2id` + `AES-256-GCM`（独立随机 96-bit Nonce + 记录级 AAD）加密存放于本机 SQLite 保险库，内存密钥由 `zeroize` 自动清零，支持事务性主密码轮换、闲置自动锁定与本地脱敏审计日志。
-- **一套 Rust 无界面内核，三端共享**：解耦的 Rust Workspace 同时驱动 **Tauri 2 桌面客户端**、**统一 CLI 工具 `oxh`** 与 **内置本地 stdio MCP Server `oxihelm-mcp`**。
-- **三级安全风控闭环（L0/L1/L2）**：无论是人工操作、BYOK AI 建议、CLI 命令还是外部 MCP 调用，所有 SQL / Shell / Redis / HTTP / Docker / 服务 / 备份操作都经过 Rust 服务端静态解析与强制风控（`L0 只读` / `L1 二次确认` / `L2 红线口令解锁`）。
+## 为什么选择 OxiHelm？
 
-## 9 大核心模块总览（9/9 已就绪）
+现代研发工程师的桌面往往同时驻留着数据库客户端、SSH 终端、SFTP 工具、Docker 面板、接口调试器、HTTPS 抓包代理、压测脚本和本地环境管理器：窗口割裂、内存动辄突破数 GB，且大量工具对连接数、高级功能和团队协同设置付费墙。
 
-| 模块 | 阶段 | 核心能力 |
-| :--- | :--- | :--- |
-| **零知识加密保险库** | Phase 0 / 3.3 / 3.4 | `Argon2id + AES-256-GCM + AAD`、主密码原子轮换、闲置自动锁定、脱敏审计日志（最新 500 条）、`.oxhvault` E2EE 导出/恢复 |
-| **BYOK AI 助手与三级风控** | Phase 1.2 | 直连 DeepSeek / OpenAI / 通义千问 / Ollama / 自定义兼容端点，自动提取建议命令并执行 L0/L1/L2 风险定级，敏感头自动脱敏 |
-| **开发工作台（DB & Redis）** | Phase 1.1 / 2.5 | MySQL / PostgreSQL（含原生二进制 `NUMERIC` 解码与多语句回退）/ SQLite / Redis 连通探测、对象树、SQL 执行、CSV/JSON 导出、Redis 键空间扫描 |
-| **运维中枢（SSH / SFTP & Docker）** | Phase 1.2 / 2.2 | 纯 Rust `russh` 交互终端（`xterm.js`）、SFTP 文件管理（在线编辑/上传/下载/删除风控）、无代理主机监控、`bollard` 本地 Docker 容器/镜像/日志 |
-| **测试实验室（抓包 / API / 压测 / 用例）** | Phase 1.1 / 2.3–2.5 | 纯 Rust + `ring` 本地 MITM HTTPS 抓包与私有 CA → HTTP API 与 cURL 双向转换 → 高并发压测（P50/P90/P95/P99 与直方图）→ AI/离线 8 断言测试用例与 Markdown 报告 |
-| **本地离线工具箱** | Phase 2.1 | 本机端口查杀（风控守卫）、加密 2FA TOTP（RFC 6238 / `otpauth://`）、JWT 离线解码、SHA 哈希、强密码与 UUID 生成、DNS/TCP 探测 |
-| **本地软件服务与环境中心** | Phase 3.1 | 并发静默扫描 12 类开发运行环境、6 套快捷服务模板、无黑窗进程守护与 500 行有界日志、一键加密建连 |
-| **统一命令行工具（`oxh`）** | Phase 3.2 | 15 组子命令共享内核与风控，支持 `--json` 结构化输出、`--fail-on-l2` CI 门禁与 `vault export/import/passwd` / `audit` |
-| **内置 MCP Server（`oxihelm-mcp`）** | Phase 3.3 | 标准 stdio JSON-RPC 2.0，默认只读安全模式（14 个工具 + 3 个只读资源），对接 Claude Desktop / Cursor / Antigravity |
+**OxiHelm（锈舵）** 基于解耦的 **Rust Workspace 无头内核** 构建，在一个约 **5–8 MB** 安装包的轻量化桌面应用中，完整整合 **开发 · 运维 · 测试 · 本地软件服务 · 离线工具箱 · AI 安全闭环**，并同时提供 **命令行工具 `oxh`** 与 **内置 stdio MCP Server `oxihelm-mcp`**。
 
-## 分阶段路线图
+- **完全开源 · 无付费墙**：遵循 Apache-2.0 协议，无连接数限制、无设备数限制、无订阅墙。
+- **本地优先 · 零遥测**：不依赖中心化账号或云端服务器，仅在用户主动点击「检查更新」时请求 GitHub Releases。
+- **零知识加密保险库**：全部敏感凭证经 `Argon2id` + `AES-256-GCM`（独立随机 96-bit Nonce + 记录级 AAD）加密存储于本地 SQLite，内存密钥由 `zeroize` 自动清零。
+- **三端统一风控闭环**：桌面端、BYOK AI 助手、`oxh` CLI 与 `oxihelm-mcp` 共享同一套 Rust 服务端解析引擎，强制执行 `L0 / L1 / L2` 三级安全定级与人工确认。
 
-- [x] **Phase 0**：Rust Workspace 工程底座、零知识加密保险库（`oxihelm-vault`）、AI 三级风控解析引擎（`oxihelm-ai`）、Tauri 2 安全桥接与桌面工作台框架。
-- [x] **Phase 1.1 / 1.2**：SQLite / MySQL / Redis 工作台、HTTP API & cURL、纯 Rust `russh` SSH/SFTP 与主机监控、BYOK AI 助手对话闭环。
-- [x] **Phase 2.1–2.5**：离线工具箱（端口查杀 / 2FA）、本地 Docker 运维、高并发压测引擎、纯 Rust + `ring` MITM HTTPS 抓包、PostgreSQL 原生驱动与 AI/离线自动化测试套件。
-- [x] **Phase 3.1**：本地软件服务进程守护、12 类运行环境巡检与快捷模板一键建连（`oxihelm-runtime`）。
-- [x] **Phase 3.2**：统一命令行工具 `oxh`（`oxihelm-cli`）。
-- [x] **Phase 3.3**：内置本地 stdio MCP Server（`oxihelm-mcp`）与 E2EE `.oxhvault` 加密备份/恢复。
-- [x] **Phase 3.4**：主密码原子事务轮换、本地脱敏安全审计日志、闲置自动锁定、Vite 三方依赖分包优化与跨平台 CI / Release 流水线。
+---
 
-详细架构设计请阅读 [docs/DESIGN.md](docs/DESIGN.md)。
+## 方案对比
 
-## 工程结构
+| 维度 | 传统多工具拼盘 | 商业闭源客户端 | **OxiHelm（锈舵）** |
+| :--- | :---: | :---: | :---: |
+| 覆盖范围 | 需安装 6–10 款软件 | 部分集成 | **6 大工作台 + CLI + MCP 一体化** |
+| 安装包体积 | 数百 MB 至数 GB | 100 MB+ | **~5.1 MB（NSIS）/ ~8.0 MB（MSI）** |
+| 数据归属与隐私 | 分散在多个目录/云端 | 常绑定云账号 | **100% 本地 SQLite 零知识加密** |
+| 连接数与核心能力 | 各异 | 常设连接数/功能付费墙 | **无限制 · 完全免费开源** |
+| AI 写操作安全 | 无统一拦截 | 规则不透明 | **Rust 静态解析 + L0/L1/L2 强制确认** |
+| 外部自动化协议 | 割裂 | 封闭 | **内置 `oxh` CLI 与只读默认 MCP Server** |
+| 授权协议 | 混合 | 专有闭源 | **Apache-2.0** |
 
-```text
-OxiHelm/
-├── .github/workflows/         # 双平台 CI 校验与三端 Release 草稿发布流水线
-├── Cargo.toml                 # Rust Workspace 根配置
-├── package.json               # 根目录构建、校验与 CLI/MCP 快捷脚本
-├── apps/
-│   ├── desktop/               # React 19 + TypeScript + Tailwind CSS v4 + Vitest UI E2E
-│   └── src-tauri/             # Tauri 2 原生桌面薄壳与 IPC 转发
-├── crates/
-│   ├── oxihelm-types/         # 公共数据模型、风控枚举与统一错误契约
-│   ├── oxihelm-vault/         # Argon2id + AES-256-GCM 零知识保险库、.oxhvault 与审计日志
-│   ├── oxihelm-ai/            # SQL / Shell / Redis / HTTP 静态风控引擎与 BYOK 客户端
-│   ├── oxihelm-db/            # SQLite / MySQL / PostgreSQL / Redis 异步驱动引擎
-│   ├── oxihelm-ops/           # russh SSH 终端 / SFTP / 主机监控 / bollard Docker 引擎
-│   ├── oxihelm-test/          # HTTP API / cURL / 压测 / MITM 抓包 / 测试用例断言引擎
-│   ├── oxihelm-toolbox/       # 端口查杀 / 2FA TOTP / JWT / 哈希 / 密码 / TCP 探测
-│   ├── oxihelm-runtime/       # 12 类运行环境扫描、服务模板与静默进程守护
-│   ├── oxihelm-core/          # Headless 核心编排中枢（桌面端 / CLI / MCP 共用）
-│   ├── oxihelm-cli/           # 统一命令行工具 `oxh`
-│   └── oxihelm-mcp/           # 内置本地 stdio MCP Server `oxihelm-mcp`
-└── docs/
-    └── DESIGN.md              # 完整架构设计文档
+---
+
+## 核心工作台
+
+| 工作台 | 核心能力与技术亮点 |
+| :--- | :--- |
+| **首页总览** | 保险库状态、快捷建连、高频连接色标卡片、最近访问与全局命令面板（`Ctrl+K`）。 |
+| **开发工作台（DB & Redis）** | 覆盖 **14 种连接类型**（MySQL、MariaDB、PostgreSQL、SQLite、Redis、MongoDB、SQL Server、Oracle、SSH、SSH 隧道、RDP、Telnet、串口、HTTP 环境）；原生支持对象树浏览、SQL 执行、CSV/JSON 导出、PostgreSQL 二进制 `NUMERIC` 解码与 Redis `SCAN` 游标键空间管理。 |
+| **运维中枢（SSH / SFTP & 云边运维）** | 纯 Rust `russh` 多标签交互终端（`xterm.js`，会话保活不清空）、SFTP 并排文件管理（在线编辑/上传/下载/删除风控）、无代理主机监控、`bollard` 本地 Docker 容器/镜像/日志，并内置 **网站部署**、**SSL 证书检测/申请**、**网页监控** 与 **内网穿透**。 |
+| **测试实验室（抓包 → API → 压测 → 用例）** | 纯 Rust + `ring` 本地 **MITM HTTPS 抓包** 与私有根 CA → 一键回放至 **HTTP API 工作台**（支持 cURL 双向转换与敏感头脱敏）→ **高并发压测引擎**（P50/P90/P95/P99 与延迟直方图）→ **AI / 离线 8 断言测试用例** 与 Markdown 报告。 |
+| **软件服务管理中心** | 内置 **39 款本地开发服务与运行时**、**42 款离线官方品牌图标**、统一 4 标签居中管理弹窗（`服务` / `版本管理` / `配置文件` / `日志`）与自定义托管进程守护；Windows 端支持 **30 款官方便携包（51 条实测直链）** 后台非阻塞流式下载、实时 MB/s 速率、一键取消与原生置顶目录选择器，绝不污染系统目录。 |
+| **离线工具箱** | 端口查杀（风控守卫）、加密 2FA TOTP（RFC 6238 / `otpauth://`）、JWT 离线解码、SHA/MD5 哈希、强密码/UUID 生成、离线二维码、网络出口与延迟诊断、微信多开（原生置顶文件选择）等日常高频工具。 |
+
+> 全界面采用原创 **OxiHelm Studio** 设计语言，支持浅色/暖白/深海/极夜多套主题与强调色无刷新切换，所有弹窗均内置防拖拽误关闭保护。
+
+---
+
+## 安全与风控体系
+
+OxiHelm 的所有敏感操作都在 Rust 内核层（`oxihelm-core` + `oxihelm-vault` + `oxihelm-ai`）强制校验，绝不依赖前端单方面放行：
+
+| 风险等级 | 典型操作 | 强制策略 |
+| :---: | :--- | :--- |
+| **L0 只读安全** | `SELECT`、对象树查询、SFTP 列目录、主机指标、日志读取、环境探测 | 直接放行，零干扰。 |
+| **L1 写变更确认** | `UPDATE`、带 `WHERE` 的 `DELETE`、重启容器/托管服务、修改远端文件、`.oxhvault` 合并恢复 | 强制弹出完整待执行语句二次确认框。 |
+| **L2 红线口令** | `DROP`、`TRUNCATE`、无 `WHERE` 删除、`rm -rf`、`kill -9`、`docker rm/rmi`、替换保险库、`PROD` 写操作 | 强制输入目标名称/确认口令解锁，并写入脱敏本地审计日志。 |
+
+密码学与隐私细节详见 [SECURITY.md](SECURITY.md) 与 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)：
+- 主密钥派生：`Argon2id`（`32 MiB` / `2 轮` / `1 并发` + 16 字节随机盐）。
+- 凭证加密：`AES-256-GCM` + 独立 96-bit 随机 Nonce + 记录级 AAD，防止密文篡改与跨记录移植。
+- 备份恢复：独立口令 E2EE `.oxhvault` 封装，支持 `merge`（L1）与 `replace`（L2）事务恢复。
+- 主密码轮换：单个 SQLite 事务内原子重加密全部密文表；失败自动回滚。
+- 审计与锁定：最近 500 条脱敏审计日志；默认 15 分钟闲置自动锁定并清零内存密钥。
+
+---
+
+## 下载与安装
+
+前往 [GitHub Releases](https://github.com/lyf0se/OxiHelm/releases/tag/v0.1.0) 下载对应平台产物（当前 `v0.1.0` 提供 Windows x64 完整构建，macOS / Linux 可由 Release 流水线或源码构建）：
+
+| 安装包 | 说明 |
+| :--- | :--- |
+| `OxiHelm_0.1.0_x64-setup.exe` | **推荐** —— Windows x64 NSIS 安装程序（支持简体中文 / English，当前用户无提权安装，约 5.14 MB）。 |
+| `OxiHelm_0.1.0_x64_zh-CN.msi` | Windows x64 MSI 企业分发安装包（简体中文，约 8.03 MB）。 |
+| `oxihelm-cli-mcp-x86_64-pc-windows-msvc.zip` | 独立 Release 版 `oxh.exe`（CLI）与 `oxihelm-mcp.exe`（MCP Server）。 |
+| `SHA256SUMS-windows-x64.txt` | 官方 SHA-256 校验清单。 |
+
+**校验下载文件完整性（PowerShell）：**
+
+```powershell
+Get-FileHash .\OxiHelm_0.1.0_x64-setup.exe -Algorithm SHA256
 ```
 
-## 快速开始与常用命令
+**便携模式：** 在可执行文件或工作目录旁创建 `oxihelm-data` 文件夹即可自动启用便携模式，全部加密数据库、CA 证书与托管服务配置随目录迁移。
 
-### 前置依赖
-- **Rust**：1.82+（通过 `rustup` 安装；Windows 需 Visual Studio C++ Build Tools，无需 `cmake`/`nasm`）
-- **Node.js**：20+ 与 **pnpm** 10+
+---
 
-### 开发与校验
+## CLI 与 MCP 生态
 
-```bash
-# 1. 安装前端依赖
-pnpm install
+一套内核同时驱动终端自动化与外部 AI 编程代理，完整参考请查阅 [docs/CLI_AND_MCP.md](docs/CLI_AND_MCP.md)。
 
-# 2. 启动桌面客户端开发模式
-pnpm tauri:dev
-
-# 3. 执行完整本地自检（Rust 格式 + Clippy -D warnings + 测试 + 前端测试 + 构建）
-pnpm check:all
-
-# 4. 单独构建 Release 版 CLI 与 MCP 二进制
-pnpm cli:build
-pnpm mcp:build
-
-# 5. 构建桌面生产安装包
-pnpm tauri:build
-```
-
-## `oxh` CLI 常用示例
+### `oxh` 命令行速览
 
 ```bash
-# 全局概览（表格或结构化 JSON）
-oxh overview
+# 查看保险库与模块状态（支持 JSON 结构化输出）
 oxh overview --json
 
-# 离线风险评估与 CI 门禁（L2 高危返回退出码 2）
+# 离线风控评估与 CI 门禁（命中 L2 高危返回退出码 2）
 oxh risk sql "DROP TABLE users;" --fail-on-l2 --json
 
-# 导出与跨机器恢复 E2EE 加密备份（推荐通过环境变量传入口令）
+# E2EE 加密备份、合并恢复与审计日志
 export OXIHELM_VAULT_PASSWORD="your-master-password"
 export OXIHELM_BACKUP_PASSWORD="your-backup-password"
 oxh vault export ./backup.oxhvault --json
 oxh vault import ./backup.oxhvault --mode merge --yes
-oxh vault import ./backup.oxhvault --mode replace --yes --confirm-phrase REPLACE_VAULT
-
-# 轮换主密码与查看本地安全审计日志
-export OXIHELM_NEW_VAULT_PASSWORD="your-new-master-password"
-oxh vault passwd
 oxh audit --limit 20 --json
 
-# 接口调试、并发压测与自动化用例套件
+# 接口调试、高并发压测与自动化断言套件
 oxh http https://example.com/health --json
 oxh bench https://example.com/health -c 10 -n 100 --yes --markdown
-oxh suite https://example.com/health --json
 ```
 
-## 接入内置 MCP Server（Claude Desktop / Cursor / Antigravity）
+### 接入 `oxihelm-mcp`（Claude Desktop / Cursor / Antigravity）
 
-在应用 **设置 → 内置本地 MCP Server** 中可直接一键复制绑定当前数据目录的配置，示例：
+在应用 **设置 → 内置本地 MCP Server** 中可一键复制绑定当前数据目录的配置：
 
 ```json
 {
@@ -140,16 +144,52 @@ oxh suite https://example.com/health --json
 }
 ```
 
-> 安全提示：`oxihelm-mcp` **默认运行于只读安全模式**，仅放行 L0 只读查询/扫描/指标/日志/环境巡检工具与 3 个只读资源，拒绝一切变更与破坏性操作。如需受控放开写操作，需由用户显式在 `args` 中追加 `"--allow-write"` 并传递风控确认参数。
+> **默认只读安全模式**：`oxihelm-mcp` 默认仅开放 L0 只读工具与 3 个只读资源，拒绝一切变更与破坏性调用，且严禁暴露任何明文密码、SSH 私钥、API Key 或 TOTP 种子。
 
-## 便携模式
+---
 
-在可执行文件或运行工作目录旁新建 `oxihelm-data` 文件夹即可自动启用便携模式，所有加密数据库、CA 证书与托管服务配置随目录携带。
+## 从源码构建
 
-## 安全声明
+### 前置依赖
+- **Rust**：`1.82+`（Windows 需 Visual Studio C++ Build Tools，无需 OpenSSL / CMake / NASM）
+- **Node.js**：`20+` 与 **pnpm** `10+`
+- **Linux 额外依赖**：`libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf pkg-config libssl-dev`
 
-安全是 OxiHelm 的第一设计原则，详见 [SECURITY.md](SECURITY.md)。
+### 常用命令
 
-## 开源协议
+```bash
+# 安装依赖
+pnpm install
 
-本项目基于 [Apache License 2.0](LICENSE) 协议完全开源。
+# 启动桌面客户端开发模式
+pnpm tauri:dev
+
+# 运行全量本地质量门禁（fmt + clippy -D warnings + Rust 测试 + 前端测试 + 构建）
+pnpm check:all
+
+# 构建桌面生产安装包 / 独立 CLI & MCP
+pnpm tauri:build
+pnpm cli:build
+pnpm mcp:build
+```
+
+---
+
+## 文档导航
+
+| 文档 | 内容说明 |
+| :--- | :--- |
+| [docs/USER_GUIDE.md](docs/USER_GUIDE.md) | 完整使用指南：安装、便携模式、6 大工作台操作流、常见问题 FAQ |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 技术架构设计：Workspace 分层、11 个 Crate 职责、密码学、风控与流式下载引擎 |
+| [docs/CLI_AND_MCP.md](docs/CLI_AND_MCP.md) | `oxh` CLI 命令手册与 `oxihelm-mcp` 工具/资源清单及 IDE 接入教程 |
+| [docs/DESIGN.md](docs/DESIGN.md) | 产品设计原则、交互规范与版本演进路线 |
+| [SECURITY.md](SECURITY.md) | 安全设计承诺与漏洞私密上报指引 |
+| [CHANGELOG.md](CHANGELOG.md) | 版本发布变更记录 |
+
+---
+
+## 许可证
+
+本项目基于 [Apache License 2.0](LICENSE) 完全开源。
+
+Copyright © 2026 OxiHelm Contributors.
