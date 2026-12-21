@@ -1682,11 +1682,10 @@ async fn e2e_runtime_service_lifecycle_risk_guard_and_register_connection() {
     // 2. 创建本地托管服务并校验 L1/L2 强制风控
     #[cfg(target_os = "windows")]
     let (cmd, args) = (
-        "powershell".to_string(),
+        "cmd".to_string(),
         vec![
-            "-NoProfile".to_string(),
-            "-Command".to_string(),
-            "Write-Output 'OXI_E2E_SVC_OK'; Start-Sleep -Seconds 30".to_string(),
+            "/C".to_string(),
+            "echo OXI_E2E_SVC_OK & ping -n 31 127.0.0.1 >NUL".to_string(),
         ],
     );
     #[cfg(not(target_os = "windows"))]
@@ -1734,15 +1733,20 @@ async fn e2e_runtime_service_lifecycle_risk_guard_and_register_connection() {
     .unwrap();
 
     let mut seen_log = false;
-    for _ in 0..20 {
+    let mut last_lines = Vec::new();
+    for _ in 0..100 {
         let log_res = core.runtime_service_logs(&saved.id, 100);
         if log_res.lines.iter().any(|l| l.contains("OXI_E2E_SVC_OK")) {
             seen_log = true;
             break;
         }
+        last_lines = log_res.lines;
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(seen_log, "未捕获托管服务输出 OXI_E2E_SVC_OK");
+    assert!(
+        seen_log,
+        "未捕获托管服务输出 OXI_E2E_SVC_OK，实际日志: {last_lines:?}"
+    );
 
     // 停止服务（L1）
     core.runtime_service_action(RuntimeServiceActionInput {

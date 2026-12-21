@@ -42,11 +42,10 @@ mod tests {
 
         #[cfg(target_os = "windows")]
         let (cmd, args) = (
-            "powershell".to_string(),
+            "cmd".to_string(),
             vec![
-                "-NoProfile".to_string(),
-                "-Command".to_string(),
-                "Write-Output 'OXI_RUNTIME_READY'; Start-Sleep -Seconds 30".to_string(),
+                "/C".to_string(),
+                "echo OXI_RUNTIME_READY & ping -n 31 127.0.0.1 >NUL".to_string(),
             ],
         );
         #[cfg(not(target_os = "windows"))]
@@ -75,10 +74,11 @@ mod tests {
         let msg = mgr.start_service(&saved.id).unwrap();
         assert!(msg.contains("已启动"));
 
-        // 等待后台读线程采集输出
+        // 等待后台读线程采集输出（放宽至 10 秒兼容 CI 共享节点调度）
         let mut saw_ready = false;
         let mut first_pid = None;
-        for _ in 0..20 {
+        let mut last_lines = Vec::new();
+        for _ in 0..100 {
             let list = mgr.list_services().await.unwrap();
             let st = list.iter().find(|s| s.config.id == saved.id).unwrap();
             assert!(st.running);
@@ -88,9 +88,13 @@ mod tests {
                 saw_ready = true;
                 break;
             }
+            last_lines = logs.lines;
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        assert!(saw_ready, "未捕获到子进程预期输出 OXI_RUNTIME_READY");
+        assert!(
+            saw_ready,
+            "未捕获到子进程预期输出 OXI_RUNTIME_READY，实际日志: {last_lines:?}"
+        );
 
         // 重启后应生成新 PID
         mgr.restart_service(&saved.id).unwrap();
