@@ -10,6 +10,8 @@ import {
   FileText,
   Folder,
   FolderPlus,
+  GitFork,
+  Globe2,
   HardDrive,
   Pencil,
   PlugZap,
@@ -18,6 +20,7 @@ import {
   Save,
   Search,
   Server,
+  ShieldCheck,
   Terminal as TerminalIcon,
   Trash2,
   Upload,
@@ -32,6 +35,10 @@ import {
   type ThemeDefinition,
 } from "../lib/theme";
 import { DockerPanel } from "./DockerPanel";
+import { IntranetTunnelPanel } from "./ops/IntranetTunnelPanel";
+import { SiteDeployPanel } from "./ops/SiteDeployPanel";
+import { SslCertPanel } from "./ops/SslCertPanel";
+import { WebMonitorPanel } from "./ops/WebMonitorPanel";
 import type {
   ConnectionKind,
   ConnectionSummary,
@@ -184,7 +191,8 @@ function parentPath(path: string): string {
 }
 
 /**
- * 运维中枢：顶部横向绿下划线子导航（SSH 终端 & SFTP / Docker 本地引擎），内置单一服务器列表栏。
+ * 运维中枢：顶部横向绿下划线子导航（服务器 / Docker / 网站部署 / SSL 证书 / 网页监控 / 内网穿透）。
+ * 服务器、网站部署与 SSL 证书共享左侧 SSH 连接列表；Docker、网页监控与内网穿透使用全宽画布。
  */
 export function OpsWorkbench({
   connections,
@@ -195,7 +203,9 @@ export function OpsWorkbench({
   onDeleteConnection,
   onNotify,
 }: OpsWorkbenchProps) {
-  const [opsMode, setOpsMode] = useState<"ssh" | "docker">("ssh");
+  const [opsMode, setOpsMode] = useState<
+    "ssh" | "docker" | "sites" | "ssl" | "monitor" | "tunnel"
+  >("ssh");
   const [viewMode, setViewMode] = useState<"terminal" | "sftp" | "split">("split");
   const [connQuery, setConnQuery] = useState("");
   const [connectedIds, setConnectedIds] = useState<Record<string, boolean>>({});
@@ -471,31 +481,31 @@ export function OpsWorkbench({
 
   const modeSwitchBar = (
     <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-panel px-4">
-      <div className="flex items-center gap-6 text-xs">
-        <button
-          type="button"
-          onClick={() => setOpsMode("ssh")}
-          className={`inline-flex items-center gap-1.5 border-b-2 py-2.5 font-medium transition ${
-            opsMode === "ssh"
-              ? "border-accent font-semibold text-accent"
-              : "border-transparent text-slate-400 hover:text-slate-100"
-          }`}
-        >
-          <TerminalIcon className="h-3.5 w-3.5" />
-          SSH 终端 &amp; SFTP
-        </button>
-        <button
-          type="button"
-          onClick={() => setOpsMode("docker")}
-          className={`inline-flex items-center gap-1.5 border-b-2 py-2.5 font-medium transition ${
-            opsMode === "docker"
-              ? "border-accent font-semibold text-accent"
-              : "border-transparent text-slate-400 hover:text-slate-100"
-          }`}
-        >
-          <Box className="h-3.5 w-3.5" />
-          Docker 本地引擎
-        </button>
+      <div className="flex items-center gap-6 overflow-x-auto text-sm">
+        {(
+          [
+            ["ssh", "服务器", TerminalIcon],
+            ["docker", "Docker", Box],
+            ["sites", "网站部署", Globe2],
+            ["ssl", "SSL 证书", ShieldCheck],
+            ["monitor", "网页监控", Activity],
+            ["tunnel", "内网穿透", GitFork],
+          ] as const
+        ).map(([id, label, Icon]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setOpsMode(id)}
+            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 py-2.5 font-medium transition ${
+              opsMode === id
+                ? "border-accent font-semibold text-accent"
+                : "border-transparent text-slate-400 hover:text-slate-100"
+            }`}
+          >
+            <Icon className="h-4 w-4" />
+            {label}
+          </button>
+        ))}
       </div>
     </div>
   );
@@ -505,6 +515,24 @@ export function OpsWorkbench({
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {modeSwitchBar}
         <DockerPanel onNotify={onNotify} />
+      </div>
+    );
+  }
+
+  if (opsMode === "monitor") {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {modeSwitchBar}
+        <WebMonitorPanel onNotify={onNotify} />
+      </div>
+    );
+  }
+
+  if (opsMode === "tunnel") {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {modeSwitchBar}
+        <IntranetTunnelPanel onNotify={onNotify} />
       </div>
     );
   }
@@ -555,6 +583,10 @@ export function OpsWorkbench({
                   <div
                     key={conn.id}
                     onClick={() => onSelectConnection(conn.id)}
+                    onDoubleClick={() => {
+                      onSelectConnection(conn.id);
+                      setConnectedIds((prev) => ({ ...prev, [conn.id]: true }));
+                    }}
                     className={`group flex cursor-pointer items-center justify-between rounded-xl border px-2 py-2 transition ${
                       active
                         ? "border-accent-border bg-accent-soft"
@@ -643,8 +675,20 @@ export function OpsWorkbench({
           className="w-px shrink-0 cursor-col-resize bg-slate-800 transition hover:w-1 hover:bg-accent/50"
         />
 
-        {/* 右侧远程终端 / SFTP 工作区 */}
-        {!connection ? (
+        {/* 右侧工作区：网站部署 / SSL 证书 / 远程终端 & SFTP */}
+        {opsMode === "sites" ? (
+          <SiteDeployPanel
+            connection={connection}
+            active={Boolean(connection && connectedIds[connection.id])}
+            onNotify={onNotify}
+          />
+        ) : opsMode === "ssl" ? (
+          <SslCertPanel
+            connection={connection}
+            active={Boolean(connection && connectedIds[connection.id])}
+            onNotify={onNotify}
+          />
+        ) : !connection ? (
           <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
             <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-accent-border bg-accent-soft text-accent">
               <Server className="h-7 w-7" />

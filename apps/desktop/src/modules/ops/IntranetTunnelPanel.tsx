@@ -1,0 +1,475 @@
+import { useCallback, useEffect, useState } from "react";
+import { Copy, GitFork, Play, Plus, RefreshCw, Square, Trash2, X } from "lucide-react";
+import { oxiBridge } from "../../lib/bridge";
+import type { IntranetTunnelOverview, TunnelProviderKind } from "../../types/oxihelm";
+
+function randomSubdomain(): string {
+  const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+  let out = "";
+  for (let i = 0; i < 6; i++) out += chars[Math.floor(Math.random() * chars.length)];
+  return out;
+}
+
+interface IntranetTunnelPanelProps {
+  onNotify: (msg: string) => void;
+}
+
+/**
+ * 运维 → 内网穿透面板：支持 Cloudflare Quick Tunnel、SSH 反向隧道与自建 FRP 客户端（零第三方闭源中继）。
+ */
+export function IntranetTunnelPanel({ onNotify }: IntranetTunnelPanelProps) {
+  const [overview, setOverview] = useState<IntranetTunnelOverview>({
+    tunnels: [],
+    tools: { cloudflared: false, ssh: false, frpc: false },
+  });
+  const [error, setError] = useState<string | null>(null);
+  const [modalOpen, setModalOpen] = useState(false);
+
+  const [name, setName] = useState("");
+  const [provider, setProvider] = useState<TunnelProviderKind>("cloudflare");
+  const [localPort, setLocalPort] = useState(8080);
+  const [subdomain, setSubdomain] = useState(() => randomSubdomain());
+  const [sshTarget, setSshTarget] = useState("");
+  const [remotePort, setRemotePort] = useState(18080);
+  const [frpServer, setFrpServer] = useState("");
+  const [frpToken, setFrpToken] = useState("");
+
+  const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
+
+  const refresh = useCallback(async () => {
+    try {
+      const ov = await oxiBridge.opsTunnelOverview();
+      setOverview(ov);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const handleCreateAndStart = async () => {
+    setError(null);
+    try {
+      const ov = await oxiBridge.opsTunnelSave({
+        name: name.trim() || `本地端口 :${localPort}`,
+        provider,
+        localPort,
+        subdomain: subdomain.trim() || null,
+        sshTarget: provider === "ssh_reverse" ? sshTarget.trim() || null : null,
+        remotePort: provider === "cloudflare" ? null : remotePort,
+        frpServer: provider === "frpc" ? frpServer.trim() || null : null,
+        frpToken: provider === "frpc" ? frpToken.trim() || null : null,
+        startImmediately: true,
+      });
+      setOverview(ov);
+      setModalOpen(false);
+      setName("");
+      onNotify("穿透连接已创建并尝试启动");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleStart = async (id: string) => {
+    setError(null);
+    try {
+      const ov = await oxiBridge.opsTunnelStart(id);
+      setOverview(ov);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleStop = async (id: string) => {
+    setError(null);
+    try {
+      const ov = await oxiBridge.opsTunnelStop(id);
+      setOverview(ov);
+      onNotify("穿透连接已停止");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    setError(null);
+    try {
+      const ov = await oxiBridge.opsTunnelDelete(id);
+      setOverview(ov);
+      onNotify("已删除穿透连接");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const copyUrl = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      onNotify("已复制公网地址");
+    } catch {
+      onNotify("复制失败，请手动复制");
+    }
+  };
+
+  const previewHost =
+    provider === "cloudflare"
+      ? `由 cloudflared 自动分配（标识 ${subdomain || "demo"}）`
+      : provider === "ssh_reverse"
+        ? `http://${(sshTarget || "server").split("@").pop()}:${remotePort}`
+        : `http://${(frpServer || "frp-server").split(":")[0]}:${remotePort}`;
+
+  return (
+    <div className="flex-1 overflow-y-auto bg-canvas/45 p-7">
+      <div className="mx-auto max-w-5xl space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="flex items-center gap-2 text-2xl font-bold tracking-tight text-slate-100">
+              <GitFork className="h-6 w-6 text-accent" />
+              内网穿透
+            </h2>
+            <p className="mt-1 text-sm text-slate-500">
+              把本机端口映射到公网 HTTPS 域名，适合本地调试 Webhook、演示和远程访问。
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2 text-xs">
+              {(
+                [
+                  ["cloudflared", overview.tools.cloudflared],
+                  ["ssh", overview.tools.ssh],
+                  ["frpc", overview.tools.frpc],
+                ] as const
+              ).map(([tool, ready]) => (
+                <span
+                  key={tool}
+                  className={`rounded-full border px-2.5 py-0.5 font-mono ${
+                    ready
+                      ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400"
+                      : "border-slate-800 bg-panel text-slate-500"
+                  }`}
+                >
+                  {tool}: {ready ? "已就绪" : "未安装"}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void refresh()}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-surface px-3.5 py-2 text-sm text-slate-200 hover:bg-elevated"
+            >
+              <RefreshCw className="h-4 w-4" />
+              刷新
+            </button>
+            <button
+              type="button"
+              onClick={() => setModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-accent-fg hover:bg-accent-hover"
+            >
+              <Plus className="h-4 w-4" />
+              新建连接
+            </button>
+          </div>
+        </div>
+
+        {error && (
+          <div className="rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-2.5 text-sm text-red-500">
+            {error}
+          </div>
+        )}
+
+        {overview.tunnels.length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-slate-800 bg-surface px-6 py-16 text-center">
+            <GitFork className="h-9 w-9 text-slate-400" />
+            <div className="text-base font-bold text-slate-100">暂无穿透连接</div>
+            <p className="text-sm text-slate-500">
+              新建连接后会自动启动，并为本地端口分配公网 HTTPS 地址
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {overview.tunnels.map((item) => {
+              const running = item.status === "running" || item.status === "starting";
+              const logOpen = Boolean(expandedLogs[item.config.id]);
+              return (
+                <div
+                  key={item.config.id}
+                  className="space-y-3 rounded-2xl border border-slate-800 bg-surface p-5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-base font-bold text-slate-100">{item.config.name}</span>
+                        <span className="rounded-md border border-slate-700 bg-panel px-2 py-0.5 font-mono text-xs text-slate-300">
+                          {item.config.provider}
+                        </span>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                            item.status === "running"
+                              ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                              : item.status === "starting"
+                                ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                                : item.status === "error"
+                                  ? "bg-rose-500/15 text-rose-500"
+                                  : "bg-elevated text-slate-500"
+                          }`}
+                        >
+                          {item.status === "running"
+                            ? "运行中"
+                            : item.status === "starting"
+                              ? "分配地址中"
+                              : item.status === "error"
+                                ? "异常退出"
+                                : "已停止"}
+                        </span>
+                        {item.pid && <span className="font-mono text-xs text-slate-500">PID {item.pid}</span>}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-slate-400">
+                        <span>127.0.0.1:{item.config.localPort}</span>
+                        <span>→</span>
+                        {item.publicUrl ? (
+                          <button
+                            type="button"
+                            onClick={() => void copyUrl(item.publicUrl!)}
+                            className="inline-flex items-center gap-1 font-semibold text-accent hover:underline"
+                          >
+                            {item.publicUrl}
+                            <Copy className="h-3 w-3" />
+                          </button>
+                        ) : (
+                          <span>等待分配公网地址</span>
+                        )}
+                      </div>
+
+                      {item.lastError && <div className="text-xs text-rose-500">{item.lastError}</div>}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {running ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleStop(item.config.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-500"
+                        >
+                          <Square className="h-3.5 w-3.5" />
+                          停止
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void handleStart(item.config.id)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-fg"
+                        >
+                          <Play className="h-3.5 w-3.5" />
+                          启动
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedLogs((prev) => ({ ...prev, [item.config.id]: !logOpen }))
+                        }
+                        className="rounded-lg border border-slate-700 bg-panel px-2.5 py-1.5 text-xs text-slate-300"
+                      >
+                        {logOpen ? "收起日志" : "日志"}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`删除 ${item.config.name}`}
+                        onClick={() => void handleDelete(item.config.id)}
+                        className="rounded-lg p-1.5 text-slate-400 hover:bg-red-500/15 hover:text-red-500"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {logOpen && (
+                    <pre className="max-h-40 overflow-auto rounded-xl border border-slate-800 bg-code p-3 font-mono text-xs text-slate-300">
+                      {item.logsTail.length > 0 ? item.logsTail.join("\n") : "暂无输出日志"}
+                    </pre>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* 创建公网穿透弹窗 */}
+      {modalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
+          onClick={() => setModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md space-y-4 rounded-2xl border border-slate-800 bg-surface p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-100">创建公网穿透</h3>
+              <button
+                type="button"
+                aria-label="关闭弹窗"
+                onClick={() => setModalOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-elevated"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-sm">
+              <label className="block space-y-1">
+                <span className="text-xs text-slate-400">名称</span>
+                <input
+                  type="text"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="例如 本地网站"
+                  className="w-full rounded-lg border border-slate-700 bg-panel px-3 py-2 text-slate-100 outline-none focus:border-accent"
+                />
+              </label>
+
+              <div className="grid grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="text-xs text-slate-400">本地端口</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={localPort}
+                    onChange={(e) => setLocalPort(Number(e.target.value) || 8080)}
+                    className="w-full rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-slate-100 outline-none focus:border-accent"
+                  />
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-xs text-slate-400">穿透引擎</span>
+                  <select
+                    aria-label="穿透引擎"
+                    value={provider}
+                    onChange={(e) => setProvider(e.target.value as TunnelProviderKind)}
+                    className="w-full rounded-lg border border-slate-700 bg-panel px-3 py-2 text-slate-100"
+                  >
+                    <option value="cloudflare">Cloudflare Tunnel</option>
+                    <option value="ssh_reverse">SSH 反向隧道</option>
+                    <option value="frpc">FRP 客户端</option>
+                  </select>
+                </label>
+              </div>
+
+              {provider === "cloudflare" && (
+                <div className="space-y-1">
+                  <span className="text-xs text-slate-400">子域名标识</span>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={subdomain}
+                      onChange={(e) => setSubdomain(e.target.value)}
+                      placeholder="abc123"
+                      className="flex-1 rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-slate-100 outline-none focus:border-accent"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setSubdomain(randomSubdomain())}
+                      className="rounded-lg border border-slate-700 bg-panel px-3 py-2 text-xs text-slate-200 hover:bg-elevated"
+                    >
+                      随机
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {provider === "ssh_reverse" && (
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="space-y-1">
+                    <span className="text-xs text-slate-400">SSH 目标</span>
+                    <input
+                      type="text"
+                      value={sshTarget}
+                      onChange={(e) => setSshTarget(e.target.value)}
+                      placeholder="root@1.2.3.4"
+                      className="w-full rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-slate-100"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-xs text-slate-400">远端端口</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={65535}
+                      value={remotePort}
+                      onChange={(e) => setRemotePort(Number(e.target.value) || 18080)}
+                      className="w-full rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-slate-100"
+                    />
+                  </label>
+                </div>
+              )}
+
+              {provider === "frpc" && (
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="space-y-1">
+                      <span className="text-xs text-slate-400">FRP 服务端</span>
+                      <input
+                        type="text"
+                        value={frpServer}
+                        onChange={(e) => setFrpServer(e.target.value)}
+                        placeholder="1.2.3.4:7000"
+                        className="w-full rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-slate-100"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-xs text-slate-400">远端端口</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={65535}
+                        value={remotePort}
+                        onChange={(e) => setRemotePort(Number(e.target.value) || 18080)}
+                        className="w-full rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-slate-100"
+                      />
+                    </label>
+                  </div>
+                  <label className="block space-y-1">
+                    <span className="text-xs text-slate-400">Token（可选）</span>
+                    <input
+                      type="text"
+                      value={frpToken}
+                      onChange={(e) => setFrpToken(e.target.value)}
+                      className="w-full rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-slate-100"
+                    />
+                  </label>
+                </div>
+              )}
+
+              <div className="rounded-lg border border-slate-800 bg-panel px-3 py-2 text-xs text-slate-400">
+                公网地址预览：<span className="font-mono text-slate-200">{previewHost}</span>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                className="rounded-lg border border-slate-700 bg-panel px-4 py-2 text-sm text-slate-300"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCreateAndStart()}
+                className="rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-accent-fg hover:bg-accent-hover"
+              >
+                创建并启动
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

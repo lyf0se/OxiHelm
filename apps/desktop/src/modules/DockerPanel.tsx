@@ -32,14 +32,20 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
-function formatPorts(c: DockerContainerSummary): string {
-  if (!c.ports.length) return "—";
-  return c.ports
-    .map((p) =>
-      p.publicPort ? `${p.publicPort}→${p.privatePort}/${p.protocol}` : `${p.privatePort}/${p.protocol}`,
-    )
-    .slice(0, 3)
-    .join(", ");
+/**
+ * 格式化并去重容器端口映射（避免 IPv4/IPv6 双栈重复展示），最多保留 3 条并统计剩余数量。
+ */
+function formatPortList(c: DockerContainerSummary): { items: string[]; extra: number } {
+  const unique = Array.from(
+    new Set(
+      c.ports.map((p) =>
+        p.publicPort
+          ? `${p.publicPort}→${p.privatePort}/${p.protocol}`
+          : `${p.privatePort}/${p.protocol}`,
+      ),
+    ),
+  );
+  return { items: unique.slice(0, 3), extra: Math.max(0, unique.length - 3) };
 }
 
 function formatDate(ts: number): string {
@@ -222,26 +228,26 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-panel">
       {/* 引擎状态与概览栏 */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-elevated/35 px-4 py-2 text-xs">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-elevated/35 px-4 py-2.5 text-sm">
         {overview?.available ? (
           <div className="flex flex-wrap items-center gap-4">
-            <span className="inline-flex items-center gap-1.5 font-semibold text-accent">
-              <span className="h-2 w-2 rounded-full bg-accent" />
+            <span className="inline-flex items-center gap-2 whitespace-nowrap font-semibold text-slate-100">
+              <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
               Docker {overview.serverVersion}
             </span>
-            <span className="text-slate-500">
+            <span className="whitespace-nowrap text-slate-500">
               {overview.osInfo} · {overview.arch}
             </span>
-            <span className="text-slate-300">
-              运行中 <strong className="text-accent">{overview.containersRunning}</strong> / 已停止{" "}
+            <span className="whitespace-nowrap text-slate-300">
+              运行中 <strong className="text-emerald-600 dark:text-emerald-400">{overview.containersRunning}</strong> / 已停止{" "}
               <strong className="text-slate-400">{overview.containersStopped}</strong>
             </span>
-            <span className="text-slate-300">
+            <span className="whitespace-nowrap text-slate-300">
               本地镜像 <strong className="text-slate-100">{overview.imagesCount}</strong>
             </span>
           </div>
         ) : (
-          <span className="text-amber-400">
+          <span className="text-amber-600 dark:text-amber-400">
             {overview?.message || "正在探测本地 Docker 引擎..."}
           </span>
         )}
@@ -250,45 +256,45 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
           type="button"
           onClick={() => void refreshAll()}
           disabled={loading}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-panel px-3 py-1 text-xs text-slate-200 hover:bg-elevated disabled:opacity-50"
+          className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-700 bg-panel px-3 py-1.5 text-sm text-slate-200 transition hover:bg-elevated disabled:opacity-50"
         >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+          <RefreshCw className={`h-4 w-4 shrink-0 ${loading ? "animate-spin" : ""}`} />
           {overview?.available ? "刷新" : "重新检测"}
         </button>
       </div>
 
       {/* 工具栏与子分段控制器 */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-2.5">
-        <div className="inline-flex items-center gap-1 rounded-lg bg-elevated p-0.5 text-xs">
+        <div className="inline-flex items-center gap-1 rounded-lg bg-elevated p-0.5 text-sm">
           <button
             type="button"
             onClick={() => setActiveTab("containers")}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition ${
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1 font-medium transition ${
               activeTab === "containers"
                 ? "bg-panel text-accent shadow-xs"
                 : "text-slate-400 hover:text-slate-100"
             }`}
           >
-            <Box className="h-3.5 w-3.5" />
+            <Box className="h-4 w-4 shrink-0" />
             容器管理
           </button>
           <button
             type="button"
             onClick={() => setActiveTab("images")}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition ${
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1 font-medium transition ${
               activeTab === "images"
                 ? "bg-panel text-accent shadow-xs"
                 : "text-slate-400 hover:text-slate-100"
             }`}
           >
-            <Layers className="h-3.5 w-3.5" />
+            <Layers className="h-4 w-4 shrink-0" />
             本地镜像
           </button>
         </div>
 
-        <div className="flex items-center gap-3 text-xs">
+        <div className="flex items-center gap-3 text-sm">
           {activeTab === "containers" && (
-            <label className="flex cursor-pointer items-center gap-1.5 text-slate-400">
+            <label className="flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-slate-400">
               <input
                 type="checkbox"
                 checked={includeAll}
@@ -303,7 +309,7 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={activeTab === "containers" ? "过滤容器名 / 镜像..." : "过滤镜像标签 / ID..."}
-            className="w-52 rounded-lg border border-slate-700 bg-elevated/40 px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-accent focus:bg-panel"
+            className="w-60 rounded-lg border border-slate-700 bg-elevated/40 px-3 py-1.5 text-sm text-slate-100 outline-none focus:border-accent focus:bg-panel"
           />
         </div>
       </div>
@@ -325,88 +331,130 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
             </p>
           </div>
         ) : activeTab === "containers" ? (
-          <div className="overflow-hidden rounded-xl border border-slate-800 bg-surface">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-800 bg-elevated/60 text-slate-500">
+          <div className="overflow-x-auto rounded-xl border border-slate-800 bg-surface">
+            <table className="w-full min-w-[820px] text-left text-sm">
+              <thead className="border-b border-slate-800 bg-elevated/60 text-xs text-slate-500">
                 <tr>
-                  <th className="px-4 py-2.5 font-medium">容器名称</th>
-                  <th className="px-4 py-2.5 font-medium">镜像</th>
-                  <th className="px-4 py-2.5 font-medium">状态</th>
-                  <th className="px-4 py-2.5 font-medium">端口映射</th>
-                  <th className="px-4 py-2.5 text-right font-medium">操作</th>
+                  <th className="whitespace-nowrap px-4 py-2.5 font-medium">容器名称</th>
+                  <th className="whitespace-nowrap px-4 py-2.5 font-medium">镜像</th>
+                  <th className="whitespace-nowrap px-4 py-2.5 font-medium">状态</th>
+                  <th className="whitespace-nowrap px-4 py-2.5 font-medium">端口映射</th>
+                  <th className="whitespace-nowrap px-4 py-2.5 text-right font-medium">操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
                 {containers.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="px-4 py-10 text-center text-slate-500">
+                    <td colSpan={5} className="px-4 py-10 text-center text-sm text-slate-500">
                       {loading ? "正在加载容器列表..." : "暂无匹配的 Docker 容器"}
                     </td>
                   </tr>
                 ) : (
                   containers.map((c) => {
                     const running = c.state === "running";
+                    const portInfo = formatPortList(c);
                     return (
-                      <tr key={c.id} className="transition hover:bg-accent-soft/30">
-                        <td className="px-4 py-2.5">
-                          <div className="flex items-center gap-2">
+                      <tr key={c.id} className="transition hover:bg-accent-soft/25">
+                        <td className="max-w-[260px] px-4 py-3">
+                          <div className="flex items-center gap-2.5">
                             <span
-                              className={`h-2 w-2 rounded-full ${
-                                running ? "bg-accent" : "bg-slate-500"
+                              className={`h-2 w-2 shrink-0 rounded-full ${
+                                running ? "bg-emerald-500" : "bg-slate-400"
                               }`}
                             />
-                            <span className="font-semibold text-slate-100">{c.name}</span>
-                            <span className="font-mono text-[10px] text-slate-500">{c.shortId}</span>
+                            <div className="min-w-0">
+                              <div className="truncate font-semibold text-slate-100" title={c.name}>
+                                {c.name}
+                              </div>
+                              <div className="truncate font-mono text-xs text-slate-500">
+                                {c.shortId}
+                              </div>
+                            </div>
                           </div>
                         </td>
-                        <td className="px-4 py-2.5 font-mono text-slate-300">{c.image}</td>
-                        <td className="px-4 py-2.5 text-slate-300">{c.status}</td>
-                        <td className="px-4 py-2.5 font-mono text-[11px] text-slate-500">
-                          {formatPorts(c)}
+                        <td className="max-w-[230px] px-4 py-3">
+                          <div
+                            className="truncate font-mono text-xs text-slate-300"
+                            title={c.image}
+                          >
+                            {c.image}
+                          </div>
                         </td>
-                        <td className="px-4 py-2.5 text-right">
-                          <div className="inline-flex items-center gap-1.5">
+                        <td className="whitespace-nowrap px-4 py-3">
+                          <span
+                            className={
+                              running
+                                ? "inline-flex items-center rounded-full bg-emerald-500/12 px-2.5 py-0.5 text-xs font-medium text-emerald-600 dark:text-emerald-400"
+                                : "inline-flex items-center rounded-full bg-elevated px-2.5 py-0.5 text-xs text-slate-500"
+                            }
+                          >
+                            {c.status}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3">
+                          {portInfo.items.length === 0 ? (
+                            <span className="text-slate-500">—</span>
+                          ) : (
+                            <div className="flex flex-wrap items-center gap-1">
+                              {portInfo.items.map((port) => (
+                                <span
+                                  key={port}
+                                  className="inline-block whitespace-nowrap rounded-md border border-slate-800/80 bg-elevated/80 px-1.5 py-0.5 font-mono text-xs text-slate-300"
+                                >
+                                  {port}
+                                </span>
+                              ))}
+                              {portInfo.extra > 0 && (
+                                <span className="whitespace-nowrap text-xs text-slate-500">
+                                  +{portInfo.extra}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-right">
+                          <div className="inline-flex flex-nowrap items-center justify-end gap-1.5">
                             <button
                               type="button"
                               onClick={() => void loadLogs(c)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-[11px] text-slate-200 hover:bg-elevated"
+                              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-700/80 bg-panel px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:bg-elevated"
                             >
-                              <ScrollText className="h-3 w-3" />
+                              <ScrollText className="h-3.5 w-3.5 shrink-0" />
                               日志
                             </button>
                             {running ? (
                               <button
                                 type="button"
                                 onClick={() => void requestContainerAction(c, "stop")}
-                                className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2 py-1 text-[11px] font-medium text-amber-400 hover:bg-amber-500/20"
+                                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-amber-500/35 bg-amber-500/8 px-2.5 py-1 text-xs font-medium text-amber-600 transition hover:bg-amber-500/15 dark:text-amber-400"
                               >
-                                <Square className="h-3 w-3" />
+                                <Square className="h-3.5 w-3.5 shrink-0" />
                                 停止
                               </button>
                             ) : (
                               <button
                                 type="button"
                                 onClick={() => void requestContainerAction(c, "start")}
-                                className="inline-flex items-center gap-1 rounded-lg border border-accent-border bg-accent-soft px-2 py-1 text-[11px] font-medium text-accent hover:brightness-95"
+                                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-emerald-500/35 bg-emerald-500/8 px-2.5 py-1 text-xs font-medium text-emerald-600 transition hover:bg-emerald-500/15 dark:text-emerald-400"
                               >
-                                <Play className="h-3 w-3" />
+                                <Play className="h-3.5 w-3.5 shrink-0" />
                                 启动
                               </button>
                             )}
                             <button
                               type="button"
                               onClick={() => void requestContainerAction(c, "restart")}
-                              className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 px-2 py-1 text-[11px] font-medium text-sky-400 hover:bg-sky-500/20"
+                              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-700/80 bg-panel px-2.5 py-1 text-xs font-medium text-slate-200 transition hover:bg-elevated"
                             >
-                              <RotateCw className="h-3 w-3" />
+                              <RotateCw className="h-3.5 w-3.5 shrink-0" />
                               重启
                             </button>
                             <button
                               type="button"
                               onClick={() => void requestContainerAction(c, "remove")}
-                              className="inline-flex items-center gap-1 rounded-lg border border-red-500/35 bg-red-500/10 px-2 py-1 text-[11px] font-medium text-red-400 hover:bg-red-500/20"
+                              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-rose-500/35 bg-rose-500/8 px-2.5 py-1 text-xs font-medium text-rose-600 transition hover:bg-rose-500/15 dark:text-rose-400"
                             >
-                              <Trash2 className="h-3 w-3" />
+                              <Trash2 className="h-3.5 w-3.5 shrink-0" />
                               删除
                             </button>
                           </div>
@@ -419,47 +467,59 @@ export function DockerPanel({ onNotify }: DockerPanelProps) {
             </table>
           </div>
         ) : (
-          <div className="overflow-hidden rounded-xl border border-slate-800 bg-surface">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-800 bg-elevated/60 text-slate-500">
+          <div className="overflow-x-auto rounded-xl border border-slate-800 bg-surface">
+            <table className="w-full min-w-[760px] text-left text-sm">
+              <thead className="border-b border-slate-800 bg-elevated/60 text-xs text-slate-500">
                 <tr>
-                  <th className="px-4 py-2.5 font-medium">镜像标签</th>
-                  <th className="px-4 py-2.5 font-medium">短 ID</th>
-                  <th className="px-4 py-2.5 font-medium">体积</th>
-                  <th className="px-4 py-2.5 font-medium">创建时间</th>
-                  <th className="px-4 py-2.5 text-right font-medium">操作</th>
+                  <th className="whitespace-nowrap px-4 py-2.5 font-medium">镜像标签</th>
+                  <th className="whitespace-nowrap px-4 py-2.5 font-medium">短 ID</th>
+                  <th className="whitespace-nowrap px-4 py-2.5 font-medium">体积</th>
+                  <th className="whitespace-nowrap px-4 py-2.5 font-medium">创建时间</th>
+                  <th className="whitespace-nowrap px-4 py-2.5 text-right font-medium">操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
                 {images.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="px-4 py-10 text-center text-slate-500">
+                    <td colSpan={5} className="px-4 py-10 text-center text-sm text-slate-500">
                       {loading ? "正在加载本地镜像..." : "暂无匹配的本地镜像"}
                     </td>
                   </tr>
                 ) : (
-                  images.map((img) => (
-                    <tr key={img.id} className="transition hover:bg-accent-soft/30">
-                      <td className="px-4 py-2.5 font-mono font-medium text-slate-100">
-                        {img.repoTags.join(", ")}
-                      </td>
-                      <td className="px-4 py-2.5 font-mono text-slate-500">{img.shortId}</td>
-                      <td className="px-4 py-2.5 font-mono text-slate-300">
-                        {formatBytes(img.sizeBytes)}
-                      </td>
-                      <td className="px-4 py-2.5 text-slate-400">{formatDate(img.createdTs)}</td>
-                      <td className="px-4 py-2.5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => void requestRemoveImage(img)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-red-500/35 bg-red-500/10 px-2.5 py-1 text-[11px] font-medium text-red-400 hover:bg-red-500/20"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                          删除镜像
-                        </button>
-                      </td>
-                    </tr>
-                  ))
+                  images.map((img) => {
+                    const tagsLabel = img.repoTags.join(", ");
+                    return (
+                      <tr key={img.id} className="transition hover:bg-accent-soft/25">
+                        <td className="max-w-[320px] px-4 py-3">
+                          <div
+                            className="truncate font-mono text-xs font-medium text-slate-100"
+                            title={tagsLabel}
+                          >
+                            {tagsLabel}
+                          </div>
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-slate-500">
+                          {img.shortId}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 font-mono text-xs text-slate-300">
+                          {formatBytes(img.sizeBytes)}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-400">
+                          {formatDate(img.createdTs)}
+                        </td>
+                        <td className="whitespace-nowrap px-4 py-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => void requestRemoveImage(img)}
+                            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-rose-500/35 bg-rose-500/8 px-2.5 py-1 text-xs font-medium text-rose-600 transition hover:bg-rose-500/15 dark:text-rose-400"
+                          >
+                            <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                            删除镜像
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
