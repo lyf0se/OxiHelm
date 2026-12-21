@@ -1132,11 +1132,20 @@ fn default_module_capabilities() -> Vec<ModuleCapability> {
                     .to_string(),
         },
         ModuleCapability {
-            id: "cli-mcp".to_string(),
-            name: "CLI 命令行与内置 MCP Server".to_string(),
-            phase: "Phase 3.2-3.3".to_string(),
+            id: "cli".to_string(),
+            name: "统一命令行工具（oxh）".to_string(),
+            phase: "Phase 3.2".to_string(),
+            ready: true,
+            description:
+                "已提供 oxh CLI，共享内核与三级风控，支持数据库/SSH/HTTP/压测/用例/Docker/环境巡检与 --json 输出"
+                    .to_string(),
+        },
+        ModuleCapability {
+            id: "mcp".to_string(),
+            name: "内置 MCP Server 与配置同步".to_string(),
+            phase: "Phase 3.3".to_string(),
             ready: false,
-            description: "统一命令行 oxh、内置本地 MCP Server 与 E2EE 加密配置导出/同步"
+            description: "内置本地 stdio MCP Server 与 E2EE 加密保险库导出/恢复（.oxhvault）"
                 .to_string(),
         },
     ]

@@ -1,0 +1,21 @@
+[package]
+name = "oxihelm-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "OxiHelm（锈舵）统一命令行工具（oxh），共享桌面端内核与三级风控"
+
+[[bin]]
+name = "oxh"
+path = "src/main.rs"
+
+[dependencies]
+oxihelm-core.workspace = true
+oxihelm-types.workspace = true
+clap.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true

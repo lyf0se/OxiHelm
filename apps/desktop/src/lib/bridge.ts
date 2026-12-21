@@ -304,11 +304,19 @@ export const oxiBridge = {
             "已接入 12 类运行环境巡检、快捷服务模板、静默进程守护/实时日志与一键建连",
         },
         {
-          id: "cli-mcp",
-          name: "CLI 命令行与内置 MCP Server",
-          phase: "Phase 3.2-3.3",
+          id: "cli",
+          name: "统一命令行工具（oxh）",
+          phase: "Phase 3.2",
+          ready: true,
+          description:
+            "已提供 oxh CLI，共享内核与三级风控，支持数据库/SSH/HTTP/压测/用例/Docker/环境巡检与 --json 输出",
+        },
+        {
+          id: "mcp",
+          name: "内置 MCP Server 与配置同步",
+          phase: "Phase 3.3",
           ready: false,
-          description: "统一命令行 oxh、内置本地 MCP Server 与 E2EE 加密配置导出/同步",
+          description: "内置本地 stdio MCP Server 与 E2EE 加密保险库导出/恢复（.oxhvault）",
         },
       ],
     };
