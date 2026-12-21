@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use oxihelm_types::{
     HttpSpeedTestResult, NetworkDiagnoseResult, NetworkEgressInfo, NetworkLatencyNode, OxiError,
-    OxiResult,
+    OxiResult, UrlTimingHeader, UrlTimingResult,
 };
 use reqwest::Client;
 use tokio::net::{lookup_host, TcpStream};
@@ -492,6 +492,147 @@ pub async fn http_speed_test(raw_url: &str) -> OxiResult<HttpSpeedTestResult> {
     })
 }
 
+/// 分阶段分析指定 URL 的请求耗时（DNS / TCP / TTFB / 下载 / 总耗时，零浏览器 CORS 限制）。
+pub async fn analyze_url_timing(raw_url: &str) -> OxiResult<UrlTimingResult> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Err(OxiError::Validation("请输入要分析的 URL 地址".to_string()));
+    }
+    let candidate = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let parsed =
+        Url::parse(&candidate).map_err(|e| OxiError::Validation(format!("URL 格式无效: {e}")))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(OxiError::Validation(
+            "仅支持 http:// 或 https:// 协议计时分析".to_string(),
+        ));
+    }
+
+    let host = parsed.host_str().unwrap_or_default().to_string();
+    let clean_host = host.trim_matches(|c| c == '[' || c == ']').to_string();
+    let port = parsed
+        .port_or_known_default()
+        .unwrap_or(if parsed.scheme() == "https" { 443 } else { 80 });
+
+    let total_start = Instant::now();
+
+    // 阶段 1：DNS 解析
+    let dns_start = Instant::now();
+    let mut resolved_ips = Vec::new();
+    let mut first_addr = None;
+    if let Ok(Ok(addrs)) = timeout(
+        Duration::from_secs(3),
+        lookup_host((clean_host.as_str(), port)),
+    )
+    .await
+    {
+        for addr in addrs {
+            if first_addr.is_none() {
+                first_addr = Some(addr);
+            }
+            let ip = addr.ip().to_string();
+            if !resolved_ips.contains(&ip) {
+                resolved_ips.push(ip);
+            }
+        }
+    }
+    let dns_ms = dns_start.elapsed().as_millis() as u64;
+
+    // 阶段 2：TCP 建连探测
+    let tcp_ms = if let Some(addr) = first_addr {
+        let tcp_start = Instant::now();
+        match timeout(Duration::from_secs(3), TcpStream::connect(addr)).await {
+            Ok(Ok(_stream)) => Some(tcp_start.elapsed().as_millis() as u64),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    // 阶段 3：完整 HTTP GET（TTFB + 下载采样上限 2 MB）
+    let client = Client::builder()
+        .timeout(Duration::from_secs(12))
+        .user_agent("OxiHelm-UrlTiming/0.1")
+        .build()
+        .map_err(|e| OxiError::Execution(format!("初始化 HTTP 客户端失败: {e}")))?;
+
+    let req_start = Instant::now();
+    let mut resp = client
+        .get(parsed.as_str())
+        .send()
+        .await
+        .map_err(|e| OxiError::Execution(format!("请求 URL 失败: {e}")))?;
+    let ttfb_ms = req_start.elapsed().as_millis() as u64;
+
+    let status = resp.status().as_u16();
+    let final_url = resp.url().to_string();
+    let http_version = format!("{:?}", resp.version());
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .map(ToOwned::to_owned);
+    let headers: Vec<UrlTimingHeader> = resp
+        .headers()
+        .iter()
+        .take(20)
+        .map(|(k, v)| UrlTimingHeader {
+            key: k.to_string(),
+            value: v.to_str().unwrap_or("<binary>").to_string(),
+        })
+        .collect();
+
+    let dl_start = Instant::now();
+    let mut size_bytes = 0usize;
+    let mut truncated = false;
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| OxiError::Execution(format!("读取响应体失败: {e}")))?
+    {
+        size_bytes += chunk.len();
+        if size_bytes >= MAX_SPEED_TEST_BYTES {
+            truncated = true;
+            break;
+        }
+    }
+    let download_ms = dl_start.elapsed().as_millis() as u64;
+    let total_ms = total_start.elapsed().as_millis() as u64;
+
+    let tcp_label = tcp_ms
+        .map(|ms| format!("{ms} ms"))
+        .unwrap_or_else(|| "失败".to_string());
+    let message = if truncated {
+        format!(
+            "HTTP {status} · DNS {dns_ms} ms · TCP {tcp_label} · TTFB {ttfb_ms} ms · 已采样前 2 MB"
+        )
+    } else {
+        format!(
+            "HTTP {status} · DNS {dns_ms} ms · TCP {tcp_label} · TTFB {ttfb_ms} ms · 下载 {download_ms} ms"
+        )
+    };
+
+    Ok(UrlTimingResult {
+        url: parsed.to_string(),
+        final_url,
+        status,
+        http_version,
+        resolved_ips,
+        dns_ms,
+        tcp_ms,
+        ttfb_ms,
+        download_ms,
+        total_ms,
+        size_bytes,
+        content_type,
+        headers,
+        message,
+    })
+}
+
 async fn probe_tcp_node(
     region: &str,
     label: String,
@@ -671,5 +812,12 @@ mod tests {
             parse_ping_rtt_ms("来自 223.5.5.5 的回复: 字节=32 时间=9ms ttl=117"),
             Some(9)
         );
+    }
+
+    #[tokio::test]
+    async fn test_analyze_url_timing_validation() {
+        assert!(analyze_url_timing("").await.is_err());
+        assert!(analyze_url_timing("ftp://example.com").await.is_err());
+        assert!(analyze_url_timing("javascript:alert(1)").await.is_err());
     }
 }

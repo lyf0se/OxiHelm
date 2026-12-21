@@ -2,10 +2,16 @@
 
 pub mod auth;
 pub mod docker;
+pub mod monitor;
 pub mod session;
 pub mod sftp;
+pub mod site_deploy;
+pub mod ssl;
+pub mod tunnel;
 
+pub use monitor::WebMonitorManager;
 pub use session::{exec_command, fetch_host_metrics, test_connection, SshSessionManager};
+pub use tunnel::TunnelManager;
 
 #[cfg(test)]
 mod tests {

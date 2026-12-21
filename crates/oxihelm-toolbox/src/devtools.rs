@@ -12,7 +12,7 @@ use rand::rngs::OsRng;
 use rand::Rng;
 use serde_json::Value as JsonValue;
 use sha1::Sha1;
-use sha2::{Digest, Sha256, Sha512};
+use sha2::{Digest, Sha256, Sha384, Sha512};
 use tokio::net::{lookup_host, TcpStream};
 use uuid::Uuid;
 
@@ -85,16 +85,18 @@ pub fn decode_jwt(token: &str) -> OxiResult<JwtDecodeResult> {
     })
 }
 
-/// 计算输入 UTF-8 文本的 SHA-1、SHA-256 与 SHA-512 小写十六进制摘要。
+/// 计算输入 UTF-8 文本的 SHA-1、SHA-256、SHA-384 与 SHA-512 小写十六进制摘要。
 pub fn compute_hashes(text: &str) -> HashDigestResult {
     let bytes = text.as_bytes();
     let h1 = Sha1::digest(bytes);
     let h256 = Sha256::digest(bytes);
+    let h384 = Sha384::digest(bytes);
     let h512 = Sha512::digest(bytes);
 
     HashDigestResult {
         sha1: to_hex_lower(&h1),
         sha256: to_hex_lower(&h256),
+        sha384: to_hex_lower(&h384),
         sha512: to_hex_lower(&h512),
         byte_len: bytes.len(),
     }
@@ -313,6 +315,7 @@ mod tests {
             digest.sha256,
             "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
         );
+        assert_eq!(digest.sha384.len(), 96);
         assert_eq!(digest.sha512.len(), 128);
     }
 

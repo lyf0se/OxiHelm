@@ -15,7 +15,8 @@ pub mod wechat;
 
 pub use devtools::{compute_hashes, decode_jwt, generate_passwords, generate_uuids, probe_tcp};
 pub use network::{
-    detect_egress_info, diagnose_network, http_speed_test, normalize_host, risk_label_for_score,
+    analyze_url_timing, detect_egress_info, diagnose_network, http_speed_test, normalize_host,
+    risk_label_for_score,
 };
 pub use ports::{is_protected_pid, kill_process, list_listening_ports};
 pub use totp::{

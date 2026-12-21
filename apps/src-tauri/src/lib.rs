@@ -20,24 +20,27 @@ use oxihelm_core::OxiHelmCore;
 use oxihelm_types::{
     AiChatInput, AiChatReply, AiConfigView, AppOverview, AuditLogEntry, CapturedHttpDetail,
     CapturedHttpSummary, ConnectionSummary, DbQueryInput, DbQueryResult, DbSchemaTree, DbTableNode,
-    DbTableStructure, DbTestResult, DockerContainerActionInput, DockerContainerLogsInput,
-    DockerContainerLogsResult, DockerContainerSummary, DockerImageSummary, DockerOverview,
-    DockerRemoveImageInput, GenerateTestCasesInput, GenerateTestCasesResult, HashDigestResult,
-    HostMetricsSnapshot, HttpRequestInput, HttpResponseResult, HttpSpeedTestResult,
-    JwtDecodeResult, KillProcessInput, KillProcessResult, LoadTestInput, LoadTestResult,
-    LocalRuntimeInfo, ManagedServiceConfig, ManagedServiceStatus, McpClientConfigInfo, MitmCaInfo,
-    MitmListFilter, MitmProxyStatus, MitmStartInput, NetworkDiagnoseResult, NetworkEgressInfo,
-    ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo, RedisCommandInput, RedisCommandResult,
-    RedisKeyDetail, RedisKeyEntry, RedisScanInput, RegisterServiceConnectionInput, RiskAssessInput,
+    DbTableStructure, DbTestResult, DeploySiteInput, DeploySiteResult, DockerContainerActionInput,
+    DockerContainerLogsInput, DockerContainerLogsResult, DockerContainerSummary,
+    DockerImageSummary, DockerOverview, DockerRemoveImageInput, GenerateTestCasesInput,
+    GenerateTestCasesResult, HashDigestResult, HostMetricsSnapshot, HttpRequestInput,
+    HttpResponseResult, HttpSpeedTestResult, IntranetTunnelOverview, IssueSslCertInput,
+    IssueSslCertResult, JwtDecodeResult, KillProcessInput, KillProcessResult, LoadTestInput,
+    LoadTestResult, LocalRuntimeInfo, ManagedServiceConfig, ManagedServiceStatus,
+    McpClientConfigInfo, MitmCaInfo, MitmListFilter, MitmProxyStatus, MitmStartInput,
+    NetworkDiagnoseResult, NetworkEgressInfo, ParsedOtpAuthUri, PasswordGenOptions,
+    PortProcessInfo, RedisCommandInput, RedisCommandResult, RedisKeyDetail, RedisKeyEntry,
+    RedisScanInput, RegisterServiceConnectionInput, RemoteSitesOverview, RiskAssessInput,
     RiskAssessment, RunTestSuiteInput, RuntimeDeleteServiceInput, RuntimeServiceActionInput,
     RuntimeServiceLogsResult, SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput,
-    SaveManagedServiceInput, SaveTotpInput, SavedHttpRequest, ServiceTemplateItem, SftpDeleteInput,
-    SftpListResult, SftpWriteTextInput, SoftwareCatalogItem, SoftwareConfigFile,
-    SoftwareInstallDirInfo, SoftwareInstallInput, SoftwareInstallResult, SshExecInput,
-    SshExecResult, SshTerminalOpened, SshTestResult, TcpProbeResult, TestSuiteRunResult,
-    TotpAccountView, TotpCodeSnapshot, TotpEphemeralResult, VaultChangePasswordInput,
-    VaultExportResult, VaultImportInput, VaultImportResult, VaultStatus, WechatActionResult,
-    WechatLaunchInput, WechatStatusInfo,
+    SaveIntranetTunnelInput, SaveManagedServiceInput, SaveMonitorChannelInput, SaveTotpInput,
+    SaveWebMonitorInput, SavedHttpRequest, ServiceTemplateItem, SftpDeleteInput, SftpListResult,
+    SftpWriteTextInput, SoftwareCatalogItem, SoftwareConfigFile, SoftwareInstallDirInfo,
+    SoftwareInstallInput, SoftwareInstallResult, SshExecInput, SshExecResult, SshTerminalOpened,
+    SshTestResult, SslCertInfo, TcpProbeResult, TestSuiteRunResult, TotpAccountView,
+    TotpCodeSnapshot, TotpEphemeralResult, UrlTimingResult, VaultChangePasswordInput,
+    VaultExportResult, VaultImportInput, VaultImportResult, VaultStatus, WebMonitorSnapshot,
+    WechatActionResult, WechatLaunchInput, WechatStatusInfo,
 };
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -1046,6 +1049,18 @@ async fn toolbox_http_speed_test(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+async fn toolbox_url_timing(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<UrlTimingResult, String> {
+    state
+        .core
+        .toolbox_url_timing(&url)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 // ---------------------------------------------------------------------------
 // 本地 Docker 容器与镜像运维 IPC 命令（Phase 2.2）
 // ---------------------------------------------------------------------------
@@ -1118,6 +1133,181 @@ async fn docker_remove_image(
         .docker_remove_image(input)
         .await
         .map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// 运维扩展 IPC 命令：网站部署 / SSL 证书 / 网页监控 / 内网穿透
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+async fn ops_list_remote_sites(
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> Result<RemoteSitesOverview, String> {
+    state
+        .core
+        .ops_list_remote_sites(&connection_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn ops_deploy_site(
+    state: State<'_, AppState>,
+    input: DeploySiteInput,
+) -> Result<DeploySiteResult, String> {
+    state
+        .core
+        .ops_deploy_site(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn ops_inspect_domain_ssl(
+    state: State<'_, AppState>,
+    domain: String,
+    port: Option<u16>,
+) -> Result<SslCertInfo, String> {
+    state
+        .core
+        .ops_inspect_domain_ssl(&domain, port)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn ops_list_remote_certs(
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> Result<Vec<SslCertInfo>, String> {
+    state
+        .core
+        .ops_list_remote_certs(&connection_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn ops_issue_or_renew_cert(
+    state: State<'_, AppState>,
+    input: IssueSslCertInput,
+) -> Result<IssueSslCertResult, String> {
+    state
+        .core
+        .ops_issue_or_renew_cert(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn ops_monitor_snapshot(state: State<'_, AppState>) -> Result<WebMonitorSnapshot, String> {
+    state.core.ops_monitor_snapshot().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn ops_monitor_save_task(
+    state: State<'_, AppState>,
+    input: SaveWebMonitorInput,
+) -> Result<WebMonitorSnapshot, String> {
+    state
+        .core
+        .ops_monitor_save_task(input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn ops_monitor_delete_task(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<WebMonitorSnapshot, String> {
+    state
+        .core
+        .ops_monitor_delete_task(&id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn ops_monitor_save_channel(
+    state: State<'_, AppState>,
+    input: SaveMonitorChannelInput,
+) -> Result<WebMonitorSnapshot, String> {
+    state
+        .core
+        .ops_monitor_save_channel(input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn ops_monitor_delete_channel(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<WebMonitorSnapshot, String> {
+    state
+        .core
+        .ops_monitor_delete_channel(&id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn ops_monitor_test_channel(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<String, String> {
+    state
+        .core
+        .ops_monitor_test_channel(&id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn ops_monitor_check_now(
+    state: State<'_, AppState>,
+    task_id: Option<String>,
+) -> Result<WebMonitorSnapshot, String> {
+    state
+        .core
+        .ops_monitor_check_now(task_id.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn ops_tunnel_overview(state: State<'_, AppState>) -> Result<IntranetTunnelOverview, String> {
+    state.core.ops_tunnel_overview().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn ops_tunnel_save(
+    state: State<'_, AppState>,
+    input: SaveIntranetTunnelInput,
+) -> Result<IntranetTunnelOverview, String> {
+    state.core.ops_tunnel_save(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn ops_tunnel_delete(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<IntranetTunnelOverview, String> {
+    state.core.ops_tunnel_delete(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn ops_tunnel_start(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<IntranetTunnelOverview, String> {
+    state.core.ops_tunnel_start(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn ops_tunnel_stop(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<IntranetTunnelOverview, String> {
+    state.core.ops_tunnel_stop(&id).map_err(|e| e.to_string())
 }
 
 /// 启动 Tauri 2 桌面应用运行时。
@@ -1272,12 +1462,30 @@ pub fn run() {
             toolbox_network_egress,
             toolbox_network_diagnose,
             toolbox_http_speed_test,
+            toolbox_url_timing,
             docker_overview,
             docker_list_containers,
             docker_container_logs,
             docker_container_action,
             docker_list_images,
             docker_remove_image,
+            ops_list_remote_sites,
+            ops_deploy_site,
+            ops_inspect_domain_ssl,
+            ops_list_remote_certs,
+            ops_issue_or_renew_cert,
+            ops_monitor_snapshot,
+            ops_monitor_save_task,
+            ops_monitor_delete_task,
+            ops_monitor_save_channel,
+            ops_monitor_delete_channel,
+            ops_monitor_test_channel,
+            ops_monitor_check_now,
+            ops_tunnel_overview,
+            ops_tunnel_save,
+            ops_tunnel_delete,
+            ops_tunnel_start,
+            ops_tunnel_stop,
             runtime_detect_environments,
             runtime_service_templates,
             runtime_list_services,

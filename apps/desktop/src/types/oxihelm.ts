@@ -519,6 +519,28 @@ export interface HttpSpeedTestResult {
   message: string;
 }
 
+export interface UrlTimingHeader {
+  key: string;
+  value: string;
+}
+
+export interface UrlTimingResult {
+  url: string;
+  finalUrl: string;
+  status: number;
+  httpVersion: string;
+  resolvedIps: string[];
+  dnsMs: number;
+  tcpMs: number | null;
+  ttfbMs: number;
+  downloadMs: number;
+  totalMs: number;
+  sizeBytes: number;
+  contentType: string | null;
+  headers: UrlTimingHeader[];
+  message: string;
+}
+
 export interface JwtDecodeResult {
   header: unknown;
   payload: unknown;
@@ -533,6 +555,7 @@ export interface JwtDecodeResult {
 export interface HashDigestResult {
   sha1: string;
   sha256: string;
+  sha384?: string;
   sha512: string;
   byteLen: number;
 }
@@ -1095,4 +1118,193 @@ export interface AppUpdateCheckResult {
   downloadUrl: string;
   installerUrl: string | null;
   message: string;
+}
+
+// ===========================================================================
+// 运维工作台扩展类型（网站部署 / SSL 证书 / 网页监控 / 内网穿透）
+// ===========================================================================
+
+export interface RemoteSiteEntry {
+  name: string;
+  serverType: string;
+  configPath: string;
+  domains: string[];
+  listenPorts: string[];
+  rootOrProxy: string;
+  sslEnabled: boolean;
+  enabled: boolean;
+}
+
+export interface RemoteSitesOverview {
+  webServer: string;
+  serviceActive: boolean;
+  sites: RemoteSiteEntry[];
+  message: string;
+}
+
+export interface DeploySiteInput {
+  connectionId: string;
+  siteName: string;
+  domain: string;
+  mode: "static" | "proxy";
+  rootPath: string;
+  proxyTarget?: string | null;
+  localBuildCmd?: string | null;
+  localDistDir?: string | null;
+  reloadAfter: boolean;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}
+
+export interface DeploySiteResult {
+  ok: boolean;
+  configPath: string;
+  uploadedFiles: number;
+  steps: string[];
+  message: string;
+}
+
+export interface SslCertInfo {
+  domain: string;
+  subject: string;
+  issuer: string;
+  sanDomains: string[];
+  notBefore: string;
+  notAfter: string;
+  daysRemaining: number;
+  status: "valid" | "expiring" | "expired" | "error" | string;
+  source: "remote_file" | "live_tls" | string;
+  certPath: string | null;
+  message: string;
+}
+
+export interface IssueSslCertInput {
+  connectionId: string;
+  domain: string;
+  email?: string | null;
+  webroot?: string | null;
+  renewOnly: boolean;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}
+
+export interface IssueSslCertResult {
+  ok: boolean;
+  command: string;
+  output: string;
+  message: string;
+}
+
+export type MonitorChannelKind = "feishu" | "webhook";
+
+export interface MonitorNotifyChannel {
+  id: string;
+  name: string;
+  kind: MonitorChannelKind;
+  webhookUrl: string;
+  enabled: boolean;
+}
+
+export interface SaveMonitorChannelInput {
+  id?: string | null;
+  name: string;
+  kind: MonitorChannelKind;
+  webhookUrl: string;
+  enabled: boolean;
+}
+
+export interface MonitorCheckRecord {
+  checkedAt: string;
+  ok: boolean;
+  statusCode: number | null;
+  latencyMs: number;
+  message: string;
+}
+
+export interface WebMonitorTask {
+  id: string;
+  name: string;
+  url: string;
+  intervalSecs: number;
+  timeoutSecs: number;
+  failThreshold: number;
+  keyword: string | null;
+  channelIds: string[];
+  enabled: boolean;
+  status: "unknown" | "up" | "down" | string;
+  consecutiveFailures: number;
+  lastStatusCode: number | null;
+  lastLatencyMs: number | null;
+  lastCheckedAt: string | null;
+  lastMessage: string | null;
+  uptimePercent: number;
+  history: MonitorCheckRecord[];
+}
+
+export interface SaveWebMonitorInput {
+  id?: string | null;
+  name: string;
+  url: string;
+  intervalSecs: number;
+  timeoutSecs: number;
+  failThreshold: number;
+  keyword?: string | null;
+  channelIds: string[];
+  enabled: boolean;
+}
+
+export interface WebMonitorSnapshot {
+  upCount: number;
+  downCount: number;
+  totalCount: number;
+  tasks: WebMonitorTask[];
+  channels: MonitorNotifyChannel[];
+}
+
+export type TunnelProviderKind = "cloudflare" | "ssh_reverse" | "frpc";
+
+export interface IntranetTunnelConfig {
+  id: string;
+  name: string;
+  provider: TunnelProviderKind;
+  localPort: number;
+  subdomain: string | null;
+  sshTarget: string | null;
+  remotePort: number | null;
+  frpServer: string | null;
+  frpToken: string | null;
+  autoStart: boolean;
+}
+
+export interface SaveIntranetTunnelInput {
+  id?: string | null;
+  name: string;
+  provider: TunnelProviderKind;
+  localPort: number;
+  subdomain?: string | null;
+  sshTarget?: string | null;
+  remotePort?: number | null;
+  frpServer?: string | null;
+  frpToken?: string | null;
+  startImmediately: boolean;
+}
+
+export interface IntranetTunnelStatus {
+  config: IntranetTunnelConfig;
+  status: "stopped" | "starting" | "running" | "error" | string;
+  pid: number | null;
+  publicUrl: string | null;
+  lastError: string | null;
+  logsTail: string[];
+}
+
+export interface TunnelToolAvailability {
+  cloudflared: boolean;
+  ssh: boolean;
+  frpc: boolean;
+}
+
+export interface IntranetTunnelOverview {
+  tunnels: IntranetTunnelStatus[];
+  tools: TunnelToolAvailability;
 }

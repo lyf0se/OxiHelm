@@ -3553,13 +3553,19 @@ name = "oxihelm-ops"
 version = "0.1.0-alpha.0"
 dependencies = [
  "bollard",
+ "chrono",
  "futures-util",
  "oxihelm-types",
+ "reqwest",
  "russh",
  "russh-sftp",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-rustls",
+ "url",
  "uuid",
 ]
 
