@@ -1,0 +1,945 @@
+//! OxiHelm 真机环境端到端实测套件（环境变量驱动，默认 `#[ignore]`）。
+//!
+//! 本文件绝不包含任何硬编码密码、IP 或私钥，所有目标参数均通过环境变量临时注入：
+//! - MySQL: `OXI_LIVE_MYSQL_HOST`（默认 127.0.0.1）、`OXI_LIVE_MYSQL_PORT`（默认 3306）、
+//!   `OXI_LIVE_MYSQL_USER`（默认 root）、`OXI_LIVE_MYSQL_PASS`（必填）
+//! - Redis: `OXI_LIVE_REDIS_HOST`（默认 127.0.0.1）、`OXI_LIVE_REDIS_PORT`（默认 6379）、
+//!   `OXI_LIVE_REDIS_PASS`（可选）
+//! - SSH/SFTP: `OXI_LIVE_SSH_HOST`（必填）、`OXI_LIVE_SSH_PORT`（默认 22）、
+//!   `OXI_LIVE_SSH_USER`（默认 root）、`OXI_LIVE_SSH_KEY_PATH`（必填）
+//!
+//! 运行示例：
+//! `cargo test -p oxihelm-core --test live_env_suite -- --ignored --nocapture --test-threads=1`
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use oxihelm_core::OxiHelmCore;
+use oxihelm_types::{
+    ConnectionKind, DbQueryInput, EnvironmentTag, OxiError, RedisCommandInput, RedisScanInput,
+    SaveConnectionInput, SftpDeleteInput, SftpWriteTextInput, SshExecInput,
+};
+use serde_json::json;
+
+fn env_or(key: &str, default: &str) -> String {
+    std::env::var(key)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default.to_string())
+}
+
+fn env_required(key: &str) -> String {
+    std::env::var(key)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| panic!("缺少必填环境变量：{key}"))
+}
+
+fn unique_temp_dir(tag: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir =
+        std::env::temp_dir().join(format!("oxihelm_live_{tag}_{}_{nanos}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn unique_suffix() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .subsec_nanos();
+    format!("{}_{nanos}", std::process::id())
+}
+
+fn assert_bytes_absent(haystack: &[u8], needle: &str, label: &str) {
+    assert!(
+        !needle.is_empty()
+            && !haystack
+                .windows(needle.len())
+                .any(|w| w == needle.as_bytes()),
+        "安全断言失败：保险库磁盘文件中检测到明文 {label}"
+    );
+}
+
+// ===========================================================================
+// 1. Docker / 真机 MySQL 全链路测试
+// ===========================================================================
+
+#[tokio::test]
+#[ignore = "需通过环境变量注入真机 MySQL 连接参数"]
+async fn live_mysql_full_flow() {
+    let host = env_or("OXI_LIVE_MYSQL_HOST", "127.0.0.1");
+    let port: u16 = env_or("OXI_LIVE_MYSQL_PORT", "3306")
+        .parse()
+        .expect("OXI_LIVE_MYSQL_PORT 必须是有效端口号");
+    let user = env_or("OXI_LIVE_MYSQL_USER", "root");
+    let pass = env_required("OXI_LIVE_MYSQL_PASS");
+
+    let dir = unique_temp_dir("mysql");
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("LiveVault#MySQL2026").unwrap();
+
+    let target_name = "本地真机 MySQL";
+    let conn = core
+        .save_connection(SaveConnectionInput {
+            id: None,
+            name: target_name.to_string(),
+            kind: ConnectionKind::Mysql,
+            env: EnvironmentTag::Dev,
+            host,
+            port,
+            username: Some(user),
+            database: None,
+            color: Some("#2563EB".to_string()),
+            notes: None,
+            secret_payload: Some(pass.clone()),
+        })
+        .unwrap();
+
+    // 1. 连通探测与版本检查
+    let test_res = core.db_test_connection(&conn.id).await.unwrap();
+    println!(
+        "[MySQL] 连接探测成功: version={}, elapsed_ms={}, msg={}",
+        test_res.server_version, test_res.elapsed_ms, test_res.message
+    );
+    assert!(test_res.ok);
+    assert!(!test_res.server_version.is_empty());
+
+    // 2. Schema 对象树
+    let tree = core.db_schema_tree(&conn.id).await.unwrap();
+    let db_names: Vec<&str> = tree.databases.iter().map(|d| d.name.as_str()).collect();
+    println!(
+        "[MySQL] Schema 数据库列表 ({} 个): {:?}",
+        db_names.len(),
+        db_names
+    );
+    assert!(!tree.databases.is_empty());
+    assert!(db_names
+        .iter()
+        .any(|d| d.eq_ignore_ascii_case("information_schema") || d.eq_ignore_ascii_case("mysql")));
+
+    // 3. L0 只读查询（含版本、时间、整数、NULL）
+    let probe = core
+        .db_execute_query(DbQueryInput {
+            connection_id: conn.id.clone(),
+            database: None,
+            sql: "SELECT VERSION() AS ver, NOW() AS now_ts, 42 AS num, NULL AS empty_val"
+                .to_string(),
+            confirmed: false,
+            confirm_phrase: None,
+        })
+        .await
+        .unwrap();
+    println!(
+        "[MySQL] L0 探测行: cols={:?}, row={:?}, elapsed_ms={}",
+        probe.columns, probe.rows, probe.elapsed_ms
+    );
+    assert_eq!(probe.columns, vec!["ver", "now_ts", "num", "empty_val"]);
+    assert_eq!(probe.rows.len(), 1);
+    assert!(probe.rows[0][0].is_string());
+    assert!(probe.rows[0][1].is_string());
+    // MySQL 文本协议（query_iter）将标量列以 Bytes 下发，因此整数可能序列化为字符串 "42" 或数字 42
+    let num_val = probe.rows[0][2].as_i64().or_else(|| {
+        probe.rows[0][2]
+            .as_str()
+            .and_then(|s| s.parse::<i64>().ok())
+    });
+    assert_eq!(num_val, Some(42), "num 字段值异常: {:?}", probe.rows[0][2]);
+    assert!(probe.rows[0][3].is_null());
+
+    // 4. 隔离临时库写/查/改/风控闭环（结尾务必 DROP 清理）
+    let temp_db = format!("oxihelm_live_test_{}", unique_suffix());
+    let create_db_sql = format!(
+        "CREATE DATABASE IF NOT EXISTS `{temp_db}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+    );
+
+    // L1 建库未确认必须被拦截
+    let blocked_create = core
+        .db_execute_query(DbQueryInput {
+            connection_id: conn.id.clone(),
+            database: None,
+            sql: create_db_sql.clone(),
+            confirmed: false,
+            confirm_phrase: None,
+        })
+        .await;
+    assert!(
+        matches!(blocked_create, Err(OxiError::RiskBlocked(_))),
+        "期望未确认建库被风控拦截，实际为: {blocked_create:?}"
+    );
+
+    // 确认建库
+    core.db_execute_query(DbQueryInput {
+        connection_id: conn.id.clone(),
+        database: None,
+        sql: create_db_sql,
+        confirmed: true,
+        confirm_phrase: None,
+    })
+    .await
+    .unwrap();
+
+    // 使用独立异步块包裹写测试，确保无论断言是否失败都执行 DROP DATABASE 清理
+    let flow_res: Result<(), String> = async {
+        // 建表
+        core.db_execute_query(DbQueryInput {
+            connection_id: conn.id.clone(),
+            database: Some(temp_db.clone()),
+            sql: "CREATE TABLE items (id INT PRIMARY KEY AUTO_INCREMENT, name VARCHAR(64), score DOUBLE, created_at DATETIME)"
+                .to_string(),
+            confirmed: true,
+            confirm_phrase: None,
+        })
+        .await
+        .map_err(|e| format!("建表失败: {e}"))?;
+
+        // 插入 3 条记录（含中文 UTF-8 与浮点、时间）
+        let ins = core
+            .db_execute_query(DbQueryInput {
+                connection_id: conn.id.clone(),
+                database: Some(temp_db.clone()),
+                sql: "INSERT INTO items (name, score, created_at) VALUES ('锈舵', 98.5, '2026-12-21 10:00:00'), ('beta', 87.25, '2026-12-21 11:30:00'), ('gamma', NULL, '2026-12-21 12:45:00')"
+                    .to_string(),
+                confirmed: true,
+                confirm_phrase: None,
+            })
+            .await
+            .map_err(|e| format!("插入数据失败: {e}"))?;
+        if ins.affected_rows != 3 {
+            return Err(format!("期望 affected_rows=3，实际 {}", ins.affected_rows));
+        }
+
+        // L0 查询验证 3 行数据与类型转换
+        let sel = core
+            .db_execute_query(DbQueryInput {
+                connection_id: conn.id.clone(),
+                database: Some(temp_db.clone()),
+                sql: "SELECT id, name, score, created_at FROM items ORDER BY id ASC".to_string(),
+                confirmed: false,
+                confirm_phrase: None,
+            })
+            .await
+            .map_err(|e| format!("查询数据失败: {e}"))?;
+        println!("[MySQL] 隔离表查询结果: {:?}", sel.rows);
+        if sel.rows.len() != 3 {
+            return Err(format!("期望查询 3 行，实际 {}", sel.rows.len()));
+        }
+        if sel.rows[0][1].as_str() != Some("锈舵") {
+            return Err(format!("中文编码不匹配: {:?}", sel.rows[0][1]));
+        }
+        let score_val = sel.rows[0][2]
+            .as_f64()
+            .or_else(|| sel.rows[0][2].as_str().and_then(|s| s.parse::<f64>().ok()))
+            .unwrap_or(0.0);
+        if (score_val - 98.5).abs() > 1e-6 {
+            return Err(format!("浮点数不匹配: {:?}", sel.rows[0][2]));
+        }
+        if !sel.rows[2][2].is_null() {
+            return Err(format!("NULL 保真失败: {:?}", sel.rows[2][2]));
+        }
+
+        // 带 WHERE 的 UPDATE（L1 确认）
+        let upd = core
+            .db_execute_query(DbQueryInput {
+                connection_id: conn.id.clone(),
+                database: Some(temp_db.clone()),
+                sql: "UPDATE items SET score = 99.0 WHERE name = 'beta'".to_string(),
+                confirmed: true,
+                confirm_phrase: None,
+            })
+            .await
+            .map_err(|e| format!("更新数据失败: {e}"))?;
+        if upd.affected_rows != 1 {
+            return Err(format!("期望 UPDATE affected_rows=1，实际 {}", upd.affected_rows));
+        }
+
+        // 无 WHERE DELETE 在错误口令下必须被 L2 拦截
+        let blocked_del = core
+            .db_execute_query(DbQueryInput {
+                connection_id: conn.id.clone(),
+                database: Some(temp_db.clone()),
+                sql: "DELETE FROM items".to_string(),
+                confirmed: true,
+                confirm_phrase: Some("WRONG_PHRASE".to_string()),
+            })
+            .await;
+        if !matches!(blocked_del, Err(OxiError::RiskBlocked(_))) {
+            return Err(format!("期望 L2 DELETE 被拦截，实际: {blocked_del:?}"));
+        }
+
+        // 验证表数据未被误删
+        let check_tree = core
+            .db_schema_tree(&conn.id)
+            .await
+            .map_err(|e| format!("二次读取 Schema 失败: {e}"))?;
+        let found_temp = check_tree
+            .databases
+            .iter()
+            .find(|d| d.name == temp_db)
+            .ok_or_else(|| "Schema 树中未发现新建临时库".to_string())?;
+        if !found_temp.tables.iter().any(|t| t.name == "items") {
+            return Err("临时库下未发现 items 表".to_string());
+        }
+
+        Ok(())
+    }
+    .await;
+
+    // 无论前置步骤成功或失败，始终清理临时测试库
+    let drop_res = core
+        .db_execute_query(DbQueryInput {
+            connection_id: conn.id.clone(),
+            database: None,
+            sql: format!("DROP DATABASE IF EXISTS `{temp_db}`"),
+            confirmed: true,
+            confirm_phrase: Some(target_name.to_string()),
+        })
+        .await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    drop_res.unwrap_or_else(|e| panic!("清理临时测试库 `{temp_db}` 失败: {e}"));
+    println!("[MySQL] 已彻底清理临时测试库 `{temp_db}`");
+    if let Err(err) = flow_res {
+        panic!("MySQL 真机实测失败: {err}");
+    }
+}
+
+// ===========================================================================
+// 2. Docker / 真机 Redis 全链路测试
+// ===========================================================================
+
+#[tokio::test]
+#[ignore = "需通过环境变量注入真机 Redis 连接参数"]
+async fn live_redis_full_flow() {
+    let host = env_or("OXI_LIVE_REDIS_HOST", "127.0.0.1");
+    let port: u16 = env_or("OXI_LIVE_REDIS_PORT", "6379")
+        .parse()
+        .expect("OXI_LIVE_REDIS_PORT 必须是有效端口号");
+    let pass = std::env::var("OXI_LIVE_REDIS_PASS")
+        .ok()
+        .filter(|s| !s.is_empty());
+
+    let dir = unique_temp_dir("redis");
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("LiveVault#Redis2026").unwrap();
+
+    let target_name = "本地真机 Redis";
+    let conn = core
+        .save_connection(SaveConnectionInput {
+            id: None,
+            name: target_name.to_string(),
+            kind: ConnectionKind::Redis,
+            env: EnvironmentTag::Dev,
+            host,
+            port,
+            username: None,
+            database: Some("0".to_string()),
+            color: Some("#E06C3A".to_string()),
+            notes: None,
+            secret_payload: pass,
+        })
+        .unwrap();
+
+    // 1. 连通探测
+    let test_res = core.db_test_connection(&conn.id).await.unwrap();
+    println!(
+        "[Redis] 连接探测成功: version={}, elapsed_ms={}, msg={}",
+        test_res.server_version, test_res.elapsed_ms, test_res.message
+    );
+    assert!(test_res.ok);
+    assert!(!test_res.server_version.is_empty());
+
+    let prefix = format!("oxihelm:live:{}", unique_suffix());
+    let k_str = format!("{prefix}:str");
+    let k_hash = format!("{prefix}:hash");
+    let k_list = format!("{prefix}:list");
+    let k_set = format!("{prefix}:set");
+    let k_zset = format!("{prefix}:zset");
+    let all_keys = [&k_str, &k_hash, &k_list, &k_set, &k_zset];
+
+    // 2. L1 未确认写入必须被拦截
+    let blocked_set = core
+        .redis_execute_command(RedisCommandInput {
+            connection_id: conn.id.clone(),
+            command: format!("SET {k_str} \"hello oxihelm\" EX 120"),
+            confirmed: false,
+            confirm_phrase: None,
+        })
+        .await;
+    assert!(
+        matches!(blocked_set, Err(OxiError::RiskBlocked(_))),
+        "期望未确认 SET 被风控拦截，实际为: {blocked_set:?}"
+    );
+
+    let flow_res: Result<(), String> = async {
+        // 写入 5 种常见数据类型（均附带 120s TTL 兜底防残留）
+        let cmds = vec![
+            format!("SET {k_str} \"hello oxihelm\" EX 120"),
+            format!("HSET {k_hash} f1 v1 f2 v2"),
+            format!("EXPIRE {k_hash} 120"),
+            format!("RPUSH {k_list} a b c"),
+            format!("EXPIRE {k_list} 120"),
+            format!("SADD {k_set} x y"),
+            format!("EXPIRE {k_set} 120"),
+            format!("ZADD {k_zset} 10 alpha 20 beta"),
+            format!("EXPIRE {k_zset} 120"),
+        ];
+        for cmd in cmds {
+            core.redis_execute_command(RedisCommandInput {
+                connection_id: conn.id.clone(),
+                command: cmd.clone(),
+                confirmed: true,
+                confirm_phrase: None,
+            })
+            .await
+            .map_err(|e| format!("执行 `{cmd}` 失败: {e}"))?;
+        }
+
+        // SCAN 扫描隔离前缀
+        let scanned = core
+            .redis_scan_keys(RedisScanInput {
+                connection_id: conn.id.clone(),
+                pattern: format!("{prefix}:*"),
+                count: 50,
+            })
+            .await
+            .map_err(|e| format!("SCAN 失败: {e}"))?;
+        println!("[Redis] SCAN 命中 ({} 个): {:?}", scanned.len(), scanned);
+        if scanned.len() != 5 {
+            return Err(format!("期望 SCAN 返回 5 个键，实际 {}", scanned.len()));
+        }
+        for entry in &scanned {
+            if entry.ttl_secs <= 0 {
+                return Err(format!("键 `{}` TTL 异常: {}", entry.key, entry.ttl_secs));
+            }
+        }
+
+        // 逐一验证 5 类键详情解析
+        let d_str = core
+            .redis_key_detail(&conn.id, &k_str)
+            .await
+            .map_err(|e| format!("读取 String 失败: {e}"))?;
+        if d_str.key_type != "string" || d_str.value.as_str() != Some("hello oxihelm") {
+            return Err(format!("String 详情异常: {d_str:?}"));
+        }
+
+        let d_hash = core
+            .redis_key_detail(&conn.id, &k_hash)
+            .await
+            .map_err(|e| format!("读取 Hash 失败: {e}"))?;
+        if d_hash.key_type != "hash"
+            || d_hash.value.get("f1").and_then(|v| v.as_str()) != Some("v1")
+            || d_hash.value.get("f2").and_then(|v| v.as_str()) != Some("v2")
+        {
+            return Err(format!("Hash 详情异常: {d_hash:?}"));
+        }
+
+        let d_list = core
+            .redis_key_detail(&conn.id, &k_list)
+            .await
+            .map_err(|e| format!("读取 List 失败: {e}"))?;
+        if d_list.key_type != "list" || d_list.value != json!(["a", "b", "c"]) {
+            return Err(format!("List 详情异常: {d_list:?}"));
+        }
+
+        let d_set = core
+            .redis_key_detail(&conn.id, &k_set)
+            .await
+            .map_err(|e| format!("读取 Set 失败: {e}"))?;
+        let set_items: Vec<&str> = d_set
+            .value
+            .as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+        if d_set.key_type != "set"
+            || set_items.len() != 2
+            || !set_items.contains(&"x")
+            || !set_items.contains(&"y")
+        {
+            return Err(format!("Set 详情异常: {d_set:?}"));
+        }
+
+        let d_zset = core
+            .redis_key_detail(&conn.id, &k_zset)
+            .await
+            .map_err(|e| format!("读取 ZSet 失败: {e}"))?;
+        let zset_flat = format!("{}", d_zset.value);
+        if d_zset.key_type != "zset"
+            || !zset_flat.contains("alpha")
+            || !zset_flat.contains("beta")
+            || !zset_flat.contains("10")
+            || !zset_flat.contains("20")
+        {
+            return Err(format!("ZSet 详情异常: {d_zset:?}"));
+        }
+
+        // L2 高危 FLUSHDB 拦截验证（绝不真正执行）
+        let blocked_flush = core
+            .redis_execute_command(RedisCommandInput {
+                connection_id: conn.id.clone(),
+                command: "FLUSHDB".to_string(),
+                confirmed: false,
+                confirm_phrase: None,
+            })
+            .await;
+        if !matches!(blocked_flush, Err(OxiError::RiskBlocked(_))) {
+            return Err(format!(
+                "期望未确认 FLUSHDB 被拦截，实际: {blocked_flush:?}"
+            ));
+        }
+        let blocked_flush_wrong = core
+            .redis_execute_command(RedisCommandInput {
+                connection_id: conn.id.clone(),
+                command: "FLUSHDB".to_string(),
+                confirmed: true,
+                confirm_phrase: Some("WRONG_PHRASE".to_string()),
+            })
+            .await;
+        if !matches!(blocked_flush_wrong, Err(OxiError::RiskBlocked(_))) {
+            return Err(format!(
+                "期望错误口令 FLUSHDB 被拦截，实际: {blocked_flush_wrong:?}"
+            ));
+        }
+
+        Ok(())
+    }
+    .await;
+
+    // 无论前置步骤成功或失败，始终 DEL 清理全部隔离测试键
+    let del_cmd = format!(
+        "DEL {}",
+        all_keys
+            .iter()
+            .map(|s| s.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let del_res = core
+        .redis_execute_command(RedisCommandInput {
+            connection_id: conn.id.clone(),
+            command: del_cmd,
+            confirmed: true,
+            confirm_phrase: None,
+        })
+        .await;
+    let remaining = core
+        .redis_scan_keys(RedisScanInput {
+            connection_id: conn.id.clone(),
+            pattern: format!("{prefix}:*"),
+            count: 50,
+        })
+        .await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    del_res.unwrap_or_else(|e| panic!("清理 Redis 临时测试键失败: {e}"));
+    let rem = remaining.unwrap_or_else(|e| panic!("复核 Redis 清理结果失败: {e}"));
+    assert!(rem.is_empty(), "Redis 清理后仍残留键: {rem:?}");
+    println!("[Redis] 已彻底清理 5 个临时测试键，复核残留=0");
+    if let Err(err) = flow_res {
+        panic!("Redis 真机实测失败: {err}");
+    }
+}
+
+// ===========================================================================
+// 3. 公网 / 真机 SSH（RSA 私钥）+ PTY + 主机监控 + SFTP 全链路测试
+// ===========================================================================
+
+#[tokio::test]
+#[ignore = "需通过环境变量注入真机 SSH 连接参数与私钥路径"]
+async fn live_ssh_and_sftp_full_flow() {
+    let host = env_required("OXI_LIVE_SSH_HOST");
+    let port: u16 = env_or("OXI_LIVE_SSH_PORT", "22")
+        .parse()
+        .expect("OXI_LIVE_SSH_PORT 必须是有效端口号");
+    let user = env_or("OXI_LIVE_SSH_USER", "root");
+    let key_path = env_required("OXI_LIVE_SSH_KEY_PATH");
+    let pem = std::fs::read_to_string(&key_path)
+        .unwrap_or_else(|e| panic!("读取私钥文件 `{key_path}` 失败: {e}"));
+    assert!(
+        pem.trim_start().starts_with("-----BEGIN"),
+        "私钥文件不是有效的 PEM / OpenSSH 私钥格式"
+    );
+
+    // 选取私钥正文一段特征字符（绝不打印出来），用于校验保险库磁盘零明文
+    let key_body_probe: String = pem
+        .lines()
+        .find(|l| !l.starts_with("-----") && l.trim().len() >= 40)
+        .map(|l| l.trim()[..40].to_string())
+        .expect("无法提取私钥正文探测片段");
+
+    let dir = unique_temp_dir("ssh");
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("LiveVault#Ssh2026").unwrap();
+
+    let target_name = "公网真机 SSH";
+
+    // 1. 裸 PEM 私钥形态保存并探测连通性
+    let conn = core
+        .save_connection(SaveConnectionInput {
+            id: None,
+            name: target_name.to_string(),
+            kind: ConnectionKind::Ssh,
+            env: EnvironmentTag::Dev,
+            host: host.clone(),
+            port,
+            username: Some(user.clone()),
+            database: None,
+            color: Some("#0F766E".to_string()),
+            notes: None,
+            secret_payload: Some(pem.clone()),
+        })
+        .unwrap();
+
+    let probe_raw = core.ssh_test_connection(&conn.id).await.unwrap();
+    println!(
+        "[SSH] 裸 PEM 探测成功: os={}, fingerprint={}, elapsed_ms={}",
+        probe_raw.remote_os, probe_raw.host_fingerprint, probe_raw.elapsed_ms
+    );
+    assert!(probe_raw.ok);
+    assert!(probe_raw.host_fingerprint.starts_with("SHA256:"));
+    assert!(
+        probe_raw.remote_os.to_lowercase().contains("linux"),
+        "远端 OS 不含 Linux: {}",
+        probe_raw.remote_os
+    );
+
+    // 2. 更新为结构化 JSON 私钥形态，并验证保险库磁盘零明文
+    let json_secret = json!({
+        "authType": "private_key",
+        "privateKey": pem,
+    })
+    .to_string();
+    core.save_connection(SaveConnectionInput {
+        id: Some(conn.id.clone()),
+        name: target_name.to_string(),
+        kind: ConnectionKind::Ssh,
+        env: EnvironmentTag::Dev,
+        host,
+        port,
+        username: Some(user),
+        database: None,
+        color: Some("#0F766E".to_string()),
+        notes: None,
+        secret_payload: Some(json_secret),
+    })
+    .unwrap();
+
+    let vault_bytes = std::fs::read(dir.join("oxihelm_vault.db")).unwrap();
+    assert_bytes_absent(&vault_bytes, &key_body_probe, "SSH 私钥正文");
+    println!("[SSH] 保险库磁盘零明文校验通过");
+
+    let probe_json = core.ssh_test_connection(&conn.id).await.unwrap();
+    assert!(probe_json.ok);
+    println!(
+        "[SSH] JSON 私钥形态探测成功: elapsed_ms={}",
+        probe_json.elapsed_ms
+    );
+
+    // 3. 无代理主机资源指标采集
+    let metrics = core.ssh_host_metrics(&conn.id).await.unwrap();
+    println!(
+        "[SSH] 主机指标: host={}, kernel={}, cores={}, mem={}/{}MB, load={}, disk={}, uptime={}",
+        metrics.hostname,
+        metrics.kernel,
+        metrics.cpu_cores,
+        metrics.mem_used_mb,
+        metrics.mem_total_mb,
+        metrics.load_avg,
+        metrics.disk_summary,
+        metrics.uptime
+    );
+    assert_ne!(metrics.hostname, "unknown");
+    assert_ne!(metrics.kernel, "unknown");
+    assert!(metrics.cpu_cores >= 1);
+    assert!(metrics.mem_total_mb > 0);
+    assert_ne!(metrics.disk_summary, "—");
+
+    // 4. 单次 Shell 执行与风控拦截
+    let exec_ok = core
+        .ssh_exec_command(SshExecInput {
+            connection_id: conn.id.clone(),
+            command: "uname -a && id".to_string(),
+            confirmed: false,
+            confirm_phrase: None,
+        })
+        .await
+        .unwrap();
+    println!(
+        "[SSH] L0 exec 成功: exit_code={}, elapsed_ms={}, stdout={}",
+        exec_ok.exit_code,
+        exec_ok.elapsed_ms,
+        exec_ok.stdout.trim()
+    );
+    assert_eq!(exec_ok.exit_code, 0);
+    assert!(exec_ok.stdout.contains("uid="));
+
+    let blocked_rm_unconfirmed = core
+        .ssh_exec_command(SshExecInput {
+            connection_id: conn.id.clone(),
+            command: "rm -rf /tmp/oxihelm_should_never_run".to_string(),
+            confirmed: false,
+            confirm_phrase: None,
+        })
+        .await;
+    assert!(matches!(
+        blocked_rm_unconfirmed,
+        Err(OxiError::RiskBlocked(_))
+    ));
+
+    let blocked_rm_wrong = core
+        .ssh_exec_command(SshExecInput {
+            connection_id: conn.id.clone(),
+            command: "rm -rf /tmp/oxihelm_should_never_run".to_string(),
+            confirmed: true,
+            confirm_phrase: Some("WRONG_PHRASE".to_string()),
+        })
+        .await;
+    assert!(matches!(blocked_rm_wrong, Err(OxiError::RiskBlocked(_))));
+
+    // 5. 交互式 PTY 终端闭环
+    let captured_out = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let closed_reason = Arc::new(Mutex::new(Option::<String>::None));
+    let out_cb = captured_out.clone();
+    let closed_cb = closed_reason.clone();
+
+    let opened = core
+        .ssh_open_terminal(
+            &conn.id,
+            120,
+            32,
+            Arc::new(move |bytes| {
+                if let Ok(mut buf) = out_cb.lock() {
+                    buf.extend_from_slice(&bytes);
+                }
+            }),
+            Arc::new(move |reason| {
+                if let Ok(mut slot) = closed_cb.lock() {
+                    *slot = Some(reason);
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(opened.host_fingerprint.starts_with("SHA256:"));
+
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    core.ssh_write_terminal(&opened.session_id, b"echo OXI_LIVE_PTY_OK_2026\n".to_vec())
+        .await
+        .unwrap();
+
+    let mut saw_marker = false;
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let text = {
+            let guard = captured_out.lock().unwrap();
+            String::from_utf8_lossy(&guard).into_owned()
+        };
+        if text.contains("OXI_LIVE_PTY_OK_2026") {
+            saw_marker = true;
+            break;
+        }
+    }
+    assert!(
+        saw_marker,
+        "10 秒内未在 PTY 输出中捕获标记 OXI_LIVE_PTY_OK_2026"
+    );
+
+    core.ssh_resize_terminal(&opened.session_id, 140, 40)
+        .await
+        .unwrap();
+    let _ = core
+        .ssh_write_terminal(&opened.session_id, b"exit\n".to_vec())
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    core.ssh_close_terminal(&opened.session_id).await.unwrap();
+
+    let mut closed_ok = false;
+    for _ in 0..20 {
+        if closed_reason.lock().unwrap().is_some() {
+            closed_ok = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let reason_text = closed_reason.lock().unwrap().clone().unwrap_or_default();
+    println!("[SSH] PTY 交互闭环通过: closed_reason={reason_text}");
+    assert!(closed_ok, "PTY 关闭回调未触发");
+
+    // 6. 真实 SFTP 全链路闭环（隔离于 /tmp/oxihelm_live_test_<suffix>）
+    let home = core.sftp_list_dir(&conn.id, "").await.unwrap();
+    println!(
+        "[SFTP] 家目录列举成功: cwd={}, entries={}",
+        home.cwd,
+        home.entries.len()
+    );
+    assert!(!home.cwd.is_empty());
+
+    let remote_dir = format!("/tmp/oxihelm_live_test_{}", unique_suffix());
+    let remote_txt = format!("{remote_dir}/hello.txt");
+    let remote_bin = format!("{remote_dir}/payload.bin");
+    let local_upload = dir.join("upload_payload.bin");
+    let local_download = dir.join("download_payload.bin");
+
+    core.sftp_mkdir(&conn.id, &remote_dir).await.unwrap();
+
+    let sftp_res: Result<(), String> = async {
+        // 写入文本文件风控拦截验证
+        let blocked_write = core
+            .sftp_write_text_file(SftpWriteTextInput {
+                connection_id: conn.id.clone(),
+                remote_path: remote_txt.clone(),
+                content: "blocked".to_string(),
+                confirmed: false,
+                confirm_phrase: None,
+            })
+            .await;
+        if !matches!(blocked_write, Err(OxiError::RiskBlocked(_))) {
+            return Err(format!(
+                "期望未确认 SFTP 写入被拦截，实际: {blocked_write:?}"
+            ));
+        }
+
+        // 确认后写入含中文 UTF-8 多行文本并读回校验
+        let sample_text = "OxiHelm 锈舵 SFTP 真机测试\n第二行: UTF-8 & 符号 <>&\"'\n";
+        core.sftp_write_text_file(SftpWriteTextInput {
+            connection_id: conn.id.clone(),
+            remote_path: remote_txt.clone(),
+            content: sample_text.to_string(),
+            confirmed: true,
+            confirm_phrase: None,
+        })
+        .await
+        .map_err(|e| format!("SFTP 写入文本失败: {e}"))?;
+
+        let read_back = core
+            .sftp_read_text_file(&conn.id, &remote_txt)
+            .await
+            .map_err(|e| format!("SFTP 读取文本失败: {e}"))?;
+        if read_back != sample_text {
+            return Err(format!(
+                "SFTP 文本回读不一致: len_expected={}, len_actual={}",
+                sample_text.len(),
+                read_back.len()
+            ));
+        }
+
+        // 本地生成 32KB 校验文件 -> 上传 -> 下载 -> 字节级校验
+        let payload: Vec<u8> = (0..(32 * 1024))
+            .map(|i| ((i * 31 + 17) % 251) as u8)
+            .collect();
+        std::fs::write(&local_upload, &payload)
+            .map_err(|e| format!("写入本地测试文件失败: {e}"))?;
+
+        let up_bytes = core
+            .sftp_upload_file(&conn.id, &local_upload.to_string_lossy(), &remote_bin)
+            .await
+            .map_err(|e| format!("SFTP 上传失败: {e}"))?;
+        let down_bytes = core
+            .sftp_download_file(&conn.id, &remote_bin, &local_download.to_string_lossy())
+            .await
+            .map_err(|e| format!("SFTP 下载失败: {e}"))?;
+        let downloaded =
+            std::fs::read(&local_download).map_err(|e| format!("读取下载文件失败: {e}"))?;
+        if up_bytes != payload.len() as u64
+            || down_bytes != payload.len() as u64
+            || downloaded != payload
+        {
+            return Err(format!(
+                "SFTP 32KB 二进制回环不一致: up={up_bytes}, down={down_bytes}, actual={}",
+                downloaded.len()
+            ));
+        }
+
+        // 列出隔离目录并检查权限格式
+        let listed = core
+            .sftp_list_dir(&conn.id, &remote_dir)
+            .await
+            .map_err(|e| format!("SFTP 列出测试目录失败: {e}"))?;
+        println!("[SFTP] 隔离目录内容: {:?}", listed.entries);
+        let txt_entry = listed
+            .entries
+            .iter()
+            .find(|e| e.name == "hello.txt")
+            .ok_or_else(|| "目录中未找到 hello.txt".to_string())?;
+        let bin_entry = listed
+            .entries
+            .iter()
+            .find(|e| e.name == "payload.bin")
+            .ok_or_else(|| "目录中未找到 payload.bin".to_string())?;
+        if !txt_entry.permissions.starts_with('-') || !txt_entry.permissions.contains('(') {
+            return Err(format!("Unix 权限格式异常: {}", txt_entry.permissions));
+        }
+        if bin_entry.size != payload.len() as u64 {
+            return Err(format!("远端文件大小不符: {}", bin_entry.size));
+        }
+
+        // L2 删除风控拦截验证（无口令/错口令）
+        let blocked_del = core
+            .sftp_delete(SftpDeleteInput {
+                connection_id: conn.id.clone(),
+                remote_path: remote_txt.clone(),
+                is_dir: false,
+                confirmed: true,
+                confirm_phrase: Some("WRONG_PHRASE".to_string()),
+            })
+            .await;
+        if !matches!(blocked_del, Err(OxiError::RiskBlocked(_))) {
+            return Err(format!(
+                "期望错误口令 SFTP 删除被拦截，实际: {blocked_del:?}"
+            ));
+        }
+
+        Ok(())
+    }
+    .await;
+
+    // 始终清理远端临时文件与目录
+    let del_txt = core
+        .sftp_delete(SftpDeleteInput {
+            connection_id: conn.id.clone(),
+            remote_path: remote_txt.clone(),
+            is_dir: false,
+            confirmed: true,
+            confirm_phrase: Some(target_name.to_string()),
+        })
+        .await;
+    let del_bin = core
+        .sftp_delete(SftpDeleteInput {
+            connection_id: conn.id.clone(),
+            remote_path: remote_bin.clone(),
+            is_dir: false,
+            confirmed: true,
+            confirm_phrase: Some(target_name.to_string()),
+        })
+        .await;
+    let del_dir = core
+        .sftp_delete(SftpDeleteInput {
+            connection_id: conn.id.clone(),
+            remote_path: remote_dir.clone(),
+            is_dir: true,
+            confirmed: true,
+            confirm_phrase: Some(target_name.to_string()),
+        })
+        .await;
+
+    // 确认目录已彻底删除
+    let check_gone = core.sftp_list_dir(&conn.id, &remote_dir).await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    if let Err(err) = sftp_res {
+        eprintln!("[SFTP] 清理结果: del_txt={del_txt:?}, del_bin={del_bin:?}, del_dir={del_dir:?}");
+        panic!("SFTP 真机实测失败: {err}");
+    }
+    del_txt.unwrap_or_else(|e| panic!("删除远端临时文本文件失败: {e}"));
+    del_bin.unwrap_or_else(|e| panic!("删除远端临时二进制文件失败: {e}"));
+    del_dir.unwrap_or_else(|e| panic!("删除远端临时目录失败: {e}"));
+    assert!(check_gone.is_err(), "删除后仍可列举临时目录 `{remote_dir}`");
+    println!("[SFTP] 已彻底清理远端临时目录 `{remote_dir}`，复核零残留");
+}
