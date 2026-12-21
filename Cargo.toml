@@ -48,6 +48,9 @@ sqlparser = "0.53"
 tokio = { version = "1", features = ["full"] }
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "charset", "http2", "system-proxy", "json", "gzip"] }
 mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "native-tls-tls"] }
+tokio-postgres = { version = "0.7", features = ["runtime", "with-serde_json-1", "with-chrono-0_4", "with-uuid-1"] }
+postgres-native-tls = "0.5"
+native-tls = "0.2"
 redis = { version = "1", default-features = false, features = ["tokio-comp", "tokio-native-tls-comp"] }
 # SSH / SFTP 纯 Rust 引擎（显式使用 ring 后端，避免 Windows 下触发 aws-lc-rs/cmake）
 russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }

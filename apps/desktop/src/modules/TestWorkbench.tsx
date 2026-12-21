@@ -4,6 +4,7 @@ import {
   Code2,
   FileCode2,
   Gauge,
+  ListChecks,
   Plus,
   Radar,
   Save,
@@ -15,6 +16,7 @@ import { RiskConfirmModal } from "../components/RiskConfirmModal";
 import { oxiBridge } from "../lib/bridge";
 import { LoadTestPanel, type LoadTestDraft } from "./LoadTestPanel";
 import { MitmCapturePanel } from "./MitmCapturePanel";
+import { TestSuitePanel, type TestSuiteDraft } from "./TestSuitePanel";
 import type {
   CapturedHttpDetail,
   EnvironmentTag,
@@ -46,8 +48,9 @@ const METHOD_COLOR: Record<string, string> = {
  * 测试实验室：真实 HTTP API 请求调试、cURL 导入导出与 AES-256-GCM 加密集合管理。
  */
 export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
-  const [testMode, setTestMode] = useState<"api" | "capture" | "loadtest">("api");
+  const [testMode, setTestMode] = useState<"api" | "capture" | "loadtest" | "suite">("api");
   const [loadDraft, setLoadDraft] = useState<LoadTestDraft | null>(null);
+  const [suiteDraft, setSuiteDraft] = useState<TestSuiteDraft | null>(null);
   const [savedList, setSavedList] = useState<SavedHttpRequest[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [folder, setFolder] = useState("默认集合");
@@ -275,6 +278,22 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
     onNotify("已将当前 API 请求载入并发压测面板");
   };
 
+  const handleSendToTestSuite = () => {
+    setSuiteDraft((prev) => ({
+      version: (prev?.version ?? 0) + 1,
+      name: name.trim() || "接口用例",
+      method,
+      url: url.trim(),
+      headers: headers.map((h) => ({ ...h })),
+      body,
+      sampleStatus: response?.status ?? null,
+      sampleBody: response?.body ?? null,
+      env,
+    }));
+    setTestMode("suite");
+    onNotify("已将当前 API 请求载入自动化用例面板");
+  };
+
   const filterReplayHeaders = (raw: HttpHeader[]): HttpHeader[] => {
     const skip = new Set([
       "host",
@@ -356,16 +375,39 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
           <Gauge className="h-3.5 w-3.5" />
           并发压测
         </button>
+        <button
+          type="button"
+          onClick={() => setTestMode("suite")}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 font-medium transition ${
+            testMode === "suite"
+              ? "bg-[#E06C3A]/15 text-[#E06C3A]"
+              : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+          }`}
+        >
+          <ListChecks className="h-3.5 w-3.5" />
+          自动化用例
+        </button>
       </div>
       <span className="text-[10px] text-slate-500">
         {testMode === "loadtest"
           ? "Rust 原生异步连接池压测 · 支持 P50/P95/P99 与 Markdown 报告"
           : testMode === "capture"
             ? "纯 Rust ring 本地 MITM 代理 · 一键回放 API 与并发压测"
-            : "AES-256-GCM 加密集合 · 支持 cURL 双向转换"}
+            : testMode === "suite"
+              ? "离线启发式 + 脱敏 BYOK AI 用例生成 · 8 类断言与 Markdown 报告"
+              : "AES-256-GCM 加密集合 · 支持 cURL 双向转换"}
       </span>
     </div>
   );
+
+  if (testMode === "suite") {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {modeSwitchBar}
+        <TestSuitePanel draft={suiteDraft} onNotify={onNotify} />
+      </div>
+    );
+  }
 
   if (testMode === "capture") {
     return (
@@ -508,6 +550,14 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
             >
               <Gauge className="h-3.5 w-3.5 text-[#E06C3A]" />
               加入压测
+            </button>
+            <button
+              type="button"
+              onClick={handleSendToTestSuite}
+              className="flex items-center gap-1 rounded-md border border-slate-700 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-800"
+            >
+              <ListChecks className="h-3.5 w-3.5 text-sky-400" />
+              生成用例
             </button>
             <button
               type="button"

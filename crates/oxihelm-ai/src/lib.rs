@@ -5,7 +5,9 @@
 
 pub mod client;
 
-pub use client::{chat_completion, extract_suggested_actions, test_provider_connection};
+pub use client::{
+    chat_completion, extract_suggested_actions, generate_ai_test_cases, test_provider_connection,
+};
 
 use oxihelm_types::{ActionDomain, EnvironmentTag, RiskAssessInput, RiskAssessment, RiskLevel};
 use sqlparser::ast::Statement;
@@ -421,6 +423,28 @@ fn assess_http(cmd: &str, env: EnvironmentTag, target_name: &str) -> RiskAssessm
         return finalize_assessment(level, env, target_name, reasons, actions);
     }
 
+    // 自动化测试套件伪命令协议：TESTSUITE <READONLY|WRITE> CASES=<N> <FIRST_URL>
+    if first == "TESTSUITE" {
+        let mode_tok = tokens
+            .get(1)
+            .map(|s| s.to_uppercase())
+            .unwrap_or_else(|| "READONLY".to_string());
+        let mut level = RiskLevel::L0ReadOnly;
+        let mut reasons = Vec::new();
+        let actions = vec!["TESTSUITE".to_string(), mode_tok.clone()];
+
+        if mode_tok == "WRITE" {
+            bump(&mut level, RiskLevel::L1WriteChange);
+            reasons.push("批量自动化用例包含非只读写入接口，需二次确认".to_string());
+        }
+        if env.is_production() {
+            bump(&mut level, RiskLevel::L1WriteChange);
+            reasons.push("禁止在生产环境（PROD）未授权直接运行批量自动化测试套件".to_string());
+        }
+
+        return finalize_assessment(level, env, target_name, reasons, actions);
+    }
+
     let method = first;
     let mut level = RiskLevel::L0ReadOnly;
     let mut reasons = Vec::new();
@@ -736,6 +760,124 @@ mod tests {
         assert_eq!(reply.actions.len(), 1);
         assert_eq!(reply.actions[0].domain, ActionDomain::Shell);
         assert_eq!(reply.actions[0].assessment.level, RiskLevel::L0ReadOnly);
+
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn test_http_testsuite_risk_guard() {
+        let dev_ro = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Http,
+            command: "TESTSUITE READONLY CASES=4 https://dev.example.com/health".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "健康套件".to_string(),
+        });
+        assert_eq!(dev_ro.level, RiskLevel::L0ReadOnly);
+        assert!(!dev_ro.requires_confirmation);
+
+        let dev_write = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Http,
+            command: "TESTSUITE WRITE CASES=4 https://dev.example.com/orders".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "订单套件".to_string(),
+        });
+        assert_eq!(dev_write.level, RiskLevel::L1WriteChange);
+        assert!(dev_write.requires_confirmation);
+
+        let prod_ro = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Http,
+            command: "TESTSUITE READONLY CASES=4 https://prod.example.com/health".to_string(),
+            env: EnvironmentTag::Prod,
+            target_name: "线上回归".to_string(),
+        });
+        assert_eq!(prod_ro.level, RiskLevel::L2Destructive);
+        assert_eq!(prod_ro.required_confirm_phrase.as_deref(), Some("线上回归"));
+    }
+
+    #[tokio::test]
+    async fn test_ai_generate_test_cases_redacts_secret_headers() {
+        use oxihelm_types::{
+            AiConfigView, AiProviderKind, AssertionKind, GenerateTestCasesInput, HttpHeader,
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 8192];
+            let n = sock.read(&mut buf).await.unwrap();
+            let raw_req = String::from_utf8_lossy(&buf[..n]);
+            assert!(!raw_req.contains("super-secret-token"), "敏感请求头泄露！");
+            assert!(raw_req.contains("***REDACTED***"));
+
+            let inner_cases = serde_json::json!([
+                {
+                    "name": "正向鉴权查询",
+                    "category": "positive",
+                    "description": "携带有效令牌正常返回",
+                    "method": "GET",
+                    "url": "http://127.0.0.1:9999/orders",
+                    "headers": [{"key": "Authorization", "value": "***REDACTED***", "enabled": true}],
+                    "body": null,
+                    "assertions": [{"kind": "status_equals", "target": null, "expected": "200"}]
+                }
+            ])
+            .to_string();
+            let content = format!("```json\n{inner_cases}\n```");
+            let body = serde_json::json!({
+                "model": "mock-gpt",
+                "choices": [{"message": {"role": "assistant", "content": content}}]
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let cfg = AiConfigView {
+            provider: AiProviderKind::Custom,
+            base_url: format!("http://{addr}/v1"),
+            model: "mock-gpt".to_string(),
+            temperature: 0.2,
+            has_api_key: true,
+            api_key_masked: Some("sk-***".to_string()),
+        };
+
+        let res = generate_ai_test_cases(
+            &cfg,
+            Some("sk-mock"),
+            &GenerateTestCasesInput {
+                name: "订单列表".to_string(),
+                method: "GET".to_string(),
+                url: "http://127.0.0.1:9999/orders".to_string(),
+                headers: vec![HttpHeader {
+                    key: "Authorization".to_string(),
+                    value: "Bearer super-secret-token".to_string(),
+                    enabled: true,
+                }],
+                body: None,
+                sample_response_status: Some(200),
+                sample_response_body: Some(r#"{"ok":true}"#.to_string()),
+                use_ai: true,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(res.source, "ai");
+        assert_eq!(res.cases.len(), 1);
+        assert_eq!(res.cases[0].assertions[0].kind, AssertionKind::StatusEquals);
+        assert_eq!(
+            res.cases[0].headers[0].value, "Bearer super-secret-token",
+            "本地应无痕回填原凭证便于执行"
+        );
+        assert!(res.notice.unwrap_or_default().contains("脱敏"));
 
         server.await.unwrap();
     }

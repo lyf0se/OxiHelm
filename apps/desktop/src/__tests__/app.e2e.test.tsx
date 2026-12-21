@@ -56,6 +56,34 @@ function evalRisk(input: RiskAssessInput): RiskAssessment {
     };
   }
 
+  if ((tokens[0] || "").toUpperCase() === "TESTSUITE") {
+    const modeTok = (tokens[1] || "READONLY").toUpperCase();
+    const isWrite = modeTok === "WRITE";
+    const level =
+      input.env === "prod"
+        ? "l2_destructive"
+        : isWrite
+          ? "l1_write_change"
+          : "l0_read_only";
+    return {
+      level,
+      summary:
+        level === "l2_destructive"
+          ? "高危破坏性操作（红线拦截）"
+          : level === "l1_write_change"
+            ? "数据变更操作（需二次确认）"
+            : "只读安全操作",
+      reasons: [
+        level === "l2_destructive"
+          ? "禁止在生产环境运行未授权测试套件"
+          : "自动化测试套件风险评估",
+      ],
+      requiresConfirmation: level !== "l0_read_only",
+      requiredConfirmPhrase: level === "l2_destructive" ? input.targetName : null,
+      detectedActions: ["TESTSUITE", modeTok],
+    };
+  }
+
   const upper = input.command.toUpperCase();
   const isDestructive =
     upper.includes("DROP ") ||
@@ -116,6 +144,8 @@ const mocks = vi.hoisted(() => ({
   mitmListEntries: vi.fn(),
   mitmGetEntryDetail: vi.fn(),
   mitmClearEntries: vi.fn(async () => 1),
+  testGenerateCases: vi.fn(),
+  testRunSuite: vi.fn(),
 }));
 
 vi.mock("../lib/bridge", () => ({
@@ -432,6 +462,8 @@ vi.mock("../lib/bridge", () => ({
     mitmListEntries: mocks.mitmListEntries,
     mitmGetEntryDetail: mocks.mitmGetEntryDetail,
     mitmClearEntries: mocks.mitmClearEntries,
+    testGenerateCases: mocks.testGenerateCases,
+    testRunSuite: mocks.testRunSuite,
     aiChat: vi.fn(async () => ({
       reply: "建议先查询表数据：",
       model: "deepseek-chat",
@@ -1010,5 +1042,129 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     await user.click(await screen.findByRole("button", { name: "加入压测" }));
     expect(await screen.findByDisplayValue("https://api.demo.local/v1/orders")).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: "开始压测" })).toBeInTheDocument();
+  });
+
+  it("10. PostgreSQL 开发工作台与测试实验室 AI/离线自动化用例断言闭环", async () => {
+    state.connections = [
+      {
+        id: "pg-1",
+        name: "分析库PG",
+        kind: "postgres",
+        env: "dev",
+        host: "127.0.0.1",
+        port: 5432,
+        username: "postgres",
+        database: "analytics",
+        color: "#336791",
+        notes: null,
+        hasSecret: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    ];
+    mocks.dbExecuteQuery.mockResolvedValue({
+      columns: ["id", "amt"],
+      rows: [[1, "12345.60"]],
+      affectedRows: 0,
+      elapsedMs: 9,
+      truncated: false,
+      message: "查询成功，返回 1 行",
+    });
+    mocks.testGenerateCases.mockResolvedValue({
+      source: "offline_template",
+      model: null,
+      notice: "已通过纯本地离线启发式引擎生成 2 条标准用例",
+      cases: [
+        {
+          id: "tc-1",
+          name: "接口 · 正向基准",
+          category: "positive",
+          description: "校验 200 OK",
+          method: "GET",
+          url: "https://httpbin.org/get",
+          headers: [],
+          body: null,
+          assertions: [{ kind: "status_in_range", target: null, expected: "200..299" }],
+        },
+      ],
+    });
+    mocks.testRunSuite.mockResolvedValue({
+      suiteName: "未命名请求 · 自动化套件",
+      totalCases: 1,
+      passedCases: 1,
+      failedCases: 0,
+      passRatePct: 100,
+      totalElapsedMs: 36,
+      markdownReport: "# OxiHelm API 自动化测试报告\n\n通过率：100.00%",
+      results: [
+        {
+          caseId: "tc-1",
+          caseName: "接口 · 正向基准",
+          category: "positive",
+          method: "GET",
+          url: "https://httpbin.org/get",
+          passed: true,
+          status: 200,
+          elapsedMs: 36,
+          error: null,
+          responsePreview: '{"ok":true}',
+          assertionResults: [
+            {
+              assertion: { kind: "status_in_range", target: null, expected: "200..299" },
+              passed: true,
+              actual: "200",
+              message: "状态码 200 落在 200..299 范围内",
+            },
+          ],
+        },
+      ],
+    });
+
+    const user = userEvent.setup();
+    await unlockFreshApp(user);
+
+    // 1. 开发工作台选择 PostgreSQL 连接 -> 测试连接加载表树并点击表执行查询
+    await user.click(screen.getByRole("button", { name: "开发" }));
+    await user.click(await screen.findByText("分析库PG"));
+    await user.click(await screen.findByRole("button", { name: "测试连接" }));
+    expect(await screen.findByText("users")).toBeInTheDocument();
+    await user.click(screen.getByText("users"));
+    expect(await screen.findByText("12345.60")).toBeInTheDocument();
+    expect(mocks.dbExecuteQuery).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sql: 'SELECT * FROM "users" LIMIT 100;',
+      }),
+    );
+
+    // 2. 测试实验室 -> 一键生成用例 -> 离线生成并执行断言
+    await user.click(screen.getByRole("button", { name: "测试" }));
+    await user.click(await screen.findByRole("button", { name: "生成用例" }));
+    await user.click(await screen.findByRole("button", { name: "本地模板生成" }));
+    expect(await screen.findByDisplayValue("接口 · 正向基准")).toBeInTheDocument();
+
+    // DEV 只读直接执行
+    await user.click(screen.getByRole("button", { name: "执行全部用例" }));
+    expect(await screen.findByText("通过率 100.00%")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "复制 Markdown 报告" })).toBeInTheDocument();
+
+    // 切换 PROD 红线再次执行 -> 必须弹出 L2 口令锁
+    await user.selectOptions(screen.getByLabelText("测试套件环境"), "prod");
+    await user.click(screen.getByRole("button", { name: "执行全部用例" }));
+    const unlockBtn = await screen.findByRole("button", { name: "确认解锁并执行高危操作" });
+    expect(unlockBtn).toBeDisabled();
+    await user.type(
+      screen.getByPlaceholderText("请输入 未命名请求 · 自动化套件"),
+      "未命名请求 · 自动化套件",
+    );
+    await user.click(unlockBtn);
+    await waitFor(() =>
+      expect(mocks.testRunSuite).toHaveBeenCalledWith(
+        expect.objectContaining({
+          env: "prod",
+          confirmed: true,
+          confirmPhrase: "未命名请求 · 自动化套件",
+        }),
+      ),
+    );
   });
 });

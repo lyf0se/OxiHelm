@@ -13,14 +13,15 @@ use oxihelm_types::{
     ConnectionSummary, DbQueryInput, DbQueryResult, DbSchemaTree, DbTestResult,
     DockerContainerActionInput, DockerContainerLogsInput, DockerContainerLogsResult,
     DockerContainerSummary, DockerImageSummary, DockerOverview, DockerRemoveImageInput,
-    HashDigestResult, HostMetricsSnapshot, HttpRequestInput, HttpResponseResult, JwtDecodeResult,
-    KillProcessInput, KillProcessResult, LoadTestInput, LoadTestResult, MitmCaInfo, MitmListFilter,
-    MitmProxyStatus, MitmStartInput, ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo,
-    RedisCommandInput, RedisCommandResult, RedisKeyDetail, RedisKeyEntry, RedisScanInput,
-    RiskAssessInput, RiskAssessment, SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput,
-    SaveTotpInput, SavedHttpRequest, SftpDeleteInput, SftpListResult, SftpWriteTextInput,
-    SshExecInput, SshExecResult, SshTerminalOpened, SshTestResult, TcpProbeResult, TotpAccountView,
-    TotpCodeSnapshot, VaultStatus,
+    GenerateTestCasesInput, GenerateTestCasesResult, HashDigestResult, HostMetricsSnapshot,
+    HttpRequestInput, HttpResponseResult, JwtDecodeResult, KillProcessInput, KillProcessResult,
+    LoadTestInput, LoadTestResult, MitmCaInfo, MitmListFilter, MitmProxyStatus, MitmStartInput,
+    ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo, RedisCommandInput, RedisCommandResult,
+    RedisKeyDetail, RedisKeyEntry, RedisScanInput, RiskAssessInput, RiskAssessment,
+    RunTestSuiteInput, SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput, SaveTotpInput,
+    SavedHttpRequest, SftpDeleteInput, SftpListResult, SftpWriteTextInput, SshExecInput,
+    SshExecResult, SshTerminalOpened, SshTestResult, TcpProbeResult, TestSuiteRunResult,
+    TotpAccountView, TotpCodeSnapshot, VaultStatus,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -276,6 +277,34 @@ fn mitm_get_entry_detail(
 #[tauri::command]
 fn mitm_clear_entries(state: State<'_, AppState>) -> usize {
     state.core.mitm_clear_entries()
+}
+
+// ---------------------------------------------------------------------------
+// AI / 离线自动化测试用例生成与断言执行 IPC 命令（Phase 2.5）
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+async fn test_generate_cases(
+    state: State<'_, AppState>,
+    input: GenerateTestCasesInput,
+) -> Result<GenerateTestCasesResult, String> {
+    state
+        .core
+        .test_generate_cases(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn test_run_suite(
+    state: State<'_, AppState>,
+    input: RunTestSuiteInput,
+) -> Result<TestSuiteRunResult, String> {
+    state
+        .core
+        .test_run_suite(input)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -730,6 +759,8 @@ pub fn run() {
             mitm_list_entries,
             mitm_get_entry_detail,
             mitm_clear_entries,
+            test_generate_cases,
+            test_run_suite,
             ssh_test_connection,
             ssh_open_terminal,
             ssh_write_terminal,

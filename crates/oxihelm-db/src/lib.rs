@@ -1,6 +1,7 @@
-//! OxiHelm 数据库与缓存真实驱动引擎（Phase 1：SQLite / MySQL / Redis）。
+//! OxiHelm 数据库与缓存真实驱动引擎（SQLite / MySQL / PostgreSQL / Redis）。
 
 pub mod mysql;
+pub mod postgres;
 pub mod redis_driver;
 pub mod sqlite;
 
@@ -9,10 +10,11 @@ use oxihelm_types::{
     OxiResult, RedisCommandResult, RedisKeyDetail, RedisKeyEntry,
 };
 
-/// Phase 1 首期支持的数据库引擎清单。
+/// 当前已支持的数据库与缓存引擎清单。
 pub fn supported_engines() -> &'static [ConnectionKind] {
     &[
         ConnectionKind::Mysql,
+        ConnectionKind::Postgres,
         ConnectionKind::Sqlite,
         ConnectionKind::Redis,
     ]
@@ -26,6 +28,7 @@ pub async fn test_connection(
     match conn_info.kind {
         ConnectionKind::Sqlite => sqlite::test_connection(conn_info.host.clone()).await,
         ConnectionKind::Mysql => mysql::test_connection(conn_info, secret).await,
+        ConnectionKind::Postgres => postgres::test_connection(conn_info, secret).await,
         ConnectionKind::Redis => redis_driver::test_connection(conn_info, secret).await,
         other => Err(OxiError::NotImplemented(format!(
             "当前版本暂未接入 {other:?} 实时驱动，规划于后续阶段"
@@ -41,6 +44,7 @@ pub async fn fetch_schema_tree(
     match conn_info.kind {
         ConnectionKind::Sqlite => sqlite::fetch_schema_tree(conn_info.host.clone()).await,
         ConnectionKind::Mysql => mysql::fetch_schema_tree(conn_info, secret).await,
+        ConnectionKind::Postgres => postgres::fetch_schema_tree(conn_info, secret).await,
         other => Err(OxiError::NotImplemented(format!(
             "{other:?} 不支持关系型 Schema 对象树"
         ))),
@@ -59,6 +63,7 @@ pub async fn execute_sql(
             sqlite::execute_query(conn_info.host.clone(), sql.to_string()).await
         }
         ConnectionKind::Mysql => mysql::execute_query(conn_info, secret, database, sql).await,
+        ConnectionKind::Postgres => postgres::execute_query(conn_info, secret, database, sql).await,
         other => Err(OxiError::NotImplemented(format!(
             "{other:?} 不支持 SQL 执行接口"
         ))),

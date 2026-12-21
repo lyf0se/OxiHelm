@@ -110,11 +110,20 @@ export function DevWorkbench({ connection, onNotify }: DevWorkbenchProps) {
       setSqlText("SELECT name, type FROM sqlite_master WHERE type IN ('table','view');");
     } else if (connection?.kind === "mysql") {
       setSqlText("SELECT VERSION() AS version, DATABASE() AS current_db;");
+    } else if (connection?.kind === "postgres") {
+      setSqlText("SELECT version() AS version, current_database() AS current_db;");
     }
   }, [connection?.id, connection?.kind, connection?.database]);
 
   const handleLoadSchema = useCallback(async () => {
-    if (!connection || (connection.kind !== "sqlite" && connection.kind !== "mysql")) return;
+    if (
+      !connection ||
+      (connection.kind !== "sqlite" &&
+        connection.kind !== "mysql" &&
+        connection.kind !== "postgres")
+    ) {
+      return;
+    }
     setLoadingSchema(true);
     setError(null);
     try {
@@ -161,7 +170,11 @@ export function DevWorkbench({ connection, onNotify }: DevWorkbenchProps) {
       const res = await oxiBridge.dbTestConnection(connection.id);
       setTestInfo(res);
       onNotify(res.message);
-      if (connection.kind === "sqlite" || connection.kind === "mysql") {
+      if (
+        connection.kind === "sqlite" ||
+        connection.kind === "mysql" ||
+        connection.kind === "postgres"
+      ) {
         await handleLoadSchema();
       } else if (connection.kind === "redis") {
         await handleScanRedis();
@@ -335,8 +348,9 @@ export function DevWorkbench({ connection, onNotify }: DevWorkbenchProps) {
           <Database className="mx-auto mb-3 h-10 w-10 text-[#E06C3A]/80" />
           <h3 className="text-base font-semibold text-slate-100">请选择或新建一个数据库连接</h3>
           <p className="mt-2 text-xs leading-relaxed text-slate-400">
-            在左侧栏点击「新建」，添加本地 <strong>SQLite 文件</strong>、<strong>MySQL</strong> 或{" "}
-            <strong>Redis</strong> 连接后即可实时浏览对象树、查询数据与执行命令。
+            在左侧栏点击「新建」，添加本地 <strong>SQLite 文件</strong>、<strong>MySQL</strong>、{" "}
+            <strong>PostgreSQL</strong> 或 <strong>Redis</strong>{" "}
+            连接后即可实时浏览对象树、查询数据与执行命令。
           </p>
         </div>
       </div>
@@ -344,7 +358,10 @@ export function DevWorkbench({ connection, onNotify }: DevWorkbenchProps) {
   }
 
   const isSupported =
-    connection.kind === "sqlite" || connection.kind === "mysql" || connection.kind === "redis";
+    connection.kind === "sqlite" ||
+    connection.kind === "mysql" ||
+    connection.kind === "postgres" ||
+    connection.kind === "redis";
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -403,7 +420,7 @@ export function DevWorkbench({ connection, onNotify }: DevWorkbenchProps) {
       {!isSupported ? (
         <div className="flex flex-1 items-center justify-center p-6 text-xs text-slate-400">
           当前连接类型 <code className="mx-1 font-mono text-slate-200">{connection.kind}</code>{" "}
-          将在后续阶段接入实时驱动，Phase 1.1 已支持 SQLite、MySQL 与 Redis。
+          将在后续阶段接入实时驱动，当前已支持 SQLite、MySQL、PostgreSQL 与 Redis。
         </div>
       ) : connection.kind === "redis" ? (
         /* ========================== Redis 工作台 ========================== */
@@ -582,7 +599,12 @@ export function DevWorkbench({ connection, onNotify }: DevWorkbenchProps) {
                                   const qIdent =
                                     connection.kind === "mysql"
                                       ? `\`${db.name}\`.\`${tbl.name}\``
-                                      : `"${tbl.name}"`;
+                                      : connection.kind === "postgres"
+                                        ? tbl.name
+                                            .split(".")
+                                            .map((seg) => `"${seg}"`)
+                                            .join(".")
+                                        : `"${tbl.name}"`;
                                   const nextSql = `SELECT * FROM ${qIdent} LIMIT 100;`;
                                   setActiveDatabase(db.name);
                                   setSqlText(nextSql);
@@ -623,7 +645,7 @@ export function DevWorkbench({ connection, onNotify }: DevWorkbenchProps) {
                     快捷键 Ctrl+Enter · 选中片段只执行选中内容
                   </span>
                 </div>
-                {connection.kind === "mysql" && (
+                {(connection.kind === "mysql" || connection.kind === "postgres") && (
                   <input
                     type="text"
                     value={activeDatabase}

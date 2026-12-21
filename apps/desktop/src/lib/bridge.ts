@@ -19,6 +19,8 @@ import type {
   DockerImageSummary,
   DockerOverview,
   DockerRemoveImageInput,
+  GenerateTestCasesInput,
+  GenerateTestCasesResult,
   HashDigestResult,
   HostMetricsSnapshot,
   HttpRequestInput,
@@ -42,6 +44,7 @@ import type {
   RedisScanInput,
   RiskAssessInput,
   RiskAssessment,
+  RunTestSuiteInput,
   SaveAiConfigInput,
   SaveConnectionInput,
   SaveHttpRequestInput,
@@ -55,6 +58,7 @@ import type {
   SshTerminalOpened,
   SshTestResult,
   TcpProbeResult,
+  TestSuiteRunResult,
   TotpAccountView,
   TotpCodeSnapshot,
   VaultStatus,
@@ -140,6 +144,36 @@ function mockAssessRisk(input: RiskAssessInput): RiskAssessment {
     };
   }
 
+  // 完整镜像 Rust 侧 TESTSUITE 风控红线规则
+  if (first === "TESTSUITE") {
+    const modeTok = (tokens[1] || "READONLY").toUpperCase();
+    const isWrite = modeTok === "WRITE";
+    let level: RiskAssessment["level"] = "l0_read_only";
+    const reasons: string[] = [];
+    if (isWrite) {
+      level = "l1_write_change";
+      reasons.push("批量自动化用例包含非只读写入接口，需二次确认");
+    }
+    if (input.env === "prod") {
+      level = "l2_destructive";
+      reasons.push("禁止在生产环境（PROD）未授权直接运行批量自动化测试套件");
+    }
+    return {
+      level,
+      summary:
+        level === "l2_destructive"
+          ? "高危破坏性操作（红线拦截）"
+          : level === "l1_write_change"
+            ? "数据变更操作（需二次确认）"
+            : "只读安全操作（预览模式）",
+      reasons: reasons.length > 0 ? reasons : ["全部用例均为非生产环境只读请求"],
+      requiresConfirmation: level !== "l0_read_only",
+      requiredConfirmPhrase:
+        level === "l2_destructive" ? input.targetName || "CONFIRM" : null,
+      detectedActions: ["TESTSUITE", modeTok],
+    };
+  }
+
   const upper = input.command.toUpperCase();
   const isDestructive =
     upper.includes("DROP ") ||
@@ -221,9 +255,10 @@ export const oxiBridge = {
         {
           id: "dev-db",
           name: "开发工作台（数据库 & Redis）",
-          phase: "Phase 1.1",
+          phase: "Phase 2.5",
           ready: true,
-          description: "已接入 SQLite / MySQL / Redis 连通探测、对象树、SQL 与键空间执行",
+          description:
+            "已接入 4 种高频引擎（MySQL / PostgreSQL / SQLite / Redis）连通探测、对象树、SQL 与键空间执行",
         },
         {
           id: "ops-ssh",
@@ -234,11 +269,11 @@ export const oxiBridge = {
         },
         {
           id: "test-api",
-          name: "测试实验室（抓包 / API / 压测）",
-          phase: "Phase 2.4",
+          name: "测试实验室（抓包 / API / 压测 / 用例）",
+          phase: "Phase 2.5",
           ready: true,
           description:
-            "已打通本地 MITM HTTPS 抓包 → 一键回放 API / cURL → 高并发压测与分位报告全链路",
+            "已打通 MITM 抓包 → API 调试 → 高并发压测 → AI/离线自动化用例与断言报告四步闭环",
         },
         {
           id: "toolbox",
@@ -723,5 +758,18 @@ export const oxiBridge = {
   async mitmClearEntries(): Promise<number> {
     if (!isTauriRuntime()) return 0;
     return invoke<number>("mitm_clear_entries");
+  },
+
+  // -------------------------------------------------------------------------
+  // AI / 离线自动化测试用例生成与断言执行器（Phase 2.5）
+  // -------------------------------------------------------------------------
+  async testGenerateCases(input: GenerateTestCasesInput): Promise<GenerateTestCasesResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<GenerateTestCasesResult>("test_generate_cases", { input });
+  },
+
+  async testRunSuite(input: RunTestSuiteInput): Promise<TestSuiteRunResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<TestSuiteRunResult>("test_run_suite", { input });
   },
 };

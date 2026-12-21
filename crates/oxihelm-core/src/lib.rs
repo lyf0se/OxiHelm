@@ -5,7 +5,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use oxihelm_ai::{assess_command_risk, chat_completion, test_provider_connection};
+use oxihelm_ai::{
+    assess_command_risk, chat_completion, generate_ai_test_cases, test_provider_connection,
+};
 use oxihelm_ops::SshSessionManager;
 use oxihelm_test::MitmProxyManager;
 use oxihelm_types::{
@@ -13,15 +15,16 @@ use oxihelm_types::{
     CapturedHttpSummary, ConnectionSummary, DbQueryInput, DbQueryResult, DbSchemaTree,
     DbTestResult, DockerContainerAction, DockerContainerActionInput, DockerContainerLogsInput,
     DockerContainerLogsResult, DockerContainerSummary, DockerImageSummary, DockerOverview,
-    DockerRemoveImageInput, EnvironmentTag, HashDigestResult, HostMetricsSnapshot,
-    HttpRequestInput, HttpResponseResult, JwtDecodeResult, KillProcessInput, KillProcessResult,
-    LoadTestInput, LoadTestResult, MitmCaInfo, MitmListFilter, MitmProxyStatus, MitmStartInput,
-    ModuleCapability, OxiError, OxiResult, ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo,
-    RedisCommandInput, RedisCommandResult, RedisKeyDetail, RedisKeyEntry, RedisScanInput,
-    RiskAssessInput, RiskAssessment, RiskLevel, SaveAiConfigInput, SaveConnectionInput,
-    SaveHttpRequestInput, SaveTotpInput, SavedHttpRequest, SftpDeleteInput, SftpListResult,
-    SftpWriteTextInput, SshExecInput, SshExecResult, SshTerminalOpened, SshTestResult,
-    TcpProbeResult, TotpAccountView, TotpCodeSnapshot, VaultStatus,
+    DockerRemoveImageInput, EnvironmentTag, GenerateTestCasesInput, GenerateTestCasesResult,
+    HashDigestResult, HostMetricsSnapshot, HttpRequestInput, HttpResponseResult, JwtDecodeResult,
+    KillProcessInput, KillProcessResult, LoadTestInput, LoadTestResult, MitmCaInfo, MitmListFilter,
+    MitmProxyStatus, MitmStartInput, ModuleCapability, OxiError, OxiResult, ParsedOtpAuthUri,
+    PasswordGenOptions, PortProcessInfo, RedisCommandInput, RedisCommandResult, RedisKeyDetail,
+    RedisKeyEntry, RedisScanInput, RiskAssessInput, RiskAssessment, RiskLevel, RunTestSuiteInput,
+    SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput, SaveTotpInput, SavedHttpRequest,
+    SftpDeleteInput, SftpListResult, SftpWriteTextInput, SshExecInput, SshExecResult,
+    SshTerminalOpened, SshTestResult, TcpProbeResult, TestSuiteRunResult, TotpAccountView,
+    TotpCodeSnapshot, VaultStatus,
 };
 use oxihelm_vault::VaultStore;
 
@@ -432,6 +435,75 @@ impl OxiHelmCore {
     /// 清空捕获缓冲区记录并返回清理条数。
     pub fn mitm_clear_entries(&self) -> usize {
         self.mitm_proxy.clear_entries()
+    }
+
+    // -----------------------------------------------------------------------
+    // AI / 离线自动化测试用例生成与断言执行器（Phase 2.5）
+    // -----------------------------------------------------------------------
+
+    /// 生成 API 自动化测试用例（`use_ai=true` 走 BYOK 大模型并自动脱敏敏感头；`false` 走离线启发式模板）。
+    pub async fn test_generate_cases(
+        &self,
+        input: GenerateTestCasesInput,
+    ) -> OxiResult<GenerateTestCasesResult> {
+        if !input.use_ai {
+            return oxihelm_test::generate_offline_test_cases(&input);
+        }
+
+        let (cfg, api_key) = {
+            let guard = self
+                .vault
+                .lock()
+                .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
+            guard.get_ai_config_with_secret()?
+        };
+        generate_ai_test_cases(&cfg, api_key.as_deref(), &input).await
+    }
+
+    /// 顺序执行自动化测试套件并输出中文 Markdown 报告（强制经服务端风控校验）。
+    pub async fn test_run_suite(&self, input: RunTestSuiteInput) -> OxiResult<TestSuiteRunResult> {
+        if input.cases.is_empty() {
+            return Err(OxiError::Validation(
+                "测试套件至少需要 1 条用例".to_string(),
+            ));
+        }
+        if input.cases.len() > 50 {
+            return Err(OxiError::Validation(format!(
+                "单次最多执行 50 条用例，当前为 {} 条",
+                input.cases.len()
+            )));
+        }
+
+        let has_write = input.cases.iter().any(|c| {
+            let m = c.method.trim().to_uppercase();
+            !matches!(m.as_str(), "GET" | "HEAD" | "OPTIONS")
+        });
+        let mode_str = if has_write { "WRITE" } else { "READONLY" };
+        let first_url = input
+            .cases
+            .first()
+            .map(|c| c.url.trim())
+            .unwrap_or("http://localhost");
+        let pseudo_cmd = format!(
+            "TESTSUITE {mode_str} CASES={} {first_url}",
+            input.cases.len()
+        );
+        let target = if input.suite_name.trim().is_empty() {
+            first_url
+        } else {
+            input.suite_name.trim()
+        };
+
+        self.enforce_risk_guard(
+            ActionDomain::Http,
+            &pseudo_cmd,
+            input.env,
+            target,
+            input.confirmed,
+            input.confirm_phrase.as_deref(),
+        )?;
+
+        oxihelm_test::run_test_suite(&input).await
     }
 
     // -----------------------------------------------------------------------
@@ -914,10 +986,10 @@ fn default_module_capabilities() -> Vec<ModuleCapability> {
         ModuleCapability {
             id: "dev-db".to_string(),
             name: "开发工作台（数据库 & Redis）".to_string(),
-            phase: "Phase 1.1".to_string(),
+            phase: "Phase 2.5".to_string(),
             ready: true,
             description: format!(
-                "已接入 {} 种高频引擎（MySQL / SQLite / Redis）连通探测、对象树、SQL 与键空间执行",
+                "已接入 {} 种高频引擎（MySQL / PostgreSQL / SQLite / Redis）连通探测、对象树、SQL 与键空间执行",
                 db_count
             ),
         },
@@ -932,11 +1004,11 @@ fn default_module_capabilities() -> Vec<ModuleCapability> {
         },
         ModuleCapability {
             id: "test-api".to_string(),
-            name: "测试实验室（抓包 / API / 压测）".to_string(),
-            phase: "Phase 2.4".to_string(),
+            name: "测试实验室（抓包 / API / 压测 / 用例）".to_string(),
+            phase: "Phase 2.5".to_string(),
             ready: true,
             description:
-                "已打通本地 MITM HTTPS 抓包 → 一键回放 API / cURL → 高并发压测与分位报告全链路"
+                "已打通 MITM 抓包 → API 调试 → 高并发压测 → AI/离线自动化用例与断言报告四步闭环"
                     .to_string(),
         },
         ModuleCapability {

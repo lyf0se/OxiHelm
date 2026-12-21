@@ -661,3 +661,97 @@ export interface MitmListFilter {
   statusGroup?: string | null;
   limit?: number | null;
 }
+
+// ===========================================================================
+// AI / 离线自动化测试用例生成与断言执行器共享类型（Phase 2.5）
+// ===========================================================================
+
+export type TestCaseCategory = "positive" | "negative" | "boundary" | "security";
+
+export type AssertionKind =
+  | "status_equals"
+  | "status_in_range"
+  | "response_time_lt_ms"
+  | "body_contains"
+  | "body_not_contains"
+  | "header_equals"
+  | "json_path_equals"
+  | "json_path_exists";
+
+export interface TestAssertion {
+  kind: AssertionKind;
+  target?: string | null;
+  expected: string;
+}
+
+export interface ApiTestCase {
+  id: string;
+  name: string;
+  category: TestCaseCategory;
+  description: string;
+  method: string;
+  url: string;
+  headers: HttpHeader[];
+  body?: string | null;
+  assertions: TestAssertion[];
+}
+
+export interface GenerateTestCasesInput {
+  name: string;
+  method: string;
+  url: string;
+  headers: HttpHeader[];
+  body?: string | null;
+  sampleResponseStatus?: number | null;
+  sampleResponseBody?: string | null;
+  useAi: boolean;
+}
+
+export interface GenerateTestCasesResult {
+  source: string;
+  model?: string | null;
+  cases: ApiTestCase[];
+  notice?: string | null;
+}
+
+export interface RunTestSuiteInput {
+  suiteName: string;
+  cases: ApiTestCase[];
+  timeoutMs?: number | null;
+  followRedirects: boolean;
+  env: EnvironmentTag;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}
+
+export interface AssertionOutcome {
+  assertion: TestAssertion;
+  passed: boolean;
+  actual: string;
+  message: string;
+}
+
+export interface TestCaseRunResult {
+  caseId: string;
+  caseName: string;
+  category: TestCaseCategory;
+  method: string;
+  url: string;
+  passed: boolean;
+  status: number;
+  elapsedMs: number;
+  error?: string | null;
+  assertionResults: AssertionOutcome[];
+  responsePreview: string;
+}
+
+export interface TestSuiteRunResult {
+  suiteName: string;
+  totalCases: number;
+  passedCases: number;
+  failedCases: number;
+  passRatePct: number;
+  totalElapsedMs: number;
+  results: TestCaseRunResult[];
+  markdownReport: string;
+}

@@ -16,9 +16,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use oxihelm_core::OxiHelmCore;
 use oxihelm_types::{
     ActionDomain, AiChatInput, AiChatMessage, AiProviderKind, ConnectionKind, DbQueryInput,
-    EnvironmentTag, HttpHeader, HttpRequestInput, LoadTestInput, LoadTestMode, MitmStartInput,
-    RedisCommandInput, RedisScanInput, RiskLevel, SaveAiConfigInput, SaveConnectionInput,
-    SaveHttpRequestInput, SshExecInput,
+    EnvironmentTag, GenerateTestCasesInput, HttpHeader, HttpRequestInput, LoadTestInput,
+    LoadTestMode, MitmStartInput, RedisCommandInput, RedisScanInput, RiskLevel, RunTestSuiteInput,
+    SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput, SshExecInput,
 };
 use russh::keys::ssh_key::private::Ed25519Keypair;
 use russh::keys::ssh_key::LineEnding;
@@ -1461,5 +1461,200 @@ async fn e2e_mitm_capture_to_api_replay_and_curl() {
     assert!(!stopped.running);
 
     server.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ===========================================================================
+// 10. AI / 离线自动化测试用例生成、断言执行与 PROD 红线端到端测试
+// ===========================================================================
+
+#[tokio::test]
+async fn e2e_ai_test_case_generation_assertion_runner_and_prod_guard() {
+    // 本地 API 目标服务
+    let api_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_addr = api_listener.local_addr().unwrap();
+    let api_server = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = api_listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let (status_line, body) = if req.contains("__oxihelm_not_found_probe") {
+                    ("404 Not Found", r#"{"error":"missing"}"#)
+                } else if !req
+                    .to_ascii_lowercase()
+                    .contains("authorization: bearer e2e-secret")
+                {
+                    ("401 Unauthorized", r#"{"error":"unauthorized"}"#)
+                } else {
+                    ("200 OK", r#"{"ok":true,"data":{"count":3}}"#)
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    // 本地 Mock AI 服务：断言绝不会收到明文 Authorization 令牌
+    let ai_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ai_addr = ai_listener.local_addr().unwrap();
+    let target_url = format!("http://{api_addr}/api/items");
+    let target_url_for_ai = target_url.clone();
+    let ai_server = tokio::spawn(async move {
+        let (mut sock, _) = ai_listener.accept().await.unwrap();
+        let mut buf = [0u8; 8192];
+        let n = sock.read(&mut buf).await.unwrap();
+        let raw_req = String::from_utf8_lossy(&buf[..n]);
+        assert!(
+            !raw_req.contains("e2e-secret"),
+            "敏感 Authorization 令牌外泄！"
+        );
+        assert!(raw_req.contains("***REDACTED***"));
+
+        let cases_json = serde_json::json!([
+            {
+                "name": "AI 正向查询",
+                "category": "positive",
+                "description": "验证返回 count=3",
+                "method": "GET",
+                "url": target_url_for_ai,
+                "headers": [{"key": "Authorization", "value": "***REDACTED***", "enabled": true}],
+                "body": null,
+                "assertions": [
+                    {"kind": "status_equals", "target": null, "expected": "200"},
+                    {"kind": "json_path_equals", "target": "$.data.count", "expected": "3"}
+                ]
+            },
+            {
+                "name": "AI 故意失败断言校验",
+                "category": "negative",
+                "description": "验证断言引擎准确报告不匹配",
+                "method": "GET",
+                "url": target_url_for_ai,
+                "headers": [{"key": "Authorization", "value": "***REDACTED***", "enabled": true}],
+                "body": null,
+                "assertions": [
+                    {"kind": "json_path_equals", "target": "$.data.count", "expected": "999"}
+                ]
+            }
+        ])
+        .to_string();
+        let body = serde_json::json!({
+            "model": "mock-ai-2.5",
+            "choices": [{"message": {"role": "assistant", "content": cases_json}}]
+        })
+        .to_string();
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = sock.write_all(resp.as_bytes()).await;
+    });
+
+    let dir = unique_temp_dir("testsuite");
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("SuiteE2E#2026").unwrap();
+
+    let auth_header = HttpHeader {
+        key: "Authorization".to_string(),
+        value: "Bearer e2e-secret".to_string(),
+        enabled: true,
+    };
+
+    // 1. 离线模板生成并真实执行（DEV 只读免确认，4/4 全绿）
+    let offline = core
+        .test_generate_cases(GenerateTestCasesInput {
+            name: "商品列表".to_string(),
+            method: "GET".to_string(),
+            url: target_url.clone(),
+            headers: vec![auth_header.clone()],
+            body: None,
+            sample_response_status: Some(200),
+            sample_response_body: Some(r#"{"ok":true}"#.to_string()),
+            use_ai: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(offline.source, "offline_template");
+    assert_eq!(offline.cases.len(), 4);
+
+    let offline_report = core
+        .test_run_suite(RunTestSuiteInput {
+            suite_name: "商品离线回归".to_string(),
+            cases: offline.cases,
+            timeout_ms: Some(5000),
+            follow_redirects: false,
+            env: EnvironmentTag::Dev,
+            confirmed: false,
+            confirm_phrase: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(offline_report.passed_cases, 4);
+    assert_eq!(offline_report.failed_cases, 0);
+    assert!(offline_report.markdown_report.contains("100.00%"));
+
+    // 2. 配置 BYOK AI 生成用例（校验脱敏与失败断言识别）
+    core.ai_save_config(SaveAiConfigInput {
+        provider: AiProviderKind::Custom,
+        base_url: format!("http://{ai_addr}/v1"),
+        model: "mock-ai-2.5".to_string(),
+        temperature: 0.2,
+        api_key: Some("sk-e2e-suite".to_string()),
+    })
+    .unwrap();
+
+    let ai_gen = core
+        .test_generate_cases(GenerateTestCasesInput {
+            name: "商品列表".to_string(),
+            method: "GET".to_string(),
+            url: target_url,
+            headers: vec![auth_header],
+            body: None,
+            sample_response_status: Some(200),
+            sample_response_body: Some(r#"{"ok":true,"data":{"count":3}}"#.to_string()),
+            use_ai: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(ai_gen.source, "ai");
+    assert_eq!(ai_gen.cases.len(), 2);
+
+    // 3. PROD 环境运行套件：未确认/错口令必须被 L2 拦死，匹配目标名后放行执行
+    let prod_input = RunTestSuiteInput {
+        suite_name: "线上商品回归".to_string(),
+        cases: ai_gen.cases.clone(),
+        timeout_ms: Some(5000),
+        follow_redirects: false,
+        env: EnvironmentTag::Prod,
+        confirmed: false,
+        confirm_phrase: None,
+    };
+    assert!(core.test_run_suite(prod_input.clone()).await.is_err());
+
+    let mut wrong_phrase = prod_input.clone();
+    wrong_phrase.confirmed = true;
+    wrong_phrase.confirm_phrase = Some("WRONG".to_string());
+    assert!(core.test_run_suite(wrong_phrase).await.is_err());
+
+    let mut ok_prod = prod_input;
+    ok_prod.confirmed = true;
+    ok_prod.confirm_phrase = Some("线上商品回归".to_string());
+    let ai_report = core.test_run_suite(ok_prod).await.unwrap();
+    assert_eq!(ai_report.total_cases, 2);
+    assert_eq!(ai_report.passed_cases, 1);
+    assert_eq!(ai_report.failed_cases, 1);
+    assert!(ai_report.markdown_report.contains("50.00%"));
+
+    ai_server.await.unwrap();
+    api_server.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }

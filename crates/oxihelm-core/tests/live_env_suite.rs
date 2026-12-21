@@ -3,6 +3,8 @@
 //! 本文件绝不包含任何硬编码密码、IP 或私钥，所有目标参数均通过环境变量临时注入：
 //! - MySQL: `OXI_LIVE_MYSQL_HOST`（默认 127.0.0.1）、`OXI_LIVE_MYSQL_PORT`（默认 3306）、
 //!   `OXI_LIVE_MYSQL_USER`（默认 root）、`OXI_LIVE_MYSQL_PASS`（必填）
+//! - PostgreSQL: `OXI_LIVE_PG_HOST`（默认 127.0.0.1）、`OXI_LIVE_PG_PORT`（默认 5432）、
+//!   `OXI_LIVE_PG_USER`（默认 postgres）、`OXI_LIVE_PG_DB`（默认 postgres）、`OXI_LIVE_PG_PASS`（可选）
 //! - Redis: `OXI_LIVE_REDIS_HOST`（默认 127.0.0.1）、`OXI_LIVE_REDIS_PORT`（默认 6379）、
 //!   `OXI_LIVE_REDIS_PASS`（可选）
 //! - SSH/SFTP: `OXI_LIVE_SSH_HOST`（必填）、`OXI_LIVE_SSH_PORT`（默认 22）、
@@ -1091,5 +1093,75 @@ async fn live_docker_full_flow() {
     );
 
     println!("[Docker] 风控拦截全部命中（mysql/redis 容器及镜像未被改动）");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+#[ignore = "需通过环境变量注入真机 PostgreSQL 连接参数"]
+async fn live_postgres_full_flow() {
+    let host = env_or("OXI_LIVE_PG_HOST", "127.0.0.1");
+    let port: u16 = env_or("OXI_LIVE_PG_PORT", "5432").parse().unwrap_or(5432);
+    let user = env_or("OXI_LIVE_PG_USER", "postgres");
+    let db = env_or("OXI_LIVE_PG_DB", "postgres");
+    let pass = std::env::var("OXI_LIVE_PG_PASS").ok();
+
+    let dir = unique_temp_dir("live-pg");
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("LivePgVault#2026").unwrap();
+
+    let conn = core
+        .save_connection(SaveConnectionInput {
+            id: None,
+            name: "真机 PostgreSQL".to_string(),
+            kind: ConnectionKind::Postgres,
+            env: EnvironmentTag::Dev,
+            host,
+            port,
+            username: Some(user),
+            database: Some(db),
+            secret_payload: pass,
+            color: Some("#336791".to_string()),
+            notes: None,
+        })
+        .unwrap();
+
+    let ping = core.db_test_connection(&conn.id).await.unwrap();
+    assert!(ping.ok);
+    println!(
+        "[PG] 连通成功：{} ({} ms)",
+        ping.server_version, ping.elapsed_ms
+    );
+
+    let tree = core.db_schema_tree(&conn.id).await.unwrap();
+    assert!(!tree.databases.is_empty());
+    println!("[PG] 发现 {} 个数据库", tree.databases.len());
+
+    let query = core
+        .db_execute_query(DbQueryInput {
+            connection_id: conn.id.clone(),
+            database: None,
+            sql: "SELECT 1 AS ok, 12345.60::numeric(10,2) AS amt, 1864293847261923456::bigint AS big_id, NULL::text AS empty_col".to_string(),
+            confirmed: false,
+            confirm_phrase: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(query.rows[0][0], json!(1));
+    assert_eq!(query.rows[0][1], json!("12345.60"));
+    assert_eq!(query.rows[0][2], json!("1864293847261923456"));
+    assert!(query.rows[0][3].is_null());
+
+    // L2 未确认 DROP 拦截验证
+    let blocked = core
+        .db_execute_query(DbQueryInput {
+            connection_id: conn.id,
+            database: None,
+            sql: "DROP TABLE oxihelm_nonexistent_guard_check".to_string(),
+            confirmed: false,
+            confirm_phrase: None,
+        })
+        .await;
+    assert!(matches!(blocked, Err(OxiError::RiskBlocked(_))));
+
     let _ = std::fs::remove_dir_all(&dir);
 }
