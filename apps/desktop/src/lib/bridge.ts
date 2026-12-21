@@ -42,6 +42,7 @@ import type {
   LoadTestInput,
   LoadTestResult,
   LocalRuntimeInfo,
+  LocalSshKeyInfo,
   ManagedServiceConfig,
   ManagedServiceStatus,
   McpClientConfigInfo,
@@ -85,6 +86,8 @@ import type {
   SoftwareInstallDirInfo,
   SoftwareInstallInput,
   SoftwareInstallResult,
+  SoftwareInstallTaskState,
+  SoftwareLogsResult,
   SshExecInput,
   SshExecResult,
   SshTerminalOpened,
@@ -284,7 +287,7 @@ export const oxiBridge = {
     }
     return {
       appName: "OxiHelm（锈舵）",
-      version: "0.1.0-alpha.0",
+      version: "0.1.0",
       vault: getMockVaultStatus(),
       modules: [
         {
@@ -426,6 +429,11 @@ export const oxiBridge = {
     return record;
   },
 
+  async testConnectionDraft(input: SaveConnectionInput): Promise<DbTestResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<DbTestResult>("test_connection_draft", { input });
+  },
+
   async deleteConnection(connectionId: string): Promise<void> {
     if (isTauriRuntime()) {
       return invoke<void>("delete_connection", { connectionId });
@@ -529,6 +537,16 @@ export const oxiBridge = {
   // -------------------------------------------------------------------------
   // SSH 终端、SFTP 文件管理与主机监控（Phase 1.2）
   // -------------------------------------------------------------------------
+  async sshListLocalKeys(): Promise<LocalSshKeyInfo[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<LocalSshKeyInfo[]>("ssh_list_local_keys");
+  },
+
+  async sshReadLocalKey(fileName: string): Promise<string> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<string>("ssh_read_local_key", { fileName });
+  },
+
   async sshTestConnection(connectionId: string): Promise<SshTestResult> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
     return invoke<SshTestResult>("ssh_test_connection", { connectionId });
@@ -1088,6 +1106,37 @@ export const oxiBridge = {
     return invoke<SoftwareInstallResult>("runtime_install_software", { input });
   },
 
+  async runtimeStartSoftwareInstall(
+    input: SoftwareInstallInput,
+  ): Promise<SoftwareInstallTaskState> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<SoftwareInstallTaskState>("runtime_start_software_install", { input });
+  },
+
+  async runtimeCancelSoftwareInstall(softwareId: string): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("runtime_cancel_software_install", { softwareId });
+  },
+
+  async runtimeListInstallTasks(): Promise<SoftwareInstallTaskState[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<SoftwareInstallTaskState[]>("runtime_list_install_tasks");
+  },
+
+  async runtimeDismissInstallTask(softwareId: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke<void>("runtime_dismiss_install_task", { softwareId });
+  },
+
+  async subscribeSoftwareInstallProgress(
+    onProgress: (task: SoftwareInstallTaskState) => void,
+  ): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<SoftwareInstallTaskState>("software-install-progress", (evt) => {
+      onProgress(evt.payload);
+    });
+  },
+
   async runtimeReadSoftwareConfig(softwareId: string): Promise<SoftwareConfigFile> {
     if (!isTauriRuntime()) {
       return {
@@ -1115,6 +1164,36 @@ export const oxiBridge = {
   async runtimeOpenHomepage(softwareId: string): Promise<void> {
     if (!isTauriRuntime()) return;
     await invoke<void>("runtime_open_homepage", { softwareId });
+  },
+
+  async runtimeOpenSoftwareDir(
+    softwareId: string,
+    scope: "install" | "config" | "logs",
+  ): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke<void>("runtime_open_software_dir", { softwareId, scope });
+  },
+
+  async runtimeSoftwareLogs(softwareId: string): Promise<SoftwareLogsResult> {
+    if (!isTauriRuntime()) {
+      return { softwareId, logDir: "", stdoutLines: [], stderrLines: [] };
+    }
+    return invoke<SoftwareLogsResult>("runtime_software_logs", { softwareId });
+  },
+
+  async runtimeClearSoftwareLogs(softwareId: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke<void>("runtime_clear_software_logs", { softwareId });
+  },
+
+  async runtimeUninstallSoftwareVersion(softwareId: string, version: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke<void>("runtime_uninstall_software_version", { softwareId, version });
+  },
+
+  async runtimePickDirectory(initialDir?: string | null): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<string | null>("runtime_pick_directory", { initialDir: initialDir ?? null });
   },
 
   // -------------------------------------------------------------------------
@@ -1185,15 +1264,15 @@ export const oxiBridge = {
   async checkAppUpdate(): Promise<AppUpdateCheckResult> {
     if (!isTauriRuntime()) {
       return {
-        currentVersion: "0.1.0-alpha.0",
-        latestVersion: "0.1.0-alpha.0",
+        currentVersion: "0.1.0",
+        latestVersion: "0.1.0",
         hasUpdate: false,
         releaseName: "",
         releaseNotes: "",
         publishedAt: null,
         downloadUrl: "https://github.com/lyf0se/OxiHelm/releases",
         installerUrl: null,
-        message: "浏览器预览模式：当前已是最新版本（v0.1.0-alpha.0）",
+        message: "浏览器预览模式：当前已是最新版本（v0.1.0）",
       };
     }
     return invoke<AppUpdateCheckResult>("check_app_update");

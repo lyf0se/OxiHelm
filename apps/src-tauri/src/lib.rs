@@ -26,7 +26,7 @@ use oxihelm_types::{
     GenerateTestCasesResult, HashDigestResult, HostMetricsSnapshot, HttpRequestInput,
     HttpResponseResult, HttpSpeedTestResult, IntranetTunnelOverview, IssueSslCertInput,
     IssueSslCertResult, JwtDecodeResult, KillProcessInput, KillProcessResult, LoadTestInput,
-    LoadTestResult, LocalRuntimeInfo, ManagedServiceConfig, ManagedServiceStatus,
+    LoadTestResult, LocalRuntimeInfo, LocalSshKeyInfo, ManagedServiceConfig, ManagedServiceStatus,
     McpClientConfigInfo, MitmCaInfo, MitmListFilter, MitmProxyStatus, MitmStartInput,
     NetworkDiagnoseResult, NetworkEgressInfo, ParsedOtpAuthUri, PasswordGenOptions,
     PortProcessInfo, RedisCommandInput, RedisCommandResult, RedisKeyDetail, RedisKeyEntry,
@@ -36,11 +36,11 @@ use oxihelm_types::{
     SaveIntranetTunnelInput, SaveManagedServiceInput, SaveMonitorChannelInput, SaveTotpInput,
     SaveWebMonitorInput, SavedHttpRequest, ServiceTemplateItem, SftpDeleteInput, SftpListResult,
     SftpWriteTextInput, SoftwareCatalogItem, SoftwareConfigFile, SoftwareInstallDirInfo,
-    SoftwareInstallInput, SoftwareInstallResult, SshExecInput, SshExecResult, SshTerminalOpened,
-    SshTestResult, SslCertInfo, TcpProbeResult, TestSuiteRunResult, TotpAccountView,
-    TotpCodeSnapshot, TotpEphemeralResult, UrlTimingResult, VaultChangePasswordInput,
-    VaultExportResult, VaultImportInput, VaultImportResult, VaultStatus, WebMonitorSnapshot,
-    WechatActionResult, WechatLaunchInput, WechatStatusInfo,
+    SoftwareInstallInput, SoftwareInstallResult, SoftwareInstallTaskState, SoftwareLogsResult,
+    SshExecInput, SshExecResult, SshTerminalOpened, SshTestResult, SslCertInfo, TcpProbeResult,
+    TestSuiteRunResult, TotpAccountView, TotpCodeSnapshot, TotpEphemeralResult, UrlTimingResult,
+    VaultChangePasswordInput, VaultExportResult, VaultImportInput, VaultImportResult, VaultStatus,
+    WebMonitorSnapshot, WechatActionResult, WechatLaunchInput, WechatStatusInfo,
 };
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -212,6 +212,18 @@ fn save_connection(
     input: SaveConnectionInput,
 ) -> Result<ConnectionSummary, String> {
     state.core.save_connection(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn test_connection_draft(
+    state: State<'_, AppState>,
+    input: SaveConnectionInput,
+) -> Result<DbTestResult, String> {
+    state
+        .core
+        .test_connection_draft(input)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -628,9 +640,284 @@ fn runtime_open_homepage(state: State<'_, AppState>, software_id: String) -> Res
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn runtime_open_software_dir(
+    state: State<'_, AppState>,
+    software_id: String,
+    scope: String,
+) -> Result<(), String> {
+    state
+        .core
+        .runtime_open_software_dir(&software_id, &scope)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn runtime_software_logs(
+    state: State<'_, AppState>,
+    software_id: String,
+) -> Result<SoftwareLogsResult, String> {
+    state
+        .core
+        .runtime_software_logs(&software_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn runtime_clear_software_logs(
+    state: State<'_, AppState>,
+    software_id: String,
+) -> Result<(), String> {
+    state
+        .core
+        .runtime_clear_software_logs(&software_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn runtime_uninstall_software_version(
+    state: State<'_, AppState>,
+    software_id: String,
+    version: String,
+) -> Result<(), String> {
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        OxiHelmCore::uninstall_software_version_at(&data_dir, &software_id, &version)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("卸载任务异常: {e}"))?
+}
+
+/// 启动后台非阻塞软件下载/安装任务并立即返回初始状态快照。
+#[tauri::command]
+async fn runtime_start_software_install(
+    state: State<'_, AppState>,
+    input: SoftwareInstallInput,
+) -> Result<SoftwareInstallTaskState, String> {
+    state
+        .core
+        .runtime_start_software_install(input)
+        .map_err(|e| e.to_string())
+}
+
+/// 取消指定软件正在进行的后台下载/安装任务。
+#[tauri::command]
+fn runtime_cancel_software_install(state: State<'_, AppState>, software_id: String) -> bool {
+    state.core.runtime_cancel_software_install(&software_id)
+}
+
+/// 列出全部后台软件下载/安装任务快照。
+#[tauri::command]
+fn runtime_list_install_tasks(state: State<'_, AppState>) -> Vec<SoftwareInstallTaskState> {
+    state.core.runtime_list_install_tasks()
+}
+
+/// 关闭并清理已结束的软件安装任务状态提示。
+#[tauri::command]
+fn runtime_dismiss_install_task(state: State<'_, AppState>, software_id: String) {
+    state.core.runtime_dismiss_install_task(&software_id);
+}
+
+#[cfg(target_os = "windows")]
+fn pick_directory_win32(
+    parent_hwnd: Option<isize>,
+    initial_dir: Option<&str>,
+) -> Result<Option<String>, String> {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    };
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
+        FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    };
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+    let _guard = ComGuard(hr.is_ok());
+
+    let dialog: IFileOpenDialog =
+        unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("初始化系统目录选择框失败: {e}"))?;
+
+    let opts =
+        unsafe { dialog.GetOptions() }.map_err(|e| format!("读取目录选择框选项失败: {e}"))?;
+    unsafe { dialog.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR) }
+        .map_err(|e| format!("配置目录选择框选项失败: {e}"))?;
+    unsafe { dialog.SetTitle(&HSTRING::from("选择软件安装目录")) }
+        .map_err(|e| format!("设置目录选择框标题失败: {e}"))?;
+
+    if let Some(raw) = initial_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        let mut candidate = std::path::PathBuf::from(raw);
+        while !candidate.is_dir() {
+            if let Some(parent) = candidate.parent() {
+                candidate = parent.to_path_buf();
+            } else {
+                break;
+            }
+        }
+        if candidate.is_dir() {
+            let wide = HSTRING::from(candidate.to_string_lossy().as_ref());
+            if let Ok(item) =
+                unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(&wide, None) }
+            {
+                let _ = unsafe { dialog.SetFolder(&item) };
+            }
+        }
+    }
+
+    let owner = parent_hwnd
+        .filter(|&h| h != 0)
+        .map(|h| HWND(h as *mut core::ffi::c_void));
+
+    match unsafe { dialog.Show(owner) } {
+        Ok(()) => {
+            let result_item =
+                unsafe { dialog.GetResult() }.map_err(|e| format!("读取所选目录结果失败: {e}"))?;
+            let pwstr = unsafe { result_item.GetDisplayName(SIGDN_FILESYSPATH) }
+                .map_err(|e| format!("读取目录路径失败: {e}"))?;
+            let path =
+                unsafe { pwstr.to_string() }.map_err(|e| format!("解析目录路径编码失败: {e}"))?;
+            unsafe {
+                CoTaskMemFree(Some(pwstr.0 as *const core::ffi::c_void));
+            }
+            if path.trim().is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(path))
+            }
+        }
+        Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Ok(None),
+        Err(e) => Err(format!("打开目录选择框失败: {e}")),
+    }
+}
+
+/// 唤起操作系统原生置顶目录选择对话框（Windows 使用 IFileOpenDialog 并绑定主窗口 HWND 作为 owner）。
+#[tauri::command]
+async fn runtime_pick_directory(
+    window: tauri::WebviewWindow,
+    initial_dir: Option<String>,
+) -> Result<Option<String>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let parent_hwnd: Option<isize> = window.hwnd().ok().map(|h| h.0 as isize);
+        tauri::async_runtime::spawn_blocking(move || {
+            let handle = std::thread::spawn(move || {
+                pick_directory_win32(parent_hwnd, initial_dir.as_deref())
+            });
+            handle
+                .join()
+                .map_err(|_| "目录选择线程异常中断".to_string())?
+        })
+        .await
+        .map_err(|e| format!("目录选择任务异常: {e}"))?
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (window, initial_dir);
+        Ok(None)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // SSH 终端、SFTP 文件管理与主机监控 IPC 命令（Phase 1.2）
 // ---------------------------------------------------------------------------
+
+/// 解析当前用户的 `~/.ssh` 目录路径（Windows 优先 USERPROFILE）。
+fn resolve_user_ssh_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)?;
+    Some(home.join(".ssh"))
+}
+
+/// 扫描本机 `~/.ssh` 目录下的潜在私钥文件清单（仅返回元信息，不读取内容）。
+#[tauri::command]
+fn ssh_list_local_keys() -> Result<Vec<LocalSshKeyInfo>, String> {
+    const MAX_KEY_BYTES: u64 = 65_536;
+    let Some(ssh_dir) = resolve_user_ssh_dir() else {
+        return Ok(Vec::new());
+    };
+    if !ssh_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let entries = std::fs::read_dir(&ssh_dir).map_err(|e| format!("读取 ~/.ssh 目录失败: {e}"))?;
+    let mut keys = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_KEY_BYTES {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        if lower.ends_with(".pub")
+            || lower == "config"
+            || lower.starts_with("known_hosts")
+            || lower.starts_with("authorized_keys")
+        {
+            continue;
+        }
+        keys.push(LocalSshKeyInfo {
+            name: name.to_string(),
+            path: path.to_string_lossy().into_owned(),
+            size_bytes: meta.len(),
+        });
+    }
+    keys.sort_by_key(|a| a.name.to_lowercase());
+    Ok(keys)
+}
+
+/// 安全读取 `~/.ssh` 目录下的单个私钥文本文件（严格防路径穿越并限制 64 KB）。
+#[tauri::command]
+fn ssh_read_local_key(file_name: String) -> Result<String, String> {
+    const MAX_KEY_BYTES: u64 = 65_536;
+    let trimmed = file_name.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+    {
+        return Err("无效的私钥文件名".to_string());
+    }
+    let ssh_dir = resolve_user_ssh_dir().ok_or_else(|| "无法定位用户主目录".to_string())?;
+    let canonical_dir =
+        std::fs::canonicalize(&ssh_dir).map_err(|e| format!("访问 ~/.ssh 目录失败: {e}"))?;
+    let target = canonical_dir.join(trimmed);
+    let canonical_target =
+        std::fs::canonicalize(&target).map_err(|e| format!("读取私钥文件失败: {e}"))?;
+    if !canonical_target.starts_with(&canonical_dir) {
+        return Err("已拦截越界路径访问".to_string());
+    }
+    let meta =
+        std::fs::metadata(&canonical_target).map_err(|e| format!("获取私钥文件信息失败: {e}"))?;
+    if !meta.is_file() {
+        return Err("目标不是有效文件".to_string());
+    }
+    if meta.len() > MAX_KEY_BYTES {
+        return Err("私钥文件超过 64 KB 大小上限".to_string());
+    }
+    std::fs::read_to_string(&canonical_target)
+        .map_err(|e| format!("私钥文件不是有效 UTF-8 文本: {e}"))
+}
 
 #[tauri::command]
 async fn ssh_test_connection(
@@ -974,12 +1261,114 @@ fn toolbox_wechat_status(state: State<'_, AppState>) -> WechatStatusInfo {
     state.core.toolbox_wechat_status()
 }
 
+#[cfg(target_os = "windows")]
+fn pick_exe_win32(parent_hwnd: Option<isize>) -> Result<Option<String>, String> {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    };
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR,
+        SIGDN_FILESYSPATH,
+    };
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+    let _guard = ComGuard(hr.is_ok());
+
+    let dialog: IFileOpenDialog =
+        unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("初始化系统文件选择框失败: {e}"))?;
+
+    let opts =
+        unsafe { dialog.GetOptions() }.map_err(|e| format!("读取文件选择框选项失败: {e}"))?;
+    unsafe { dialog.SetOptions(opts | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR) }
+        .map_err(|e| format!("配置文件选择框选项失败: {e}"))?;
+    unsafe { dialog.SetTitle(&HSTRING::from("选择微信主程序")) }
+        .map_err(|e| format!("设置文件选择框标题失败: {e}"))?;
+
+    // 保持 HSTRING 存活覆盖 SetFileTypes 调用，确保 PCWSTR 指针不悬垂
+    let name_wx = HSTRING::from("微信程序 (Weixin.exe;WeChat.exe)");
+    let spec_wx = HSTRING::from("Weixin.exe;WeChat.exe");
+    let name_exe = HSTRING::from("可执行文件 (*.exe)");
+    let spec_exe = HSTRING::from("*.exe");
+    let filters = [
+        COMDLG_FILTERSPEC {
+            pszName: PCWSTR(name_wx.as_ptr()),
+            pszSpec: PCWSTR(spec_wx.as_ptr()),
+        },
+        COMDLG_FILTERSPEC {
+            pszName: PCWSTR(name_exe.as_ptr()),
+            pszSpec: PCWSTR(spec_exe.as_ptr()),
+        },
+    ];
+    let _ = unsafe { dialog.SetFileTypes(&filters) };
+
+    let owner = parent_hwnd
+        .filter(|&h| h != 0)
+        .map(|h| HWND(h as *mut core::ffi::c_void));
+
+    match unsafe { dialog.Show(owner) } {
+        Ok(()) => {
+            let result_item =
+                unsafe { dialog.GetResult() }.map_err(|e| format!("读取所选文件结果失败: {e}"))?;
+            let pwstr = unsafe { result_item.GetDisplayName(SIGDN_FILESYSPATH) }
+                .map_err(|e| format!("读取文件路径失败: {e}"))?;
+            let path =
+                unsafe { pwstr.to_string() }.map_err(|e| format!("解析文件路径编码失败: {e}"))?;
+            unsafe {
+                CoTaskMemFree(Some(pwstr.0 as *const core::ffi::c_void));
+            }
+            if path.trim().is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(path))
+            }
+        }
+        Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Ok(None),
+        Err(e) => Err(format!("打开文件选择框失败: {e}")),
+    }
+}
+
 #[tauri::command]
-fn toolbox_wechat_pick_exe(state: State<'_, AppState>) -> Result<Option<String>, String> {
-    state
-        .core
-        .toolbox_wechat_pick_exe()
-        .map_err(|e| e.to_string())
+async fn toolbox_wechat_pick_exe(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = state;
+        let parent_hwnd: Option<isize> = window.hwnd().ok().map(|h| h.0 as isize);
+        tauri::async_runtime::spawn_blocking(move || {
+            let handle = std::thread::spawn(move || pick_exe_win32(parent_hwnd));
+            handle
+                .join()
+                .map_err(|_| "文件选择线程异常中断".to_string())?
+        })
+        .await
+        .map_err(|e| format!("文件选择任务异常: {e}"))?
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+        state
+            .core
+            .toolbox_wechat_pick_exe()
+            .map_err(|e| e.to_string())
+    }
 }
 
 #[tauri::command]
@@ -1364,6 +1753,24 @@ pub fn run() {
 
             let tray = tray_builder.build(app)?;
             let _ = tray.set_visible(initial_tray_visible);
+
+            // 后台转发软件下载/安装流式进度事件到前端 WebView
+            let app_handle = app.handle().clone();
+            let mut install_rx = app
+                .state::<AppState>()
+                .core
+                .subscribe_software_install_events();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    match install_rx.recv().await {
+                        Ok(evt) => {
+                            let _ = app_handle.emit("software-install-progress", &evt);
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1398,6 +1805,7 @@ pub fn run() {
             mcp_client_config,
             list_connections,
             save_connection,
+            test_connection_draft,
             delete_connection,
             assess_command_risk,
             db_test_connection,
@@ -1425,6 +1833,8 @@ pub fn run() {
             mitm_clear_entries,
             test_generate_cases,
             test_run_suite,
+            ssh_list_local_keys,
+            ssh_read_local_key,
             ssh_test_connection,
             ssh_open_terminal,
             ssh_write_terminal,
@@ -1499,9 +1909,18 @@ pub fn run() {
             runtime_set_install_dir,
             runtime_open_install_dir,
             runtime_install_software,
+            runtime_start_software_install,
+            runtime_cancel_software_install,
+            runtime_list_install_tasks,
+            runtime_dismiss_install_task,
             runtime_read_software_config,
             runtime_write_software_config,
             runtime_open_homepage,
+            runtime_open_software_dir,
+            runtime_software_logs,
+            runtime_clear_software_logs,
+            runtime_uninstall_software_version,
+            runtime_pick_directory,
         ])
         .run(tauri::generate_context!())
         .expect("启动 OxiHelm 桌面客户端失败");

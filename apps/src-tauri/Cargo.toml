@@ -22,8 +22,17 @@ base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 reqwest.workspace = true
+tokio.workspace = true
 oxihelm-types.workspace = true
 oxihelm-core.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+] }
 
 [dev-dependencies]
 uuid.workspace = true

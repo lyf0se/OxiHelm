@@ -9,7 +9,7 @@ use oxihelm_ai::{
     assess_command_risk, chat_completion, generate_ai_test_cases, test_provider_connection,
 };
 use oxihelm_ops::{SshSessionManager, TunnelManager, WebMonitorManager};
-use oxihelm_runtime::RuntimeServiceManager;
+use oxihelm_runtime::{RuntimeServiceManager, SoftwareInstallManager};
 use oxihelm_test::MitmProxyManager;
 use oxihelm_types::{
     ActionDomain, AiChatInput, AiChatReply, AiConfigView, AppOverview, AuditLogEntry,
@@ -32,11 +32,11 @@ use oxihelm_types::{
     SaveMonitorChannelInput, SaveTotpInput, SaveWebMonitorInput, SavedHttpRequest,
     ServiceTemplateItem, SftpDeleteInput, SftpListResult, SftpWriteTextInput, SoftwareCatalogItem,
     SoftwareConfigFile, SoftwareInstallDirInfo, SoftwareInstallInput, SoftwareInstallResult,
-    SshExecInput, SshExecResult, SshTerminalOpened, SshTestResult, SslCertInfo, TcpProbeResult,
-    TestSuiteRunResult, TotpAccountView, TotpCodeSnapshot, TotpEphemeralResult, UrlTimingResult,
-    VaultChangePasswordInput, VaultExportResult, VaultImportInput, VaultImportMode,
-    VaultImportResult, VaultStatus, WebMonitorSnapshot, WechatActionResult, WechatLaunchInput,
-    WechatStatusInfo,
+    SoftwareInstallTaskState, SoftwareLogsResult, SshExecInput, SshExecResult, SshTerminalOpened,
+    SshTestResult, SslCertInfo, TcpProbeResult, TestSuiteRunResult, TotpAccountView,
+    TotpCodeSnapshot, TotpEphemeralResult, UrlTimingResult, VaultChangePasswordInput,
+    VaultExportResult, VaultImportInput, VaultImportMode, VaultImportResult, VaultStatus,
+    WebMonitorSnapshot, WechatActionResult, WechatLaunchInput, WechatStatusInfo,
 };
 use oxihelm_vault::VaultStore;
 
@@ -61,6 +61,7 @@ pub struct OxiHelmCore {
     load_test_cancel: Arc<Mutex<Option<tokio::sync::watch::Sender<bool>>>>,
     mitm_proxy: MitmProxyManager,
     runtime_manager: RuntimeServiceManager,
+    software_installer: SoftwareInstallManager,
     web_monitor: WebMonitorManager,
     tunnel_manager: TunnelManager,
 }
@@ -83,6 +84,7 @@ impl OxiHelmCore {
             load_test_cancel: Arc::new(Mutex::new(None)),
             mitm_proxy: MitmProxyManager::new(dir_buf.clone()),
             runtime_manager: RuntimeServiceManager::new(dir_buf.clone()),
+            software_installer: SoftwareInstallManager::new(),
             web_monitor: WebMonitorManager::new(dir_buf.clone()),
             tunnel_manager: TunnelManager::new(dir_buf),
         })
@@ -435,6 +437,143 @@ impl OxiHelmCore {
     pub async fn db_test_connection(&self, connection_id: &str) -> OxiResult<DbTestResult> {
         let (conn, secret) = self.load_conn_with_secret(connection_id)?;
         oxihelm_db::test_connection(&conn, secret.as_deref()).await
+    }
+
+    /// 无副作用草稿连接探测（不写入 SQLite 保险库）：
+    /// 编辑模式下若凭证留空，自动复用保险库内已保存的加密凭证。
+    pub async fn test_connection_draft(
+        &self,
+        input: SaveConnectionInput,
+    ) -> OxiResult<DbTestResult> {
+        let draft_id = input.id.clone().unwrap_or_else(|| "draft".to_string());
+        let has_inline_secret = input
+            .secret_payload
+            .as_deref()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false);
+        let secret = if has_inline_secret {
+            input.secret_payload.clone()
+        } else if let Some(ref existing_id) = input.id {
+            self.load_conn_with_secret(existing_id)
+                .ok()
+                .and_then(|(_, s)| s)
+        } else {
+            None
+        };
+
+        let now = chrono::Utc::now();
+        let conn = ConnectionSummary {
+            id: draft_id,
+            name: if input.name.trim().is_empty() {
+                input.host.trim().to_string()
+            } else {
+                input.name.trim().to_string()
+            },
+            kind: input.kind,
+            env: input.env,
+            host: input.host.trim().to_string(),
+            port: input.port,
+            username: input.username.clone().filter(|s| !s.trim().is_empty()),
+            database: input.database.clone().filter(|s| !s.trim().is_empty()),
+            color: input.color.clone(),
+            notes: input.notes.clone(),
+            has_secret: secret.is_some(),
+            created_at: now,
+            updated_at: now,
+        };
+
+        if conn.host.is_empty() {
+            return Err(OxiError::Validation("主机地址或路径不能为空".to_string()));
+        }
+
+        match conn.kind {
+            oxihelm_types::ConnectionKind::Mysql
+            | oxihelm_types::ConnectionKind::Mariadb
+            | oxihelm_types::ConnectionKind::Postgres
+            | oxihelm_types::ConnectionKind::Sqlite
+            | oxihelm_types::ConnectionKind::Redis
+            | oxihelm_types::ConnectionKind::Mongodb
+            | oxihelm_types::ConnectionKind::Sqlserver
+            | oxihelm_types::ConnectionKind::Oracle => {
+                oxihelm_db::test_connection(&conn, secret.as_deref()).await
+            }
+            oxihelm_types::ConnectionKind::Ssh | oxihelm_types::ConnectionKind::SshTunnel => {
+                let res = oxihelm_ops::test_connection(&conn, secret.as_deref()).await?;
+                Ok(DbTestResult {
+                    ok: res.ok,
+                    server_version: res.remote_os,
+                    elapsed_ms: res.elapsed_ms,
+                    message: res.message,
+                })
+            }
+            oxihelm_types::ConnectionKind::Rdp | oxihelm_types::ConnectionKind::Telnet => {
+                let label = if conn.kind == oxihelm_types::ConnectionKind::Rdp {
+                    "RDP"
+                } else {
+                    "Telnet"
+                };
+                let start = std::time::Instant::now();
+                let addr = (conn.host.as_str(), conn.port);
+                match tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    tokio::net::TcpStream::connect(addr),
+                )
+                .await
+                {
+                    Ok(Ok(_)) => Ok(DbTestResult {
+                        ok: true,
+                        server_version: "TCP 可达".to_string(),
+                        elapsed_ms: start.elapsed().as_millis() as u64,
+                        message: format!(
+                            "TCP 端口 {} 连通正常（{label} 原生会话规划中）",
+                            conn.port
+                        ),
+                    }),
+                    Ok(Err(e)) => Err(OxiError::Execution(format!(
+                        "连接 {label} ({}:{}) 失败: {e}",
+                        conn.host, conn.port
+                    ))),
+                    Err(_) => Err(OxiError::Execution(format!(
+                        "连接 {label} ({}:{}) 超时（5 秒）",
+                        conn.host, conn.port
+                    ))),
+                }
+            }
+            oxihelm_types::ConnectionKind::HttpEnv => {
+                let req = oxihelm_types::HttpRequestInput {
+                    id: None,
+                    name: conn.name.clone(),
+                    method: "HEAD".to_string(),
+                    url: conn.host.clone(),
+                    headers: Vec::new(),
+                    body: None,
+                    timeout_ms: Some(5000),
+                    follow_redirects: true,
+                    env: conn.env,
+                    confirmed: true,
+                    confirm_phrase: None,
+                };
+                let resp = oxihelm_test::send_request(&req).await?;
+                Ok(DbTestResult {
+                    ok: resp.status < 500,
+                    server_version: format!("HTTP {}", resp.status),
+                    elapsed_ms: resp.elapsed_ms,
+                    message: format!(
+                        "HTTP {} {}（{} ms）",
+                        resp.status, resp.status_text, resp.elapsed_ms
+                    ),
+                })
+            }
+            oxihelm_types::ConnectionKind::Serial => {
+                let baud = conn.database.as_deref().unwrap_or("115200");
+                Ok(DbTestResult {
+                    ok: true,
+                    server_version: format!("{baud} bps"),
+                    elapsed_ms: 0,
+                    message: format!("串口参数有效：{} · {} bps", conn.host, baud),
+                })
+            }
+        }
     }
 
     /// 读取关系型数据库 Schema 对象树。
@@ -1528,8 +1667,100 @@ impl OxiHelmCore {
             &self.data_dir,
             &input.software_id,
             input.version.as_deref(),
+            input.install_path.as_deref(),
+            input.set_parent_as_default,
         )
         .await
+    }
+
+    /// 经本地风控确认后，在后台非阻塞启动流式软件下载/安装任务并立即返回初始快照。
+    pub fn runtime_start_software_install(
+        &self,
+        input: SoftwareInstallInput,
+    ) -> OxiResult<SoftwareInstallTaskState> {
+        let pseudo_cmd = format!("runtime install {}", input.software_id);
+        self.enforce_risk_guard(
+            ActionDomain::Shell,
+            &pseudo_cmd,
+            EnvironmentTag::Dev,
+            &input.software_id,
+            input.confirmed,
+            input.confirm_phrase.as_deref(),
+        )?;
+        self.software_installer.start_install(
+            self.data_dir.clone(),
+            &input.software_id,
+            input.version,
+            input.install_path,
+            input.set_parent_as_default,
+        )
+    }
+
+    /// 取消指定软件正在进行的后台下载/安装任务。
+    pub fn runtime_cancel_software_install(&self, software_id: &str) -> bool {
+        self.software_installer.cancel_install(software_id)
+    }
+
+    /// 查询当前全部后台软件安装任务快照。
+    pub fn runtime_list_install_tasks(&self) -> Vec<SoftwareInstallTaskState> {
+        self.software_installer.list_tasks()
+    }
+
+    /// 移除已完成、失败或已取消的软件安装任务状态提示。
+    pub fn runtime_dismiss_install_task(&self, software_id: &str) {
+        self.software_installer.dismiss_task(software_id);
+    }
+
+    /// 订阅后台软件安装进度事件流。
+    pub fn subscribe_software_install_events(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<SoftwareInstallTaskState> {
+        self.software_installer.subscribe()
+    }
+
+    /// 安全打开白名单软件对应的本地目录（install / config / logs）。
+    pub fn runtime_open_software_dir(&self, software_id: &str, scope: &str) -> OxiResult<()> {
+        oxihelm_runtime::open_software_dir(&self.data_dir, software_id, scope)
+    }
+
+    /// 读取白名单软件的运行日志与错误日志（合并关联托管进程最近日志）。
+    pub async fn runtime_software_logs(&self, software_id: &str) -> OxiResult<SoftwareLogsResult> {
+        let lower_id = software_id.to_ascii_lowercase();
+        let mut managed_lines = Vec::new();
+        if let Ok(services) = self.runtime_manager.list_services().await {
+            for svc in services {
+                let sname = svc.config.name.to_ascii_lowercase();
+                let scmd = svc.config.command.to_ascii_lowercase();
+                if sname.contains(&lower_id) || scmd.contains(&lower_id) {
+                    let logs = self.runtime_manager.get_service_logs(&svc.config.id, 200);
+                    managed_lines.extend(logs.lines);
+                }
+            }
+        }
+        oxihelm_runtime::read_software_logs(&self.data_dir, software_id, managed_lines)
+    }
+
+    /// 清空白名单软件的受控日志文件。
+    pub fn runtime_clear_software_logs(&self, software_id: &str) -> OxiResult<()> {
+        oxihelm_runtime::clear_software_logs(&self.data_dir, software_id)
+    }
+
+    /// 安全卸载受管版本目录内的指定软件版本。
+    pub fn runtime_uninstall_software_version(
+        &self,
+        software_id: &str,
+        version: &str,
+    ) -> OxiResult<()> {
+        Self::uninstall_software_version_at(&self.data_dir, software_id, version)
+    }
+
+    /// 静态无锁卸载入口（供桌面端 `spawn_blocking` 异步执行大目录删除）。
+    pub fn uninstall_software_version_at(
+        data_dir: &Path,
+        software_id: &str,
+        version: &str,
+    ) -> OxiResult<()> {
+        oxihelm_runtime::uninstall_software_version(data_dir, software_id, version)
     }
 
     /// 读取白名单软件对应的受控配置文件。

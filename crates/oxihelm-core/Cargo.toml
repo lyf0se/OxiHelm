@@ -18,6 +18,7 @@ oxihelm-test.workspace = true
 oxihelm-toolbox.workspace = true
 oxihelm-runtime.workspace = true
 dirs.workspace = true
+chrono.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
 

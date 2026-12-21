@@ -9,9 +9,11 @@ pub use catalog::builtin_service_templates;
 pub use detect::detect_local_runtimes;
 pub use manager::RuntimeServiceManager;
 pub use software::{
-    get_install_dir, install_software, open_install_dir, open_software_homepage,
-    parse_concise_version, probe_software_catalog, read_software_config, set_install_dir,
-    write_software_config,
+    clean_version_folder, clear_software_logs, get_install_dir, has_portable_download,
+    install_software, is_winget_already_installed, open_install_dir, open_software_dir,
+    open_software_homepage, parse_concise_version, probe_software_catalog, read_software_config,
+    read_software_logs, set_install_dir, uninstall_software_version, write_software_config,
+    SoftwareInstallManager,
 };
 
 #[cfg(test)]
@@ -179,6 +181,182 @@ mod tests {
             "v2.56.0.windows.2"
         );
         assert_eq!(parse_concise_version("Python 3.12.15"), "v3.12.15");
+        assert_eq!(
+            parse_concise_version("Server version: Apache/2.4.63 (Win64)"),
+            "v2.4.63"
+        );
+        assert_eq!(
+            parse_concise_version("nginx version: nginx/1.26.3"),
+            "v1.26.3"
+        );
+        assert_eq!(
+            parse_concise_version(
+                r"C:\Program Files\MySQL\MySQL Server 8.4\bin\mysqld.exe  Ver 8.4.9 for Win64 on x86_64"
+            ),
+            "v8.4.9"
+        );
+
+        #[cfg(target_os = "windows")]
+        for (id, ver) in [
+            ("mysql", "v8.4.4"),
+            ("apache", "v2.4.72"),
+            ("redis", "v7.4.2"),
+            ("mongodb", "v8.0.6"),
+            ("postgresql", "v17.4"),
+            ("mariadb", "v11.7.2"),
+            ("nginx", "v1.28.0"),
+            ("rustfs", "v1.0.7"),
+            ("ruby", "v3.4.2-1"),
+            ("dotnet", "v9.0.201"),
+            ("erlang", "v27.3"),
+            ("flutter", "v3.29.2"),
+            ("perl", "v5.40.0.1"),
+            ("zig", "v0.14.0"),
+            ("rust", "rustup"),
+        ] {
+            assert!(
+                has_portable_download(id, ver),
+                "Windows 应支持 {id} {ver} 便携包直链下载"
+            );
+        }
+
+        // 验证 WinGet 已安装退出码与输出识别
+        assert!(is_winget_already_installed(Some(-1978335189), ""));
+        assert!(is_winget_already_installed(Some(-1978335135), ""));
+        assert!(is_winget_already_installed(
+            Some(1),
+            "Found an existing package already installed. No available upgrade found."
+        ));
+        assert!(!is_winget_already_installed(Some(1), "Network error"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_custom_install_dir_probe_uninstall_and_cancel() {
+        let dir = unique_dir("custom-install");
+        let custom_ver_dir = dir.join("my-custom-apps").join("rustfs").join("1.0.7");
+        std::fs::create_dir_all(&custom_ver_dir).unwrap();
+        let bin_name = if cfg!(target_os = "windows") {
+            "rustfs.exe"
+        } else {
+            "rustfs"
+        };
+        std::fs::write(custom_ver_dir.join(bin_name), b"stub").unwrap();
+
+        // 写入自定义安装路径映射（模拟便携包安装记录）
+        let settings_json = serde_json::json!({
+            "installDir": dir.join("default-apps").to_string_lossy(),
+            "installedVersions": {
+                "rustfs": {
+                    "1.0.7": custom_ver_dir.to_string_lossy()
+                }
+            }
+        });
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("soft_services_settings.json"),
+            serde_json::to_string_pretty(&settings_json).unwrap(),
+        )
+        .unwrap();
+
+        // 切换默认安装目录不应丢失已记录的自定义路径映射
+        let other_root = dir.join("other-apps");
+        set_install_dir(&dir, &other_root.to_string_lossy()).unwrap();
+
+        let items = probe_software_catalog(&dir, &[]).await;
+        let rustfs = items.iter().find(|i| i.id == "rustfs").unwrap();
+        assert!(rustfs.installed, "应探测到自定义目录中已安装的 RustFS");
+        assert_eq!(rustfs.installed_version.as_deref(), Some("v1.0.7"));
+        let v107 = rustfs
+            .available_versions
+            .iter()
+            .find(|v| v.version == "v1.0.7")
+            .unwrap();
+        assert!(v107.installed);
+        assert_eq!(
+            v107.install_path.as_deref(),
+            Some(custom_ver_dir.to_string_lossy().as_ref())
+        );
+
+        // 安全卸载自定义路径并清理记录
+        uninstall_software_version(&dir, "rustfs", "v1.0.7").unwrap();
+        assert!(!custom_ver_dir.exists());
+
+        // 验证取消不存在的任务返回 false
+        let mgr = SoftwareInstallManager::new();
+        assert!(!mgr.cancel_install("rustfs"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_start_install_without_tokio_returns_err_instead_of_panic() {
+        let dir = unique_dir("no-tokio");
+        let mgr = SoftwareInstallManager::new();
+        let res = mgr.start_install(
+            dir.clone(),
+            "rustfs",
+            Some("v1.0.7".to_string()),
+            None,
+            false,
+        );
+        assert!(res.is_err(), "无 Tokio 运行时上下文时应返回 Err 而非 panic");
+        assert!(mgr.list_tasks().is_empty(), "失败时不应向任务表写入脏记录");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_find_bin_sbin_cmd_and_infer_root_and_install_mode() {
+        let dir = unique_dir("sbin-cmd");
+        let rmq_sbin = dir.join("rabbitmq_server-4.0.7").join("sbin");
+        std::fs::create_dir_all(&rmq_sbin).unwrap();
+        let rmq_bin = if cfg!(target_os = "windows") {
+            "rabbitmq-server.bat"
+        } else {
+            "rabbitmq-server"
+        };
+        std::fs::write(rmq_sbin.join(rmq_bin), b"@echo off").unwrap();
+        assert!(
+            software::find_bin_in_dir(&dir, &["rabbitmq-server"]).is_some(),
+            "应探测到 sbin/rabbitmq-server"
+        );
+
+        let git_cmd = dir.join("MinGit-2.48.1").join("cmd");
+        std::fs::create_dir_all(&git_cmd).unwrap();
+        let git_bin = if cfg!(target_os = "windows") {
+            "git.exe"
+        } else {
+            "git"
+        };
+        std::fs::write(git_cmd.join(git_bin), b"stub").unwrap();
+        assert!(
+            software::find_bin_in_dir(&dir, &["git"]).is_some(),
+            "应探测到 cmd/git"
+        );
+
+        // 严禁返回盘符根目录
+        #[cfg(target_os = "windows")]
+        assert!(
+            software::infer_root_dir(std::path::Path::new(r"D:\mysql"), "mysql", "8.4.4").is_none()
+        );
+        #[cfg(not(target_os = "windows"))]
+        assert!(
+            software::infer_root_dir(std::path::Path::new("/mysql"), "mysql", "8.4.4").is_none()
+        );
+
+        // 校验 install_mode 分类准确
+        let items = probe_software_catalog(&dir, &[]).await;
+        let claude = items.iter().find(|i| i.id == "claude-code").unwrap();
+        assert_eq!(claude.install_mode, "package_manager");
+        let franken = items.iter().find(|i| i.id == "frankenphp").unwrap();
+        #[cfg(target_os = "windows")]
+        assert_eq!(franken.install_mode, "manual");
+        #[cfg(target_os = "windows")]
+        {
+            let mysql = items.iter().find(|i| i.id == "mysql").unwrap();
+            assert_eq!(mysql.install_mode, "portable");
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
