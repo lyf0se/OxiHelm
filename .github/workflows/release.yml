@@ -44,7 +44,7 @@ jobs:
         if: matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf pkg-config libssl-dev libayatana-appindicator3-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf pkg-config libssl-dev libxdo-dev
 
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
@@ -81,6 +81,8 @@ jobs:
           Compress-Archive -Path dist-bin/* -DestinationPath "oxihelm-cli-mcp-${{ matrix.target }}.zip" -Force
 
       - name: 构建 Tauri 2 桌面安装包
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
         run: pnpm tauri build --target ${{ matrix.target }}
 
       - name: 上传平台构建产物
@@ -92,7 +94,7 @@ jobs:
             target/${{ matrix.target }}/release/bundle/**/*
 
   publish-draft:
-    name: 汇总校验和并创建草稿 Release
+    name: 汇总校验和并发布 Release
     needs: build-artifacts
     runs-on: ubuntu-latest
     steps:
@@ -105,12 +107,12 @@ jobs:
         shell: bash
         run: |
           mkdir -p release-files
-          find artifacts -type f \( -name "*.zip" -o -name "*.tar.gz" -o -name "*.msi" -o -name "*.exe" -o -name "*.dmg" -o -name "*.AppImage" -o -name "*.deb" \) -exec cp {} release-files/ \;
+          find artifacts -type f \( -name "*.zip" -o -name "*.tar.gz" -o -name "*.msi" -o -name "*.exe" -o -name "*.dmg" -o -name "*.AppImage" -o -name "*.deb" -o -name "*.rpm" \) -exec cp {} release-files/ \;
           cd release-files
           sha256sum * > SHA256SUMS.txt
           ls -la
 
-      - name: 发布 Draft Release
+      - name: 发布 GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}

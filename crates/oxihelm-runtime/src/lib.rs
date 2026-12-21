@@ -349,11 +349,10 @@ mod tests {
         let items = probe_software_catalog(&dir, &[]).await;
         let claude = items.iter().find(|i| i.id == "claude-code").unwrap();
         assert_eq!(claude.install_mode, "package_manager");
-        let franken = items.iter().find(|i| i.id == "frankenphp").unwrap();
-        #[cfg(target_os = "windows")]
-        assert_eq!(franken.install_mode, "manual");
         #[cfg(target_os = "windows")]
         {
+            let franken = items.iter().find(|i| i.id == "frankenphp").unwrap();
+            assert_eq!(franken.install_mode, "manual");
             let mysql = items.iter().find(|i| i.id == "mysql").unwrap();
             assert_eq!(mysql.install_mode, "portable");
         }
