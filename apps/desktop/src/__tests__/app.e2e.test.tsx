@@ -106,6 +106,9 @@ function evalRisk(input: RiskAssessInput): RiskAssessment {
     upper.startsWith("RUNTIME START") ||
     upper.startsWith("RUNTIME STOP") ||
     upper.startsWith("RUNTIME RESTART") ||
+    upper.startsWith("RUNTIME INSTALL") ||
+    upper.startsWith("WECHAT CLOSE") ||
+    upper.startsWith("WECHAT LAUNCH") ||
     upper.startsWith("VAULT IMPORT") ||
     upper.startsWith("POST ") ||
     upper.startsWith("ECHO WRITE");
@@ -133,6 +136,9 @@ function evalRisk(input: RiskAssessInput): RiskAssessment {
 }
 
 const mocks = vi.hoisted(() => ({
+  dbSchemaTree: vi.fn(),
+  dbListDatabaseTables: vi.fn(),
+  dbTableStructure: vi.fn(),
   dbExecuteQuery: vi.fn(),
   httpSendRequest: vi.fn(),
   sshExecCommand: vi.fn(),
@@ -160,12 +166,32 @@ const mocks = vi.hoisted(() => ({
   runtimeDeleteService: vi.fn(),
   runtimeServiceLogs: vi.fn(),
   runtimeRegisterConnection: vi.fn(),
+  runtimeSoftwareCatalog: vi.fn(),
+  runtimeGetInstallDir: vi.fn(),
+  runtimeSetInstallDir: vi.fn(),
+  runtimeOpenInstallDir: vi.fn(async () => {}),
+  runtimeInstallSoftware: vi.fn(),
+  runtimeReadSoftwareConfig: vi.fn(),
+  runtimeWriteSoftwareConfig: vi.fn(),
+  runtimeOpenHomepage: vi.fn(async () => {}),
   vaultExportBundle: vi.fn(),
   vaultImportBundle: vi.fn(),
   vaultChangePassword: vi.fn(),
   auditListLogs: vi.fn(),
   mcpClientConfig: vi.fn(),
   setWindowTheme: vi.fn(async () => {}),
+  getDesktopSettings: vi.fn(),
+  saveDesktopSettings: vi.fn(),
+  checkAppUpdate: vi.fn(),
+  openExternalUrl: vi.fn(async () => {}),
+  toolboxWechatStatus: vi.fn(),
+  toolboxWechatPickExe: vi.fn(),
+  toolboxWechatLaunch: vi.fn(),
+  toolboxWechatCloseAll: vi.fn(),
+  toolboxComputeTotpEphemeral: vi.fn(),
+  toolboxNetworkEgress: vi.fn(),
+  toolboxNetworkDiagnose: vi.fn(),
+  toolboxHttpSpeedTest: vi.fn(),
 }));
 
 vi.mock("../lib/bridge", () => ({
@@ -247,14 +273,9 @@ vi.mock("../lib/bridge", () => ({
       elapsedMs: 4,
       message: "连接成功，SQLite 版本 3.46.0",
     })),
-    dbSchemaTree: vi.fn(async () => ({
-      databases: [
-        {
-          name: "main",
-          tables: [{ name: "users", tableType: "TABLE", rowEstimate: 2, comment: null }],
-        },
-      ],
-    })),
+    dbSchemaTree: mocks.dbSchemaTree,
+    dbListDatabaseTables: mocks.dbListDatabaseTables,
+    dbTableStructure: mocks.dbTableStructure,
     dbExecuteQuery: mocks.dbExecuteQuery,
     redisScanKeys: vi.fn(async () => []),
     redisKeyDetail: vi.fn(),
@@ -492,12 +513,32 @@ vi.mock("../lib/bridge", () => ({
     runtimeDeleteService: mocks.runtimeDeleteService,
     runtimeServiceLogs: mocks.runtimeServiceLogs,
     runtimeRegisterConnection: mocks.runtimeRegisterConnection,
+    runtimeSoftwareCatalog: mocks.runtimeSoftwareCatalog,
+    runtimeGetInstallDir: mocks.runtimeGetInstallDir,
+    runtimeSetInstallDir: mocks.runtimeSetInstallDir,
+    runtimeOpenInstallDir: mocks.runtimeOpenInstallDir,
+    runtimeInstallSoftware: mocks.runtimeInstallSoftware,
+    runtimeReadSoftwareConfig: mocks.runtimeReadSoftwareConfig,
+    runtimeWriteSoftwareConfig: mocks.runtimeWriteSoftwareConfig,
+    runtimeOpenHomepage: mocks.runtimeOpenHomepage,
     vaultExportBundle: mocks.vaultExportBundle,
     vaultImportBundle: mocks.vaultImportBundle,
     vaultChangePassword: mocks.vaultChangePassword,
     auditListLogs: mocks.auditListLogs,
     mcpClientConfig: mocks.mcpClientConfig,
     setWindowTheme: mocks.setWindowTheme,
+    getDesktopSettings: mocks.getDesktopSettings,
+    saveDesktopSettings: mocks.saveDesktopSettings,
+    checkAppUpdate: mocks.checkAppUpdate,
+    openExternalUrl: mocks.openExternalUrl,
+    toolboxWechatStatus: mocks.toolboxWechatStatus,
+    toolboxWechatPickExe: mocks.toolboxWechatPickExe,
+    toolboxWechatLaunch: mocks.toolboxWechatLaunch,
+    toolboxWechatCloseAll: mocks.toolboxWechatCloseAll,
+    toolboxComputeTotpEphemeral: mocks.toolboxComputeTotpEphemeral,
+    toolboxNetworkEgress: mocks.toolboxNetworkEgress,
+    toolboxNetworkDiagnose: mocks.toolboxNetworkDiagnose,
+    toolboxHttpSpeedTest: mocks.toolboxHttpSpeedTest,
     aiChat: vi.fn(async () => ({
       reply: "建议先查询表数据：",
       model: "deepseek-chat",
@@ -520,6 +561,11 @@ vi.mock("../lib/bridge", () => ({
 
 import App from "../App";
 
+async function clickTopNav(user: ReturnType<typeof userEvent.setup>, label: string) {
+  const header = screen.getByRole("banner");
+  await user.click(within(header).getByRole("button", { name: label }));
+}
+
 async function unlockFreshApp(user: ReturnType<typeof userEvent.setup>) {
   render(<App />);
   const pwdInput = await screen.findByPlaceholderText("请设置一个高强度主密码");
@@ -527,7 +573,8 @@ async function unlockFreshApp(user: ReturnType<typeof userEvent.setup>) {
   await user.type(pwdInput, "OxiTest#2026");
   await user.type(confirmInput, "OxiTest#2026");
   await user.click(screen.getByRole("button", { name: "创建并解锁保险库" }));
-  await screen.findByText("欢迎来到 OxiHelm（锈舵）工作台");
+  await screen.findByText("OxiHelm 智能助手");
+  expect(screen.getByText("我的连接")).toBeInTheDocument();
   expect(screen.queryByText(/Phase\s*\d/i)).not.toBeInTheDocument();
 }
 
@@ -548,6 +595,49 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     };
     vi.clearAllMocks();
     window.localStorage.removeItem("oxihelm.theme");
+    mocks.dbSchemaTree.mockResolvedValue({
+      databases: [
+        {
+          name: "main",
+          tables: [{ name: "users", tableType: "TABLE", rowEstimate: 2, comment: null }],
+        },
+      ],
+    });
+    mocks.dbListDatabaseTables.mockResolvedValue([]);
+    mocks.dbTableStructure.mockResolvedValue({
+      database: "main",
+      table: "users",
+      columns: [
+        {
+          name: "id",
+          dataType: "INTEGER",
+          nullable: false,
+          isPrimaryKey: true,
+          defaultValue: null,
+          extra: "PRIMARY KEY",
+          comment: "主键",
+        },
+        {
+          name: "name",
+          dataType: "TEXT",
+          nullable: false,
+          isPrimaryKey: false,
+          defaultValue: null,
+          extra: null,
+          comment: "用户名",
+        },
+        {
+          name: "bio",
+          dataType: "TEXT",
+          nullable: true,
+          isPrimaryKey: false,
+          defaultValue: null,
+          extra: null,
+          comment: null,
+        },
+      ],
+      ddl: "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, bio TEXT);",
+    });
     mocks.dbExecuteQuery.mockResolvedValue({
       columns: ["id", "name", "bio"],
       rows: [
@@ -577,9 +667,108 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     });
     mocks.sftpDelete.mockResolvedValue(undefined);
     mocks.aiTestConfig.mockResolvedValue("连接成功！模型 qwen2.5:7b 可用（耗时 35 ms）");
+    mocks.toolboxWechatStatus.mockResolvedValue({
+      installedPath: "D:\\Apps\\Weixin\\Weixin.exe",
+      runningCount: 2,
+      runningPaths: ["D:\\Apps\\Weixin\\Weixin.exe"],
+      detectedHint: "已识别到本机微信安装路径",
+    });
+    mocks.toolboxWechatPickExe.mockResolvedValue("D:\\Apps\\Weixin\\Weixin.exe");
+    mocks.toolboxWechatLaunch.mockResolvedValue({
+      launchedCount: 3,
+      closedCount: 2,
+      message: "已先关闭 2 个旧实例，并成功拉起 3 个微信",
+    });
+    mocks.toolboxWechatCloseAll.mockResolvedValue({
+      launchedCount: 0,
+      closedCount: 2,
+      message: "已关闭全部 2 个微信实例",
+    });
+    mocks.toolboxComputeTotpEphemeral.mockResolvedValue({
+      secretBase32: "JBSWY3DPEHPK3PXP",
+      issuer: "OxiHelm",
+      account: "temporary",
+      algorithm: "sha1",
+      digits: 6,
+      period: 30,
+      code: "654321",
+      remainingSecs: 24,
+      otpauthUri: "otpauth://totp/OxiHelm:temporary?secret=JBSWY3DPEHPK3PXP&issuer=OxiHelm&algorithm=SHA1&digits=6&period=30",
+    });
+    mocks.toolboxNetworkEgress.mockResolvedValue({
+      ip: "1.2.3.4",
+      country: "中国",
+      region: "广东",
+      city: "深圳",
+      isp: "China Telecom",
+      asn: "AS4134",
+      lineType: "住宅/宽带",
+      isNativeIp: true,
+      isShared: false,
+      riskScore: 10,
+      riskLabel: "极度纯净",
+      checkedAtMs: Date.now(),
+    });
+    mocks.toolboxNetworkDiagnose.mockResolvedValue({
+      target: "example.com",
+      port: null,
+      resolvedIps: ["93.184.216.34"],
+      pingSuccessCount: 3,
+      pingTotalCount: 3,
+      domesticAvgMs: 18,
+      overseasAvgMs: 142,
+      summary: "目标主机与端口检测正常（Ping 3/3，端口 2/2 均可达）",
+      level: "ok",
+      nodes: [
+        { region: "本机", label: "ICMP Ping", target: "example.com", reachable: true, latencyMs: 32, message: "成功 3/3" },
+        { region: "国内", label: "阿里 DNS", target: "223.5.5.5:53", reachable: true, latencyMs: 18, message: "TCP 连通" },
+        { region: "港澳台", label: "台湾 HiNet", target: "168.95.1.1:53", reachable: true, latencyMs: 56, message: "TCP 连通" },
+        { region: "海外", label: "Cloudflare 全球", target: "1.1.1.1:443", reachable: true, latencyMs: 142, message: "TCP 连通" },
+      ],
+    });
+    mocks.toolboxHttpSpeedTest.mockResolvedValue({
+      url: "https://example.com/",
+      status: 200,
+      ttfbMs: 85,
+      totalMs: 120,
+      sizeBytes: 1256,
+      message: "HTTP 200 · 首字节 85 ms · 总耗时 120 ms",
+    });
     mocks.runtimeListServices.mockResolvedValue([]);
     mocks.runtimeServiceTemplates.mockResolvedValue([]);
     mocks.runtimeDetectEnvironments.mockResolvedValue([]);
+    mocks.runtimeSoftwareCatalog.mockResolvedValue([]);
+    mocks.runtimeGetInstallDir.mockResolvedValue({
+      installDir: "C:\\Users\\demo\\AppData\\Local\\OxiHelm\\soft-services\\apps",
+      defaultInstallDir: "C:\\Users\\demo\\AppData\\Local\\OxiHelm\\soft-services\\apps",
+      exists: true,
+    });
+    mocks.runtimeSetInstallDir.mockImplementation(async (installDir: string) => ({
+      installDir,
+      defaultInstallDir: "C:\\Users\\demo\\AppData\\Local\\OxiHelm\\soft-services\\apps",
+      exists: true,
+    }));
+    mocks.runtimeInstallSoftware.mockResolvedValue({
+      softwareId: "nginx",
+      ok: true,
+      command: "winget install --id nginxinc.nginx -e",
+      output: "Successfully installed",
+      message: "Nginx 安装完成",
+    });
+    mocks.runtimeReadSoftwareConfig.mockResolvedValue({
+      softwareId: "git",
+      filePath: "C:\\Users\\demo\\.gitconfig",
+      exists: true,
+      content: "[user]\n\tname = demo\n",
+      language: "ini",
+    });
+    mocks.runtimeWriteSoftwareConfig.mockImplementation(async (id: string, content: string) => ({
+      softwareId: id,
+      filePath: "C:\\Users\\demo\\.gitconfig",
+      exists: true,
+      content,
+      language: "ini",
+    }));
     mocks.vaultExportBundle.mockResolvedValue({
       bundleJson: '{"format":"oxihelm-vault-backup","version":1,"ciphertextB64":"MOCK"}',
       exportedAt: new Date().toISOString(),
@@ -602,6 +791,24 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
       connectionCount: 0,
     });
     mocks.auditListLogs.mockResolvedValue([]);
+    mocks.getDesktopSettings.mockResolvedValue({
+      trayEnabled: true,
+      closeToTray: true,
+      autoStart: false,
+    });
+    mocks.saveDesktopSettings.mockImplementation(async (input) => input);
+    mocks.checkAppUpdate.mockResolvedValue({
+      currentVersion: "0.1.0-alpha.0",
+      latestVersion: "0.1.0-alpha.0",
+      hasUpdate: false,
+      releaseName: "",
+      releaseNotes: "",
+      publishedAt: null,
+      downloadUrl: "https://github.com/lyf0se/OxiHelm/releases",
+      installerUrl: null,
+      message: "当前已是最新版本（v0.1.0-alpha.0）",
+    });
+    mocks.openExternalUrl.mockResolvedValue(undefined);
     mocks.mcpClientConfig.mockResolvedValue({
       binaryName: "oxihelm-mcp",
       dataDir: "C:\\Users\\demo\\AppData\\Local\\OxiHelm",
@@ -651,7 +858,7 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     await user.clear(confirmInput);
     await user.type(confirmInput, "Strong#111");
     await user.click(submitBtn);
-    expect(await screen.findByText("欢迎来到 OxiHelm（锈舵）工作台")).toBeInTheDocument();
+    expect(await screen.findByText("OxiHelm 智能助手")).toBeInTheDocument();
 
     // 锁定后退回解锁门禁
     await user.click(screen.getByRole("button", { name: /已解锁 · 锁定/ }));
@@ -666,18 +873,19 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     await user.clear(unlockInput);
     await user.type(unlockInput, "Strong#111");
     await user.click(screen.getByRole("button", { name: "验证主密码并解锁" }));
-    expect(await screen.findByText("欢迎来到 OxiHelm（锈舵）工作台")).toBeInTheDocument();
+    expect(await screen.findByText("OxiHelm 智能助手")).toBeInTheDocument();
   });
 
-  it("用例2：连接管理、SSH 私钥模式、PROD 红线横幅、7 大导航与 Ctrl+K 面板", async () => {
+  it("用例2：两步新建连接向导、SSH 私钥模式、PROD 红线横幅、7 大导航与 Ctrl+K 面板", async () => {
     const user = userEvent.setup();
     await unlockFreshApp(user);
 
-    // 新建 PROD MySQL 连接
+    // Step 1 -> Step 2 新建 PROD MySQL 连接
     await user.click(screen.getByRole("button", { name: "新建" }));
-    const modal = await screen.findByText("新建连接（本地加密保存）");
-    expect(modal).toBeInTheDocument();
-    await user.selectOptions(screen.getByDisplayValue("开发环境 (DEV)"), "prod");
+    expect(await screen.findByText("新建连接")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "下一步" }));
+    expect(await screen.findByText("新建 MySQL 连接")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "PROD 生产红线" }));
     await user.type(screen.getByPlaceholderText("例如：本地测试 MySQL / 线上香港节点"), "线上订单库");
     await user.click(screen.getByRole("button", { name: "加密保存连接" }));
 
@@ -686,7 +894,8 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
 
     // 新建 SSH 私钥模式连接
     await user.click(screen.getByRole("button", { name: "新建" }));
-    await user.selectOptions(screen.getByDisplayValue("MySQL / MariaDB"), "ssh");
+    await user.click(screen.getByRole("button", { name: /SSH/ }));
+    await user.click(screen.getByRole("button", { name: "下一步" }));
     await user.click(screen.getByRole("button", { name: "私钥 (PEM)" }));
     expect(screen.getByPlaceholderText(/BEGIN OPENSSH PRIVATE KEY/)).toBeInTheDocument();
     await user.type(screen.getByPlaceholderText("例如：本地测试 MySQL / 线上香港节点"), "生产节点SSH");
@@ -694,8 +903,8 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     expect((await screen.findAllByText("生产节点SSH")).length).toBeGreaterThanOrEqual(1);
 
     // 依次切换 7 大模块确认零白屏报错
-    for (const label of ["开发", "运维", "测试", "服务", "工具箱", "设置", "首页"]) {
-      await user.click(screen.getByRole("button", { name: label }));
+    for (const label of ["开发", "运维", "测试", "软件服务", "工具箱", "设置", "首页"]) {
+      await clickTopNav(user, label);
     }
 
     // 触发 Ctrl+K 快速跳转
@@ -723,8 +932,8 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     ];
     await unlockFreshApp(user);
 
-    await user.click(screen.getByRole("button", { name: "开发" }));
-    await user.click(await screen.findByText("本地SQLite"));
+    await clickTopNav(user, "开发");
+    await user.click((await screen.findAllByText("本地SQLite"))[0]);
     await user.click(screen.getByRole("button", { name: "测试连接" }));
 
     // 校验版本徽标与对象树表名出现
@@ -732,12 +941,21 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     const tableBtn = await screen.findByRole("button", { name: "users" });
     await user.click(tableBtn);
 
-    // 校验返回行与 NULL 灰标
+    // 校验返回行、NULL 灰标、字段徽标，以及表结构 / DDL 切换
     expect(await screen.findByText("mars")).toBeInTheDocument();
     expect(screen.getByText("NULL")).toBeInTheDocument();
+    expect(await screen.findByText("3 字段")).toBeInTheDocument();
 
-    // 输入无 WHERE DELETE，触发 L2 红色弹窗并校验口令锁
-    const sqlBox = screen.getByPlaceholderText(/输入 SQL 语句/);
+    await user.click(screen.getByRole("button", { name: "表结构" }));
+    expect(await screen.findByText("PRIMARY KEY")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "DDL" }));
+    expect(
+      await screen.findByText("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, bio TEXT);"),
+    ).toBeInTheDocument();
+
+    // 切回查询标签页，输入无 WHERE DELETE 触发 L2 红色弹窗并校验口令锁
+    await user.click(screen.getByText("查询 1"));
+    const sqlBox = await screen.findByPlaceholderText(/输入 SQL 语句/);
     await user.clear(sqlBox);
     await user.type(sqlBox, "DELETE FROM users");
     mocks.dbExecuteQuery.mockClear();
@@ -770,7 +988,7 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
   it("用例4：TestWorkbench cURL 导入、PROD POST 拦截与加密保存", async () => {
     const user = userEvent.setup();
     await unlockFreshApp(user);
-    await user.click(screen.getByRole("button", { name: "测试" }));
+    await clickTopNav(user, "测试");
 
     // 导入 cURL
     await user.click(screen.getByRole("button", { name: "导入 cURL" }));
@@ -826,7 +1044,7 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     await unlockFreshApp(user);
 
     // 运维页：测试连接 -> 展示指标与 SFTP 文件 -> 删除触发 L2 风控确认
-    await user.click(screen.getByRole("button", { name: "运维" }));
+    await clickTopNav(user, "运维");
     await user.click(await screen.findByText("线上主机"));
     await user.click(screen.getByRole("button", { name: "测试连接" }));
     expect(await screen.findByText(/prod-node-1/)).toBeInTheDocument();
@@ -838,25 +1056,28 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     await user.click(delBtn);
     await waitFor(() => expect(mocks.sftpDelete).toHaveBeenCalledTimes(1));
 
-    // 设置页：切到 Ollama 本地离线 -> 保存 -> 测试连接
-    await user.click(screen.getByRole("button", { name: "设置" }));
+    // 设置页：点击左侧「AI 助手」 -> 验证已移除「温度」 -> 切到 Ollama 本地离线 -> 保存 -> 测试连接
+    await clickTopNav(user, "设置");
+    await user.click(await within(screen.getByRole("main")).findByRole("button", { name: "AI 助手" }));
+    expect(screen.queryByText(/温度/)).not.toBeInTheDocument();
     await user.click(await screen.findByRole("button", { name: "Ollama（本地离线）" }));
     await user.click(screen.getByRole("button", { name: "保存配置" }));
     expect(await screen.findByText("配置已加密保存至本地零知识保险库")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "测试已保存配置" }));
     expect((await screen.findAllByText(/模型 qwen2\.5:7b 可用/)).length).toBeGreaterThanOrEqual(1);
 
-    // 切到开发页选中 SQLite，测试右侧 AI 助手对话 -> 一键执行建议 SQL -> 出现「发给 AI 分析」
-    await user.click(screen.getByRole("button", { name: "开发" }));
-    await user.click(await screen.findByText("本地SQLite"));
-    const aiPanel = screen.getByText("AI 安全助手（BYOK）").closest("aside")!;
+    // 切到开发页选中 SQLite，展开右侧 AI 助手抽屉 -> 一键执行建议 SQL -> 出现「发给 AI 分析」
+    await clickTopNav(user, "开发");
+    await user.click((await screen.findAllByText("本地SQLite"))[0]);
+    await clickTopNav(user, "AI 助手");
+    const aiPanel = await screen.findByRole("complementary", { name: "AI 安全助手抽屉" });
     const chatBox = within(aiPanel).getByPlaceholderText(/描述你的需求/);
     await user.type(chatBox, "帮我查用户表");
     await user.click(within(aiPanel).getByRole("button", { name: "发送" }));
 
     const runActionBtn = await within(aiPanel).findByRole("button", { name: "执行" });
     await user.click(runActionBtn);
-    await user.click(await screen.findByRole("button", { name: "放行执行" }));
+    // 默认「查询前确认」已与 Xboard 对齐为关闭，L0 只读 SELECT 免弹窗直接执行
     expect(await within(aiPanel).findByRole("button", { name: "发给 AI 分析" })).toBeInTheDocument();
   });
 
@@ -867,7 +1088,7 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     const user = userEvent.setup();
     await unlockFreshApp(user);
 
-    await user.click(screen.getByRole("button", { name: "工具箱" }));
+    await clickTopNav(user, "工具箱");
     expect(await screen.findByText("demo-server.exe")).toBeInTheDocument();
     expect(screen.getByText("系统保护")).toBeInTheDocument();
 
@@ -883,15 +1104,21 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
       ),
     );
 
-    // 2FA 验证器：解析 URI 并保存后显示动态口令
+    // 2FA 验证器：仅保留即时生成器，支持直接粘贴 otpauth:// 链接计算与二维码预览
     await user.click(screen.getByRole("button", { name: "2FA 验证器" }));
+    expect(screen.queryByText("添加加密 2FA 账号")).not.toBeInTheDocument();
     await user.type(
-      screen.getByPlaceholderText(/otpauth:\/\/totp/),
+      screen.getByPlaceholderText("BK5V TVQ7 D2RB..."),
       "otpauth://totp/GitHub:dev@oxihelm.local?secret=JBSWY3DPEHPK3PXP",
     );
-    await user.click(screen.getByRole("button", { name: "解析 URI" }));
-    await user.click(screen.getByRole("button", { name: "加密保存账号" }));
-    expect(await screen.findByText("123 456")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "提交" }));
+    await waitFor(() =>
+      expect(mocks.toolboxComputeTotpEphemeral).toHaveBeenCalledWith(
+        "otpauth://totp/GitHub:dev@oxihelm.local?secret=JBSWY3DPEHPK3PXP",
+      ),
+    );
+    expect(await screen.findByText("654 321")).toBeInTheDocument();
+    expect(await screen.findByAltText("2FA 绑定二维码")).toBeInTheDocument();
 
     // JWT · 哈希 · 密钥：验证哈希计算与安全密码生成
     await user.click(screen.getByRole("button", { name: "JWT · 哈希 · 密钥" }));
@@ -911,7 +1138,7 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     const user = userEvent.setup();
     await unlockFreshApp(user);
 
-    await user.click(screen.getByRole("button", { name: "运维" }));
+    await clickTopNav(user, "运维");
     await user.click(await screen.findByRole("button", { name: "Docker 本地引擎" }));
 
     expect(await screen.findByText("Docker 28.0.0")).toBeInTheDocument();
@@ -984,7 +1211,7 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     await unlockFreshApp(user);
 
     // 进入测试实验室 -> 一键加入压测
-    await user.click(screen.getByRole("button", { name: "测试" }));
+    await clickTopNav(user, "测试");
     await user.click(await screen.findByRole("button", { name: "加入压测" }));
     expect(await screen.findByDisplayValue("https://httpbin.org/get")).toBeInTheDocument();
 
@@ -1099,7 +1326,7 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     const user = userEvent.setup();
     await unlockFreshApp(user);
 
-    await user.click(screen.getByRole("button", { name: "测试" }));
+    await clickTopNav(user, "测试");
     await user.click(await screen.findByRole("button", { name: "MITM 抓包" }));
 
     // 启动抓包代理并检查监听地址与列表
@@ -1206,8 +1433,8 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     await unlockFreshApp(user);
 
     // 1. 开发工作台选择 PostgreSQL 连接 -> 测试连接加载表树并点击表执行查询
-    await user.click(screen.getByRole("button", { name: "开发" }));
-    await user.click(await screen.findByText("分析库PG"));
+    await clickTopNav(user, "开发");
+    await user.click((await screen.findAllByText("分析库PG"))[0]);
     await user.click(await screen.findByRole("button", { name: "测试连接" }));
     expect(await screen.findByText("users")).toBeInTheDocument();
     await user.click(screen.getByText("users"));
@@ -1219,7 +1446,7 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     );
 
     // 2. 测试实验室 -> 一键生成用例 -> 离线生成并执行断言
-    await user.click(screen.getByRole("button", { name: "测试" }));
+    await clickTopNav(user, "测试");
     await user.click(await screen.findByRole("button", { name: "生成用例" }));
     await user.click(await screen.findByRole("button", { name: "本地模板生成" }));
     expect(await screen.findByDisplayValue("接口 · 正向基准")).toBeInTheDocument();
@@ -1250,12 +1477,12 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     );
   });
 
-  it("11. 本地软件服务管理：托管服务 L1 启动/日志/L2 删除、模板自动建连与本机环境巡检", async () => {
+  it("11. 本地软件服务管理：39 款目录筛选、安装目录、版本安装、配置编辑、一键建连与托管进程闭环", async () => {
     const mockSvc = {
       config: {
         id: "svc-1",
         name: "本地演示服务",
-        category: "Web 服务",
+        category: "Web 服务器",
         command: "python",
         args: ["-m", "http.server", "8000"],
         workingDir: null,
@@ -1280,20 +1507,72 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
       lines: ["[13:40:00][OUT] Serving HTTP on 127.0.0.1 port 8000"],
       truncated: false,
     });
-    mocks.runtimeServiceTemplates.mockResolvedValue([
+    mocks.runtimeSoftwareCatalog.mockResolvedValue([
       {
-        id: "postgres-18",
-        name: "PostgreSQL 18 (Docker)",
-        category: "数据库",
-        description: "本地隔离 PostgreSQL 18 实例",
+        id: "nginx",
+        name: "Nginx",
+        category: "Web 服务器",
+        description: "高性能 HTTP 与反向代理服务器",
+        homepage: "https://nginx.org/",
+        kind: "server",
+        latestVersion: "v1.31.10",
+        installed: false,
+        installedVersion: null,
+        executablePath: null,
+        running: false,
+        managedServiceId: null,
+        defaultPort: 8080,
+        connectKind: null,
+        hasConfig: true,
+        configPathHint: "C:\\apps\\nginx\\conf\\nginx.conf",
+        installCommandPreview: "winget install --id nginxinc.nginx -e",
+        dockerCommand: "docker run -d --name oxi-nginx -p 8080:80 nginx:alpine",
+        availableVersions: [
+          { version: "v1.31.10", label: "1.31.10（主线）", packageVersion: null },
+          { version: "v1.26.3", label: "1.26.3（稳定）", packageVersion: "1.26.3" },
+        ],
+      },
+      {
+        id: "postgresql",
+        name: "PostgreSQL",
+        category: "数据库服务器",
+        description: "功能强大的开源对象关系型数据库",
+        homepage: "https://www.postgresql.org/",
+        kind: "server",
+        latestVersion: "v19.0",
+        installed: true,
+        installedVersion: "v17.4",
+        executablePath: "C:\\Program Files\\PostgreSQL\\17\\bin\\postgres.exe",
+        running: false,
+        managedServiceId: null,
         defaultPort: 5432,
-        deployMode: "docker",
-        dockerCommand: "docker run -d --name oxi-postgres -p 5432:5432 postgres:18",
-        defaultCommand: null,
-        defaultArgs: [],
         connectKind: "postgres",
-        defaultUsername: "postgres",
-        defaultDatabase: "postgres",
+        hasConfig: true,
+        configPathHint: "C:\\apps\\postgresql\\postgresql.conf",
+        installCommandPreview: "winget install --id PostgreSQL.PostgreSQL.17 -e",
+        dockerCommand: "docker run -d --name oxi-postgres -p 5432:5432 postgres:18",
+        availableVersions: [{ version: "v19.0", label: "19.0（最新）", packageVersion: null }],
+      },
+      {
+        id: "git",
+        name: "Git",
+        category: "语言 & 运行时",
+        description: "分布式版本控制系统（支持在线编辑全局 .gitconfig）",
+        homepage: "https://git-scm.com/",
+        kind: "runtime",
+        latestVersion: "v2.56.0",
+        installed: true,
+        installedVersion: "v2.56.0.windows.2",
+        executablePath: "C:\\Program Files\\Git\\cmd\\git.exe",
+        running: false,
+        managedServiceId: null,
+        defaultPort: null,
+        connectKind: null,
+        hasConfig: true,
+        configPathHint: "C:\\Users\\demo\\.gitconfig",
+        installCommandPreview: "winget install --id Git.Git -e",
+        dockerCommand: null,
+        availableVersions: [{ version: "v2.56.0", label: "2.56.0（推荐）", packageVersion: null }],
       },
     ]);
     mocks.runtimeRegisterConnection.mockImplementation(async (input) => {
@@ -1315,36 +1594,82 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
       state.connections = [created];
       return created;
     });
-    mocks.runtimeDetectEnvironments.mockResolvedValue([
-      {
-        id: "rustc",
-        name: "Rust (rustc)",
-        category: "语言工具链",
-        installed: true,
-        version: "rustc 1.100.1",
-        executablePath: "C:\\Users\\demo\\.cargo\\bin\\rustc.exe",
-      },
-    ]);
 
     const user = userEvent.setup();
     await unlockFreshApp(user);
 
-    // 1. 进入服务管理 -> L1 启动服务 -> 查看日志 -> L2 口令解锁删除
-    await user.click(screen.getByRole("button", { name: "服务" }));
-    expect(await screen.findByText("本地演示服务")).toBeInTheDocument();
+    // 1. 进入软件服务：校验状态胶囊与 7 大分类标签
+    await clickTopNav(user, "软件服务");
+    expect(await screen.findByText("Nginx")).toBeInTheDocument();
+    expect(screen.getByText("PostgreSQL")).toBeInTheDocument();
+    expect(screen.getAllByText("Git").length).toBeGreaterThanOrEqual(1);
+    for (const cat of [
+      "全部分类",
+      "Web 服务器",
+      "数据库服务器",
+      "缓存 & 消息队列",
+      "语言 & 运行时",
+      "AI 编码",
+      "对象存储",
+    ]) {
+      expect(screen.getByRole("button", { name: cat })).toBeInTheDocument();
+    }
 
-    await user.click(screen.getByRole("button", { name: "启动" }));
+    // 2. 安装目录设置弹窗：修改并保存自定义目录
+    await user.click(screen.getByRole("button", { name: "安装目录" }));
+    const dirDialog = await screen.findByRole("dialog", { name: "安装目录设置" });
+    const dirInput = within(dirDialog).getByPlaceholderText(/C:\\OxiHelm\\apps/);
+    await user.clear(dirInput);
+    await user.type(dirInput, "D:\\DevApps");
+    await user.click(within(dirDialog).getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(mocks.runtimeSetInstallDir).toHaveBeenCalledWith("D:\\DevApps"));
+
+    // 3. 未安装软件 Nginx：选择版本 -> 一键安装（L1 确认）
+    await user.click(screen.getByRole("button", { name: "Web 服务器" }));
+    await user.click(await screen.findByRole("button", { name: "选择版本" }));
+    const verDialog = await screen.findByRole("dialog", { name: "选择 Nginx 版本" });
+    await user.click(within(verDialog).getByRole("button", { name: /1\.26\.3/ }));
+    await user.click(within(verDialog).getByRole("button", { name: "一键安装所选版本" }));
+    await user.click(await screen.findByRole("button", { name: "确认执行变更" }));
+    await waitFor(() =>
+      expect(mocks.runtimeInstallSoftware).toHaveBeenCalledWith(
+        expect.objectContaining({ softwareId: "nginx", version: "v1.26.3", confirmed: true }),
+      ),
+    );
+    await user.click(within(verDialog).getByRole("button", { name: "关闭" }));
+
+    // 4. 已安装工具 Git：点击「配置」在线编辑并保存 .gitconfig
+    await user.click(screen.getByRole("button", { name: "语言 & 运行时" }));
+    await user.click(await screen.findByRole("button", { name: "配置" }));
+    const gitDrawer = await screen.findByRole("dialog", { name: "Git 管理抽屉" });
+    const cfgEditor = await within(gitDrawer).findByDisplayValue(/name = demo/);
+    await user.clear(cfgEditor);
+    await user.type(cfgEditor, "[[user]\n\tname = oxihelm\n");
+    await user.click(within(gitDrawer).getByRole("button", { name: "保存配置" }));
+    await waitFor(() =>
+      expect(mocks.runtimeWriteSoftwareConfig).toHaveBeenCalledWith(
+        "git",
+        "[user]\n\tname = oxihelm\n",
+      ),
+    );
+    await user.click(within(gitDrawer).getByRole("button", { name: "关闭管理抽屉" }));
+
+    // 5. 托管进程抽屉：保留自定义服务 L1 启动、查看日志与 L2 口令删除闭环
+    await user.click(screen.getByRole("button", { name: /托管进程/ }));
+    const svcDrawer = await screen.findByRole("dialog", { name: "托管本地进程管理" });
+    expect(within(svcDrawer).getByText("本地演示服务")).toBeInTheDocument();
+    await user.click(within(svcDrawer).getByRole("button", { name: "启动" }));
     await user.click(await screen.findByRole("button", { name: "确认执行变更" }));
     await waitFor(() =>
       expect(mocks.runtimeServiceAction).toHaveBeenCalledWith(
         expect.objectContaining({ serviceId: "svc-1", action: "start", confirmed: true }),
       ),
     );
-
-    await user.click(screen.getByRole("button", { name: /日志 \(1\)/ }));
-    expect(await screen.findByText(/Serving HTTP on 127\.0\.0\.1 port 8000/)).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "删除" }));
+    await user.click(within(svcDrawer).getByRole("button", { name: /日志 \(1\)/ }));
+    expect(
+      await within(svcDrawer).findByText(/Serving HTTP on 127\.0\.0\.1 port 8000/),
+    ).toBeInTheDocument();
+    await user.click(within(svcDrawer).getByRole("button", { name: "删除" }));
     const confirmDel = await screen.findByRole("button", { name: "确认解锁并执行高危操作" });
     expect(confirmDel).toBeDisabled();
     await user.type(screen.getByPlaceholderText("请输入 本地演示服务"), "本地演示服务");
@@ -1358,16 +1683,14 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
         }),
       ),
     );
+    await user.click(within(svcDrawer).getByRole("button", { name: "关闭托管进程抽屉" }));
 
-    // 2. 本机环境巡检
-    await user.click(screen.getByRole("button", { name: "本机环境巡检" }));
-    expect(await screen.findByText("Rust (rustc)")).toBeInTheDocument();
-    expect(await screen.findByText("rustc 1.100.1")).toBeInTheDocument();
-
-    // 3. 快捷服务模板 -> 一键注册 PostgreSQL 到开发工作台
-    await user.click(screen.getByRole("button", { name: "快捷服务模板" }));
-    await user.click(await screen.findByRole("button", { name: "一键注册到开发工作台" }));
-    await user.click(await screen.findByRole("button", { name: "加密注册并打开" }));
+    // 6. 数据库软件 PostgreSQL：管理 -> 一键注册到开发工作台
+    await user.click(screen.getByRole("button", { name: "数据库服务器" }));
+    await user.click(await screen.findByRole("button", { name: "管理" }));
+    const pgDrawer = await screen.findByRole("dialog", { name: "PostgreSQL 管理抽屉" });
+    await user.click(within(pgDrawer).getByRole("button", { name: "一键注册到开发工作台" }));
+    await user.click(await screen.findByRole("button", { name: "加密注册并进入" }));
     await waitFor(() =>
       expect(mocks.runtimeRegisterConnection).toHaveBeenCalledWith(
         expect.objectContaining({ kind: "postgres", port: 5432 }),
@@ -1380,9 +1703,10 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     const user = userEvent.setup();
     await unlockFreshApp(user);
 
-    await user.click(screen.getByRole("button", { name: "设置" }));
+    await clickTopNav(user, "设置");
 
-    // 1. 验证内置 MCP Server 配置块与工具标签渲染
+    // 1. 切换到「内置 MCP Server」验证配置块与工具标签渲染
+    await user.click(await screen.findByRole("button", { name: "内置 MCP Server" }));
     expect(
       await screen.findByText("内置本地 MCP Server（对接 Claude / Cursor / Antigravity）"),
     ).toBeInTheDocument();
@@ -1390,8 +1714,9 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     expect(screen.getByText("oxihelm_db_query")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "复制 MCP 配置" })).toBeInTheDocument();
 
-    // 2. 导出 E2EE .oxhvault 加密备份（短口令拦截 -> 合法口令导出）
-    const exportInput = screen.getByPlaceholderText("设置独立备份加密口令（至少 8 位）");
+    // 2. 切换到「加密备份与恢复」导出 E2EE .oxhvault 加密备份（短口令拦截 -> 合法口令导出）
+    await user.click(screen.getByRole("button", { name: "加密备份与恢复" }));
+    const exportInput = await screen.findByPlaceholderText("设置独立备份加密口令（至少 8 位）");
     await user.type(exportInput, "12345");
     await user.click(screen.getByRole("button", { name: "导出加密备份" }));
     expect(await screen.findByText("备份加密口令长度不能少于 8 位")).toBeInTheDocument();
@@ -1471,7 +1796,8 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
 
     const user = userEvent.setup();
     await unlockFreshApp(user);
-    await user.click(screen.getByRole("button", { name: "设置" }));
+    await clickTopNav(user, "设置");
+    await user.click(await screen.findByRole("button", { name: "安全与保险库" }));
 
     // 1. 验证审计日志加载与脱敏展示
     expect(await screen.findByText("DROP TABLE orders;")).toBeInTheDocument();
@@ -1508,29 +1834,386 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     await waitFor(() => expect(mocks.auditListLogs.mock.calls.length).toBeGreaterThanOrEqual(2));
   });
 
-  it("14. 多主题配色系统：默认清爽浅色、顶栏与设置页切换深浅主题并同步系统标题栏", async () => {
+  it("14. 多主题配色系统：默认清爽浅色与翠绿强调色、移除画布色调、模式切换、强调色色卡与导航布局切换", async () => {
     const user = userEvent.setup();
     await unlockFreshApp(user);
 
-    // 1. 默认应启用清爽浅色
+    // 1. 默认应启用清爽浅色 + 翠绿强调色 + 顶部导航
     expect(document.documentElement.dataset.theme).toBe("clean-light");
     expect(document.documentElement.dataset.colorMode).toBe("light");
+    expect(document.documentElement.style.getPropertyValue("--oxi-accent").toLowerCase()).toBe(
+      "#16a34a",
+    );
     expect(mocks.setWindowTheme).toHaveBeenCalledWith("light");
 
-    // 2. 通过顶栏菜单切换到「极夜科技蓝」
-    await user.click(screen.getByRole("button", { name: "切换界面主题" }));
-    await user.click(await screen.findByRole("button", { name: "极夜科技蓝" }));
-    expect(document.documentElement.dataset.theme).toBe("midnight-blue");
+    // 2. 在设置页「外观主题」确认已移除「画布色调」并切换暗色 -> 亮色
+    await clickTopNav(user, "设置");
+    expect(screen.queryByText("画布色调")).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "暗色" }));
     expect(document.documentElement.dataset.colorMode).toBe("dark");
-    expect(window.localStorage.getItem("oxihelm.theme")).toBe("midnight-blue");
+    expect(window.localStorage.getItem("oxihelm.appearanceMode")).toBe("dark");
     expect(mocks.setWindowTheme).toHaveBeenLastCalledWith("dark");
 
-    // 3. 在设置页色卡中切换到「暖白护眼」
-    await user.click(screen.getByRole("button", { name: "设置" }));
-    await user.click(await screen.findByRole("button", { name: /暖白护眼/ }));
-    expect(document.documentElement.dataset.theme).toBe("warm-paper");
+    await user.click(await screen.findByRole("button", { name: "亮色" }));
     expect(document.documentElement.dataset.colorMode).toBe("light");
-    expect(window.localStorage.getItem("oxihelm.theme")).toBe("warm-paper");
+    expect(window.localStorage.getItem("oxihelm.appearanceMode")).toBe("light");
     expect(mocks.setWindowTheme).toHaveBeenLastCalledWith("light");
+
+    // 3. 切换独立强调色为「墨黑」并校验运行时 CSS 变量
+    await user.click(screen.getByRole("button", { name: "墨黑" }));
+    expect(document.documentElement.style.getPropertyValue("--oxi-accent").toLowerCase()).toBe(
+      "#111827",
+    );
+    expect(window.localStorage.getItem("oxihelm.accent")).toContain("ink");
+
+    // 4. 切换为「侧边导航」布局并切回「顶部导航」
+    await user.click(screen.getByRole("button", { name: /侧边导航/ }));
+    expect(window.localStorage.getItem("oxihelm.layout")).toBe("sidebar");
+    expect(screen.getByLabelText("侧边主导航")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /顶部导航/ }));
+    expect(window.localStorage.getItem("oxihelm.layout")).toBe("top");
+  });
+
+  it("15. Xboard 对标新能力：URI 解析建连、常规与托盘、数据库偏好预览与工具箱时间戳/正则测试", async () => {
+    const user = userEvent.setup();
+    await unlockFreshApp(user);
+
+    // 1. 新建连接弹窗：通过 URI 新建自动解析填充 postgres 连接
+    await user.click(screen.getByRole("button", { name: "新建" }));
+    await user.click(await screen.findByRole("button", { name: "通过 URI 新建" }));
+    const uriInput = await screen.findByPlaceholderText(/postgres:\/\/user:pass/);
+    await user.type(uriInput, "postgres://admin:secret@10.0.0.2:5432/prod_db");
+    await user.click(screen.getByRole("button", { name: "解析并继续" }));
+    expect(await screen.findByText("新建 PostgreSQL 连接")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("10.0.0.2")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("5432")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("admin")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("prod_db")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "取消" }));
+
+    // 2. 设置 -> 常规与托盘：测试系统托盘、关闭最小化、开机自启动与居中新手引导
+    await clickTopNav(user, "设置");
+    await user.click(await screen.findByRole("button", { name: "常规与托盘" }));
+    const traySwitch = await screen.findByRole("switch", { name: "启用系统托盘" });
+    const closeSwitch = screen.getByRole("switch", { name: "关闭时最小化到托盘" });
+    const autoStartSwitch = screen.getByRole("switch", { name: "开机自启动" });
+    expect(traySwitch).toHaveAttribute("aria-checked", "true");
+    expect(closeSwitch).not.toBeDisabled();
+    expect(autoStartSwitch).toHaveAttribute("aria-checked", "false");
+
+    await user.click(autoStartSwitch);
+    await waitFor(() =>
+      expect(mocks.saveDesktopSettings).toHaveBeenLastCalledWith({
+        trayEnabled: true,
+        closeToTray: true,
+        autoStart: true,
+      }),
+    );
+
+    await user.click(traySwitch);
+    await waitFor(() =>
+      expect(mocks.saveDesktopSettings).toHaveBeenLastCalledWith({
+        trayEnabled: false,
+        closeToTray: true,
+        autoStart: true,
+      }),
+    );
+    expect(closeSwitch).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: "重新开始引导" }));
+    expect(await screen.findByRole("dialog", { name: "新手引导" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "关闭新手引导" }));
+    expect(screen.queryByRole("dialog", { name: "新手引导" })).not.toBeInTheDocument();
+
+    // 3. 设置 -> 数据库偏好：验证五大分组、全部关键开关联动、下拉选项与预览持久化
+    await user.click(screen.getByRole("button", { name: "数据库" }));
+    for (const heading of [
+      "表与查询结果",
+      "AI SQL 二次确认",
+      "Redis 自动执行",
+      "SQL 编辑器",
+      "SQL 格式化",
+    ]) {
+      expect(await screen.findByText(heading)).toBeInTheDocument();
+    }
+    expect(screen.getByRole("switch", { name: "显示表注释" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    expect(screen.getByRole("switch", { name: "显示字段类型" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    expect(screen.getByRole("switch", { name: "查询前确认" })).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+    expect(screen.getByRole("switch", { name: "新增前确认" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    expect(screen.getByRole("switch", { name: "Redis 只读命令" })).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+    expect(screen.getByRole("switch", { name: "高亮当前行" })).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+    expect(screen.getByRole("switch", { name: "自动补全" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+
+    await user.click(screen.getByRole("switch", { name: "查询前确认" }));
+    await user.click(screen.getByRole("switch", { name: "高亮当前行" }));
+    await user.selectOptions(screen.getByLabelText("编辑器字号"), "15");
+    await user.selectOptions(screen.getByLabelText("关键字大小写"), "lower");
+    await user.selectOptions(screen.getByLabelText("缩进宽度"), "4");
+    expect(screen.getByText("格式化预览")).toBeInTheDocument();
+    expect(screen.getByText(/select\s+id,\s+name\s+from\s+users\s+where\s+active = 1/)).toBeInTheDocument();
+    const savedPrefs = window.localStorage.getItem("oxihelm.dbPrefs") || "";
+    expect(savedPrefs).toContain('"aiSqlConfirmSelect":true');
+    expect(savedPrefs).toContain('"highlightCurrentLine":true');
+    expect(savedPrefs).toContain('"fontSize":15');
+    expect(savedPrefs).toContain('"formatKeywordCase":"lower"');
+    expect(savedPrefs).toContain('"indentSpaces":4');
+
+    // 4. 设置 -> 更新管理：验证零遥测不自动检查、手动点击检查更新与外链下载
+    const installerUrl =
+      "https://github.com/lyf0se/OxiHelm/releases/download/v0.2.0/OxiHelm_0.2.0_x64-setup.exe";
+    mocks.checkAppUpdate.mockResolvedValueOnce({
+      currentVersion: "0.1.0-alpha.0",
+      latestVersion: "0.2.0",
+      hasUpdate: true,
+      releaseName: "OxiHelm v0.2.0",
+      releaseNotes: "新增更新管理与数据库偏好",
+      publishedAt: "2026-12-21T10:00:00Z",
+      downloadUrl: "https://github.com/lyf0se/OxiHelm/releases/tag/v0.2.0",
+      installerUrl,
+      message: "发现新版本 v0.2.0（当前版本 v0.1.0-alpha.0）",
+    });
+    await user.click(screen.getByRole("button", { name: "更新管理" }));
+    expect(await screen.findByText("当前版本：v0.1.0-alpha.0")).toBeInTheDocument();
+    expect(mocks.checkAppUpdate).toHaveBeenCalledTimes(0);
+    await user.click(screen.getByRole("button", { name: "检查更新" }));
+    expect(mocks.checkAppUpdate).toHaveBeenCalledTimes(1);
+    expect(await within(screen.getByRole("main")).findByText("发现新版本 v0.2.0")).toBeInTheDocument();
+    expect(screen.getByText("新增更新管理与数据库偏好")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "下载安装包" }));
+    expect(mocks.openExternalUrl).toHaveBeenCalledWith(installerUrl);
+
+    // 5. 工具箱：验证时间戳转换与正则测试
+    await clickTopNav(user, "工具箱");
+    await user.click(await screen.findByRole("button", { name: "时间戳转换" }));
+    expect(await screen.findByText("当前秒级时间戳")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "正则测试" }));
+    expect(await screen.findByText("匹配结果（2 项）")).toBeInTheDocument();
+    expect(screen.getByText("dev@oxihelm.local")).toBeInTheDocument();
+    expect(screen.getByText("ops@example.com")).toBeInTheDocument();
+  });
+
+  it("16. 开发工作台：连接/库节点双击开关、系统库懒加载与表查看器筛选分页闭环", async () => {
+    state.connections = [
+      {
+        id: "mysql-1",
+        name: "MySQL本地",
+        kind: "mysql",
+        env: "dev",
+        host: "127.0.0.1",
+        port: 3306,
+        username: "root",
+        database: "itcast",
+        hasSecret: true,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    ];
+    mocks.dbSchemaTree.mockResolvedValueOnce({
+      databases: [
+        {
+          name: "itcast",
+          tables: [{ name: "ai_message", tableType: "TABLE", rowEstimate: 2, comment: null }],
+        },
+        {
+          name: "mysql",
+          tables: [],
+        },
+      ],
+    });
+    mocks.dbListDatabaseTables.mockResolvedValueOnce([
+      { name: "user", tableType: "TABLE", rowEstimate: 5, comment: null },
+    ]);
+    mocks.dbTableStructure.mockResolvedValueOnce({
+      database: "itcast",
+      table: "ai_message",
+      columns: [
+        {
+          name: "id",
+          dataType: "int",
+          nullable: false,
+          isPrimaryKey: true,
+          defaultValue: null,
+          extra: "auto_increment",
+          comment: null,
+        },
+        {
+          name: "content",
+          dataType: "varchar(500)",
+          nullable: true,
+          isPrimaryKey: false,
+          defaultValue: null,
+          extra: null,
+          comment: null,
+        },
+      ],
+      ddl: "CREATE TABLE `ai_message` (`id` int PRIMARY KEY, `content` varchar(500));",
+    });
+    mocks.dbExecuteQuery.mockResolvedValue({
+      columns: ["id", "content"],
+      rows: [
+        [1, "hello_1"],
+        [2, "hello_2"],
+      ],
+      affectedRows: 0,
+      elapsedMs: 6,
+      truncated: false,
+      message: "查询成功，返回 2 行",
+    });
+
+    const user = userEvent.setup();
+    await unlockFreshApp(user);
+
+    await clickTopNav(user, "开发");
+    const aside = screen.getByRole("complementary");
+    const connTitle = await within(aside).findByText("MySQL本地");
+    expect(within(aside).getByText(/已连接 0/)).toBeInTheDocument();
+
+    // 双击连接行打开连接，自动展开默认库与表分组
+    await user.dblClick(connTitle);
+    expect(await within(aside).findByText(/已连接 1/)).toBeInTheDocument();
+    expect(await within(aside).findByText("表 1")).toBeInTheDocument();
+    expect(await within(aside).findByRole("button", { name: "ai_message" })).toBeInTheDocument();
+
+    // 双击已展开的库节点将其折叠，再次双击重新展开
+    const itcastNode = within(aside).getByText("itcast");
+    await user.dblClick(itcastNode);
+    expect(within(aside).queryByRole("button", { name: "ai_message" })).not.toBeInTheDocument();
+    await user.dblClick(itcastNode);
+    expect(await within(aside).findByRole("button", { name: "ai_message" })).toBeInTheDocument();
+
+    // 双击未预加载的系统库 mysql -> 触发懒加载并展示 user 表
+    const mysqlDbNode = within(aside).getByText("mysql");
+    await user.dblClick(mysqlDbNode);
+    await waitFor(() => expect(mocks.dbListDatabaseTables).toHaveBeenCalledWith("mysql-1", "mysql"));
+    expect(await within(aside).findByRole("button", { name: "user" })).toBeInTheDocument();
+
+    // 点击具体表 ai_message 打开独立表查看器标签页并测试筛选条件
+    await user.click(within(aside).getByRole("button", { name: "ai_message" }));
+    expect(await screen.findByText("hello_1")).toBeInTheDocument();
+    expect(await screen.findByText("2 字段")).toBeInTheDocument();
+    expect(screen.getByLabelText("每页条数")).toBeInTheDocument();
+
+    mocks.dbExecuteQuery.mockClear();
+    await user.type(screen.getByPlaceholderText("条件，例如 id > 0"), "id > 0");
+    await user.type(screen.getByPlaceholderText("id DESC"), "id DESC");
+    await user.click(screen.getByRole("button", { name: "筛选" }));
+    await waitFor(() =>
+      expect(mocks.dbExecuteQuery).toHaveBeenCalledWith(
+        expect.objectContaining({
+          connectionId: "mysql-1",
+          database: "itcast",
+          sql: "SELECT * FROM `itcast`.`ai_message` WHERE id > 0 ORDER BY id DESC LIMIT 100;",
+        }),
+      ),
+    );
+
+    // 切换表结构与 DDL 视图
+    await user.click(screen.getByRole("button", { name: "表结构" }));
+    expect(await screen.findByText("auto_increment")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "DDL" }));
+    expect(
+      await screen.findByText("CREATE TABLE `ai_message` (`id` int PRIMARY KEY, `content` varchar(500));"),
+    ).toBeInTheDocument();
+
+    // 双击已打开的连接行关闭连接，库表树收起
+    await user.dblClick(within(aside).getByText("MySQL本地"));
+    expect(await within(aside).findByText(/已连接 0/)).toBeInTheDocument();
+    expect(within(aside).queryByText("itcast")).not.toBeInTheDocument();
+  });
+
+  it("17. 日常办公工具箱：微信多开、临时 2FA、离线二维码、地址生成器与网络检测", async () => {
+    const user = userEvent.setup();
+    await unlockFreshApp(user);
+
+    await clickTopNav(user, "工具箱");
+    expect(await screen.findByText("日常办公")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "清除端口" })).toBeInTheDocument();
+
+    // 1) 微信多开：自动检测路径、多开 3 个与关闭全部均直接执行（不弹出复核窗）
+    await user.click(screen.getByRole("button", { name: "微信多开" }));
+    expect(await screen.findByText("当前运行: 2 实例")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("D:\\Apps\\Weixin\\Weixin.exe")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "3 个微信" }));
+    await user.click(screen.getByRole("button", { name: "一键多开 3 个微信" }));
+    expect(screen.queryByText("AI 执行前本地安全复核")).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(mocks.toolboxWechatLaunch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          exePath: "D:\\Apps\\Weixin\\Weixin.exe",
+          count: 3,
+          closeExistingFirst: true,
+          confirmed: true,
+        }),
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: "关闭全部微信" }));
+    expect(screen.queryByText("AI 执行前本地安全复核")).not.toBeInTheDocument();
+    await waitFor(() => expect(mocks.toolboxWechatCloseAll).toHaveBeenCalledWith(true));
+
+    // 2) 临时 2FA 即时生成器
+    await user.click(screen.getByRole("button", { name: "2FA 验证器" }));
+    await user.click(await screen.findByRole("button", { name: "填入演示密钥" }));
+    await user.click(screen.getByRole("button", { name: "提交" }));
+    expect(await screen.findByText("654 321")).toBeInTheDocument();
+    expect(await screen.findByAltText("2FA 绑定二维码")).toBeInTheDocument();
+
+    // 3) 纯离线二维码（文本 / Wi-Fi / 批量生码）
+    await user.click(screen.getByRole("button", { name: "二维码" }));
+    await user.type(
+      await screen.findByPlaceholderText("输入要写进二维码的文字，输入后右侧实时预览"),
+      "OxiHelm",
+    );
+    expect(await screen.findByAltText("离线二维码预览")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Wi-Fi" }));
+    await user.type(screen.getByPlaceholderText("Wi-Fi 名称（SSID）"), "OxiOffice");
+    expect(await screen.findByAltText("离线二维码预览")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "批量生码" }));
+    expect(await screen.findByAltText("批量二维码 1")).toBeInTheDocument();
+
+    // 4) 纯离线地址生成器（切换国家并随机生成）
+    await user.click(screen.getByRole("button", { name: "地址生成器" }));
+    expect(await screen.findByText("基本资料")).toBeInTheDocument();
+    expect(screen.getByText("地址")).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("选择国家或地区"), "jp");
+    expect(await screen.findByText("都道府县")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "随机" }));
+    expect(screen.getByText("邮编")).toBeInTheDocument();
+
+    // 5) 网络检测（开始检测自动并行检测出口 + 多地诊断 + 网页测速）
+    await user.click(screen.getByRole("button", { name: "网络检测" }));
+    expect(screen.queryByRole("button", { name: "检测当前出口" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "开始检测" }));
+    await waitFor(() => {
+      expect(mocks.toolboxNetworkEgress).toHaveBeenCalled();
+      expect(mocks.toolboxNetworkDiagnose).toHaveBeenCalled();
+    });
+    expect(await screen.findByText("1.2.3.4")).toBeInTheDocument();
+    expect(screen.getByText("风控值 10")).toBeInTheDocument();
+    expect(await screen.findByText(/目标主机与端口检测正常/)).toBeInTheDocument();
+    expect(screen.getAllByText("18 ms").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("142 ms").length).toBeGreaterThanOrEqual(2);
+    await user.click(screen.getByRole("button", { name: "网页测速" }));
+    expect(await screen.findByText(/首字节 85 ms/)).toBeInTheDocument();
   });
 });
