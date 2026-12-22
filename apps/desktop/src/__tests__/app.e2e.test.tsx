@@ -236,7 +236,7 @@ vi.mock("../lib/bridge", () => ({
   oxiBridge: {
     getOverview: vi.fn(async () => ({
       appName: "OxiHelm（锈舵）",
-      version: "0.1.0",
+      version: "0.1.1",
       vault: {
         initialized: state.initialized,
         unlocked: state.unlocked,
@@ -1071,15 +1071,15 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     });
     mocks.saveDesktopSettings.mockImplementation(async (input) => input);
     mocks.checkAppUpdate.mockResolvedValue({
-      currentVersion: "0.1.0",
-      latestVersion: "0.1.0",
+      currentVersion: "0.1.1",
+      latestVersion: "0.1.1",
       hasUpdate: false,
       releaseName: "",
       releaseNotes: "",
       publishedAt: null,
       downloadUrl: "https://github.com/lyf0se/OxiHelm/releases",
       installerUrl: null,
-      message: "当前已是最新版本（v0.1.0）",
+      message: "当前已是最新版本（v0.1.1）",
     });
     mocks.openExternalUrl.mockResolvedValue(undefined);
     mocks.mcpClientConfig.mockResolvedValue({
@@ -2353,7 +2353,7 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     const installerUrl =
       "https://github.com/lyf0se/OxiHelm/releases/download/v0.2.0/OxiHelm_0.2.0_x64-setup.exe";
     mocks.checkAppUpdate.mockResolvedValueOnce({
-      currentVersion: "0.1.0",
+      currentVersion: "0.1.1",
       latestVersion: "0.2.0",
       hasUpdate: true,
       releaseName: "OxiHelm v0.2.0",
@@ -2361,10 +2361,10 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
       publishedAt: "2026-12-21T10:00:00Z",
       downloadUrl: "https://github.com/lyf0se/OxiHelm/releases/tag/v0.2.0",
       installerUrl,
-      message: "发现新版本 v0.2.0（当前版本 v0.1.0）",
+      message: "发现新版本 v0.2.0（当前版本 v0.1.1）",
     });
     await user.click(screen.getByRole("button", { name: "更新管理" }));
-    expect(await screen.findByText("当前版本：v0.1.0")).toBeInTheDocument();
+    expect(await screen.findByText("当前版本：v0.1.1")).toBeInTheDocument();
     expect(mocks.checkAppUpdate).toHaveBeenCalledTimes(0);
     await user.click(screen.getByRole("button", { name: "检查更新" }));
     expect(mocks.checkAppUpdate).toHaveBeenCalledTimes(1);

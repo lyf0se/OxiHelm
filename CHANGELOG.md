@@ -2,6 +2,28 @@
 
 本项目遵循 [语义化版本（Semantic Versioning）](https://semver.org/lang/zh-CN/) 规范。
 
+## [0.1.1] - 2026-12-22
+
+体验打磨与 AI 助手流式升级版本：全面上线 SSE 流式输出、零依赖安全 Markdown 渲染、AI 建议卡片智能匹配执行、多行 Redis 命令引擎与 L0 只读操作免弹窗风控优化。
+
+### 新增与改进
+
+- **AI 助手 SSE 流式输出与安全 Markdown 渲染（`oxihelm-ai` / `oxihelm-core` / Desktop）**
+  - 新增端到端 SSE 流式对话（`ai_chat_stream`）与即时停止生成（`ai_chat_cancel_stream`），取消后保留已生成正文并正常提取建议卡片。
+  - 采用字节级行缓冲解析 SSE，彻底避免多字节中文在分片边界出现乱码，并兼容推理模型 `reasoning_content` 可折叠「思考过程」卡片与非流式 JSON 网关自动降级。
+  - 全新零依赖纯 React AST `MarkdownRenderer`（禁用 `dangerouslySetInnerHTML`，拦截 `javascript:` 等危险链接），支持标题、加粗/斜体/删除线、嵌套列表、GFM 表格、引用、行内代码、流式未闭合代码块实时预览与一键复制。
+  - AI 助手对话标题与历史记录移除 18 字硬截断，改为自适应可用宽度并支持悬停查看全文；拦截中文输入法组合态 Enter 误发送。
+- **AI 建议卡片智能匹配与就地内联输出**
+  - 未手动选中左侧连接时，自动匹配兼容目标连接（多连接支持在卡片顶栏下拉切换）。
+  - 执行中显示加载态；成功结果与失败原因均直接在对应卡片正下方内联展示，并必弹顶部 Toast 提示，杜绝静默无响应。
+- **多行 Redis 命令执行与精准三级风控**
+  - `oxihelm-db` Redis 执行器支持引号感知的多行命令拆分与注释行过滤，复用单连接顺序执行并聚合输出数组（单条命令返回结构保持兼容）。
+  - `oxihelm-ai` Redis 风控升级为逐行定级，杜绝多行夹带 `FLUSHALL` / `CONFIG SET` / `ACL DELUSER` 等高危指令绕过；同时精准将 `TIME`、`MEMORY DOCTOR/STATS/USAGE`、`CONFIG GET`、`ACL WHOAMI/LIST/CAT/GETUSER`、`COMMAND COUNT/INFO/LIST`、`CLUSTER INFO/NODES/SLOTS`、`PUBSUB CHANNELS/NUMSUB` 等只读巡检子命令归为 `L0 只读安全操作`。
+  - **L0 只读安全操作默认免弹窗直跑**（`redisAutoReadOnly` 默认升级为 `true` 并支持旧偏好自动迁移）；`RiskConfirmModal` 三档按钮清晰区分（L2 红色 / L1 琥珀橙 / L0 主题色）。
+- **产品化与发布流水线加固**
+  - 移除 `ModuleCapability` 中残留的内部 `Phase` 阶段字样，统一替换为中文功能分组 `category`（`oxh overview` 与 MCP `oxihelm_overview` 同步生效）。
+  - 收紧 `.github/workflows/release.yml` 产物上传与汇总过滤规则，排除 Linux 打包过程混入的 `control.tar.gz`、`data.tar.gz` 与 `linuxdeploy*` 工具文件。
+
 ## [0.1.0] - 2026-12-22
 
 OxiHelm（锈舵）首个正式开源版本，交付完整的本地优先、零知识加密 Rust 开发 · 运维 · 测试一体化桌面工作台及配套 `oxh` CLI、`oxihelm-mcp` MCP Server。

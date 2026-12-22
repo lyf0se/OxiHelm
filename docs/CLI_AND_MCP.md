@@ -7,7 +7,7 @@ OxiHelm 的命令行工具 **`oxh`** 与内置本地 MCP Server **`oxihelm-mcp`*
 ## 一、`oxh` 命令行工具
 
 ### 1. 获取方式
-- **直接下载**：从 [GitHub Releases](https://github.com/lyf0se/OxiHelm/releases/tag/v0.1.0) 下载 `oxihelm-cli-mcp-x86_64-pc-windows-msvc.zip` 并解压出 `oxh.exe`。
+- **直接下载**：从 [GitHub Releases](https://github.com/lyf0se/OxiHelm/releases/latest) 下载 `oxihelm-cli-mcp-x86_64-pc-windows-msvc.zip` 并解压出 `oxh.exe`。
 - **源码构建**：`pnpm cli:build`（产物位于 `target/release/oxh(.exe)`）。
 
 ### 2. 环境变量（推荐，避免口令出现在进程历史）
