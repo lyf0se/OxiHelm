@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
   Archive,
   Check,
   CheckCircle2,
@@ -26,10 +27,13 @@ import {
   Sun,
   Terminal,
   Upload,
+  X,
 } from "lucide-react";
+import { MarkdownRenderer } from "../components/MarkdownRenderer";
 import { OxiHelmLogo } from "../components/OxiHelmLogo";
 import { RiskConfirmModal } from "../components/RiskConfirmModal";
 import { oxiBridge } from "../lib/bridge";
+import { isRedundantReleaseName, parseReleaseNotesForApp } from "../lib/releaseNotes";
 import {
   ACCENT_PRESETS,
   getAccentDisplayName,
@@ -46,6 +50,8 @@ import type {
   AiConfigView,
   AiProviderKind,
   AppUpdateCheckResult,
+  AppUpdateDownloadResult,
+  AppUpdateProgress,
   AuditLogEntry,
   DesktopSettings,
   McpClientConfigInfo,
@@ -217,16 +223,36 @@ export function SettingsWorkbench({
   const [desktopSaving, setDesktopSaving] = useState(false);
   const [desktopError, setDesktopError] = useState<string | null>(null);
 
-  // 应用更新检查状态（严格由用户手动点击触发，遵循零遥测原则）
+  // 应用更新检查与应用内下载安装状态（严格由用户手动点击触发，遵循零遥测原则）
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<AppUpdateCheckResult | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [updateDownloading, setUpdateDownloading] = useState(false);
+  const [updateCancelling, setUpdateCancelling] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<AppUpdateProgress | null>(null);
+  const [updateDownloaded, setUpdateDownloaded] = useState<AppUpdateDownloadResult | null>(null);
+  const [updateDownloadError, setUpdateDownloadError] = useState<string | null>(null);
+  const [updateInstalling, setUpdateInstalling] = useState(false);
+  const [releaseNotesExpanded, setReleaseNotesExpanded] = useState(false);
   const normalizedAppVersion = appVersion.replace(/^v/i, "");
+
+  const resetUpdateDownloadState = () => {
+    setUpdateDownloading(false);
+    setUpdateCancelling(false);
+    setUpdateProgress(null);
+    setUpdateDownloaded(null);
+    setUpdateDownloadError(null);
+    setUpdateInstalling(false);
+    setReleaseNotesExpanded(false);
+  };
+
+  const formatBytesMb = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 
   const handleCheckUpdate = async () => {
     setCheckingUpdate(true);
     setUpdateError(null);
     setUpdateResult(null);
+    resetUpdateDownloadState();
     try {
       const res = await oxiBridge.checkAppUpdate();
       setUpdateResult(res);
@@ -239,6 +265,72 @@ export function SettingsWorkbench({
       setUpdateError(err instanceof Error ? err.message : String(err));
     } finally {
       setCheckingUpdate(false);
+    }
+  };
+
+  const handleDownloadUpdate = async () => {
+    if (!updateResult?.installerUrl) return;
+    setUpdateDownloading(true);
+    setUpdateCancelling(false);
+    setUpdateDownloadError(null);
+    setUpdateDownloaded(null);
+    setUpdateProgress({
+      phase: "downloading",
+      downloadedBytes: 0,
+      totalBytes: null,
+      speedBytesPerSec: 0,
+      percent: 0,
+      message: "正在连接下载源...",
+      savedPath: null,
+      sha256Verified: false,
+    });
+    try {
+      const res = await oxiBridge.downloadAppUpdate(
+        {
+          installerUrl: updateResult.installerUrl,
+          fileName: updateResult.installerName ?? null,
+          checksumsUrl: updateResult.checksumsUrl ?? null,
+        },
+        (progress) => setUpdateProgress(progress),
+      );
+      setUpdateDownloaded(res);
+      setUpdateProgress(null);
+      onNotify(res.sha256Verified ? "更新包已下载并通过 SHA-256 校验" : "更新包下载完成");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("已取消")) {
+        setUpdateProgress(null);
+        onNotify("已取消下载更新");
+      } else {
+        setUpdateProgress(null);
+        setUpdateDownloadError(msg);
+      }
+    } finally {
+      setUpdateDownloading(false);
+      setUpdateCancelling(false);
+    }
+  };
+
+  const handleCancelUpdateDownload = async () => {
+    setUpdateCancelling(true);
+    try {
+      await oxiBridge.cancelAppUpdateDownload();
+    } catch (err) {
+      setUpdateCancelling(false);
+      onNotify(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    if (!updateDownloaded?.savedPath) return;
+    setUpdateInstalling(true);
+    setUpdateDownloadError(null);
+    try {
+      const msg = await oxiBridge.installAppUpdate(updateDownloaded.savedPath);
+      onNotify(msg);
+    } catch (err) {
+      setUpdateDownloadError(err instanceof Error ? err.message : String(err));
+      setUpdateInstalling(false);
     }
   };
 
@@ -1758,7 +1850,7 @@ export function SettingsWorkbench({
               </div>
 
               <p className="text-xs text-slate-500">
-                点击「检查更新」将检测 GitHub Releases 最新桌面端发布版本并支持一键前往下载。
+                点击「检查更新」将检测 GitHub Releases 最新桌面端发布版本，支持应用内流式下载、SHA-256 完整性校验并一键启动安装。
               </p>
 
               {updateError && (
@@ -1780,75 +1872,262 @@ export function SettingsWorkbench({
                 </div>
               )}
 
-              {updateResult && updateResult.hasUpdate && (
-                <div className="space-y-3 rounded-xl border border-accent-border bg-accent-soft/50 p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded-full bg-accent px-2.5 py-0.5 text-xs font-semibold text-accent-fg">
-                        发现新版本 v{updateResult.latestVersion}
-                      </span>
-                      {updateResult.releaseName && (
-                        <span className="text-xs font-medium text-slate-200">
-                          {updateResult.releaseName}
-                        </span>
+              {updateResult &&
+                updateResult.hasUpdate &&
+                (() => {
+                  const parsedNotes = parseReleaseNotesForApp(
+                    updateResult.releaseNotes || "",
+                    updateResult.latestVersion,
+                  );
+                  const showReleaseName =
+                    Boolean(updateResult.releaseName) &&
+                    !isRedundantReleaseName(updateResult.releaseName, updateResult.latestVersion);
+                  const canExpandNotes = parsedNotes.bodyMarkdown.length > 260;
+
+                  return (
+                    <div className="overflow-hidden rounded-xl border border-slate-800 bg-panel">
+                      {/* 卡片头部：版本徽章、升级路径与提炼副标题 */}
+                      <div className="border-b border-slate-800/80 bg-elevated/35 px-5 py-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="inline-flex items-center gap-1 rounded-full bg-accent px-2.5 py-0.5 text-xs font-semibold text-accent-fg">
+                              <Sparkles className="h-3 w-3" />
+                              发现新版本 v{updateResult.latestVersion}
+                            </span>
+                            <span className="rounded-md border border-slate-800 bg-panel px-2 py-0.5 font-mono text-[11px] text-slate-400">
+                              v{normalizedAppVersion} → v{updateResult.latestVersion}
+                            </span>
+                            {showReleaseName && (
+                              <span className="text-xs font-medium text-slate-200">
+                                {updateResult.releaseName}
+                              </span>
+                            )}
+                          </div>
+                          {updateResult.publishedAt && (
+                            <span className="text-xs text-slate-500">
+                              发布于 {updateResult.publishedAt.slice(0, 10)}
+                            </span>
+                          )}
+                        </div>
+                        {parsedNotes.tagline && (
+                          <p className="mt-2.5 text-[13px] font-medium leading-relaxed text-slate-200">
+                            {parsedNotes.tagline}
+                          </p>
+                        )}
+                      </div>
+
+                      {/* 卡片正文区：精简清洗后的更新日志 */}
+                      {parsedNotes.bodyMarkdown && (
+                        <div className="px-5 py-4">
+                          <div
+                            className={`text-[13px] leading-relaxed text-slate-300 ${
+                              releaseNotesExpanded ? "" : "max-h-60 overflow-y-auto pr-1"
+                            }`}
+                          >
+                            <MarkdownRenderer
+                              content={parsedNotes.bodyMarkdown}
+                              onCopyCode={(code) => {
+                                void navigator.clipboard?.writeText(code);
+                                onNotify("已复制代码");
+                              }}
+                            />
+                          </div>
+                          {canExpandNotes && (
+                            <div className="mt-2 flex justify-end">
+                              <button
+                                type="button"
+                                onClick={() => setReleaseNotesExpanded((prev) => !prev)}
+                                className="text-xs font-medium text-accent transition hover:underline"
+                              >
+                                {releaseNotesExpanded ? "收起更新日志" : "展开全部更新日志"}
+                              </button>
+                            </div>
+                          )}
+                        </div>
                       )}
+
+                      {/* 卡片底部操作栏：四态下载校验与安装控制 */}
+                      <div className="space-y-3 border-t border-slate-800/80 bg-surface/60 px-5 py-3.5">
+                        {updateDownloadError && !updateDownloading && (
+                          <div className="flex items-start gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-400">
+                            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                            <span>{updateDownloadError}</span>
+                          </div>
+                        )}
+
+                        {updateResult.installerUrl ? (
+                          updateDownloading ? (
+                            <div className="space-y-2 rounded-lg border border-slate-800 bg-panel p-3.5">
+                              <div className="h-2 w-full overflow-hidden rounded-full bg-elevated">
+                                <div
+                                  className={`h-full rounded-full bg-sky-500 transition-all duration-150 ${
+                                    updateProgress?.phase !== "verifying" &&
+                                    updateProgress?.percent == null
+                                      ? "animate-pulse"
+                                      : ""
+                                  }`}
+                                  style={{
+                                    width: `${
+                                      updateProgress?.phase === "verifying"
+                                        ? 100
+                                        : (updateProgress?.percent ?? 18)
+                                    }%`,
+                                  }}
+                                />
+                              </div>
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <span className="text-slate-300">
+                                  {updateProgress?.phase === "verifying"
+                                    ? "正在校验 SHA-256 完整性..."
+                                    : updateProgress && updateProgress.downloadedBytes > 0
+                                      ? `${formatBytesMb(updateProgress.downloadedBytes)}${
+                                          updateProgress.totalBytes
+                                            ? ` / ${formatBytesMb(updateProgress.totalBytes)}`
+                                            : ""
+                                        } · ${(updateProgress.speedBytesPerSec / (1024 * 1024)).toFixed(2)} MB/s`
+                                      : (updateProgress?.message ?? "正在连接下载源...")}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={
+                                    updateCancelling || updateProgress?.phase === "verifying"
+                                  }
+                                  onClick={() => void handleCancelUpdateDownload()}
+                                  className="inline-flex items-center gap-1 rounded-md border border-red-500/40 bg-red-500/10 px-2.5 py-1 text-xs font-medium text-red-400 transition hover:bg-red-500/20 disabled:opacity-50"
+                                >
+                                  <X className="h-3 w-3" />
+                                  {updateCancelling ? "正在取消..." : "取消下载"}
+                                </button>
+                              </div>
+                            </div>
+                          ) : updateDownloaded ? (
+                            <div className="space-y-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs">
+                                <div className="flex flex-wrap items-center gap-2 text-emerald-400">
+                                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 font-semibold">
+                                    <ShieldCheck className="h-3.5 w-3.5" />
+                                    {updateDownloaded.sha256Verified
+                                      ? "SHA-256 校验通过"
+                                      : "下载完成"}
+                                  </span>
+                                  <span className="text-slate-200">
+                                    {updateDownloaded.fileName}
+                                  </span>
+                                </div>
+                                <span className="text-slate-400">
+                                  {formatBytesMb(updateDownloaded.sizeBytes)}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  disabled={updateInstalling}
+                                  onClick={() => void handleInstallUpdate()}
+                                  className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-60"
+                                >
+                                  {updateInstalling ? (
+                                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <Download className="h-3.5 w-3.5" />
+                                  )}
+                                  {updateInstalling ? "正在启动安装程序..." : "立即安装并重启"}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={updateInstalling}
+                                  onClick={() => void handleDownloadUpdate()}
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-panel px-4 py-2 text-xs font-medium text-slate-200 hover:bg-elevated disabled:opacity-50"
+                                >
+                                  <RefreshCw className="h-3.5 w-3.5" />
+                                  重新下载
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleOpenExternal(
+                                      updateResult.downloadUrl,
+                                      "Release 说明",
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-panel px-4 py-2 text-xs font-medium text-slate-200 hover:bg-elevated"
+                                >
+                                  <ExternalLink className="h-3.5 w-3.5" />
+                                  查看 Release 说明
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                              {updateResult.installerName && !updateDownloadError && (
+                                <span
+                                  className="min-w-0 truncate text-xs text-slate-500"
+                                  title={updateResult.installerName}
+                                >
+                                  {updateResult.installerName} · 自动校验 SHA-256
+                                </span>
+                              )}
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDownloadUpdate()}
+                                  className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:bg-accent-hover"
+                                >
+                                  <Download className="h-3.5 w-3.5" />
+                                  {updateDownloadError ? "重试下载" : "立即下载更新"}
+                                </button>
+                                {updateDownloadError && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleOpenExternal(
+                                        updateResult.installerUrl!,
+                                        "安装包下载链接",
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-panel px-4 py-2 text-xs font-medium text-slate-200 hover:bg-elevated"
+                                  >
+                                    <ExternalLink className="h-3.5 w-3.5" />
+                                    改用浏览器下载
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleOpenExternal(
+                                      updateResult.downloadUrl,
+                                      "Release 说明",
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-panel px-4 py-2 text-xs font-medium text-slate-200 hover:bg-elevated"
+                                >
+                                  <ExternalLink className="h-3.5 w-3.5" />
+                                  查看 Release 说明
+                                </button>
+                              </div>
+                            </div>
+                          )
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleOpenExternal(updateResult.downloadUrl, "最新版本下载页")
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:bg-accent-hover"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" />
+                              前往下载最新版本
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
-                    {updateResult.publishedAt && (
-                      <span className="text-xs text-slate-500">
-                        发布于 {updateResult.publishedAt.slice(0, 10)}
-                      </span>
-                    )}
-                  </div>
-
-                  {updateResult.releaseNotes && (
-                    <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-lg border border-slate-800 bg-panel p-3 font-mono text-xs leading-relaxed text-slate-200">
-                      {updateResult.releaseNotes}
-                    </pre>
-                  )}
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    {updateResult.installerUrl ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleOpenExternal(updateResult.installerUrl!, "安装包下载链接")
-                          }
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:bg-accent-hover"
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                          下载安装包
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleOpenExternal(updateResult.downloadUrl, "Release 说明")
-                          }
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-panel px-4 py-2 text-xs font-medium text-slate-200 hover:bg-elevated"
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                          查看 Release 说明
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleOpenExternal(updateResult.downloadUrl, "最新版本下载页")
-                        }
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:bg-accent-hover"
-                      >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                        前往下载最新版本
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
+                  );
+                })()}
 
               {updateResult && !updateResult.hasUpdate && (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent-border bg-accent-soft px-4 py-3 text-xs text-accent">
-                  <div className="flex items-center gap-2 font-medium">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-4 py-3 text-xs">
+                  <div className="flex items-center gap-2 font-medium text-emerald-400">
                     <CheckCircle2 className="h-4 w-4 shrink-0" />
                     <span>{updateResult.message}</span>
                   </div>

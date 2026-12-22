@@ -1168,6 +1168,28 @@ export interface AppUpdateCheckResult {
   publishedAt: string | null;
   downloadUrl: string;
   installerUrl: string | null;
+  installerName?: string | null;
+  checksumsUrl?: string | null;
+  message: string;
+}
+
+export interface AppUpdateProgress {
+  phase: "downloading" | "verifying" | "ready" | "cancelled" | "failed";
+  downloadedBytes: number;
+  totalBytes: number | null;
+  speedBytesPerSec: number;
+  percent: number | null;
+  message: string;
+  savedPath: string | null;
+  sha256Verified: boolean;
+}
+
+export interface AppUpdateDownloadResult {
+  savedPath: string;
+  fileName: string;
+  sizeBytes: number;
+  sha256: string;
+  sha256Verified: boolean;
   message: string;
 }
 

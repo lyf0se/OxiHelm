@@ -7,6 +7,8 @@ import type {
   AiConfigView,
   AppOverview,
   AppUpdateCheckResult,
+  AppUpdateDownloadResult,
+  AppUpdateProgress,
   AuditLogEntry,
   CapturedHttpDetail,
   CapturedHttpSummary,
@@ -1297,10 +1299,55 @@ export const oxiBridge = {
         publishedAt: null,
         downloadUrl: "https://github.com/lyf0se/OxiHelm/releases",
         installerUrl: null,
+        installerName: null,
+        checksumsUrl: null,
         message: "浏览器预览模式：当前已是最新版本（v0.1.1）",
       };
     }
     return invoke<AppUpdateCheckResult>("check_app_update");
+  },
+
+  async downloadAppUpdate(
+    input: {
+      installerUrl: string;
+      fileName?: string | null;
+      checksumsUrl?: string | null;
+    },
+    onProgress?: (progress: AppUpdateProgress) => void,
+  ): Promise<AppUpdateDownloadResult> {
+    if (!isTauriRuntime()) {
+      throw new Error("浏览器预览模式不支持应用内下载更新，请使用桌面客户端。");
+    }
+    // 先注册事件监听再发起 IPC，避免首帧进度事件丢失
+    let unlisten: UnlistenFn | null = null;
+    if (onProgress) {
+      unlisten = await listen<AppUpdateProgress>("app-update-progress", (event) => {
+        onProgress(event.payload);
+      });
+    }
+    try {
+      return await invoke<AppUpdateDownloadResult>("download_app_update", {
+        installerUrl: input.installerUrl,
+        fileName: input.fileName ?? null,
+        checksumsUrl: input.checksumsUrl ?? null,
+      });
+    } finally {
+      if (unlisten) {
+        unlisten();
+      }
+    }
+  },
+
+  async cancelAppUpdateDownload(): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("cancel_app_update_download");
+  },
+
+  async installAppUpdate(savedPath: string): Promise<string> {
+    if (!isTauriRuntime()) {
+      throw new Error("浏览器预览模式不支持启动安装程序，请使用桌面客户端。");
+    }
+    return invoke<string>("install_app_update", { savedPath });
   },
 
   async openExternalUrl(url: string): Promise<void> {

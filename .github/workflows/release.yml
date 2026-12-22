@@ -20,6 +20,8 @@ env:
 jobs:
   build-artifacts:
     name: 构建三端产物 (${{ matrix.platform }})
+    # 仅放行实验性 macOS runner 排队超时，Windows 与 Linux 失败仍严格阻断发布
+    continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
       matrix:
@@ -28,14 +30,17 @@ jobs:
             target: x86_64-pc-windows-msvc
             ext: .exe
             archive: zip
+            experimental: false
           - platform: macos-latest
             target: aarch64-apple-darwin
             ext: ""
             archive: tar.gz
+            experimental: true
           - platform: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             ext: ""
             archive: tar.gz
+            experimental: false
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
@@ -114,6 +119,7 @@ jobs:
         run: |
           mkdir -p release-files
           find artifacts -type f \( -name "*.zip" -o -name "*.tar.gz" -o -name "*.msi" -o -name "*.exe" -o -name "*.dmg" -o -name "*.AppImage" -o -name "*.deb" -o -name "*.rpm" \) ! -name "control.tar.gz" ! -name "data.tar.gz" ! -name "linuxdeploy*" -exec cp {} release-files/ \;
+          [ -n "$(ls -A release-files)" ] || { echo "未找到任何可发布产物"; exit 1; }
           cd release-files
           sha256sum * > SHA256SUMS.txt
           ls -la

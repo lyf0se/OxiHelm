@@ -46,7 +46,21 @@ use oxihelm_types::{
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
-use updater::{check_github_update, open_external_url_safe, AppUpdateCheckResult};
+use updater::{
+    check_github_update, download_update_installer, launch_update_installer,
+    open_external_url_safe, AppUpdateCheckResult, AppUpdateDownloadResult,
+};
+
+/// 更新下载任务取消槽位自动清理守卫，确保异常退出或提前返回时释放占用。
+struct UpdateCancelGuard<'a>(&'a Mutex<Option<tokio::sync::watch::Sender<bool>>>);
+
+impl Drop for UpdateCancelGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.0.lock() {
+            *guard = None;
+        }
+    }
+}
 
 /// 共享应用状态包装。
 pub struct AppState {
@@ -55,6 +69,7 @@ pub struct AppState {
     pub desktop_settings: Mutex<DesktopSettings>,
     pub quitting: AtomicBool,
     pub ai_stream_cancels: Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>,
+    pub update_download_cancel: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
 }
 
 /// 唤醒并置顶聚焦主窗口。
@@ -110,6 +125,78 @@ fn save_desktop_settings(
 #[tauri::command]
 async fn check_app_update() -> Result<AppUpdateCheckResult, String> {
     check_github_update(env!("CARGO_PKG_VERSION")).await
+}
+
+#[tauri::command]
+async fn download_app_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    installer_url: String,
+    file_name: Option<String>,
+    checksums_url: Option<String>,
+) -> Result<AppUpdateDownloadResult, String> {
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    {
+        let mut slot = state
+            .update_download_cancel
+            .lock()
+            .map_err(|_| "更新下载状态锁异常".to_string())?;
+        if slot.is_some() {
+            return Err("已有正在进行的更新下载任务，请等待完成或先取消".to_string());
+        }
+        *slot = Some(cancel_tx);
+    }
+    let _guard = UpdateCancelGuard(&state.update_download_cancel);
+    let updates_dir = state.data_dir.join("updates");
+    let app_for_emit = app.clone();
+    download_update_installer(
+        &updates_dir,
+        &installer_url,
+        file_name.as_deref(),
+        checksums_url.as_deref(),
+        cancel_rx,
+        move |progress| {
+            let _ = app_for_emit.emit("app-update-progress", &progress);
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+fn cancel_app_update_download(state: State<'_, AppState>) -> Result<bool, String> {
+    let slot = state
+        .update_download_cancel
+        .lock()
+        .map_err(|_| "更新下载状态锁异常".to_string())?;
+    if let Some(tx) = slot.as_ref() {
+        let _ = tx.send(true);
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+async fn install_app_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    saved_path: String,
+) -> Result<String, String> {
+    let updates_dir = state.data_dir.join("updates");
+    let msg = launch_update_installer(&updates_dir, &saved_path)?;
+    #[cfg(target_os = "windows")]
+    {
+        // Windows 需先退出当前进程以释放 exe 句柄，避免安装程序覆盖失败
+        state.quitting.store(true, Ordering::SeqCst);
+        let app_handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+            app_handle.exit(0);
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = app;
+    Ok(msg)
 }
 
 #[tauri::command]
@@ -1776,6 +1863,7 @@ pub fn run() {
             desktop_settings: Mutex::new(initial_settings),
             quitting: AtomicBool::new(false),
             ai_stream_cancels: Mutex::new(HashMap::new()),
+            update_download_cancel: Mutex::new(None),
         })
         .setup(move |app| {
             let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
@@ -1853,6 +1941,9 @@ pub fn run() {
             get_desktop_settings,
             save_desktop_settings,
             check_app_update,
+            download_app_update,
+            cancel_app_update_download,
+            install_app_update,
             open_external_url,
             vault_initialize,
             vault_unlock,

@@ -202,6 +202,9 @@ const mocks = vi.hoisted(() => ({
   getDesktopSettings: vi.fn(),
   saveDesktopSettings: vi.fn(),
   checkAppUpdate: vi.fn(),
+  downloadAppUpdate: vi.fn(),
+  cancelAppUpdateDownload: vi.fn(async () => true),
+  installAppUpdate: vi.fn(),
   openExternalUrl: vi.fn(async () => {}),
   toolboxWechatStatus: vi.fn(),
   toolboxWechatPickExe: vi.fn(),
@@ -586,6 +589,9 @@ vi.mock("../lib/bridge", () => ({
     getDesktopSettings: mocks.getDesktopSettings,
     saveDesktopSettings: mocks.saveDesktopSettings,
     checkAppUpdate: mocks.checkAppUpdate,
+    downloadAppUpdate: mocks.downloadAppUpdate,
+    cancelAppUpdateDownload: mocks.cancelAppUpdateDownload,
+    installAppUpdate: mocks.installAppUpdate,
     openExternalUrl: mocks.openExternalUrl,
     toolboxWechatStatus: mocks.toolboxWechatStatus,
     toolboxWechatPickExe: mocks.toolboxWechatPickExe,
@@ -1079,8 +1085,13 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
       publishedAt: null,
       downloadUrl: "https://github.com/lyf0se/OxiHelm/releases",
       installerUrl: null,
+      installerName: null,
+      checksumsUrl: null,
       message: "当前已是最新版本（v0.1.1）",
     });
+    mocks.downloadAppUpdate.mockReset();
+    mocks.cancelAppUpdateDownload.mockResolvedValue(true);
+    mocks.installAppUpdate.mockResolvedValue("已启动安装程序，应用即将自动退出以便完成覆盖更新");
     mocks.openExternalUrl.mockResolvedValue(undefined);
     mocks.mcpClientConfig.mockResolvedValue({
       binaryName: "oxihelm-mcp",
@@ -2349,29 +2360,97 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     expect(savedPrefs).toContain('"formatKeywordCase":"lower"');
     expect(savedPrefs).toContain('"indentSpaces":4');
 
-    // 4. 设置 -> 更新管理：验证零遥测不自动检查、手动点击检查更新与外链下载
+    // 4. 设置 -> 更新管理：验证零遥测不自动检查、Markdown 说明、应用内下载校验与启动安装
     const installerUrl =
       "https://github.com/lyf0se/OxiHelm/releases/download/v0.2.0/OxiHelm_0.2.0_x64-setup.exe";
+    const checksumsUrl =
+      "https://github.com/lyf0se/OxiHelm/releases/download/v0.2.0/SHA256SUMS.txt";
+    const savedPath = "C:\\Users\\test\\AppData\\Local\\OxiHelm\\updates\\OxiHelm_0.2.0_x64-setup.exe";
     mocks.checkAppUpdate.mockResolvedValueOnce({
       currentVersion: "0.1.1",
       latestVersion: "0.2.0",
       hasUpdate: true,
       releaseName: "OxiHelm v0.2.0",
-      releaseNotes: "新增更新管理与数据库偏好",
+      releaseNotes: [
+        '<div align="center">',
+        "",
+        "# OxiHelm（锈舵）v0.2.0",
+        "",
+        "**应用内无感升级 · SHA-256 自动校验**",
+        "",
+        "</div>",
+        "",
+        "---",
+        "",
+        "### 核心更新亮点",
+        "",
+        "- 支持**应用内更新**与 SHA-256 校验",
+        "",
+        "---",
+        "",
+        "### 平台支持与下载说明",
+        "",
+        "| 平台 | 推荐文件 |",
+        "| :--- | :--- |",
+        "| Windows x64 | `OxiHelm_0.2.0_x64-setup.exe` |",
+      ].join("\r\n"),
       publishedAt: "2026-12-21T10:00:00Z",
       downloadUrl: "https://github.com/lyf0se/OxiHelm/releases/tag/v0.2.0",
       installerUrl,
+      installerName: "OxiHelm_0.2.0_x64-setup.exe",
+      checksumsUrl,
       message: "发现新版本 v0.2.0（当前版本 v0.1.1）",
+    });
+    mocks.downloadAppUpdate.mockImplementationOnce(async (_input, onProgress) => {
+      onProgress?.({
+        phase: "verifying",
+        downloadedBytes: 5_403_103,
+        totalBytes: 5_403_103,
+        speedBytesPerSec: 0,
+        percent: 100,
+        message: "正在校验 SHA-256 完整性...",
+        savedPath: null,
+        sha256Verified: false,
+      });
+      return {
+        savedPath,
+        fileName: "OxiHelm_0.2.0_x64-setup.exe",
+        sizeBytes: 5_403_103,
+        sha256: "a".repeat(64),
+        sha256Verified: true,
+        message: "下载完成并通过 SHA-256 完整性校验，可立即安装并重启。",
+      };
     });
     await user.click(screen.getByRole("button", { name: "更新管理" }));
     expect(await screen.findByText("当前版本：v0.1.1")).toBeInTheDocument();
     expect(mocks.checkAppUpdate).toHaveBeenCalledTimes(0);
     await user.click(screen.getByRole("button", { name: "检查更新" }));
     expect(mocks.checkAppUpdate).toHaveBeenCalledTimes(1);
-    expect(await within(screen.getByRole("main")).findByText("发现新版本 v0.2.0")).toBeInTheDocument();
-    expect(screen.getByText("新增更新管理与数据库偏好")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "下载安装包" }));
-    expect(mocks.openExternalUrl).toHaveBeenCalledWith(installerUrl);
+    const mainArea = screen.getByRole("main");
+    expect(await within(mainArea).findByText("发现新版本 v0.2.0")).toBeInTheDocument();
+    expect(within(mainArea).getByText("v0.1.1 → v0.2.0")).toBeInTheDocument();
+    expect(within(mainArea).getByText("应用内无感升级 · SHA-256 自动校验")).toBeInTheDocument();
+    expect(within(mainArea).getByText("应用内更新")).toBeInTheDocument();
+    expect(within(mainArea).queryByText(/<div align="center">/)).not.toBeInTheDocument();
+    expect(within(mainArea).queryByText("OxiHelm v0.2.0")).not.toBeInTheDocument();
+    expect(within(mainArea).queryByText("平台支持与下载说明")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "立即下载更新" }));
+    expect(mocks.downloadAppUpdate).toHaveBeenCalledWith(
+      {
+        installerUrl,
+        fileName: "OxiHelm_0.2.0_x64-setup.exe",
+        checksumsUrl,
+      },
+      expect.any(Function),
+    );
+    expect(await screen.findByText("SHA-256 校验通过")).toBeInTheDocument();
+    expect(screen.getByText("OxiHelm_0.2.0_x64-setup.exe")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "立即安装并重启" }));
+    expect(mocks.installAppUpdate).toHaveBeenCalledWith(savedPath);
+    await user.click(screen.getByRole("button", { name: "查看 Release 说明" }));
+    expect(mocks.openExternalUrl).toHaveBeenCalledWith(
+      "https://github.com/lyf0se/OxiHelm/releases/tag/v0.2.0",
+    );
 
     // 5. 工具箱：展开分类后验证时间戳转换与正则测试
     await clickTopNav(user, "工具箱");

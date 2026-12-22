@@ -801,9 +801,13 @@ export function App() {
         </ModalBackdrop>
       )}
 
-      {/* 全局正上方居中悬浮 Toast */}
+      {/* 全局正上方居中悬浮 Toast（顶栏导航模式下移至导航栏下方以免遮挡按钮） */}
       {toast && (
-        <div className="pointer-events-none fixed left-1/2 top-4 z-[100] flex -translate-x-1/2 items-center gap-2 rounded-xl border border-slate-700/80 bg-surface px-4 py-2.5 text-xs font-medium text-slate-100 shadow-lg">
+        <div
+          className={`pointer-events-none fixed left-1/2 ${
+            navLayout === "top" ? "top-16" : "top-4"
+          } z-[100] flex -translate-x-1/2 items-center gap-2 rounded-xl border border-slate-700/80 bg-surface px-4 py-2.5 text-xs font-medium text-slate-100 shadow-lg`}
+        >
           <CheckCircle2 className="h-4 w-4 shrink-0 text-accent" />
           <span>{toast}</span>
         </div>
