@@ -251,33 +251,121 @@ pub async fn get_key_detail(
     })
 }
 
-/// 执行任意单条 Redis 原生命令（支持引号包裹参数）。
+/// 执行单条或多条 Redis 原生命令（支持引号包裹参数、多行顺序执行与注释行过滤）。
 pub async fn execute_command(
     conn_info: &ConnectionSummary,
     password: Option<&str>,
     raw_cmd: &str,
 ) -> OxiResult<RedisCommandResult> {
-    let args = tokenize_redis_command(raw_cmd)?;
-    let Some((first, rest)) = args.split_first() else {
+    let commands = split_redis_commands(raw_cmd)?;
+    if commands.is_empty() {
         return Err(OxiError::Validation("Redis 命令不能为空".to_string()));
-    };
+    }
 
     let start = Instant::now();
     let mut conn = open_conn(conn_info, password).await?;
-    let mut cmd = redis::cmd(first);
-    for arg in rest {
-        cmd.arg(arg);
+
+    if commands.len() == 1 {
+        let (_, args) = &commands[0];
+        let Some((first, rest)) = args.split_first() else {
+            return Err(OxiError::Validation("Redis 命令不能为空".to_string()));
+        };
+        let mut cmd = redis::cmd(first);
+        for arg in rest {
+            cmd.arg(arg);
+        }
+        let val: RedisValue = cmd
+            .query_async(&mut conn)
+            .await
+            .map_err(|e| OxiError::Execution(format!("Redis 命令执行失败: {e}")))?;
+
+        return Ok(RedisCommandResult {
+            output: redis_val_to_json(&val),
+            elapsed_ms: start.elapsed().as_millis() as u64,
+        });
     }
 
-    let val: RedisValue = cmd
-        .query_async(&mut conn)
-        .await
-        .map_err(|e| OxiError::Execution(format!("Redis 命令执行失败: {e}")))?;
+    let mut results = Vec::with_capacity(commands.len());
+    for (idx, (line, args)) in commands.iter().enumerate() {
+        let Some((first, rest)) = args.split_first() else {
+            continue;
+        };
+        let mut cmd = redis::cmd(first);
+        for arg in rest {
+            cmd.arg(arg);
+        }
+        let val: RedisValue = cmd.query_async(&mut conn).await.map_err(|e| {
+            OxiError::Execution(format!(
+                "第 {} 条 Redis 命令 ({line}) 执行失败: {e}",
+                idx + 1
+            ))
+        })?;
+        results.push(serde_json::json!({
+            "command": line,
+            "result": redis_val_to_json(&val),
+        }));
+    }
 
     Ok(RedisCommandResult {
-        output: redis_val_to_json(&val),
+        output: JsonValue::Array(results),
         elapsed_ms: start.elapsed().as_millis() as u64,
     })
+}
+
+/// 按引号感知切分多行 Redis 命令，跳过空白与 `#` / `//` 注释行。
+pub fn split_redis_commands(raw: &str) -> OxiResult<Vec<(String, Vec<String>)>> {
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut in_quote: Option<char> = None;
+    let mut escaped = false;
+
+    for ch in raw.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            continue;
+        }
+        match in_quote {
+            Some(q) => {
+                current.push(ch);
+                if ch == '\\' {
+                    escaped = true;
+                } else if ch == q {
+                    in_quote = None;
+                }
+            }
+            None => {
+                if ch == '\n' {
+                    lines.push(std::mem::take(&mut current));
+                } else if ch == '\r' {
+                    continue;
+                } else {
+                    if ch == '\'' || ch == '"' {
+                        in_quote = Some(ch);
+                    } else if ch == '\\' {
+                        escaped = true;
+                    }
+                    current.push(ch);
+                }
+            }
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+
+    let mut commands = Vec::new();
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
+            continue;
+        }
+        let args = tokenize_redis_command(trimmed)?;
+        if !args.is_empty() {
+            commands.push((trimmed.to_string(), args));
+        }
+    }
+    Ok(commands)
 }
 
 /// 支持单双引号与反斜杠转义的 Redis 命令分词器。
@@ -407,5 +495,22 @@ fn redis_val_to_json(v: &RedisValue) -> JsonValue {
         RedisValue::VerbatimString { text, .. } => JsonValue::String(text.clone()),
         RedisValue::BigNumber(n) => JsonValue::String(String::from_utf8_lossy(n).into_owned()),
         other => JsonValue::String(format!("{other:?}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_split_redis_commands_multiline_comments_and_quotes() {
+        let script =
+            "# 健康巡检\r\nPING\r\n\n// 统计\nINFO server\nSET k \"line1\nline2\"\nDBSIZE\n";
+        let cmds = split_redis_commands(script).unwrap();
+        assert_eq!(cmds.len(), 4);
+        assert_eq!(cmds[0].1, vec!["PING"]);
+        assert_eq!(cmds[1].1, vec!["INFO", "server"]);
+        assert_eq!(cmds[2].1, vec!["SET", "k", "line1\nline2"]);
+        assert_eq!(cmds[3].1, vec!["DBSIZE"]);
     }
 }

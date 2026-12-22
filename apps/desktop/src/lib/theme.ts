@@ -95,7 +95,7 @@ export const DEFAULT_DB_PREFS: DbPreferences = {
   aiSqlConfirmInsert: true,
   aiSqlConfirmUpdate: true,
   aiSqlConfirmDelete: true,
-  redisAutoReadOnly: false,
+  redisAutoReadOnly: true,
   fontSize: 13,
   showLineNumbers: false,
   highlightCurrentLine: false,
@@ -292,6 +292,15 @@ export function loadDbPreferences(): DbPreferences {
             : DEFAULT_DB_PREFS.formatKeywordCase;
       const boolOr = (val: unknown, fallback: boolean) =>
         typeof val === "boolean" ? val : fallback;
+      const prefsVersion =
+        typeof (parsed as { prefsVersion?: unknown }).prefsVersion === "number"
+          ? (parsed as { prefsVersion: number }).prefsVersion
+          : 1;
+      // v2 迁移：将早期默认 false 的 redisAutoReadOnly 升级为默认 true（用户此后手动关闭会按 v2 持久化）
+      const redisAutoReadOnly =
+        prefsVersion >= 2
+          ? boolOr(parsed.redisAutoReadOnly, DEFAULT_DB_PREFS.redisAutoReadOnly)
+          : true;
       return {
         showTableComments: boolOr(parsed.showTableComments, DEFAULT_DB_PREFS.showTableComments),
         showColumnTypes: boolOr(parsed.showColumnTypes, DEFAULT_DB_PREFS.showColumnTypes),
@@ -299,7 +308,7 @@ export function loadDbPreferences(): DbPreferences {
         aiSqlConfirmInsert: boolOr(parsed.aiSqlConfirmInsert, DEFAULT_DB_PREFS.aiSqlConfirmInsert),
         aiSqlConfirmUpdate: boolOr(parsed.aiSqlConfirmUpdate, DEFAULT_DB_PREFS.aiSqlConfirmUpdate),
         aiSqlConfirmDelete: boolOr(parsed.aiSqlConfirmDelete, DEFAULT_DB_PREFS.aiSqlConfirmDelete),
-        redisAutoReadOnly: boolOr(parsed.redisAutoReadOnly, DEFAULT_DB_PREFS.redisAutoReadOnly),
+        redisAutoReadOnly,
         fontSize,
         showLineNumbers: boolOr(parsed.showLineNumbers, DEFAULT_DB_PREFS.showLineNumbers),
         highlightCurrentLine: boolOr(
@@ -321,7 +330,10 @@ export function loadDbPreferences(): DbPreferences {
 /** 保存并广播数据库编辑器偏好。 */
 export function saveDbPreferences(prefs: DbPreferences): void {
   try {
-    window.localStorage.setItem(DB_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+    window.localStorage.setItem(
+      DB_PREFS_STORAGE_KEY,
+      JSON.stringify({ ...prefs, prefsVersion: 2 }),
+    );
   } catch {
     // 忽略受限存储环境
   }

@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AiChatInput,
   AiChatReply,
+  AiChatStreamChunk,
   AiConfigView,
   AppOverview,
   AppUpdateCheckResult,
@@ -680,6 +681,30 @@ export const oxiBridge = {
   async aiChat(input: AiChatInput): Promise<AiChatReply> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
     return invoke<AiChatReply>("ai_chat", { input });
+  },
+
+  async aiChatStream(
+    input: AiChatInput,
+    options: { streamId: string; onChunk: (chunk: AiChatStreamChunk) => void },
+  ): Promise<AiChatReply> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    const unlisten = await listen<AiChatStreamChunk>(
+      `ai-chat-stream://${options.streamId}`,
+      (event) => options.onChunk(event.payload),
+    );
+    try {
+      return await invoke<AiChatReply>("ai_chat_stream", {
+        streamId: options.streamId,
+        input,
+      });
+    } finally {
+      unlisten();
+    }
+  },
+
+  async aiChatCancelStream(streamId: string): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("ai_chat_cancel_stream", { streamId });
   },
 
   // -------------------------------------------------------------------------

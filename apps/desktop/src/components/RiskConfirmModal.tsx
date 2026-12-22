@@ -180,10 +180,12 @@ export function RiskConfirmModal({
               type="button"
               disabled={!canConfirm}
               onClick={() => onConfirm(isL2 ? typedPhrase.trim() : undefined)}
-              className={`rounded-lg px-4 py-1.5 text-xs font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-40 ${
-                isL2 || isL1
-                  ? "bg-red-600 hover:bg-red-500"
-                  : "bg-accent hover:bg-accent-hover"
+              className={`rounded-lg px-4 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                isL2
+                  ? "bg-red-600 text-white hover:bg-red-500"
+                  : isL1
+                    ? "bg-amber-600 text-white hover:bg-amber-500"
+                    : "bg-accent text-accent-fg hover:bg-accent-hover"
               }`}
             >
               {isL2 ? "确认解锁并执行高危操作" : isL1 ? "确认执行变更" : "放行执行"}

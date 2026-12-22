@@ -12,9 +12,7 @@ description = "OxiHelm AI 助手协议、BYOK 大模型客户端与三级安全�
 oxihelm-types.workspace = true
 sqlparser.workspace = true
 reqwest.workspace = true
+tokio.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 uuid.workspace = true
-
-[dev-dependencies]
-tokio.workspace = true

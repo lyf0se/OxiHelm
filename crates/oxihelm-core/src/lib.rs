@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use oxihelm_ai::{
-    assess_command_risk, chat_completion, generate_ai_test_cases, test_provider_connection,
+    assess_command_risk, chat_completion, chat_completion_stream, generate_ai_test_cases,
+    test_provider_connection,
 };
 use oxihelm_ops::{SshSessionManager, TunnelManager, WebMonitorManager};
 use oxihelm_runtime::{RuntimeServiceManager, SoftwareInstallManager};
@@ -39,6 +40,15 @@ use oxihelm_types::{
     WebMonitorSnapshot, WechatActionResult, WechatLaunchInput, WechatStatusInfo,
 };
 use oxihelm_vault::VaultStore;
+
+/// AI 对话脱敏上下文聚合结构。
+struct PreparedAiChatContext {
+    cfg: AiConfigView,
+    key: Option<String>,
+    target_env: EnvironmentTag,
+    target_name: String,
+    ctx_summary: Option<String>,
+}
 
 /// 活跃压测任务 RAII 槽位守卫，保证任意退出路径都会释放并发槽位。
 struct ActiveLoadTestGuard {
@@ -1075,8 +1085,8 @@ impl OxiHelmCore {
         test_provider_connection(&cfg, key.as_deref()).await
     }
 
-    /// 发起 BYOK AI 对话（仅注入当前连接脱敏元数据，绝不向大模型传输密码/私钥）。
-    pub async fn ai_chat(&self, input: AiChatInput) -> OxiResult<AiChatReply> {
+    /// 读取 AI 配置并组装脱敏连接上下文（绝不向大模型传输密码/私钥）。
+    fn prepare_ai_chat_context(&self, input: &AiChatInput) -> OxiResult<PreparedAiChatContext> {
         let (cfg, key) = {
             let guard = self
                 .vault
@@ -1110,13 +1120,51 @@ impl OxiHelmCore {
             }
         }
 
-        chat_completion(
-            &cfg,
-            key.as_deref(),
-            &input,
+        Ok(PreparedAiChatContext {
+            cfg,
+            key,
             target_env,
-            &target_name,
-            ctx_summary.as_deref(),
+            target_name,
+            ctx_summary,
+        })
+    }
+
+    /// 发起 BYOK AI 对话（仅注入当前连接脱敏元数据，绝不向大模型传输密码/私钥）。
+    pub async fn ai_chat(&self, input: AiChatInput) -> OxiResult<AiChatReply> {
+        let ctx = self.prepare_ai_chat_context(&input)?;
+
+        chat_completion(
+            &ctx.cfg,
+            ctx.key.as_deref(),
+            &input,
+            ctx.target_env,
+            &ctx.target_name,
+            ctx.ctx_summary.as_deref(),
+        )
+        .await
+    }
+
+    /// 发起 SSE 流式 BYOK AI 对话（支持增量回调与随时取消保留已生成内容）。
+    pub async fn ai_chat_stream<F>(
+        &self,
+        input: AiChatInput,
+        cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
+        on_chunk: F,
+    ) -> OxiResult<AiChatReply>
+    where
+        F: FnMut(&str, &str, Option<&str>),
+    {
+        let ctx = self.prepare_ai_chat_context(&input)?;
+
+        chat_completion_stream(
+            &ctx.cfg,
+            ctx.key.as_deref(),
+            &input,
+            ctx.target_env,
+            &ctx.target_name,
+            ctx.ctx_summary.as_deref(),
+            cancel_rx,
+            on_chunk,
         )
         .await
     }

@@ -382,9 +382,17 @@ export interface AiSuggestedAction {
 
 export interface AiChatReply {
   reply: string;
+  reasoning?: string | null;
   model: string;
   elapsedMs: number;
   actions: AiSuggestedAction[];
+}
+
+export interface AiChatStreamChunk {
+  streamId: string;
+  kind: "delta" | "reasoning";
+  text: string;
+  model?: string | null;
 }
 
 // ===========================================================================

@@ -3,10 +3,13 @@ import {
   Activity,
   ArrowUp,
   ArrowUpRight,
+  ChevronDown,
+  ChevronRight,
   Code2,
   Copy,
   Database,
   History,
+  Loader2,
   Maximize2,
   MessageSquare,
   Minimize2,
@@ -14,6 +17,7 @@ import {
   Settings,
   ShieldCheck,
   Sparkles,
+  Square,
   SquarePen,
   Terminal,
   Trash2,
@@ -35,6 +39,7 @@ import type {
   RiskAssessInput,
   RiskAssessment,
 } from "../types/oxihelm";
+import { MarkdownRenderer } from "./MarkdownRenderer";
 import { RiskConfirmModal } from "./RiskConfirmModal";
 
 interface AiCopilotDrawerProps {
@@ -51,8 +56,12 @@ interface AiCopilotDrawerProps {
 }
 
 interface ChatTurn extends AiChatMessage {
+  id?: string;
   model?: string;
   elapsedMs?: number;
+  reasoning?: string;
+  streaming?: boolean;
+  stopped?: boolean;
   actions?: AiSuggestedAction[];
 }
 
@@ -158,6 +167,42 @@ function riskBadgeClass(level: RiskAssessment["level"]): string {
   return "bg-accent-soft text-accent border-accent-border";
 }
 
+function getCompatibleConnections(
+  domain: ActionDomain,
+  connections: ConnectionSummary[],
+): ConnectionSummary[] {
+  if (domain === "sql") {
+    return connections.filter(
+      (c) =>
+        c.kind === "mysql" ||
+        c.kind === "mariadb" ||
+        c.kind === "postgres" ||
+        c.kind === "sqlite",
+    );
+  }
+  if (domain === "redis") {
+    return connections.filter((c) => c.kind === "redis");
+  }
+  if (domain === "shell") {
+    return connections.filter((c) => c.kind === "ssh");
+  }
+  return [];
+}
+
+function domainDisplayName(domain: ActionDomain): string {
+  if (domain === "sql") return "数据库";
+  if (domain === "redis") return "Redis";
+  if (domain === "shell") return "SSH 服务器";
+  return "HTTP";
+}
+
+interface ActionInlineResult {
+  ok: boolean;
+  targetName: string;
+  output: string;
+  elapsedMs?: number;
+}
+
 /**
  * AI 安全助手组件：同时支持首页全宽主画布（variant="page"）与右侧可拖拽调宽停靠抽屉（variant="drawer"）。
  * 内置 BYOK 真实对话闭环（所有建议操作强制经 Rust 三级风控确认）与离线风控演练台。
@@ -197,10 +242,18 @@ export function AiCopilotDrawer({
   const [bypassUnconfigured, setBypassUnconfigured] = useState(false);
   const [savedSessions, setSavedSessions] = useState<SavedChatSession[]>(() => loadSavedSessions());
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [expandedReasoning, setExpandedReasoning] = useState<Record<string, boolean>>({});
+  const [actionTargetOverrides, setActionTargetOverrides] = useState<Record<string, string>>({});
+  const [runningActionKey, setRunningActionKey] = useState<string | null>(null);
+  const [actionResults, setActionResults] = useState<Record<string, ActionInlineResult>>({});
   const [execResultPreview, setExecResultPreview] = useState<{
     command: string;
     output: string;
   } | null>(null);
+  const activeStreamIdRef = useRef<string | null>(null);
+  const stoppedStreamIdsRef = useRef<Set<string>>(new Set());
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const shouldAutoScrollRef = useRef(true);
 
   // 风控演练台状态
   const [domain, setDomain] = useState<ActionDomain>("sql");
@@ -256,80 +309,179 @@ export function AiCopilotDrawer({
     };
   }, [isPage]);
 
+  // 卸载时主动中断尚未结束的流式请求，防止后台继续消耗 Token
+  useEffect(() => {
+    return () => {
+      const sid = activeStreamIdRef.current;
+      if (sid) {
+        activeStreamIdRef.current = null;
+        void oxiBridge.aiChatCancelStream(sid).catch(() => {});
+      }
+    };
+  }, []);
+
+  // 流式吐字期间智能跟随底部（用户主动上翻阅读时暂停自动滚底）
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el || !shouldAutoScrollRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [turns]);
+
+  const stopActiveStream = () => {
+    const sid = activeStreamIdRef.current;
+    if (!sid) return;
+    stoppedStreamIdsRef.current.add(sid);
+    void oxiBridge.aiChatCancelStream(sid).catch(() => {});
+  };
+
   const sendChat = async (textOverride?: string, extraContext?: string) => {
     const text = (textOverride ?? prompt).trim();
-    if (!text) return;
+    if (!text || sending) return;
+    const streamId = `ai-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const assistantTurnId = `asst-${streamId}`;
+    activeStreamIdRef.current = streamId;
+    shouldAutoScrollRef.current = true;
     setSending(true);
     setChatError(null);
-    const userMsg: ChatTurn = { role: "user", content: text };
+
+    const userMsg: ChatTurn = {
+      id: `user-${streamId}`,
+      role: "user",
+      content: text,
+    };
     const nextHistory = [...turns, userMsg];
-    setTurns(nextHistory);
+    const placeholder: ChatTurn = {
+      id: assistantTurnId,
+      role: "assistant",
+      content: "",
+      reasoning: "",
+      model: aiConfig?.model ?? "OxiHelm AI",
+      streaming: true,
+    };
+    setTurns([...nextHistory, placeholder]);
     if (!textOverride) setPrompt("");
 
     try {
-      const reply = await oxiBridge.aiChat({
-        messages: nextHistory.map((m) => ({ role: m.role, content: m.content })),
-        connectionId: activeConnection?.id ?? null,
-        extraContext: extraContext ?? null,
-      });
-      setTurns((prev) => [
-        ...prev,
+      const reply = await oxiBridge.aiChatStream(
         {
-          role: "assistant",
-          content: reply.reply,
-          model: reply.model,
-          elapsedMs: reply.elapsedMs,
-          actions: reply.actions,
+          messages: nextHistory.map((m) => ({ role: m.role, content: m.content })),
+          connectionId: activeConnection?.id ?? null,
+          extraContext: extraContext ?? null,
         },
-      ]);
+        {
+          streamId,
+          onChunk: (chunk) => {
+            if (activeStreamIdRef.current !== streamId) return;
+            setTurns((prev) =>
+              prev.map((turn) => {
+                if (turn.id !== assistantTurnId) return turn;
+                if (chunk.kind === "reasoning") {
+                  return {
+                    ...turn,
+                    model: chunk.model ?? turn.model,
+                    reasoning: `${turn.reasoning ?? ""}${chunk.text}`,
+                  };
+                }
+                return {
+                  ...turn,
+                  model: chunk.model ?? turn.model,
+                  content: `${turn.content}${chunk.text}`,
+                };
+              }),
+            );
+          },
+        },
+      );
+
+      if (activeStreamIdRef.current !== streamId) return;
+      const wasStopped = stoppedStreamIdsRef.current.has(streamId);
+      setTurns((prev) =>
+        prev.map((turn) => {
+          if (turn.id !== assistantTurnId) return turn;
+          const finalContent = reply.reply || turn.content;
+          const finalReasoning = reply.reasoning ?? (turn.reasoning?.trim() ? turn.reasoning : undefined);
+          return {
+            ...turn,
+            content: finalContent,
+            reasoning: finalReasoning,
+            model: reply.model || turn.model,
+            elapsedMs: reply.elapsedMs,
+            actions: reply.actions,
+            streaming: false,
+            stopped: wasStopped,
+          };
+        }),
+      );
     } catch (err) {
-      setChatError(err instanceof Error ? err.message : String(err));
+      if (activeStreamIdRef.current !== streamId) return;
+      const errMsg = err instanceof Error ? err.message : String(err);
+      setChatError(errMsg);
+      setTurns((prev) =>
+        prev.flatMap((turn) => {
+          if (turn.id !== assistantTurnId) return [turn];
+          if (!turn.content && !(turn.reasoning ?? "").trim()) return [];
+          return [{ ...turn, streaming: false }];
+        }),
+      );
     } finally {
-      setSending(false);
+      stoppedStreamIdsRef.current.delete(streamId);
+      if (activeStreamIdRef.current === streamId) {
+        activeStreamIdRef.current = null;
+        setSending(false);
+      }
     }
   };
 
+  const resolveTargetForAction = (
+    actionKey: string,
+    domain: ActionDomain,
+  ): ConnectionSummary | null => {
+    const compatible = getCompatibleConnections(domain, connections);
+    if (compatible.length === 0) return null;
+    const overrideId = actionTargetOverrides[actionKey];
+    if (overrideId) {
+      const matched = compatible.find((c) => c.id === overrideId);
+      if (matched) return matched;
+    }
+    if (activeConnection && compatible.some((c) => c.id === activeConnection.id)) {
+      return activeConnection;
+    }
+    return compatible[0];
+  };
+
   const runSuggestedActionReal = async (
+    actionKey: string,
+    targetConn: ConnectionSummary,
     action: AiSuggestedAction,
     confirmed: boolean,
     confirmPhrase?: string,
   ) => {
-    if (!activeConnection) {
-      setChatError("请先在左侧选择一个目标连接（SQLite / MySQL / PostgreSQL / Redis / SSH）后再执行建议命令");
-      return;
-    }
     setChatError(null);
+    setRunningActionKey(actionKey);
     try {
       let summary = "";
+      let elapsedMs: number | undefined;
       if (action.domain === "shell") {
-        if (activeConnection.kind !== "ssh") {
-          throw new Error("当前选中的连接不是 SSH 服务器，请先切换到 SSH 连接");
-        }
         const res = await oxiBridge.sshExecCommand({
-          connectionId: activeConnection.id,
+          connectionId: targetConn.id,
           command: action.command,
           confirmed,
           confirmPhrase: confirmPhrase ?? null,
         });
-        summary = `退出码: ${res.exitCode} · 耗时 ${res.elapsedMs} ms\n${res.stdout}${
+        elapsedMs = res.elapsedMs;
+        summary = `退出码: ${res.exitCode}\n${res.stdout}${
           res.stderr ? `\n[STDERR]\n${res.stderr}` : ""
         }`.trim();
       } else if (action.domain === "sql") {
-        if (
-          activeConnection.kind !== "mysql" &&
-          activeConnection.kind !== "sqlite" &&
-          activeConnection.kind !== "postgres"
-        ) {
-          throw new Error("当前选中的连接不是数据库，请先切换连接");
-        }
         const res = await oxiBridge.dbExecuteQuery({
-          connectionId: activeConnection.id,
-          database: activeConnection.database ?? null,
+          connectionId: targetConn.id,
+          database: targetConn.database ?? null,
           sql: action.command,
           confirmed,
           confirmPhrase: confirmPhrase ?? null,
         });
-        summary = `${res.message} · 耗时 ${res.elapsedMs} ms\n${
+        elapsedMs = res.elapsedMs;
+        summary = `${res.message}\n${
           res.columns.length > 0
             ? JSON.stringify(
                 { columns: res.columns, previewRows: res.rows.slice(0, 10) },
@@ -339,75 +491,123 @@ export function AiCopilotDrawer({
             : `影响行数：${res.affectedRows}`
         }`;
       } else if (action.domain === "redis") {
-        if (activeConnection.kind !== "redis") {
-          throw new Error("当前选中的连接不是 Redis，请先切换连接");
-        }
         const res = await oxiBridge.redisExecuteCommand({
-          connectionId: activeConnection.id,
+          connectionId: targetConn.id,
           command: action.command,
           confirmed,
           confirmPhrase: confirmPhrase ?? null,
         });
-        summary = `耗时 ${res.elapsedMs} ms\n${JSON.stringify(res.output, null, 2)}`;
+        elapsedMs = res.elapsedMs;
+        summary = JSON.stringify(res.output, null, 2);
       } else {
-        throw new Error("HTTP 请求建议请在「测试」工作台导入或发送");
+        throw new Error("HTTP 请求建议请复制后前往「测试」工作台发送");
       }
 
-      setExecResultPreview({ command: action.command, output: summary });
-      onNotify("AI 建议命令已通过风控并执行完成");
+      setActionResults((prev) => ({
+        ...prev,
+        [actionKey]: {
+          ok: true,
+          targetName: targetConn.name,
+          output: summary,
+          elapsedMs,
+        },
+      }));
+      onNotify(`已在「${targetConn.name}」执行完成`);
     } catch (err) {
-      setChatError(err instanceof Error ? err.message : String(err));
+      const errMsg = err instanceof Error ? err.message : String(err);
+      setActionResults((prev) => ({
+        ...prev,
+        [actionKey]: {
+          ok: false,
+          targetName: targetConn.name,
+          output: errMsg,
+        },
+      }));
+      setChatError(errMsg);
+      onNotify(`执行失败：${errMsg}`);
+    } finally {
+      setRunningActionKey((cur) => (cur === actionKey ? null : cur));
     }
   };
 
-  const handleClickRunAction = async (action: AiSuggestedAction) => {
-    if (!activeConnection) {
-      setChatError("请先在左侧栏点击选中一个目标连接，再点击执行");
+  const handleClickRunAction = async (actionKey: string, action: AiSuggestedAction) => {
+    if (runningActionKey === actionKey) return;
+    if (action.domain === "http") {
+      const msg = "HTTP 请求建议请复制后前往「测试」工作台发送";
+      setActionResults((prev) => ({
+        ...prev,
+        [actionKey]: { ok: false, targetName: "HTTP", output: msg },
+      }));
+      onNotify(msg);
       return;
     }
+    const targetConn = resolveTargetForAction(actionKey, action.domain);
+    if (!targetConn) {
+      const label = domainDisplayName(action.domain);
+      const msg = `当前没有可用的 ${label} 连接，请先在左侧点击「+ 新建」添加`;
+      setActionResults((prev) => ({
+        ...prev,
+        [actionKey]: { ok: false, targetName: label, output: msg },
+      }));
+      setChatError(msg);
+      onNotify(msg);
+      return;
+    }
+
     const req: RiskAssessInput = {
       domain: action.domain,
       command: action.command,
-      env: activeConnection.env,
-      targetName: activeConnection.name,
+      env: targetConn.env,
+      targetName: targetConn.name,
     };
-    const assessment = await oxiBridge.assessCommandRisk(req);
+    let assessment: RiskAssessment;
+    try {
+      assessment = await oxiBridge.assessCommandRisk(req);
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      setActionResults((prev) => ({
+        ...prev,
+        [actionKey]: { ok: false, targetName: targetConn.name, output: errMsg },
+      }));
+      onNotify(`风控评估失败：${errMsg}`);
+      return;
+    }
 
-    // 结合「设置 → 数据库」中用户的二次确认偏好；L2 高危/生产/多语句/结构变更始终强制确认
+    // 统一 L0/L1/L2 弹窗策略：L0 只读按偏好默认免弹窗直跑；L1 变更需二次确认；L2 高危始终口令锁
     let mustConfirm = true;
-    if (assessment.level !== "l2_destructive") {
+    if (assessment.level === "l0_read_only") {
       if (action.domain === "sql") {
-        const trimmed = action.command.trim();
-        const isMultiStmt = trimmed.replace(/;\s*$/, "").includes(";");
-        const firstWord = (trimmed.split(/\s+/)[0] ?? "").toUpperCase();
-        if (!isMultiStmt) {
-          if (
-            assessment.level === "l0_read_only" &&
-            ["SELECT", "SHOW", "DESC", "DESCRIBE", "EXPLAIN"].includes(firstWord)
-          ) {
-            mustConfirm = dbPrefs.aiSqlConfirmSelect;
-          } else if (firstWord === "INSERT") {
-            mustConfirm = dbPrefs.aiSqlConfirmInsert;
-          } else if (firstWord === "UPDATE") {
-            mustConfirm = dbPrefs.aiSqlConfirmUpdate;
-          } else if (firstWord === "DELETE") {
-            mustConfirm = dbPrefs.aiSqlConfirmDelete;
-          }
-        }
-      } else if (action.domain === "redis" && assessment.level === "l0_read_only") {
+        mustConfirm = dbPrefs.aiSqlConfirmSelect;
+      } else if (action.domain === "redis") {
         mustConfirm = !dbPrefs.redisAutoReadOnly;
+      } else if (action.domain === "shell") {
+        mustConfirm = false;
+      }
+    } else if (assessment.level === "l1_write_change" && action.domain === "sql") {
+      const trimmed = action.command.trim();
+      const isMultiStmt = trimmed.replace(/;\s*$/, "").includes(";");
+      const firstWord = (trimmed.split(/\s+/)[0] ?? "").toUpperCase();
+      if (!isMultiStmt) {
+        if (firstWord === "INSERT") {
+          mustConfirm = dbPrefs.aiSqlConfirmInsert;
+        } else if (firstWord === "UPDATE") {
+          mustConfirm = dbPrefs.aiSqlConfirmUpdate;
+        } else if (firstWord === "DELETE") {
+          mustConfirm = dbPrefs.aiSqlConfirmDelete;
+        }
       }
     }
 
     if (!mustConfirm) {
-      await runSuggestedActionReal(action, true);
+      await runSuggestedActionReal(actionKey, targetConn, action, true);
       return;
     }
 
     setPendingModal({
       req,
       assessment,
-      onApprove: (phrase) => runSuggestedActionReal(action, true, phrase),
+      onApprove: (phrase) =>
+        runSuggestedActionReal(actionKey, targetConn, action, true, phrase),
       onReject: () => onNotify("已取消拦截该 AI 建议操作"),
     });
   };
@@ -449,14 +649,19 @@ export function AiCopilotDrawer({
   };
 
   const archiveCurrentSession = (list: ChatTurn[]) => {
-    if (list.length === 0) return;
+    const cleanList = list.map((item) => ({ ...item, streaming: false }));
+    if (cleanList.length === 0) return;
     const title =
-      list.find((t) => t.role === "user")?.content.slice(0, 22) || "未命名对话";
+      cleanList
+        .find((t) => t.role === "user")
+        ?.content.replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 80) || "未命名对话";
     const entry: SavedChatSession = {
       id: `sess-${Date.now()}`,
       title,
       updatedAt: Date.now(),
-      turns: list,
+      turns: cleanList,
     };
     setSavedSessions((prev) => {
       const next = [entry, ...prev].slice(0, 20);
@@ -466,10 +671,21 @@ export function AiCopilotDrawer({
   };
 
   const handleResetChat = (archive = true) => {
+    const sid = activeStreamIdRef.current;
+    if (sid) {
+      activeStreamIdRef.current = null;
+      stoppedStreamIdsRef.current.delete(sid);
+      setSending(false);
+      void oxiBridge.aiChatCancelStream(sid).catch(() => {});
+    }
     if (archive && turns.length > 0) {
       archiveCurrentSession(turns);
     }
     setTurns([]);
+    setExpandedReasoning({});
+    setActionTargetOverrides({});
+    setActionResults({});
+    setRunningActionKey(null);
     setExecResultPreview(null);
     setChatError(null);
     setHistoryOpen(false);
@@ -492,7 +708,7 @@ export function AiCopilotDrawer({
 
   const firstTitle =
     turns.length > 0 && turns[0].role === "user"
-      ? turns[0].content.slice(0, 18)
+      ? turns[0].content.replace(/\s+/g, " ").trim() || (isPage ? "新对话" : "AI 助手")
       : isPage
         ? "新对话"
         : "AI 助手";
@@ -501,9 +717,12 @@ export function AiCopilotDrawer({
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-panel">
       {/* 头部标题栏 */}
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-slate-800 px-4">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2 pr-3">
           <Sparkles className="h-4 w-4 shrink-0 text-accent" />
-          <span className="truncate text-sm font-semibold text-slate-100">
+          <span
+            title={mode === "sandbox" ? "风控演练台" : firstTitle}
+            className="truncate text-sm font-semibold text-slate-100"
+          >
             {mode === "sandbox" ? "风控演练台" : firstTitle}
           </span>
         </div>
@@ -611,7 +830,18 @@ export function AiCopilotDrawer({
                 <div
                   key={sess.id}
                   onClick={() => {
-                    setTurns(sess.turns);
+                    const sid = activeStreamIdRef.current;
+                    if (sid) {
+                      activeStreamIdRef.current = null;
+                      stoppedStreamIdsRef.current.delete(sid);
+                      setSending(false);
+                      void oxiBridge.aiChatCancelStream(sid).catch(() => {});
+                    }
+                    setTurns(sess.turns.map((t) => ({ ...t, streaming: false })));
+                    setExpandedReasoning({});
+                    setActionTargetOverrides({});
+                    setActionResults({});
+                    setRunningActionKey(null);
                     setMode("chat");
                     setHistoryOpen(false);
                     setChatError(null);
@@ -619,7 +849,9 @@ export function AiCopilotDrawer({
                   className="group flex cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-xs hover:bg-elevated"
                 >
                   <div className="min-w-0 flex-1">
-                    <div className="truncate font-medium text-slate-200">{sess.title}</div>
+                    <div title={sess.title} className="truncate font-medium text-slate-200">
+                      {sess.title}
+                    </div>
                     <div className="text-[10px] text-slate-500">
                       {new Date(sess.updatedAt).toLocaleString()} · {sess.turns.length} 条
                     </div>
@@ -687,7 +919,16 @@ export function AiCopilotDrawer({
         ) : (
         <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
           {/* 对话内容 / 空态引导 */}
-          <div className="flex-1 overflow-y-auto px-4 py-4 text-xs">
+          <div
+            ref={scrollContainerRef}
+            onScroll={() => {
+              const el = scrollContainerRef.current;
+              if (!el) return;
+              shouldAutoScrollRef.current =
+                el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+            }}
+            className="flex-1 overflow-y-auto px-4 py-4 text-xs"
+          >
             {turns.length === 0 ? (
               <div
                 className={`flex min-h-full flex-col items-center justify-center py-6 ${
@@ -782,55 +1023,226 @@ export function AiCopilotDrawer({
                           <span className="inline-flex items-center gap-1 font-medium text-slate-400">
                             <Sparkles className="h-3 w-3 text-accent" />
                             {turn.model ?? "OxiHelm AI"}
+                            {turn.streaming && (
+                              <span className="ml-1 inline-flex items-center gap-1 text-accent">
+                                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />
+                                生成中
+                              </span>
+                            )}
+                            {!turn.streaming && turn.stopped && (
+                              <span className="ml-1 text-amber-400">已停止</span>
+                            )}
                           </span>
                           {turn.elapsedMs !== undefined && <span>{turn.elapsedMs} ms</span>}
                         </div>
-                        <div className="whitespace-pre-wrap break-words leading-relaxed text-slate-200">
-                          {turn.content}
-                        </div>
+
+                        {turn.reasoning && turn.reasoning.trim().length > 0 && (() => {
+                          const rKey = turn.id ?? `r-${idx}`;
+                          const isOpen = expandedReasoning[rKey] ?? Boolean(turn.streaming && !turn.content);
+                          return (
+                            <div className="overflow-hidden rounded-lg border border-slate-800 bg-elevated/40">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedReasoning((prev) => ({ ...prev, [rKey]: !isOpen }))
+                                }
+                                className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-[11px] font-medium text-slate-400 transition hover:text-slate-200"
+                              >
+                                {isOpen ? (
+                                  <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                                ) : (
+                                  <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                                )}
+                                <span>{turn.streaming && !turn.content ? "深度思考中..." : "思考过程"}</span>
+                              </button>
+                              {isOpen && (
+                                <div className="whitespace-pre-wrap break-words border-t border-slate-800/70 px-2.5 py-2 text-[11px] leading-relaxed text-slate-400">
+                                  {turn.reasoning}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
+
+                        {turn.streaming && !turn.content && !(turn.reasoning ?? "").trim() ? (
+                          <div className="inline-flex items-center gap-2 py-1 text-xs text-slate-400">
+                            <span className="h-2 w-2 animate-pulse rounded-full bg-accent" />
+                            <span>正在思考...</span>
+                          </div>
+                        ) : (
+                          <MarkdownRenderer
+                            content={turn.content}
+                            streaming={Boolean(turn.streaming)}
+                            onCopyCode={() => onNotify("已复制代码")}
+                          />
+                        )}
 
                         {turn.actions && turn.actions.length > 0 && (
                           <div className="space-y-2 pt-1">
-                            {turn.actions.map((act, aIdx) => (
-                              <div
-                                key={aIdx}
-                                className="overflow-hidden rounded-xl border border-slate-800 bg-code"
-                              >
-                                <div className="flex items-center justify-between border-b border-slate-800 bg-elevated/60 px-2.5 py-1.5">
-                                  <span
-                                    className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${riskBadgeClass(
-                                      act.assessment.level,
-                                    )}`}
-                                  >
-                                    {act.domain.toUpperCase()} · {act.assessment.summary}
-                                  </span>
+                            {turn.actions.map((act, aIdx) => {
+                              const actionKey = `${turn.id ?? `t-${idx}`}-${aIdx}`;
+                              const compatible = getCompatibleConnections(act.domain, connections);
+                              const targetConn = resolveTargetForAction(actionKey, act.domain);
+                              const isRunning = runningActionKey === actionKey;
+                              const inlineRes = actionResults[actionKey];
+
+                              return (
+                                <div
+                                  key={actionKey}
+                                  className="overflow-hidden rounded-xl border border-slate-800 bg-code"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-elevated/60 px-2.5 py-1.5">
+                                    <span
+                                      className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${riskBadgeClass(
+                                        act.assessment.level,
+                                      )}`}
+                                    >
+                                      {act.domain.toUpperCase()} · {act.assessment.summary}
+                                    </span>
+
+                                    {act.domain !== "http" &&
+                                      (compatible.length >= 2 ? (
+                                        <select
+                                          aria-label="选择执行目标连接"
+                                          value={targetConn?.id ?? ""}
+                                          onChange={(e) =>
+                                            setActionTargetOverrides((prev) => ({
+                                              ...prev,
+                                              [actionKey]: e.target.value,
+                                            }))
+                                          }
+                                          className="max-w-[160px] rounded-md border border-slate-700 bg-panel px-1.5 py-0.5 text-[10px] text-slate-200 outline-none focus:border-accent"
+                                        >
+                                          {compatible.map((c) => (
+                                            <option key={c.id} value={c.id}>
+                                              {c.name}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      ) : compatible.length === 1 ? (
+                                        <span className="inline-flex items-center gap-1 rounded-md border border-slate-700/80 bg-panel px-1.5 py-0.5 text-[10px] text-slate-300">
+                                          <Database className="h-2.5 w-2.5 text-accent" />
+                                          目标：{compatible[0].name}
+                                        </span>
+                                      ) : (
+                                        <span className="text-[10px] text-slate-500">
+                                          未配置 {domainDisplayName(act.domain)} 连接
+                                        </span>
+                                      ))}
+                                  </div>
+                                  <pre className="max-h-28 overflow-auto p-2.5 font-mono text-[11px] text-slate-100">
+                                    {act.command}
+                                  </pre>
+                                  <div className="flex items-center justify-end gap-2 border-t border-slate-800/80 bg-panel px-2.5 py-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        void navigator.clipboard?.writeText(act.command);
+                                        onNotify("已复制命令");
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] text-slate-400 hover:bg-elevated hover:text-slate-100"
+                                    >
+                                      <Copy className="h-3 w-3" />
+                                      复制
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isRunning}
+                                      onClick={() => void handleClickRunAction(actionKey, act)}
+                                      className="inline-flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-[10px] font-semibold text-accent-fg transition hover:bg-accent-hover disabled:opacity-60"
+                                    >
+                                      {isRunning ? (
+                                        <>
+                                          <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                          执行中...
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Play className="h-2.5 w-2.5 fill-current" />
+                                          执行
+                                        </>
+                                      )}
+                                    </button>
+                                  </div>
+
+                                  {inlineRes && (
+                                    <div
+                                      className={`border-t p-2.5 ${
+                                        inlineRes.ok
+                                          ? "border-accent-border bg-accent-soft/40"
+                                          : "border-red-500/30 bg-red-500/10"
+                                      }`}
+                                    >
+                                      <div className="mb-1.5 flex items-center justify-between gap-2 text-[10px]">
+                                        <span
+                                          className={`font-semibold ${
+                                            inlineRes.ok ? "text-accent" : "text-red-400"
+                                          }`}
+                                        >
+                                          {inlineRes.ok
+                                            ? `已执行 · ${inlineRes.targetName}${
+                                                inlineRes.elapsedMs !== undefined
+                                                  ? ` · ${inlineRes.elapsedMs} ms`
+                                                  : ""
+                                              }`
+                                            : `执行失败 · ${inlineRes.targetName}`}
+                                        </span>
+                                        <div className="flex items-center gap-1.5">
+                                          {inlineRes.ok && (
+                                            <>
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  void navigator.clipboard?.writeText(inlineRes.output);
+                                                  onNotify("已复制输出");
+                                                }}
+                                                className="rounded px-1.5 py-0.5 text-slate-400 hover:bg-elevated hover:text-slate-100"
+                                              >
+                                                复制输出
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  void sendChat(
+                                                    "请分析刚才命令的执行结果，并给出结论和下一步建议。",
+                                                    inlineRes.output,
+                                                  )
+                                                }
+                                                className="rounded bg-accent px-1.5 py-0.5 font-medium text-accent-fg hover:bg-accent-hover"
+                                              >
+                                                发给 AI 分析
+                                              </button>
+                                            </>
+                                          )}
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setActionResults((prev) => {
+                                                const next = { ...prev };
+                                                delete next[actionKey];
+                                                return next;
+                                              })
+                                            }
+                                            className="rounded px-1.5 py-0.5 text-slate-400 hover:bg-elevated hover:text-slate-100"
+                                          >
+                                            关闭
+                                          </button>
+                                        </div>
+                                      </div>
+                                      <pre
+                                        className={`max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border p-2 font-mono text-[10px] leading-relaxed ${
+                                          inlineRes.ok
+                                            ? "border-slate-800 bg-panel text-slate-100"
+                                            : "border-red-500/20 bg-panel text-red-400"
+                                        }`}
+                                      >
+                                        {inlineRes.output}
+                                      </pre>
+                                    </div>
+                                  )}
                                 </div>
-                                <pre className="max-h-28 overflow-auto p-2.5 font-mono text-[11px] text-slate-100">
-                                  {act.command}
-                                </pre>
-                                <div className="flex items-center justify-end gap-2 border-t border-slate-800/80 bg-panel px-2.5 py-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      void navigator.clipboard?.writeText(act.command);
-                                      onNotify("已复制命令");
-                                    }}
-                                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] text-slate-400 hover:bg-elevated hover:text-slate-100"
-                                  >
-                                    <Copy className="h-3 w-3" />
-                                    复制
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleClickRunAction(act)}
-                                    className="inline-flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-[10px] font-semibold text-accent-fg hover:bg-accent-hover"
-                                  >
-                                    <Play className="h-2.5 w-2.5 fill-current" />
-                                    执行
-                                  </button>
-                                </div>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         )}
                       </div>
@@ -878,9 +1290,9 @@ export function AiCopilotDrawer({
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
+                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
-                    void sendChat();
+                    if (!sending) void sendChat();
                   }
                 }}
                 placeholder="描述你的需求（Enter 发送，Shift+Enter 换行）..."
@@ -910,15 +1322,27 @@ export function AiCopilotDrawer({
                   <span className="font-mono text-[10px] text-slate-400">
                     {aiConfig ? aiConfig.model : "加载中..."}
                   </span>
-                  <button
-                    type="button"
-                    aria-label="发送"
-                    disabled={sending || !prompt.trim()}
-                    onClick={() => void sendChat()}
-                    className="flex h-7 w-7 items-center justify-center rounded-full bg-accent text-accent-fg transition hover:bg-accent-hover disabled:opacity-40"
-                  >
-                    <ArrowUp className="h-3.5 w-3.5" />
-                  </button>
+                  {sending ? (
+                    <button
+                      type="button"
+                      aria-label="停止生成"
+                      title="停止生成"
+                      onClick={stopActiveStream}
+                      className="flex h-7 w-7 items-center justify-center rounded-full bg-red-500 text-white transition hover:bg-red-600"
+                    >
+                      <Square className="h-3 w-3 fill-current" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      aria-label="发送"
+                      disabled={!prompt.trim()}
+                      onClick={() => void sendChat()}
+                      className="flex h-7 w-7 items-center justify-center rounded-full bg-accent text-accent-fg transition hover:bg-accent-hover disabled:opacity-40"
+                    >
+                      <ArrowUp className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
             </div>

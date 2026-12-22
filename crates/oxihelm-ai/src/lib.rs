@@ -6,7 +6,8 @@
 pub mod client;
 
 pub use client::{
-    chat_completion, extract_suggested_actions, generate_ai_test_cases, test_provider_connection,
+    chat_completion, chat_completion_stream, extract_suggested_actions, generate_ai_test_cases,
+    test_provider_connection,
 };
 
 use oxihelm_types::{ActionDomain, EnvironmentTag, RiskAssessInput, RiskAssessment, RiskLevel};
@@ -306,34 +307,39 @@ fn assess_shell(cmd: &str, env: EnvironmentTag, target_name: &str) -> RiskAssess
     finalize_assessment(level, env, target_name, reasons, actions)
 }
 
-/// 评估 Redis 命令风险。
+/// 评估单条或多条 Redis 命令风险（逐行解析并按最高风险定级，杜绝多行夹带高危指令绕过）。
 fn assess_redis(cmd: &str, env: EnvironmentTag, target_name: &str) -> RiskAssessment {
-    let tokens: Vec<&str> = cmd.split_whitespace().collect();
-    let op = tokens.first().map(|s| s.to_uppercase()).unwrap_or_default();
+    let lines: Vec<&str> = cmd
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with("//"))
+        .collect();
 
-    let mut level = RiskLevel::L0ReadOnly;
-    let mut reasons = Vec::new();
-    let actions = if op.is_empty() {
-        vec![]
-    } else {
-        vec![op.clone()]
-    };
+    if lines.is_empty() {
+        return finalize_assessment(RiskLevel::L0ReadOnly, env, target_name, vec![], vec![]);
+    }
 
     let read_only = [
         "GET",
         "MGET",
+        "GETRANGE",
         "HGET",
         "HMGET",
         "HGETALL",
         "HLEN",
         "HKEYS",
+        "HVALS",
+        "HEXISTS",
         "LRANGE",
         "LLEN",
+        "LINDEX",
         "SMEMBERS",
         "SCARD",
         "SISMEMBER",
         "ZRANGE",
+        "ZREVRANGE",
         "ZCARD",
+        "ZCOUNT",
         "ZSCORE",
         "TTL",
         "PTTL",
@@ -346,35 +352,172 @@ fn assess_redis(cmd: &str, env: EnvironmentTag, target_name: &str) -> RiskAssess
         "DBSIZE",
         "INFO",
         "PING",
-        "MEMORY",
+        "TIME",
+        "ECHO",
+        "ROLE",
+        "LASTSAVE",
         "STRLEN",
     ];
     let destructive = [
         "FLUSHDB",
         "FLUSHALL",
         "SHUTDOWN",
-        "CONFIG",
         "DEBUG",
         "SLAVEOF",
         "REPLICAOF",
     ];
 
-    if destructive.contains(&op.as_str()) {
-        bump(&mut level, RiskLevel::L2Destructive);
-        reasons.push(format!("高危 Redis 管理/清库指令：{op}"));
-    } else if op == "KEYS" {
-        bump(
-            &mut level,
-            if env.is_production() {
-                RiskLevel::L2Destructive
-            } else {
-                RiskLevel::L1WriteChange
-            },
-        );
-        reasons.push("KEYS 命令可能阻塞 Redis 主线程，建议改用 SCAN 游标扫描".to_string());
-    } else if !read_only.contains(&op.as_str()) {
-        bump(&mut level, RiskLevel::L1WriteChange);
-        reasons.push(format!("Redis 写入或状态变更命令：{op}"));
+    let mut level = RiskLevel::L0ReadOnly;
+    let mut reasons = Vec::new();
+    let mut actions = Vec::new();
+
+    if lines.len() > 1 {
+        reasons.push(format!(
+            "检测到批量多条 Redis 命令（共 {} 条），系统将按最高风险命令定级",
+            lines.len()
+        ));
+    }
+
+    for line in lines {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        let op = tokens.first().map(|s| s.to_uppercase()).unwrap_or_default();
+        let subop = tokens.get(1).map(|s| s.to_uppercase()).unwrap_or_default();
+        let subop2 = tokens.get(2).map(|s| s.to_uppercase()).unwrap_or_default();
+        if op.is_empty() {
+            continue;
+        }
+        actions.push(op.clone());
+
+        if destructive.contains(&op.as_str()) {
+            bump(&mut level, RiskLevel::L2Destructive);
+            reasons.push(format!("高危 Redis 管理/清库指令：{op}"));
+            continue;
+        }
+
+        match op.as_str() {
+            "CONFIG" => {
+                if subop != "GET" {
+                    bump(&mut level, RiskLevel::L2Destructive);
+                    reasons.push(format!(
+                        "高危 Redis 配置修改指令：CONFIG {}",
+                        if subop.is_empty() { "<未知>" } else { &subop }
+                    ));
+                }
+            }
+            "ACL" => {
+                if matches!(
+                    subop.as_str(),
+                    "WHOAMI" | "LIST" | "USERS" | "CAT" | "GETUSER"
+                ) || (subop == "LOG" && subop2 != "RESET")
+                {
+                    // 只读权限查询放行
+                } else if matches!(subop.as_str(), "SETUSER" | "DELUSER" | "LOAD" | "SAVE") {
+                    bump(&mut level, RiskLevel::L2Destructive);
+                    reasons.push(format!("高危 Redis 权限变更指令：ACL {subop}"));
+                } else {
+                    bump(&mut level, RiskLevel::L1WriteChange);
+                    reasons.push(format!(
+                        "Redis ACL 子命令可能改变审计状态：ACL {}",
+                        if subop.is_empty() { "<未知>" } else { &subop }
+                    ));
+                }
+            }
+            "COMMAND" => {
+                if !subop.is_empty()
+                    && !matches!(
+                        subop.as_str(),
+                        "COUNT" | "INFO" | "LIST" | "DOCS" | "GETKEYS" | "GETKEYSANDFLAGS"
+                    )
+                {
+                    bump(&mut level, RiskLevel::L1WriteChange);
+                    reasons.push(format!(
+                        "Redis COMMAND 子命令未在只读白名单：COMMAND {subop}"
+                    ));
+                }
+            }
+            "CLUSTER" => {
+                if !matches!(
+                    subop.as_str(),
+                    "INFO" | "NODES" | "SLOTS" | "SHARDS" | "MYID" | "COUNTKEYSINSLOT" | "LINKS"
+                ) {
+                    bump(&mut level, RiskLevel::L2Destructive);
+                    reasons.push(format!(
+                        "高危 Redis 集群变更指令：CLUSTER {}",
+                        if subop.is_empty() { "<未知>" } else { &subop }
+                    ));
+                }
+            }
+            "PUBSUB" => {
+                if !matches!(
+                    subop.as_str(),
+                    "CHANNELS" | "NUMSUB" | "NUMPAT" | "SHARDCHANNELS" | "SHARDNUMSUB"
+                ) {
+                    bump(&mut level, RiskLevel::L1WriteChange);
+                    reasons.push(format!(
+                        "Redis PUBSUB 子命令未在只读白名单：PUBSUB {}",
+                        if subop.is_empty() { "<未知>" } else { &subop }
+                    ));
+                }
+            }
+            "KEYS" => {
+                bump(
+                    &mut level,
+                    if env.is_production() {
+                        RiskLevel::L2Destructive
+                    } else {
+                        RiskLevel::L1WriteChange
+                    },
+                );
+                reasons.push("KEYS 命令可能阻塞 Redis 主线程，建议改用 SCAN 游标扫描".to_string());
+            }
+            "MEMORY" => {
+                if !matches!(
+                    subop.as_str(),
+                    "DOCTOR" | "STATS" | "USAGE" | "MALLOC-STATS"
+                ) {
+                    bump(&mut level, RiskLevel::L1WriteChange);
+                    reasons.push(format!(
+                        "Redis MEMORY 子命令可能改变运行时状态：MEMORY {}",
+                        if subop.is_empty() { "<未知>" } else { &subop }
+                    ));
+                }
+            }
+            "SLOWLOG" => {
+                if !matches!(subop.as_str(), "GET" | "LEN") {
+                    bump(&mut level, RiskLevel::L1WriteChange);
+                    reasons.push(format!(
+                        "Redis SLOWLOG 子命令可能重置日志状态：SLOWLOG {}",
+                        if subop.is_empty() { "<未知>" } else { &subop }
+                    ));
+                }
+            }
+            "LATENCY" => {
+                if !matches!(subop.as_str(), "LATEST" | "HISTORY" | "DOCTOR" | "GRAPH") {
+                    bump(&mut level, RiskLevel::L1WriteChange);
+                    reasons.push(format!(
+                        "Redis LATENCY 子命令可能重置延迟统计：LATENCY {}",
+                        if subop.is_empty() { "<未知>" } else { &subop }
+                    ));
+                }
+            }
+            "CLIENT" => {
+                if matches!(subop.as_str(), "KILL" | "PAUSE") {
+                    bump(&mut level, RiskLevel::L2Destructive);
+                    reasons.push(format!("高危 Redis 客户端控制指令：CLIENT {subop}"));
+                } else if !matches!(subop.as_str(), "LIST" | "INFO" | "ID" | "GETNAME") {
+                    bump(&mut level, RiskLevel::L1WriteChange);
+                    reasons.push(format!(
+                        "Redis CLIENT 子命令可能改变连接状态：CLIENT {}",
+                        if subop.is_empty() { "<未知>" } else { &subop }
+                    ));
+                }
+            }
+            _ if !read_only.contains(&op.as_str()) => {
+                bump(&mut level, RiskLevel::L1WriteChange);
+                reasons.push(format!("Redis 写入或状态变更命令：{op}"));
+            }
+            _ => {}
+        }
     }
 
     finalize_assessment(level, env, target_name, reasons, actions)
@@ -930,5 +1073,89 @@ mod tests {
         assert!(res.notice.unwrap_or_default().contains("脱敏"));
 
         server.await.unwrap();
+    }
+
+    #[test]
+    fn test_assess_redis_multiline_readonly_and_high_risk_detection() {
+        let safe1 = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Redis,
+            command: "PING\nINFO server\nINFO stats\nTIME".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "redis".to_string(),
+        });
+        assert_eq!(safe1.level, RiskLevel::L0ReadOnly);
+
+        let safe2 = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Redis,
+            command: "# 内存健康检查\nINFO memory\nMEMORY DOCTOR\nMEMORY STATS\nDBSIZE".to_string(),
+            env: EnvironmentTag::Prod,
+            target_name: "redis".to_string(),
+        });
+        assert_eq!(safe2.level, RiskLevel::L0ReadOnly);
+
+        let high = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Redis,
+            command: "PING\nFLUSHALL".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "redis".to_string(),
+        });
+        assert_eq!(high.level, RiskLevel::L2Destructive);
+
+        let latency_reset = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Redis,
+            command: "PING\nLATENCY RESET".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "redis".to_string(),
+        });
+        assert_eq!(latency_reset.level, RiskLevel::L1WriteChange);
+
+        let mem_purge = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Redis,
+            command: "MEMORY PURGE".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "redis".to_string(),
+        });
+        assert_eq!(mem_purge.level, RiskLevel::L1WriteChange);
+
+        let config_get_acl_ro = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Redis,
+            command: "CONFIG GET maxmemory\nCONFIG GET maxmemory-policy\nACL WHOAMI\nACL LIST"
+                .to_string(),
+            env: EnvironmentTag::Prod,
+            target_name: "redis".to_string(),
+        });
+        assert_eq!(config_get_acl_ro.level, RiskLevel::L0ReadOnly);
+
+        let cmd_count_ro = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Redis,
+            command: "INFO modules\nCOMMAND COUNT".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "redis".to_string(),
+        });
+        assert_eq!(cmd_count_ro.level, RiskLevel::L0ReadOnly);
+
+        let config_set = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Redis,
+            command: "CONFIG SET maxmemory 1gb".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "redis".to_string(),
+        });
+        assert_eq!(config_set.level, RiskLevel::L2Destructive);
+
+        let acl_deluser = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Redis,
+            command: "ACL DELUSER admin".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "redis".to_string(),
+        });
+        assert_eq!(acl_deluser.level, RiskLevel::L2Destructive);
+
+        let acl_log_reset = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Redis,
+            command: "ACL LOG RESET".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "redis".to_string(),
+        });
+        assert_eq!(acl_log_reset.level, RiskLevel::L1WriteChange);
     }
 }

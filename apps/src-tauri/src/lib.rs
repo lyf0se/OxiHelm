@@ -6,6 +6,7 @@
 mod desktop_settings;
 mod updater;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,17 +19,17 @@ use desktop_settings::{
 };
 use oxihelm_core::OxiHelmCore;
 use oxihelm_types::{
-    AiChatInput, AiChatReply, AiConfigView, AppOverview, AuditLogEntry, CapturedHttpDetail,
-    CapturedHttpSummary, ConnectionSummary, DbQueryInput, DbQueryResult, DbSchemaTree, DbTableNode,
-    DbTableStructure, DbTestResult, DeploySiteInput, DeploySiteResult, DockerContainerActionInput,
-    DockerContainerLogsInput, DockerContainerLogsResult, DockerContainerSummary,
-    DockerImageSummary, DockerOverview, DockerRemoveImageInput, GenerateTestCasesInput,
-    GenerateTestCasesResult, HashDigestResult, HostMetricsSnapshot, HttpRequestInput,
-    HttpResponseResult, HttpSpeedTestResult, IntranetTunnelOverview, IssueSslCertInput,
-    IssueSslCertResult, JwtDecodeResult, KillProcessInput, KillProcessResult, LoadTestInput,
-    LoadTestResult, LocalRuntimeInfo, LocalSshKeyInfo, ManagedServiceConfig, ManagedServiceStatus,
-    McpClientConfigInfo, MitmCaInfo, MitmListFilter, MitmProxyStatus, MitmStartInput,
-    NetworkDiagnoseResult, NetworkEgressInfo, ParsedOtpAuthUri, PasswordGenOptions,
+    AiChatInput, AiChatReply, AiChatStreamChunk, AiConfigView, AppOverview, AuditLogEntry,
+    CapturedHttpDetail, CapturedHttpSummary, ConnectionSummary, DbQueryInput, DbQueryResult,
+    DbSchemaTree, DbTableNode, DbTableStructure, DbTestResult, DeploySiteInput, DeploySiteResult,
+    DockerContainerActionInput, DockerContainerLogsInput, DockerContainerLogsResult,
+    DockerContainerSummary, DockerImageSummary, DockerOverview, DockerRemoveImageInput,
+    GenerateTestCasesInput, GenerateTestCasesResult, HashDigestResult, HostMetricsSnapshot,
+    HttpRequestInput, HttpResponseResult, HttpSpeedTestResult, IntranetTunnelOverview,
+    IssueSslCertInput, IssueSslCertResult, JwtDecodeResult, KillProcessInput, KillProcessResult,
+    LoadTestInput, LoadTestResult, LocalRuntimeInfo, LocalSshKeyInfo, ManagedServiceConfig,
+    ManagedServiceStatus, McpClientConfigInfo, MitmCaInfo, MitmListFilter, MitmProxyStatus,
+    MitmStartInput, NetworkDiagnoseResult, NetworkEgressInfo, ParsedOtpAuthUri, PasswordGenOptions,
     PortProcessInfo, RedisCommandInput, RedisCommandResult, RedisKeyDetail, RedisKeyEntry,
     RedisScanInput, RegisterServiceConnectionInput, RemoteSitesOverview, RiskAssessInput,
     RiskAssessment, RunTestSuiteInput, RuntimeDeleteServiceInput, RuntimeServiceActionInput,
@@ -53,6 +54,7 @@ pub struct AppState {
     pub data_dir: PathBuf,
     pub desktop_settings: Mutex<DesktopSettings>,
     pub quitting: AtomicBool,
+    pub ai_stream_cancels: Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>,
 }
 
 /// 唤醒并置顶聚焦主窗口。
@@ -1145,6 +1147,62 @@ async fn ai_chat(state: State<'_, AppState>, input: AiChatInput) -> Result<AiCha
     state.core.ai_chat(input).await.map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+async fn ai_chat_stream(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    stream_id: String,
+    input: AiChatInput,
+) -> Result<AiChatReply, String> {
+    let sid = stream_id.trim().to_string();
+    if sid.is_empty() {
+        return Err("流式对话标识不能为空".to_string());
+    }
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    {
+        let mut map = state
+            .ai_stream_cancels
+            .lock()
+            .map_err(|_| "AI 流式状态锁异常".to_string())?;
+        map.insert(sid.clone(), cancel_tx);
+    }
+
+    let event_name = format!("ai-chat-stream://{sid}");
+    let app_for_emit = app.clone();
+    let sid_for_emit = sid.clone();
+    let res = state
+        .core
+        .ai_chat_stream(input, Some(cancel_rx), move |kind, text, model| {
+            let payload = AiChatStreamChunk {
+                stream_id: sid_for_emit.clone(),
+                kind: kind.to_string(),
+                text: text.to_string(),
+                model: model.map(str::to_string),
+            };
+            let _ = app_for_emit.emit(&event_name, &payload);
+        })
+        .await;
+
+    if let Ok(mut map) = state.ai_stream_cancels.lock() {
+        map.remove(&sid);
+    }
+    res.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn ai_chat_cancel_stream(state: State<'_, AppState>, stream_id: String) -> bool {
+    let sid = stream_id.trim();
+    if sid.is_empty() {
+        return false;
+    }
+    if let Ok(map) = state.ai_stream_cancels.lock() {
+        if let Some(tx) = map.get(sid) {
+            return tx.send(true).is_ok();
+        }
+    }
+    false
+}
+
 // ---------------------------------------------------------------------------
 // 本地离线工具箱 IPC 命令（Phase 2.1）
 // ---------------------------------------------------------------------------
@@ -1717,6 +1775,7 @@ pub fn run() {
             data_dir,
             desktop_settings: Mutex::new(initial_settings),
             quitting: AtomicBool::new(false),
+            ai_stream_cancels: Mutex::new(HashMap::new()),
         })
         .setup(move |app| {
             let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
@@ -1853,6 +1912,8 @@ pub fn run() {
             ai_save_config,
             ai_test_config,
             ai_chat,
+            ai_chat_stream,
+            ai_chat_cancel_stream,
             toolbox_list_ports,
             toolbox_kill_process,
             toolbox_list_totp_codes,

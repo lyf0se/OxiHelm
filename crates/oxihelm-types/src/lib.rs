@@ -811,12 +811,30 @@ pub struct AiSuggestedAction {
 pub struct AiChatReply {
     /// 大模型完整回复正文（Markdown）。
     pub reply: String,
+    /// 可选推理/思考过程正文（兼容 DeepSeek R1 等推理模型）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
     /// 实际响应的模型名。
     pub model: String,
     /// 请求总耗时（毫秒）。
     pub elapsed_ms: u64,
     /// 自动解析出的可执行建议命令列表（每条均已附带 L0/L1/L2 风控等级）。
     pub actions: Vec<AiSuggestedAction>,
+}
+
+/// AI 对话流式输出增量事件。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChatStreamChunk {
+    /// 本次流式对话唯一标识。
+    pub stream_id: String,
+    /// 事件类型：`delta`（正文增量）或 `reasoning`（思考过程增量）。
+    pub kind: String,
+    /// 本次增量文本片段。
+    pub text: String,
+    /// 可选服务端返回的实际模型名。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 // ===========================================================================
