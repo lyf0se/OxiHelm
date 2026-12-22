@@ -195,7 +195,7 @@ function SettingsToggle({
  */
 export function SettingsWorkbench({
   vault,
-  appVersion = "0.1.1",
+  appVersion = "0.1.2",
   onNotify,
   onAiConfigUpdated,
   onVaultRestored,

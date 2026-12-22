@@ -2,6 +2,24 @@
 
 本项目遵循 [语义化版本（Semantic Versioning）](https://semver.org/lang/zh-CN/) 规范。
 
+## [0.1.2] - 2026-12-22
+
+应用内更新闭环与体验优化版本：支持在桌面端内直接流式下载、自动校验 SHA-256 并拉起安装程序，全面重构更新提示卡片与通知栏定位，并加固跨平台 Release 发布流水线。
+
+### 新增与改进
+
+- **应用内流式下载、SHA-256 校验与一键安装（`oxihelm-desktop`）**
+  - 新增 `download_app_update`、`cancel_app_update_download`、`install_app_update` 三个 Tauri 命令（复用工作区 `sha2`，零新增外部依赖）。
+  - 仅允许从官方仓库下载安装包与 `SHA256SUMS.txt`，严格清洗文件名并校验 `canonicalize` 目录边界（`<data_dir>/updates`）；支持单块 60s 超时、实时取消与 `.part` 临时文件自动清理。
+  - Windows 启动安装程序后自动置位 `quitting` 并延时退出释放 exe 句柄，避免被托盘拦截或覆盖失败。
+- **更新提示卡片重构与 Release Notes 智能清洗**
+  - 新增 `releaseNotes.ts` 自动归一化换行并过滤 HTML 容器标签、重复版本标题、网页专用下载表格与手动校验脚本，提炼单行副标题。
+  - 取消双层嵌套灰框，采用单一清爽卡片排版（升级路径 `v当前 → v最新`、Markdown 正文与展开/收起切换、四态进度与错误浏览器兜底）。
+- **细节与发布流水线优化**
+  - 更新管理「已是最新版本」提示条改为浅绿配色（`emerald-500`），更加清晰直观。
+  - 顶部导航模式下悬浮 Toast 自动下移至 `top-16`，避免遮挡「软件服务 / 工具箱」导航按钮。
+  - `.github/workflows/release.yml` 为实验性 `macos-latest` 构建配置 `continue-on-error`，避免 GitHub 公共 `macOS arm64` runner 排队容量不足阻塞 Windows/Linux 正式发布，并增加产物非空校验。
+
 ## [0.1.1] - 2026-12-22
 
 体验打磨与 AI 助手流式升级版本：全面上线 SSE 流式输出、零依赖安全 Markdown 渲染、AI 建议卡片智能匹配执行、多行 Redis 命令引擎与 L0 只读操作免弹窗风控优化。

@@ -6,7 +6,7 @@
 
 **一舵统全局 —— 开源、轻量、本地优先的 Rust 开发 · 运维 · 测试一体化桌面工作台**
 
-[![Release](https://img.shields.io/badge/Release-v0.1.1-0D9488.svg?style=flat-square)](https://github.com/lyf0se/OxiHelm/releases/tag/v0.1.1)
+[![Release](https://img.shields.io/badge/Release-v0.1.2-0D9488.svg?style=flat-square)](https://github.com/lyf0se/OxiHelm/releases/tag/v0.1.2)
 [![License](https://img.shields.io/badge/License-Apache--2.0-334155.svg?style=flat-square)](LICENSE)
 [![Rust](https://img.shields.io/badge/Core-Rust%201.82%2B-E06C3A.svg?style=flat-square)](Cargo.toml)
 [![Tauri](https://img.shields.io/badge/Desktop-Tauri%202%20%2B%20React%2019-24C8DB.svg?style=flat-square)](apps/src-tauri/tauri.conf.json)
@@ -82,21 +82,21 @@ OxiHelm 的所有敏感操作都在 Rust 内核层（`oxihelm-core` + `oxihelm-v
 
 ## 下载与安装
 
-前往 [GitHub Releases](https://github.com/lyf0se/OxiHelm/releases/tag/v0.1.1) 下载对应平台产物（**Windows x64** 为完整实机验证版；**macOS Apple Silicon** 与 **Linux x64** 为云端构建实验预览版）：
+前往 [GitHub Releases](https://github.com/lyf0se/OxiHelm/releases/tag/v0.1.2) 下载对应平台产物（**Windows x64** 为完整实机验证版；**macOS Apple Silicon** 与 **Linux x64** 为云端构建实验预览版）：
 
 | 安装包 | 说明 |
 | :--- | :--- |
-| `OxiHelm_0.1.1_x64-setup.exe` | **推荐** —— Windows x64 NSIS 安装程序（支持简体中文 / English，当前用户无提权安装）。 |
-| `OxiHelm_0.1.1_x64_zh-CN.msi` | Windows x64 MSI 企业分发安装包（简体中文）。 |
-| `OxiHelm_0.1.1_aarch64.dmg` | macOS Apple Silicon 实验预览包（未签名，首次打开请执行 `xattr -cr /Applications/OxiHelm.app`）。 |
-| `OxiHelm_0.1.1_amd64.deb` / `AppImage` | Linux x64 实验预览包（Debian/Ubuntu 与通用便携格式）。 |
+| `OxiHelm_0.1.2_x64-setup.exe` | **推荐** —— Windows x64 NSIS 安装程序（支持简体中文 / English，当前用户无提权安装）。 |
+| `OxiHelm_0.1.2_x64_zh-CN.msi` | Windows x64 MSI 企业分发安装包（简体中文）。 |
+| `OxiHelm_0.1.2_aarch64.dmg` | macOS Apple Silicon 实验预览包（未签名，首次打开请执行 `xattr -cr /Applications/OxiHelm.app`）。 |
+| `OxiHelm_0.1.2_amd64.deb` / `AppImage` | Linux x64 实验预览包（Debian/Ubuntu 与通用便携格式）。 |
 | `oxihelm-cli-mcp-*` | 独立 Release 版 `oxh`（CLI）与 `oxihelm-mcp`（MCP Server）。 |
 | `SHA256SUMS.txt` | 官方全平台 SHA-256 校验清单。 |
 
 **校验下载文件完整性（PowerShell）：**
 
 ```powershell
-Get-FileHash .\OxiHelm_0.1.1_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\OxiHelm_0.1.2_x64-setup.exe -Algorithm SHA256
 ```
 
 **便携模式：** 在可执行文件或工作目录旁创建 `oxihelm-data` 文件夹即可自动启用便携模式，全部加密数据库、CA 证书与托管服务配置随目录迁移。
