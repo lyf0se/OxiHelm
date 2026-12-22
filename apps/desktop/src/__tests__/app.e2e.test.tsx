@@ -244,8 +244,8 @@ vi.mock("../lib/bridge", () => ({
         connectionCount: state.connections.length,
       },
       modules: [
-        { id: "vault", name: "零知识加密保险库", phase: "Phase 0", ready: true, description: "加密存储" },
-        { id: "dev-db", name: "开发工作台", phase: "Phase 1.1", ready: true, description: "数据库与 Redis" },
+        { id: "vault", name: "零知识加密保险库", category: "安全底座", ready: true, description: "加密存储" },
+        { id: "dev-db", name: "开发工作台", category: "开发工作台", ready: true, description: "数据库与 Redis" },
       ],
     })),
     vaultInitialize: vi.fn(async (pwd: string) => {

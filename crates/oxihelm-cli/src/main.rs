@@ -680,13 +680,13 @@ async fn run(cli: Cli) -> Result<u8, (i32, String)> {
                     .map(|m| {
                         vec![
                             m.id.clone(),
-                            m.phase.clone(),
+                            m.category.clone(),
                             if m.ready { "就绪" } else { "规划中" }.to_string(),
                             m.name.clone(),
                         ]
                     })
                     .collect::<Vec<_>>();
-                print_table(&["ID", "阶段", "状态", "模块"], &rows);
+                print_table(&["ID", "分组", "状态", "模块"], &rows);
             }
             Ok(0)
         }

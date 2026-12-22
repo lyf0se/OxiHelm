@@ -80,7 +80,7 @@ export interface VaultStatus {
 export interface ModuleCapability {
   id: string;
   name: string;
-  phase: string;
+  category: string;
   ready: boolean;
   description: string;
 }

@@ -1812,14 +1812,14 @@ fn resolve_data_dir_with(exe_dir: Option<&Path>, cwd: Option<&Path>) -> PathBuf 
         .join("OxiHelm")
 }
 
-/// 生成各阶段模块能力清单，供首页与路线图看板展示。
+/// 生成内置模块能力清单，供工作台概览、CLI 与 MCP 展示。
 fn default_module_capabilities() -> Vec<ModuleCapability> {
     let db_count = oxihelm_db::supported_engines().len();
     vec![
         ModuleCapability {
             id: "vault".to_string(),
             name: "零知识加密保险库".to_string(),
-            phase: "Phase 0".to_string(),
+            category: "安全底座".to_string(),
             ready: true,
             description: "Argon2id + AES-256-GCM 本地加密 SQLite 存储，内存密钥自动擦除"
                 .to_string(),
@@ -1827,7 +1827,7 @@ fn default_module_capabilities() -> Vec<ModuleCapability> {
         ModuleCapability {
             id: "ai-guard".to_string(),
             name: "BYOK AI 助手与三级风控".to_string(),
-            phase: "Phase 1.2".to_string(),
+            category: "AI 风控".to_string(),
             ready: true,
             description: "已接入 DeepSeek/OpenAI/Ollama 对话、建议代码块提取及 L0/L1/L2 强制风控"
                 .to_string(),
@@ -1835,7 +1835,7 @@ fn default_module_capabilities() -> Vec<ModuleCapability> {
         ModuleCapability {
             id: "dev-db".to_string(),
             name: "开发工作台（数据库 & Redis）".to_string(),
-            phase: "Phase 2.5".to_string(),
+            category: "开发工作台".to_string(),
             ready: true,
             description: format!(
                 "已接入 {} 种高频引擎（MySQL / PostgreSQL / SQLite / Redis）连通探测、对象树、SQL 与键空间执行",
@@ -1845,7 +1845,7 @@ fn default_module_capabilities() -> Vec<ModuleCapability> {
         ModuleCapability {
             id: "ops-ssh".to_string(),
             name: "运维中枢（SSH / SFTP & Docker）".to_string(),
-            phase: "Phase 2.2".to_string(),
+            category: "运维中枢".to_string(),
             ready: true,
             description:
                 "已接入纯 Rust russh 终端、SFTP、主机监控及 bollard 本地 Docker 容器/镜像/日志"
@@ -1854,7 +1854,7 @@ fn default_module_capabilities() -> Vec<ModuleCapability> {
         ModuleCapability {
             id: "test-api".to_string(),
             name: "测试实验室（抓包 / API / 压测 / 用例）".to_string(),
-            phase: "Phase 2.5".to_string(),
+            category: "测试实验室".to_string(),
             ready: true,
             description:
                 "已打通 MITM 抓包 → API 调试 → 高并发压测 → AI/离线自动化用例与断言报告四步闭环"
@@ -1863,7 +1863,7 @@ fn default_module_capabilities() -> Vec<ModuleCapability> {
         ModuleCapability {
             id: "toolbox".to_string(),
             name: "本地离线工具箱".to_string(),
-            phase: "Phase 2.1".to_string(),
+            category: "实用工具箱".to_string(),
             ready: true,
             description: "已接入端口查杀（风控守卫）、加密 2FA TOTP、JWT/哈希/密码生成与 TCP 探测"
                 .to_string(),
@@ -1871,7 +1871,7 @@ fn default_module_capabilities() -> Vec<ModuleCapability> {
         ModuleCapability {
             id: "runtime".to_string(),
             name: "本地软件服务与环境中心".to_string(),
-            phase: "Phase 3.1".to_string(),
+            category: "软件服务".to_string(),
             ready: true,
             description:
                 "已接入 12 类运行环境巡检、快捷服务模板、静默进程守护/实时日志与一键建连"
@@ -1880,7 +1880,7 @@ fn default_module_capabilities() -> Vec<ModuleCapability> {
         ModuleCapability {
             id: "cli".to_string(),
             name: "统一命令行工具（oxh）".to_string(),
-            phase: "Phase 3.2".to_string(),
+            category: "生态集成".to_string(),
             ready: true,
             description:
                 "已提供 oxh CLI，共享内核与三级风控，支持数据库/SSH/HTTP/压测/用例/Docker/环境巡检与 --json 输出"
@@ -1889,7 +1889,7 @@ fn default_module_capabilities() -> Vec<ModuleCapability> {
         ModuleCapability {
             id: "mcp".to_string(),
             name: "内置 MCP Server 与配置同步".to_string(),
-            phase: "Phase 3.3".to_string(),
+            category: "生态集成".to_string(),
             ready: true,
             description: "已接入本地 stdio MCP Server（默认只读安全模式，14 工具 + 3 资源）与 E2EE .oxhvault 加密备份/恢复"
                 .to_string(),

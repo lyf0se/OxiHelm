@@ -275,8 +275,8 @@ pub struct ModuleCapability {
     pub id: String,
     /// 模块名称。
     pub name: String,
-    /// 所属阶段（Phase 0 / Phase 1 / Phase 2 / Phase 3）。
-    pub phase: String,
+    /// 所属功能分组（如 安全底座 / 开发工作台 / 运维中枢 / 测试实验室 / 生态集成）。
+    pub category: String,
     /// 是否已在当前版本可用。
     pub ready: bool,
     /// 简短能力描述。

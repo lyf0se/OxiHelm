@@ -293,21 +293,21 @@ export const oxiBridge = {
         {
           id: "vault",
           name: "零知识加密保险库",
-          phase: "Phase 0",
+          category: "安全底座",
           ready: true,
           description: "Argon2id + AES-256-GCM 本地加密 SQLite 存储，内存密钥自动擦除",
         },
         {
           id: "ai-guard",
           name: "BYOK AI 助手与三级风控",
-          phase: "Phase 1.2",
+          category: "AI 风控",
           ready: true,
           description: "已接入 DeepSeek/OpenAI/Ollama 对话、建议代码块提取及 L0/L1/L2 强制风控",
         },
         {
           id: "dev-db",
           name: "开发工作台（数据库 & Redis）",
-          phase: "Phase 2.5",
+          category: "开发工作台",
           ready: true,
           description:
             "已接入 4 种高频引擎（MySQL / PostgreSQL / SQLite / Redis）连通探测、对象树、SQL 与键空间执行",
@@ -315,14 +315,14 @@ export const oxiBridge = {
         {
           id: "ops-ssh",
           name: "运维中枢（SSH / SFTP & Docker）",
-          phase: "Phase 2.2",
+          category: "运维中枢",
           ready: true,
           description: "已接入纯 Rust russh 终端、SFTP、主机监控及 bollard 本地 Docker 容器/镜像/日志",
         },
         {
           id: "test-api",
           name: "测试实验室（抓包 / API / 压测 / 用例）",
-          phase: "Phase 2.5",
+          category: "测试实验室",
           ready: true,
           description:
             "已打通 MITM 抓包 → API 调试 → 高并发压测 → AI/离线自动化用例与断言报告四步闭环",
@@ -330,14 +330,14 @@ export const oxiBridge = {
         {
           id: "toolbox",
           name: "本地离线工具箱",
-          phase: "Phase 2.1",
+          category: "实用工具箱",
           ready: true,
           description: "已接入端口查杀（风控守卫）、加密 2FA TOTP、JWT/哈希/密码生成与 TCP 探测",
         },
         {
           id: "runtime",
           name: "本地软件服务与环境中心",
-          phase: "Phase 3.1",
+          category: "软件服务",
           ready: true,
           description:
             "已接入 12 类运行环境巡检、快捷服务模板、静默进程守护/实时日志与一键建连",
@@ -345,7 +345,7 @@ export const oxiBridge = {
         {
           id: "cli",
           name: "统一命令行工具（oxh）",
-          phase: "Phase 3.2",
+          category: "生态集成",
           ready: true,
           description:
             "已提供 oxh CLI，共享内核与三级风控，支持数据库/SSH/HTTP/压测/用例/Docker/环境巡检与 --json 输出",
@@ -353,7 +353,7 @@ export const oxiBridge = {
         {
           id: "mcp",
           name: "内置 MCP Server 与配置同步",
-          phase: "Phase 3.3",
+          category: "生态集成",
           ready: true,
           description:
             "已接入本地 stdio MCP Server（默认只读安全模式，14 工具 + 3 资源）与 E2EE .oxhvault 加密备份/恢复",
