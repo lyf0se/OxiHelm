@@ -371,11 +371,11 @@ async fn install_app_update(
     let msg = launch_update_installer(&updates_dir, &saved_path)?;
     #[cfg(target_os = "windows")]
     {
-        // Windows 需先退出当前进程以释放 exe 句柄，避免安装程序覆盖失败
+        // Windows 需尽快退出当前进程以释放 exe 句柄，配合 NSIS /P /UPDATE /R 原位覆盖并自动拉起新版
         state.quitting.store(true, Ordering::SeqCst);
         let app_handle = app.clone();
         tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
             app_handle.exit(0);
         });
     }

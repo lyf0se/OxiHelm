@@ -833,6 +833,20 @@ where
     })
 }
 
+/// 返回 Windows 安装包无感覆盖升级参数列表（供启动器与单元测试复用）。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn windows_installer_launch_args(file_name: &str) -> &'static [&'static str] {
+    let lower = file_name.trim().to_ascii_lowercase();
+    if lower.ends_with(".exe") {
+        // Tauri 2 NSIS 内置参数：/P 跳过向导仅展示自动进度条，/UPDATE 原位覆盖不卸载，/R 升级完成自动重启新版
+        &["/P", "/UPDATE", "/R"]
+    } else if lower.ends_with(".msi") {
+        &["/passive", "/norestart"]
+    } else {
+        &[]
+    }
+}
+
 /// 校验并启动位于 `<data_dir>/updates` 目录中的安装包。
 pub fn launch_update_installer(updates_dir: &Path, saved_path: &str) -> Result<String, String> {
     let target = resolve_verified_update_file(updates_dir, saved_path)?;
@@ -844,20 +858,23 @@ pub fn launch_update_installer(updates_dir: &Path, saved_path: &str) -> Result<S
 
     #[cfg(target_os = "windows")]
     {
+        let args = windows_installer_launch_args(&lower_name);
         if lower_name.ends_with(".msi") {
             std::process::Command::new("msiexec")
                 .arg("/i")
                 .arg(&target)
+                .args(args)
                 .spawn()
                 .map_err(|e| format!("启动 MSI 安装程序失败：{e}"))?;
         } else if lower_name.ends_with(".exe") {
             std::process::Command::new(&target)
+                .args(args)
                 .spawn()
                 .map_err(|e| format!("启动安装程序失败：{e}"))?;
         } else {
             return Err("当前 Windows 平台不支持启动该格式的安装包".to_string());
         }
-        Ok("已启动安装程序，应用即将自动退出以便完成覆盖更新".to_string())
+        Ok("已启动无感覆盖升级（无需卸载），完成后将自动重启新版 OxiHelm".to_string())
     }
 
     #[cfg(target_os = "macos")]
@@ -1313,5 +1330,18 @@ mod tests {
 
         let _ = server.await;
         let _ = std::fs::remove_dir_all(&updates);
+    }
+
+    #[test]
+    fn test_windows_installer_launch_args_passive_in_place_update() {
+        assert_eq!(
+            windows_installer_launch_args("OxiHelm_0.1.3_x64-setup.exe"),
+            &["/P", "/UPDATE", "/R"]
+        );
+        assert_eq!(
+            windows_installer_launch_args("OxiHelm_0.1.3_x64_zh-CN.msi"),
+            &["/passive", "/norestart"]
+        );
+        assert!(windows_installer_launch_args("OxiHelm_0.1.3_aarch64.dmg").is_empty());
     }
 }
