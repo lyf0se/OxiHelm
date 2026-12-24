@@ -436,6 +436,7 @@ async fn e2e_redis_resp_protocol_loopback_and_risk_guard() {
             connection_id: conn.id.clone(),
             pattern: "*".to_string(),
             count: 50,
+            db: None,
         })
         .await
         .unwrap();
@@ -454,6 +455,7 @@ async fn e2e_redis_resp_protocol_loopback_and_risk_guard() {
             command: "GET user:1".to_string(),
             confirmed: false,
             confirm_phrase: None,
+            db: None,
         })
         .await
         .unwrap();
@@ -466,6 +468,7 @@ async fn e2e_redis_resp_protocol_loopback_and_risk_guard() {
             command: "SET user:2 rust".to_string(),
             confirmed: false,
             confirm_phrase: None,
+            db: None,
         })
         .await
         .is_err());
@@ -476,6 +479,7 @@ async fn e2e_redis_resp_protocol_loopback_and_risk_guard() {
             command: "SET user:2 rust".to_string(),
             confirmed: true,
             confirm_phrase: None,
+            db: None,
         })
         .await
         .unwrap();
@@ -488,6 +492,7 @@ async fn e2e_redis_resp_protocol_loopback_and_risk_guard() {
             command: "FLUSHALL".to_string(),
             confirmed: true,
             confirm_phrase: Some("WRONG".to_string()),
+            db: None,
         })
         .await
         .is_err());
@@ -498,6 +503,7 @@ async fn e2e_redis_resp_protocol_loopback_and_risk_guard() {
             command: "FLUSHALL".to_string(),
             confirmed: true,
             confirm_phrase: Some("测试 Redis".to_string()),
+            db: None,
         })
         .await
         .unwrap();

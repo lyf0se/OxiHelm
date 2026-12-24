@@ -623,10 +623,11 @@ async fn redis_key_detail(
     state: State<'_, AppState>,
     connection_id: String,
     key: String,
+    db: Option<i64>,
 ) -> Result<RedisKeyDetail, String> {
     state
         .core
-        .redis_key_detail(&connection_id, &key)
+        .redis_key_detail_in_db(&connection_id, &key, db)
         .await
         .map_err(|e| e.to_string())
 }

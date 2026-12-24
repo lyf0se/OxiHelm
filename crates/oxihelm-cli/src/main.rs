@@ -811,6 +811,7 @@ async fn run(cli: Cli) -> Result<u8, (i32, String)> {
                             connection_id: conn.id,
                             pattern,
                             count,
+                            db: None,
                         })
                         .await
                         .map_err(map_err)?;
@@ -833,6 +834,7 @@ async fn run(cli: Cli) -> Result<u8, (i32, String)> {
                             command,
                             confirmed: cli.yes,
                             confirm_phrase: cli.confirm_phrase,
+                            db: None,
                         })
                         .await
                         .map_err(map_err)?;

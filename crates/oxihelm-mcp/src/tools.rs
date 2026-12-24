@@ -499,6 +499,7 @@ pub async fn call_tool(core: &OxiHelmCore, name: &str, args: &Value, allow_write
                     connection_id: conn.id,
                     pattern,
                     count,
+                    db: None,
                 })
                 .await
             {
@@ -543,6 +544,7 @@ pub async fn call_tool(core: &OxiHelmCore, name: &str, args: &Value, allow_write
                     command: command.to_string(),
                     confirmed,
                     confirm_phrase,
+                    db: None,
                 })
                 .await
             {

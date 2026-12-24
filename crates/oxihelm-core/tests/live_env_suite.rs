@@ -404,6 +404,7 @@ async fn live_redis_full_flow() {
             command: format!("SET {k_str} \"hello oxihelm\" EX 120"),
             confirmed: false,
             confirm_phrase: None,
+            db: None,
         })
         .await;
     assert!(
@@ -430,6 +431,7 @@ async fn live_redis_full_flow() {
                 command: cmd.clone(),
                 confirmed: true,
                 confirm_phrase: None,
+                db: None,
             })
             .await
             .map_err(|e| format!("执行 `{cmd}` 失败: {e}"))?;
@@ -441,6 +443,7 @@ async fn live_redis_full_flow() {
                 connection_id: conn.id.clone(),
                 pattern: format!("{prefix}:*"),
                 count: 50,
+                db: None,
             })
             .await
             .map_err(|e| format!("SCAN 失败: {e}"))?;
@@ -520,6 +523,7 @@ async fn live_redis_full_flow() {
                 command: "FLUSHDB".to_string(),
                 confirmed: false,
                 confirm_phrase: None,
+                db: None,
             })
             .await;
         if !matches!(blocked_flush, Err(OxiError::RiskBlocked(_))) {
@@ -533,6 +537,7 @@ async fn live_redis_full_flow() {
                 command: "FLUSHDB".to_string(),
                 confirmed: true,
                 confirm_phrase: Some("WRONG_PHRASE".to_string()),
+                db: None,
             })
             .await;
         if !matches!(blocked_flush_wrong, Err(OxiError::RiskBlocked(_))) {
@@ -560,6 +565,7 @@ async fn live_redis_full_flow() {
             command: del_cmd,
             confirmed: true,
             confirm_phrase: None,
+            db: None,
         })
         .await;
     let remaining = core
@@ -567,6 +573,7 @@ async fn live_redis_full_flow() {
             connection_id: conn.id.clone(),
             pattern: format!("{prefix}:*"),
             count: 50,
+            db: None,
         })
         .await;
     let _ = std::fs::remove_dir_all(&dir);

@@ -415,6 +415,9 @@ pub struct RedisScanInput {
     pub pattern: String,
     /// 单次扫描期望返回数量（上限 200）。
     pub count: usize,
+    /// 可选逻辑库索引（`0`–`15`，未指定时沿用连接默认配置）。
+    #[serde(default)]
+    pub db: Option<i64>,
 }
 
 /// Redis 键列表项摘要。
@@ -441,6 +444,15 @@ pub struct RedisKeyDetail {
     pub ttl_secs: i64,
     /// 键的值（按类型映射为字符串、数组或对象 JSON）。
     pub value: serde_json::Value,
+    /// 自动识别的值编码格式（`text` / `json` / `java_serialized` / `binary`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_format: Option<String>,
+    /// 按识别格式解码后的结构化内容（如 Java 序列化对象解包或美化 JSON）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decoded_value: Option<serde_json::Value>,
+    /// 原始字节的十六进制转储视图（仅 `string` 原始载荷提供，上限 4096 字节）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hex_dump: Option<String>,
 }
 
 /// 执行 Redis 原生命令输入参数（带服务端强制风控确认字段）。
@@ -455,6 +467,9 @@ pub struct RedisCommandInput {
     pub confirmed: bool,
     /// L2 高危场景下用户手动输入的确认口令。
     pub confirm_phrase: Option<String>,
+    /// 可选逻辑库索引（`0`–`15`，未指定时沿用连接默认配置）。
+    #[serde(default)]
+    pub db: Option<i64>,
 }
 
 /// Redis 命令执行结果。

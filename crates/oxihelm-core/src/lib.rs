@@ -633,28 +633,47 @@ impl OxiHelmCore {
         .await
     }
 
-    /// 扫描 Redis 键空间。
+    /// 扫描 Redis 键空间（支持通过 `input.db` 临时切换逻辑库 `db0`–`db15`）。
     pub async fn redis_scan_keys(&self, input: RedisScanInput) -> OxiResult<Vec<RedisKeyEntry>> {
-        let (conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        let (mut conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        if let Some(db) = input.db {
+            conn.database = Some(db.max(0).to_string());
+        }
         oxihelm_db::redis_scan_keys(&conn, secret.as_deref(), &input.pattern, input.count).await
     }
 
-    /// 读取 Redis 键详情。
+    /// 读取 Redis 键详情（默认逻辑库）。
     pub async fn redis_key_detail(
         &self,
         connection_id: &str,
         key: &str,
     ) -> OxiResult<RedisKeyDetail> {
-        let (conn, secret) = self.load_conn_with_secret(connection_id)?;
+        self.redis_key_detail_in_db(connection_id, key, None).await
+    }
+
+    /// 读取指定逻辑库中的 Redis 键详情。
+    pub async fn redis_key_detail_in_db(
+        &self,
+        connection_id: &str,
+        key: &str,
+        db: Option<i64>,
+    ) -> OxiResult<RedisKeyDetail> {
+        let (mut conn, secret) = self.load_conn_with_secret(connection_id)?;
+        if let Some(idx) = db {
+            conn.database = Some(idx.max(0).to_string());
+        }
         oxihelm_db::redis_get_key_detail(&conn, secret.as_deref(), key).await
     }
 
-    /// 执行 Redis 原生命令（强制经 Rust 服务端风控校验）。
+    /// 执行 Redis 原生命令（强制经 Rust 服务端风控校验，支持指定逻辑库 `db`）。
     pub async fn redis_execute_command(
         &self,
         input: RedisCommandInput,
     ) -> OxiResult<RedisCommandResult> {
-        let (conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        let (mut conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        if let Some(db) = input.db {
+            conn.database = Some(db.max(0).to_string());
+        }
         self.enforce_risk_guard(
             ActionDomain::Redis,
             &input.command,

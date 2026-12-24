@@ -193,6 +193,10 @@ pub async fn get_key_detail(
         .await
         .unwrap_or(-2);
 
+    let mut value_format: Option<String> = None;
+    let mut decoded_value: Option<JsonValue> = None;
+    let mut hex_dump: Option<String> = None;
+
     let value: JsonValue = match key_type.as_str() {
         "string" => {
             let v: RedisValue = redis::cmd("GET")
@@ -200,6 +204,12 @@ pub async fn get_key_detail(
                 .query_async(&mut conn)
                 .await
                 .map_err(|e| OxiError::Execution(format!("读取 String 失败: {e}")))?;
+            if let RedisValue::BulkString(bytes) = &v {
+                let (fmt, decoded, hex) = inspect_raw_string_bytes(bytes);
+                value_format = Some(fmt);
+                decoded_value = decoded;
+                hex_dump = Some(hex);
+            }
             redis_val_to_json(&v)
         }
         "hash" => {
@@ -208,6 +218,10 @@ pub async fn get_key_detail(
                 .query_async(&mut conn)
                 .await
                 .map_err(|e| OxiError::Execution(format!("读取 Hash 失败: {e}")))?;
+            if let Some((fmt, decoded)) = decode_collection_if_encoded(&v, true) {
+                value_format = Some(fmt);
+                decoded_value = Some(decoded);
+            }
             redis_flat_pairs_to_object(&v)
         }
         "list" => {
@@ -218,6 +232,10 @@ pub async fn get_key_detail(
                 .query_async(&mut conn)
                 .await
                 .map_err(|e| OxiError::Execution(format!("读取 List 失败: {e}")))?;
+            if let Some((fmt, decoded)) = decode_collection_if_encoded(&v, false) {
+                value_format = Some(fmt);
+                decoded_value = Some(decoded);
+            }
             redis_val_to_json(&v)
         }
         "set" => {
@@ -226,6 +244,10 @@ pub async fn get_key_detail(
                 .query_async(&mut conn)
                 .await
                 .map_err(|e| OxiError::Execution(format!("读取 Set 失败: {e}")))?;
+            if let Some((fmt, decoded)) = decode_collection_if_encoded(&v, false) {
+                value_format = Some(fmt);
+                decoded_value = Some(decoded);
+            }
             redis_val_to_json(&v)
         }
         "zset" => {
@@ -237,6 +259,10 @@ pub async fn get_key_detail(
                 .query_async(&mut conn)
                 .await
                 .map_err(|e| OxiError::Execution(format!("读取 ZSet 失败: {e}")))?;
+            if let Some((fmt, decoded)) = decode_collection_if_encoded(&v, false) {
+                value_format = Some(fmt);
+                decoded_value = Some(decoded);
+            }
             redis_val_to_json(&v)
         }
         "none" => JsonValue::Null,
@@ -248,6 +274,9 @@ pub async fn get_key_detail(
         key_type,
         ttl_secs,
         value,
+        value_format,
+        decoded_value,
+        hex_dump,
     })
 }
 
@@ -433,6 +462,103 @@ pub fn tokenize_redis_command(input: &str) -> OxiResult<Vec<String>> {
         tokens.push(current);
     }
     Ok(tokens)
+}
+
+/// 探测原始 Redis String 字节的编码格式，并生成结构化解码结果与 Hex 转储。
+fn inspect_raw_string_bytes(bytes: &[u8]) -> (String, Option<JsonValue>, String) {
+    let hex = crate::java_ser::format_hex_dump(bytes, 4096);
+    if crate::java_ser::is_java_serialized(bytes) {
+        let decoded = match crate::java_ser::decode_java_serialized(bytes) {
+            Ok(val) => Some(val),
+            Err(err) => Some(serde_json::json!({
+                "@format": "java_serialized",
+                "@warning": err,
+            })),
+        };
+        return ("java_serialized".to_string(), decoded, hex);
+    }
+    if crate::java_ser::is_clean_utf8_text(bytes) {
+        let trimmed = std::str::from_utf8(bytes).unwrap_or("").trim();
+        if (trimmed.starts_with('{') && trimmed.ends_with('}'))
+            || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+        {
+            if let Ok(parsed) = serde_json::from_str::<JsonValue>(trimmed) {
+                return ("json".to_string(), Some(parsed), hex);
+            }
+        }
+        return ("text".to_string(), None, hex);
+    }
+    ("binary".to_string(), None, hex)
+}
+
+/// 尝试将集合（Hash/List/Set/ZSet）中的 Java 序列化或 JSON 字符串元素自动解码。
+fn decode_collection_if_encoded(v: &RedisValue, is_hash: bool) -> Option<(String, JsonValue)> {
+    let mut saw_java = false;
+    let mut saw_json = false;
+
+    let mut decode_item = |item: &RedisValue| -> JsonValue {
+        if let RedisValue::BulkString(bytes) = item {
+            if crate::java_ser::is_java_serialized(bytes) {
+                saw_java = true;
+                return crate::java_ser::decode_java_serialized(bytes).unwrap_or_else(|err| {
+                    serde_json::json!({
+                        "@format": "java_serialized",
+                        "@warning": err,
+                    })
+                });
+            }
+            if crate::java_ser::is_clean_utf8_text(bytes) {
+                let trimmed = std::str::from_utf8(bytes).unwrap_or("").trim();
+                if (trimmed.starts_with('{') && trimmed.ends_with('}'))
+                    || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+                {
+                    if let Ok(parsed) = serde_json::from_str::<JsonValue>(trimmed) {
+                        saw_json = true;
+                        return parsed;
+                    }
+                }
+            }
+        }
+        redis_val_to_json(item)
+    };
+
+    let decoded = if is_hash {
+        match v {
+            RedisValue::Array(items) => {
+                let mut map = JsonMap::new();
+                let mut iter = items.iter();
+                while let (Some(k), Some(val)) = (iter.next(), iter.next()) {
+                    map.insert(redis_val_to_plain_string(k), decode_item(val));
+                }
+                JsonValue::Object(map)
+            }
+            RedisValue::Map(pairs) => {
+                let mut map = JsonMap::new();
+                for (k, val) in pairs {
+                    map.insert(redis_val_to_plain_string(k), decode_item(val));
+                }
+                JsonValue::Object(map)
+            }
+            other => decode_item(other),
+        }
+    } else {
+        match v {
+            RedisValue::Array(items)
+            | RedisValue::Set(items)
+            | RedisValue::Push { data: items, .. } => {
+                JsonValue::Array(items.iter().map(&mut decode_item).collect())
+            }
+            other => decode_item(other),
+        }
+    };
+
+    if saw_java {
+        Some(("java_serialized".to_string(), decoded))
+    } else if saw_json {
+        Some(("json".to_string(), decoded))
+    } else {
+        None
+    }
 }
 
 fn redis_val_to_plain_string(v: &RedisValue) -> String {
