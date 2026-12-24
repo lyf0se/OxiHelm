@@ -290,7 +290,7 @@ export const oxiBridge = {
     }
     return {
       appName: "OxiHelm（锈舵）",
-      version: "0.1.3",
+      version: "0.1.4",
       vault: getMockVaultStatus(),
       modules: [
         {
@@ -494,9 +494,17 @@ export const oxiBridge = {
     return invoke<RedisKeyEntry[]>("redis_scan_keys", { input });
   },
 
-  async redisKeyDetail(connectionId: string, key: string): Promise<RedisKeyDetail> {
+  async redisKeyDetail(
+    connectionId: string,
+    key: string,
+    db?: number | null,
+  ): Promise<RedisKeyDetail> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
-    return invoke<RedisKeyDetail>("redis_key_detail", { connectionId, key });
+    return invoke<RedisKeyDetail>("redis_key_detail", {
+      connectionId,
+      key,
+      ...(typeof db === "number" ? { db } : {}),
+    });
   },
 
   async redisExecuteCommand(input: RedisCommandInput): Promise<RedisCommandResult> {
@@ -1302,8 +1310,8 @@ export const oxiBridge = {
   async checkAppUpdate(): Promise<AppUpdateCheckResult> {
     if (!isTauriRuntime()) {
       return {
-        currentVersion: "0.1.3",
-        latestVersion: "0.1.3",
+        currentVersion: "0.1.4",
+        latestVersion: "0.1.4",
         hasUpdate: false,
         releaseName: "",
         releaseNotes: "",
@@ -1312,7 +1320,7 @@ export const oxiBridge = {
         installerUrl: null,
         installerName: null,
         checksumsUrl: null,
-        message: "浏览器预览模式：当前已是最新版本（v0.1.3）",
+        message: "浏览器预览模式：当前已是最新版本（v0.1.4）",
       };
     }
     return invoke<AppUpdateCheckResult>("check_app_update");

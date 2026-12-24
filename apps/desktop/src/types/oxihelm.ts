@@ -184,6 +184,7 @@ export interface RedisScanInput {
   connectionId: string;
   pattern: string;
   count: number;
+  db?: number | null;
 }
 
 export interface RedisKeyEntry {
@@ -197,6 +198,12 @@ export interface RedisKeyDetail {
   keyType: string;
   ttlSecs: number;
   value: unknown;
+  /** 自动识别的值编码格式（text / json / java_serialized / binary）。 */
+  valueFormat?: string | null;
+  /** 按识别格式解码后的结构化内容（如 Java 序列化对象解包或美化 JSON）。 */
+  decodedValue?: unknown;
+  /** 原始字节十六进制转储（仅 string 原始载荷提供）。 */
+  hexDump?: string | null;
 }
 
 export interface RedisCommandInput {
@@ -204,6 +211,7 @@ export interface RedisCommandInput {
   command: string;
   confirmed: boolean;
   confirmPhrase?: string | null;
+  db?: number | null;
 }
 
 export interface RedisCommandResult {
