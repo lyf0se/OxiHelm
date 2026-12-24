@@ -497,11 +497,13 @@ interface KeySnapshot {
   metaKey: boolean;
 }
 
-export function KeycodePanel() {
+export function KeycodePanel({ isActive = true }: { isActive?: boolean }) {
   const [current, setCurrent] = useState<KeySnapshot | null>(null);
   const [history, setHistory] = useState<KeySnapshot[]>([]);
 
+  // 仅当前面板可见时监听全局按键，避免保活隐藏期间在终端或编辑器输入时触发后台重渲染
   useEffect(() => {
+    if (!isActive) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const snap: KeySnapshot = {
         key: e.key === " " ? "Space" : e.key,
@@ -518,7 +520,7 @@ export function KeycodePanel() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [isActive]);
 
   return (
     <div className="space-y-4">

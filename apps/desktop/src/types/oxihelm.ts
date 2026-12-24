@@ -452,6 +452,7 @@ export interface TotpCodeSnapshot {
   period: number;
   remainingSecs: number;
   digits: number;
+  algorithm?: TotpAlgorithm;
 }
 
 export interface ParsedOtpAuthUri {

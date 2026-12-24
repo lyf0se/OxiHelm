@@ -1227,16 +1227,23 @@ impl OxiHelmCore {
                 period: view.period,
                 remaining_secs,
                 digits: view.digits,
+                algorithm: view.algorithm,
             });
         }
         Ok(snapshots)
     }
 
-    /// 保存或更新 2FA 账号（新建时先校验 Base32 密钥合法性，再 AES-256-GCM 加密入库）。
-    pub fn toolbox_save_totp(&self, input: SaveTotpInput) -> OxiResult<TotpAccountView> {
+    /// 保存或更新 2FA 账号（新建时先校验 Base32 密钥合法性，再标准化并经 AES-256-GCM 加密入库）。
+    pub fn toolbox_save_totp(&self, mut input: SaveTotpInput) -> OxiResult<TotpAccountView> {
         let trimmed = input.secret_base32.trim();
         if !trimmed.is_empty() {
             oxihelm_toolbox::totp::decode_base32(trimmed)?;
+            // 统一清洗空白、连字符与填充符并转为大写紧凑 Base32 后入库
+            input.secret_base32 = trimmed
+                .chars()
+                .filter(|c| !matches!(c, ' ' | '-' | '\t' | '\r' | '\n' | '='))
+                .map(|c| c.to_ascii_uppercase())
+                .collect();
         }
         let guard = self
             .vault

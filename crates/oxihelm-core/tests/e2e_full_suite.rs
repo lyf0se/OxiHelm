@@ -1122,8 +1122,28 @@ async fn e2e_toolbox_ports_totp_and_devtools_flow() {
     let codes = core.toolbox_list_totp_codes().unwrap();
     assert_eq!(codes.len(), 1);
     assert_eq!(codes[0].code.len(), 6);
+    assert_eq!(codes[0].algorithm, TotpAlgorithm::Sha1);
     assert!(codes[0].code.chars().all(|c| c.is_ascii_digit()));
     assert!(codes[0].remaining_secs >= 1 && codes[0].remaining_secs <= 30);
+
+    // 留空密钥更新账号信息，应保留原加密密钥并可正常计算动态口令
+    let updated = core
+        .toolbox_save_totp(SaveTotpInput {
+            id: Some(saved.id.clone()),
+            issuer: "OxiHelm".to_string(),
+            account: "ops@local".to_string(),
+            secret_base32: String::new(),
+            algorithm: TotpAlgorithm::Sha1,
+            digits: 6,
+            period: 30,
+        })
+        .unwrap();
+    assert_eq!(updated.id, saved.id);
+    let codes_after_update = core.toolbox_list_totp_codes().unwrap();
+    assert_eq!(codes_after_update.len(), 1);
+    assert_eq!(codes_after_update[0].account, "ops@local");
+    assert_eq!(codes_after_update[0].algorithm, TotpAlgorithm::Sha1);
+    assert_eq!(codes_after_update[0].code.len(), 6);
 
     core.toolbox_delete_totp(&saved.id).unwrap();
     assert!(core.toolbox_list_totp_codes().unwrap().is_empty());

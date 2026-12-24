@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import QRCode from "qrcode";
 import {
   Activity,
   Binary,
   Clock,
   Code2,
-  Copy,
   Diff,
   Eraser,
   FileCode2,
@@ -67,6 +65,7 @@ import {
 import { ImageBgRemovePanel, ImageCompressPanel, WifiQrPanel } from "./toolbox/MediaToolsPanels";
 import { NetworkCheckPanel } from "./toolbox/NetworkCheckPanel";
 import { QrCodePanel } from "./toolbox/QrCodePanel";
+import { TotpPanel } from "./toolbox/TotpPanel";
 import { WechatMultiPanel } from "./toolbox/WechatMultiPanel";
 import {
   HttpStatusPanel,
@@ -79,7 +78,6 @@ import type {
   PortProcessInfo,
   RiskAssessInput,
   RiskAssessment,
-  TotpEphemeralResult,
 } from "../types/oxihelm";
 
 type ToolboxTab =
@@ -205,21 +203,26 @@ const TOOL_GROUPS: {
   },
 ];
 
-function formatTotpDisplay(code: string): string {
-  if (code.length === 6) return `${code.slice(0, 3)} ${code.slice(3)}`;
-  if (code.length === 8) return `${code.slice(0, 4)} ${code.slice(4)}`;
-  return code;
-}
-
 interface ToolboxWorkbenchProps {
+  isActive?: boolean;
   onNotify: (msg: string) => void;
 }
 
 /**
- * 本地离线工具箱：2×3 分类药丸矩阵 + 扁平工具目录 + 原地切换工作区（无折叠圆球按钮）。
+ * 本地离线工具箱：2×3 分类药丸矩阵 + 扁平工具目录 + 懒挂载 Keep-Alive 切换工作区（切工具或切页保留输入与结果）。
  */
-export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
+export function ToolboxWorkbench({ isActive = true, onNotify }: ToolboxWorkbenchProps) {
   const [activeTab, setActiveTab] = useState<ToolboxTab>("ports");
+  const [mountedTabs, setMountedTabs] = useState<Partial<Record<ToolboxTab, boolean>>>({
+    ports: true,
+  });
+
+  useEffect(() => {
+    setMountedTabs((prev) => (prev[activeTab] ? prev : { ...prev, [activeTab]: true }));
+  }, [activeTab]);
+
+  const isTabMounted = (id: ToolboxTab) => activeTab === id || Boolean(mountedTabs[id]);
+  const tabClass = (id: ToolboxTab) => (activeTab === id ? "block" : "hidden");
   const [activeGroupId, setActiveGroupId] = useState<string>("office");
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [treeQuery, setTreeQuery] = useState("");
@@ -240,13 +243,6 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
     assessment: RiskAssessment;
   } | null>(null);
 
-  // --- 2FA 验证器（纯本地即时生成） ---
-  const [instantTotpInput, setInstantTotpInput] = useState("");
-  const [instantTotpResult, setInstantTotpResult] = useState<TotpEphemeralResult | null>(null);
-  const [instantTotpQrUrl, setInstantTotpQrUrl] = useState<string | null>(null);
-  const [instantTotpError, setInstantTotpError] = useState<string | null>(null);
-  const [instantTotpLoading, setInstantTotpLoading] = useState(false);
-
   const filteredGroups = useMemo(() => {
     const q = treeQuery.trim().toLowerCase();
     return TOOL_GROUPS.map((g) => ({
@@ -256,18 +252,6 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
       ),
     })).filter((g) => g.items.length > 0);
   }, [treeQuery]);
-
-  const copyText = useCallback(
-    async (text: string, label: string) => {
-      try {
-        await navigator.clipboard.writeText(text);
-        onNotify(`已复制${label}`);
-      } catch {
-        onNotify("复制失败，请手动选中复制");
-      }
-    },
-    [onNotify],
-  );
 
   const refreshPorts = useCallback(
     async (portOverride?: number | null, queryOverride?: string) => {
@@ -290,56 +274,10 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
   const isPortsTab = activeTab === "ports" || activeTab === "dev_ports";
 
   useEffect(() => {
-    if (isPortsTab) {
+    if (isActive && isPortsTab) {
       void refreshPorts();
     }
-  }, [isPortsTab, refreshPorts]);
-
-  const computeInstantTotp = useCallback(async (raw: string) => {
-    const trimmed = raw.trim();
-    if (!trimmed) {
-      setInstantTotpError("请输入 Base32 密钥或 otpauth:// 链接");
-      return;
-    }
-    setInstantTotpLoading(true);
-    setInstantTotpError(null);
-    try {
-      const res = await oxiBridge.toolboxComputeTotpEphemeral(trimmed);
-      setInstantTotpResult(res);
-      try {
-        const svg = await QRCode.toString(res.otpauthUri, {
-          type: "svg",
-          width: 180,
-          errorCorrectionLevel: "M",
-          margin: 1,
-        });
-        setInstantTotpQrUrl(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);
-      } catch {
-        setInstantTotpQrUrl(null);
-      }
-    } catch (err) {
-      setInstantTotpResult(null);
-      setInstantTotpQrUrl(null);
-      setInstantTotpError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setInstantTotpLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (activeTab !== "totp" || !instantTotpResult) return;
-    const timer = window.setInterval(() => {
-      setInstantTotpResult((prev) => {
-        if (!prev) return null;
-        if (prev.remainingSecs <= 1) {
-          void computeInstantTotp(prev.secretBase32);
-          return { ...prev, remainingSecs: 0 };
-        }
-        return { ...prev, remainingSecs: prev.remainingSecs - 1 };
-      });
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [activeTab, instantTotpResult?.secretBase32, computeInstantTotp]);
+  }, [isActive, isPortsTab, refreshPorts]);
 
   const requestKill = async (entry: PortProcessInfo, force: boolean) => {
     const req: RiskAssessInput = {
@@ -503,10 +441,13 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
         <div className="min-h-0 flex-1 overflow-y-auto p-7">
           <div className="mx-auto max-w-5xl space-y-5">
           {/* ====== 日常办公 ====== */}
-          {activeTab === "wechat" && <WechatMultiPanel onNotify={onNotify} />}
+          {isTabMounted("wechat") && (
+            <div hidden={activeTab !== "wechat"} className={tabClass("wechat")}>
+              <WechatMultiPanel onNotify={onNotify} />
+            </div>
+          )}
 
-          {isPortsTab && (
-            <div className="space-y-4">
+          <div hidden={!isPortsTab} className={isPortsTab ? "space-y-4" : "hidden"}>
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
                   <h2 className="text-2xl font-bold tracking-tight text-slate-100">清除端口</h2>
@@ -663,179 +604,189 @@ export function ToolboxWorkbench({ onNotify }: ToolboxWorkbenchProps) {
                   </tbody>
                 </table>
               </div>
+          </div>
+
+          {isTabMounted("totp") && (
+            <div hidden={activeTab !== "totp"} className={tabClass("totp")}>
+              <TotpPanel isActive={isActive && activeTab === "totp"} onNotify={onNotify} />
             </div>
           )}
 
-          {activeTab === "totp" && (
-            <div className="space-y-4">
-              <div>
-                <h2 className="text-2xl font-bold tracking-tight text-slate-100">2FA 验证器</h2>
-                <p className="mt-0.5 text-sm text-slate-500">
-                  输入双重密钥，在本机生成 TOTP 验证码。密钥不会上传，验证码同时用二维码出示。
-                </p>
-              </div>
-
-              <div className="rounded-2xl border border-slate-800 bg-surface p-5">
-                <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-                  <div className="flex flex-col gap-2.5">
-                    <div className="flex items-center justify-between text-sm">
-                      <span className="font-bold text-slate-100">2FA 密钥</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setInstantTotpInput("JBSWY3DPEHPK3PXP");
-                          setInstantTotpError(null);
-                        }}
-                        className="font-medium text-slate-400 underline underline-offset-2 hover:text-accent"
-                      >
-                        填入演示密钥
-                      </button>
-                    </div>
-                    <textarea
-                      rows={8}
-                      value={instantTotpInput}
-                      onChange={(e) => setInstantTotpInput(e.target.value)}
-                      placeholder="BK5V TVQ7 D2RB..."
-                      className="min-h-52 flex-1 resize-none rounded-xl border border-slate-700 bg-panel p-3.5 font-mono text-sm text-slate-100 outline-none focus:border-accent"
-                    />
-                    {instantTotpError && (
-                      <div className="rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-1.5 text-sm text-red-500">
-                        {instantTotpError}
-                      </div>
-                    )}
-                    <button
-                      type="button"
-                      disabled={instantTotpLoading}
-                      onClick={() => void computeInstantTotp(instantTotpInput)}
-                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-accent py-2.5 text-sm font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-50"
-                    >
-                      <RefreshCw className={`h-3.5 w-3.5 ${instantTotpLoading ? "animate-spin" : ""}`} />
-                      提交
-                    </button>
-                  </div>
-
-                  <div className="flex flex-col gap-2.5">
-                    <div className="text-sm font-bold text-slate-100">2FA 验证码</div>
-                    <div className="flex h-20 items-center justify-between rounded-xl border border-slate-700 bg-panel px-4">
-                      {instantTotpResult ? (
-                        <>
-                          <span
-                            className={`font-mono text-2xl font-bold tracking-widest ${
-                              instantTotpResult.remainingSecs <= 5 ? "text-red-500" : "text-slate-100"
-                            }`}
-                          >
-                            {formatTotpDisplay(instantTotpResult.code)}
-                          </span>
-                          <span className="text-sm text-slate-500">
-                            {instantTotpResult.remainingSecs}s 后刷新
-                          </span>
-                        </>
-                      ) : (
-                        <span className="font-mono text-sm text-slate-500">ABC | 2FA Code</span>
-                      )}
-                    </div>
-
-                    <div className="flex min-h-36 flex-1 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-800 bg-elevated/35 p-4 text-center">
-                      {instantTotpQrUrl ? (
-                        <>
-                          <div className="rounded-lg bg-white p-2 shadow-xs">
-                            <img
-                              src={instantTotpQrUrl}
-                              alt="2FA 绑定二维码"
-                              className="h-32 w-32 object-contain"
-                            />
-                          </div>
-                          <span className="text-xs text-slate-500">
-                            离线生成 · 兼容 Google / Microsoft Authenticator
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-700 bg-panel text-slate-400">
-                            <KeyRound className="h-4 w-4" />
-                          </span>
-                          <span className="text-sm text-slate-500">
-                            提交密钥后，这里会显示验证码和二维码
-                          </span>
-                        </>
-                      )}
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={!instantTotpResult}
-                      onClick={() =>
-                        instantTotpResult && void copyText(instantTotpResult.code, "临时 2FA 验证码")
-                      }
-                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-600/80 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-600 disabled:opacity-45"
-                    >
-                      <Copy className="h-3.5 w-3.5" />
-                      复制
-                    </button>
-                  </div>
-                </div>
-                <p className="mt-3 text-xs text-slate-500">
-                  兼容 Google Authenticator、Microsoft Authenticator 等 30 秒动态口令，也可以直接粘贴 otpauth:// 链接。
-                </p>
-              </div>
+          {isTabMounted("qrcode") && (
+            <div hidden={activeTab !== "qrcode"} className={tabClass("qrcode")}>
+              <QrCodePanel onNotify={onNotify} />
             </div>
           )}
-
-          {activeTab === "qrcode" && <QrCodePanel onNotify={onNotify} />}
-          {activeTab === "address" && <AddressGenPanel onNotify={onNotify} />}
-          {activeTab === "network" && <NetworkCheckPanel onNotify={onNotify} />}
+          {isTabMounted("address") && (
+            <div hidden={activeTab !== "address"} className={tabClass("address")}>
+              <AddressGenPanel onNotify={onNotify} />
+            </div>
+          )}
+          {isTabMounted("network") && (
+            <div hidden={activeTab !== "network"} className={tabClass("network")}>
+              <NetworkCheckPanel onNotify={onNotify} />
+            </div>
+          )}
 
           {/* ====== 开发 ====== */}
-          {activeTab === "json" && <JsonParserPanel onNotify={onNotify} />}
-          {activeTab === "git_cheatsheet" && <GitCheatsheetPanel onNotify={onNotify} />}
-          {activeTab === "regex_cheatsheet" && (
-            <RegexCheatsheetPanel
-              onNotify={onNotify}
-              onTryRegex={(pattern, sample) => {
-                setRegexSeed({ pattern, sample });
-                setActiveTab("regex");
-              }}
-            />
+          {isTabMounted("json") && (
+            <div hidden={activeTab !== "json"} className={tabClass("json")}>
+              <JsonParserPanel onNotify={onNotify} />
+            </div>
           )}
-          {activeTab === "regex" && (
-            <RegexTesterPanel
-              onNotify={onNotify}
-              initialPattern={regexSeed.pattern}
-              initialSample={regexSeed.sample}
-            />
+          {isTabMounted("git_cheatsheet") && (
+            <div hidden={activeTab !== "git_cheatsheet"} className={tabClass("git_cheatsheet")}>
+              <GitCheatsheetPanel onNotify={onNotify} />
+            </div>
           )}
-          {activeTab === "url_timing" && <UrlTimingPanel />}
-          {activeTab === "file_info" && <FileInfoPanel onNotify={onNotify} />}
-          {activeTab === "chmod" && <ChmodCalculatorPanel onNotify={onNotify} />}
-          {activeTab === "cron" && <CronParserPanel />}
-          {activeTab === "diff" && <DiffViewerPanel />}
-          {activeTab === "ws_sse" && <WsSsePanel />}
+          {isTabMounted("regex_cheatsheet") && (
+            <div hidden={activeTab !== "regex_cheatsheet"} className={tabClass("regex_cheatsheet")}>
+              <RegexCheatsheetPanel
+                onNotify={onNotify}
+                onTryRegex={(pattern, sample) => {
+                  setRegexSeed({ pattern, sample });
+                  setActiveTab("regex");
+                }}
+              />
+            </div>
+          )}
+          {isTabMounted("regex") && (
+            <div hidden={activeTab !== "regex"} className={tabClass("regex")}>
+              <RegexTesterPanel
+                onNotify={onNotify}
+                initialPattern={regexSeed.pattern}
+                initialSample={regexSeed.sample}
+              />
+            </div>
+          )}
+          {isTabMounted("url_timing") && (
+            <div hidden={activeTab !== "url_timing"} className={tabClass("url_timing")}>
+              <UrlTimingPanel />
+            </div>
+          )}
+          {isTabMounted("file_info") && (
+            <div hidden={activeTab !== "file_info"} className={tabClass("file_info")}>
+              <FileInfoPanel onNotify={onNotify} />
+            </div>
+          )}
+          {isTabMounted("chmod") && (
+            <div hidden={activeTab !== "chmod"} className={tabClass("chmod")}>
+              <ChmodCalculatorPanel onNotify={onNotify} />
+            </div>
+          )}
+          {isTabMounted("cron") && (
+            <div hidden={activeTab !== "cron"} className={tabClass("cron")}>
+              <CronParserPanel />
+            </div>
+          )}
+          {isTabMounted("diff") && (
+            <div hidden={activeTab !== "diff"} className={tabClass("diff")}>
+              <DiffViewerPanel />
+            </div>
+          )}
+          {isTabMounted("ws_sse") && (
+            <div hidden={activeTab !== "ws_sse"} className={tabClass("ws_sse")}>
+              <WsSsePanel />
+            </div>
+          )}
 
           {/* ====== 加密 ====== */}
-          {activeTab === "token" && <TokenGenPanel onNotify={onNotify} />}
-          {activeTab === "hash" && <TextHashPanel onNotify={onNotify} />}
-          {activeTab === "aes" && <AesCryptoPanel onNotify={onNotify} />}
-          {activeTab === "rsa" && <RsaKeyGenPanel onNotify={onNotify} />}
+          {isTabMounted("token") && (
+            <div hidden={activeTab !== "token"} className={tabClass("token")}>
+              <TokenGenPanel onNotify={onNotify} />
+            </div>
+          )}
+          {isTabMounted("hash") && (
+            <div hidden={activeTab !== "hash"} className={tabClass("hash")}>
+              <TextHashPanel onNotify={onNotify} />
+            </div>
+          )}
+          {isTabMounted("aes") && (
+            <div hidden={activeTab !== "aes"} className={tabClass("aes")}>
+              <AesCryptoPanel onNotify={onNotify} />
+            </div>
+          )}
+          {isTabMounted("rsa") && (
+            <div hidden={activeTab !== "rsa"} className={tabClass("rsa")}>
+              <RsaKeyGenPanel onNotify={onNotify} />
+            </div>
+          )}
 
           {/* ====== 转换器 ====== */}
-          {activeTab === "timestamp" && <TimestampPanel onNotify={onNotify} />}
-          {activeTab === "base64_text" && <Base64TextPanel onNotify={onNotify} />}
-          {activeTab === "base64_file" && <Base64FilePanel onNotify={onNotify} />}
-          {activeTab === "url_codec" && <UrlCodecPanel onNotify={onNotify} />}
-          {activeTab === "html_escape" && <HtmlEscapePanel onNotify={onNotify} />}
-          {activeTab === "markdown" && <MarkdownPreviewPanel onNotify={onNotify} />}
+          {isTabMounted("timestamp") && (
+            <div hidden={activeTab !== "timestamp"} className={tabClass("timestamp")}>
+              <TimestampPanel onNotify={onNotify} isActive={isActive && activeTab === "timestamp"} />
+            </div>
+          )}
+          {isTabMounted("base64_text") && (
+            <div hidden={activeTab !== "base64_text"} className={tabClass("base64_text")}>
+              <Base64TextPanel onNotify={onNotify} />
+            </div>
+          )}
+          {isTabMounted("base64_file") && (
+            <div hidden={activeTab !== "base64_file"} className={tabClass("base64_file")}>
+              <Base64FilePanel onNotify={onNotify} />
+            </div>
+          )}
+          {isTabMounted("url_codec") && (
+            <div hidden={activeTab !== "url_codec"} className={tabClass("url_codec")}>
+              <UrlCodecPanel onNotify={onNotify} />
+            </div>
+          )}
+          {isTabMounted("html_escape") && (
+            <div hidden={activeTab !== "html_escape"} className={tabClass("html_escape")}>
+              <HtmlEscapePanel onNotify={onNotify} />
+            </div>
+          )}
+          {isTabMounted("markdown") && (
+            <div hidden={activeTab !== "markdown"} className={tabClass("markdown")}>
+              <MarkdownPreviewPanel onNotify={onNotify} />
+            </div>
+          )}
 
           {/* ====== Web ====== */}
-          {activeTab === "jwt" && <JwtParserPanel onNotify={onNotify} />}
-          {activeTab === "url_parser" && <UrlParserPanel onNotify={onNotify} />}
-          {activeTab === "http_status" && <HttpStatusPanel onNotify={onNotify} />}
-          {activeTab === "mime_types" && <MimeTypesPanel onNotify={onNotify} />}
-          {activeTab === "keycode" && <KeycodePanel />}
+          {isTabMounted("jwt") && (
+            <div hidden={activeTab !== "jwt"} className={tabClass("jwt")}>
+              <JwtParserPanel onNotify={onNotify} />
+            </div>
+          )}
+          {isTabMounted("url_parser") && (
+            <div hidden={activeTab !== "url_parser"} className={tabClass("url_parser")}>
+              <UrlParserPanel onNotify={onNotify} />
+            </div>
+          )}
+          {isTabMounted("http_status") && (
+            <div hidden={activeTab !== "http_status"} className={tabClass("http_status")}>
+              <HttpStatusPanel onNotify={onNotify} />
+            </div>
+          )}
+          {isTabMounted("mime_types") && (
+            <div hidden={activeTab !== "mime_types"} className={tabClass("mime_types")}>
+              <MimeTypesPanel onNotify={onNotify} />
+            </div>
+          )}
+          {isTabMounted("keycode") && (
+            <div hidden={activeTab !== "keycode"} className={tabClass("keycode")}>
+              <KeycodePanel isActive={isActive && activeTab === "keycode"} />
+            </div>
+          )}
 
           {/* ====== 图片和视频 ====== */}
-          {activeTab === "image_compress" && <ImageCompressPanel />}
-          {activeTab === "image_bg_remove" && <ImageBgRemovePanel />}
-          {activeTab === "wifi_qr" && <WifiQrPanel />}
+          {isTabMounted("image_compress") && (
+            <div hidden={activeTab !== "image_compress"} className={tabClass("image_compress")}>
+              <ImageCompressPanel />
+            </div>
+          )}
+          {isTabMounted("image_bg_remove") && (
+            <div hidden={activeTab !== "image_bg_remove"} className={tabClass("image_bg_remove")}>
+              <ImageBgRemovePanel />
+            </div>
+          )}
+          {isTabMounted("wifi_qr") && (
+            <div hidden={activeTab !== "wifi_qr"} className={tabClass("wifi_qr")}>
+              <WifiQrPanel />
+            </div>
+          )}
           </div>
         </div>
       </div>

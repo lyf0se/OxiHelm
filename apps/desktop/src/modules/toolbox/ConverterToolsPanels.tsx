@@ -39,7 +39,10 @@ function base64ToUtf8(b64: string, urlSafe: boolean): string {
 // 1. 时间戳转换
 // ===========================================================================
 
-export function TimestampPanel({ onNotify }: NotifyProps) {
+export function TimestampPanel({
+  onNotify,
+  isActive = true,
+}: NotifyProps & { isActive?: boolean }) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [unixInput, setUnixInput] = useState(() => String(Math.floor(Date.now() / 1000)));
   const [dateInput, setDateInput] = useState(() => {
@@ -48,10 +51,13 @@ export function TimestampPanel({ onNotify }: NotifyProps) {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   });
 
+  // 仅面板处于激活状态时刷新实时时钟，切离页面自动暂停定时器节约资源
   useEffect(() => {
+    if (!isActive) return;
+    setNowMs(Date.now());
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [isActive]);
 
   const nowSec = Math.floor(nowMs / 1000);
   const parsedDate = useMemo(() => {

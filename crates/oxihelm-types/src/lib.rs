@@ -958,6 +958,9 @@ pub struct TotpCodeSnapshot {
     pub remaining_secs: u64,
     /// 口令位数。
     pub digits: u8,
+    /// 摘要算法（供编辑已保存账号时回显原始算法，不含密钥明文）。
+    #[serde(default)]
+    pub algorithm: TotpAlgorithm,
 }
 
 /// 解析 `otpauth://totp/...` 二维码 URI 的结构化结果。
