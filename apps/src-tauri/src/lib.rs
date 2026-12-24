@@ -62,6 +62,71 @@ impl Drop for UpdateCancelGuard<'_> {
     }
 }
 
+/// SSH 终端前端订阅就绪前允许缓存在内存中的最大输出字节数（512 KB）。
+const SSH_PENDING_BUFFER_MAX_BYTES: usize = 512 * 1024;
+
+/// SSH 早期输出缓冲闸门：在前端 `listen` 建立完成前暂存 MOTD 等首包输出，
+/// 通过 `ssh_attach_terminal` 按 FIFO 顺序原子冲刷并切换直出模式，根治欢迎页丢失竞态。
+#[derive(Default)]
+pub struct SshOutputGate {
+    ready: bool,
+    pending: Vec<Vec<u8>>,
+    pending_bytes: usize,
+    closed_reason: Option<String>,
+}
+
+impl SshOutputGate {
+    fn push_or_emit<F: FnMut(&[u8])>(&mut self, chunk: Vec<u8>, has_sid: bool, mut emit: F) {
+        if self.ready && has_sid {
+            emit(&chunk);
+            return;
+        }
+        if chunk.is_empty() {
+            return;
+        }
+        // 超出上限时优先丢弃最旧数据块，避免异常输出耗尽内存
+        if chunk.len() >= SSH_PENDING_BUFFER_MAX_BYTES {
+            self.pending.clear();
+            let tail_start = chunk.len() - SSH_PENDING_BUFFER_MAX_BYTES;
+            let tail = chunk[tail_start..].to_vec();
+            self.pending_bytes = tail.len();
+            self.pending.push(tail);
+            return;
+        }
+        while self.pending_bytes + chunk.len() > SSH_PENDING_BUFFER_MAX_BYTES
+            && !self.pending.is_empty()
+        {
+            let dropped = self.pending.remove(0);
+            self.pending_bytes = self.pending_bytes.saturating_sub(dropped.len());
+        }
+        self.pending_bytes += chunk.len();
+        self.pending.push(chunk);
+    }
+
+    fn mark_closed_or_emit<F: FnMut(&str)>(&mut self, reason: String, has_sid: bool, mut emit: F) {
+        if self.ready && has_sid {
+            emit(&reason);
+            return;
+        }
+        self.closed_reason = Some(reason);
+    }
+
+    fn attach_and_flush<FO, FC>(&mut self, mut emit_output: FO, mut emit_closed: FC)
+    where
+        FO: FnMut(&[u8]),
+        FC: FnMut(&str),
+    {
+        for chunk in self.pending.drain(..) {
+            emit_output(&chunk);
+        }
+        self.pending_bytes = 0;
+        if let Some(reason) = self.closed_reason.take() {
+            emit_closed(&reason);
+        }
+        self.ready = true;
+    }
+}
+
 /// 共享应用状态包装。
 pub struct AppState {
     pub core: OxiHelmCore,
@@ -70,13 +135,133 @@ pub struct AppState {
     pub quitting: AtomicBool,
     pub ai_stream_cancels: Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>,
     pub update_download_cancel: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
+    pub ssh_output_buffers: Mutex<HashMap<String, Arc<Mutex<SshOutputGate>>>>,
+    pub last_window_theme: Mutex<Option<String>>,
+    pub last_scale_factor: Mutex<Option<f64>>,
+}
+
+/// 判断 `WM_MOVE` 是否属于 Windows 最小化停泊（-32000, -32000）导致的无效位移。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn should_suppress_minimized_wm_move(is_iconic: bool, x: i32, y: i32) -> bool {
+    is_iconic || x <= -16000 || y <= -16000
+}
+
+/// 判断是否需要下发新的 WebView2 栅格化缩放比例，忽略非法值与微小浮点抖动。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn should_update_rasterization_scale(prev: Option<f64>, next: f64) -> bool {
+    if !next.is_finite() || next <= 0.0 {
+        return false;
+    }
+    match prev {
+        Some(old) => (old - next).abs() > 0.001,
+        None => true,
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod win_webview_dpi {
+    use super::should_suppress_minimized_wm_move;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2Controller3, COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS,
+    };
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, WM_MOVE, WM_MOVING, WM_NCDESTROY};
+    use windows_core::Interface;
+
+    const MINIMIZE_DPI_GUARD_SUBCLASS_ID: usize = 0x4F58_4948;
+
+    unsafe extern "system" fn minimize_dpi_guard_subclass_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        uid_subclass: usize,
+        _dw_ref_data: usize,
+    ) -> LRESULT {
+        match msg {
+            // Windows 最小化时将窗口停泊至 (-32000, -32000) 并派发 WM_MOVE；
+            // 在左侧存在高 DPI 副屏的多屏环境下，该坐标最近显示器是高 DPI 副屏，
+            // 拦截此处的 WM_MOVE 可阻止 wry 调用 NotifyParentWindowPositionChanged 触发 WebView2 误缩放。
+            WM_MOVE => {
+                let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                if should_suppress_minimized_wm_move(IsIconic(hwnd).as_bool(), x, y) {
+                    return LRESULT(0);
+                }
+            }
+            WM_MOVING => {
+                if IsIconic(hwnd).as_bool() {
+                    return LRESULT(0);
+                }
+            }
+            WM_NCDESTROY => {
+                let _ = RemoveWindowSubclass(
+                    hwnd,
+                    Some(minimize_dpi_guard_subclass_proc),
+                    uid_subclass,
+                );
+            }
+            _ => {}
+        }
+        DefSubclassProc(hwnd, msg, wparam, lparam)
+    }
+
+    /// 在主窗口 WebView2 初始化完成后安装最小化防误切 DPI 护栏，并改由窗口权威 scale_factor 驱动缩放。
+    pub fn install_guard(window: &tauri::WebviewWindow, initial_scale: f64) {
+        let raw_hwnd = window.hwnd().ok().map(|h| h.0 as isize);
+        let _ = window.with_webview(move |webview| {
+            if let Some(raw) = raw_hwnd {
+                let hwnd = HWND(raw as *mut core::ffi::c_void);
+                unsafe {
+                    let _ = SetWindowSubclass(
+                        hwnd,
+                        Some(minimize_dpi_guard_subclass_proc),
+                        MINIMIZE_DPI_GUARD_SUBCLASS_ID,
+                        0,
+                    );
+                }
+            }
+            let controller = webview.controller();
+            if let Ok(controller3) = controller.cast::<ICoreWebView2Controller3>() {
+                unsafe {
+                    // 禁用 WebView2 自动按屏幕坐标猜 DPI，彻底根治最小化到 (-32000,-32000) 还原时整页由小到大跳变
+                    let _ = controller3.SetShouldDetectMonitorScaleChanges(false);
+                    let _ = controller3.SetBoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS);
+                    if initial_scale.is_finite() && initial_scale > 0.0 {
+                        let _ = controller3.SetRasterizationScale(initial_scale);
+                    }
+                }
+            }
+        });
+    }
+
+    /// 按窗口权威缩放比例同步 WebView2 栅格化倍率（用于跨屏拖拽或显示器变更）。
+    pub fn apply_scale(window: &tauri::WebviewWindow, scale: f64) {
+        if !scale.is_finite() || scale <= 0.0 {
+            return;
+        }
+        let _ = window.with_webview(move |webview| {
+            let controller = webview.controller();
+            if let Ok(controller3) = controller.cast::<ICoreWebView2Controller3>() {
+                unsafe {
+                    let _ = controller3.SetRasterizationScale(scale);
+                }
+            }
+        });
+    }
 }
 
 /// 唤醒并置顶聚焦主窗口。
 fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
+        // 仅窗口确实处于最小化状态时才还原，避免冷启动或托盘唤醒触发多余的 Win32 SW_RESTORE 动画与尺寸跳变
+        if window.is_minimized().unwrap_or(false) {
+            let _ = window.unminimize();
+        }
+        if !window.is_visible().unwrap_or(false) {
+            let _ = window.show();
+        }
         let _ = window.set_focus();
     }
 }
@@ -210,14 +395,44 @@ fn get_app_overview(state: State<'_, AppState>) -> Result<AppOverview, String> {
 }
 
 #[tauri::command]
-fn set_window_theme(window: tauri::Window, mode: String) -> Result<(), String> {
-    // 根据前端主题明暗模式同步原生窗口标题栏配色
-    let theme = match mode.trim().to_lowercase().as_str() {
-        "light" => Some(tauri::Theme::Light),
-        "dark" => Some(tauri::Theme::Dark),
+fn set_window_theme(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    mode: String,
+) -> Result<(), String> {
+    // 根据前端主题明暗模式同步原生窗口标题栏配色，并去重相同模式避免无意义触发 Win32 边框重绘
+    let normalized = match mode.trim().to_lowercase().as_str() {
+        "light" => Some("light"),
+        "dark" => Some("dark"),
         _ => None,
     };
-    window.set_theme(theme).map_err(|e| e.to_string())
+    {
+        let guard = state
+            .last_window_theme
+            .lock()
+            .map_err(|_| "窗口主题状态锁异常".to_string())?;
+        if guard.as_deref() == normalized {
+            return Ok(());
+        }
+    }
+    let theme = match normalized {
+        Some("light") => Some(tauri::Theme::Light),
+        Some("dark") => Some(tauri::Theme::Dark),
+        _ => None,
+    };
+    window.set_theme(theme).map_err(|e| e.to_string())?;
+    let mut guard = state
+        .last_window_theme
+        .lock()
+        .map_err(|_| "窗口主题状态锁异常".to_string())?;
+    *guard = normalized.map(str::to_string);
+    Ok(())
+}
+
+#[tauri::command]
+fn show_app_window(app: AppHandle) -> Result<(), String> {
+    show_main_window(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1028,22 +1243,35 @@ async fn ssh_open_terminal(
     cols: u32,
     rows: u32,
 ) -> Result<SshTerminalOpened, String> {
-    // 提前创建共享会话事件名称槽，避免闭环回调与返回 session_id 的竞态
+    // 提前创建共享会话事件名称槽与早期输出缓冲闸门，避免前端订阅建立前丢失 MOTD 欢迎页
     let sid_slot: Arc<std::sync::OnceLock<String>> = Arc::new(std::sync::OnceLock::new());
+    let gate: Arc<Mutex<SshOutputGate>> = Arc::new(Mutex::new(SshOutputGate::default()));
 
     let app_out = app.clone();
     let sid_out = sid_slot.clone();
+    let gate_out = gate.clone();
     let on_output = Arc::new(move |chunk: Vec<u8>| {
-        if let Some(sid) = sid_out.get() {
-            let _ = app_out.emit(&format!("ssh-output://{sid}"), B64.encode(&chunk));
+        if let Ok(mut g) = gate_out.lock() {
+            let sid = sid_out.get();
+            g.push_or_emit(chunk, sid.is_some(), |bytes| {
+                if let Some(id) = sid {
+                    let _ = app_out.emit(&format!("ssh-output://{id}"), B64.encode(bytes));
+                }
+            });
         }
     });
 
     let app_close = app.clone();
     let sid_close = sid_slot.clone();
+    let gate_close = gate.clone();
     let on_closed = Arc::new(move |reason: String| {
-        if let Some(sid) = sid_close.get() {
-            let _ = app_close.emit(&format!("ssh-closed://{sid}"), reason);
+        if let Ok(mut g) = gate_close.lock() {
+            let sid = sid_close.get();
+            g.mark_closed_or_emit(reason, sid.is_some(), |r| {
+                if let Some(id) = sid {
+                    let _ = app_close.emit(&format!("ssh-closed://{id}"), r);
+                }
+            });
         }
     });
 
@@ -1053,7 +1281,35 @@ async fn ssh_open_terminal(
         .await
         .map_err(|e| e.to_string())?;
     let _ = sid_slot.set(opened.session_id.clone());
+    if let Ok(mut buffers) = state.ssh_output_buffers.lock() {
+        buffers.insert(opened.session_id.clone(), gate);
+    }
     Ok(opened)
+}
+
+#[tauri::command]
+fn ssh_attach_terminal(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<(), String> {
+    let gate = state
+        .ssh_output_buffers
+        .lock()
+        .map_err(|_| "SSH 输出缓冲锁异常".to_string())?
+        .remove(&session_id);
+    if let Some(gate) = gate {
+        let mut g = gate.lock().map_err(|_| "SSH 输出闸门锁异常".to_string())?;
+        g.attach_and_flush(
+            |chunk| {
+                let _ = app.emit(&format!("ssh-output://{session_id}"), B64.encode(chunk));
+            },
+            |reason| {
+                let _ = app.emit(&format!("ssh-closed://{session_id}"), reason);
+            },
+        );
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1088,6 +1344,9 @@ async fn ssh_resize_terminal(
 
 #[tauri::command]
 async fn ssh_close_terminal(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
+    if let Ok(mut buffers) = state.ssh_output_buffers.lock() {
+        buffers.remove(&session_id);
+    }
     state
         .core
         .ssh_close_terminal(&session_id)
@@ -1864,6 +2123,10 @@ pub fn run() {
             quitting: AtomicBool::new(false),
             ai_stream_cancels: Mutex::new(HashMap::new()),
             update_download_cancel: Mutex::new(None),
+            ssh_output_buffers: Mutex::new(HashMap::new()),
+            // 与 tauri.conf.json 默认 "theme": "Light" 对齐，首帧浅色模式跳过重复 set_theme
+            last_window_theme: Mutex::new(Some("light".to_string())),
+            last_scale_factor: Mutex::new(None),
         })
         .setup(move |app| {
             let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
@@ -1901,6 +2164,27 @@ pub fn run() {
             let tray = tray_builder.build(app)?;
             let _ = tray.set_visible(initial_tray_visible);
 
+            // Windows 多屏异 DPI 最小化/还原防缩放跳变护栏
+            #[cfg(target_os = "windows")]
+            if let Some(main_win) = app.get_webview_window("main") {
+                let initial_scale = main_win.scale_factor().unwrap_or(1.0);
+                if let Ok(mut guard) = app.state::<AppState>().last_scale_factor.lock() {
+                    *guard = Some(initial_scale);
+                }
+                win_webview_dpi::install_guard(&main_win, initial_scale);
+            }
+
+            // 启动兜底：若前端首帧异常未能及时唤醒窗口，1500ms 后自动显示主窗口避免隐身
+            let fallback_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                if let Some(w) = fallback_handle.get_webview_window("main") {
+                    if !w.is_visible().unwrap_or(true) {
+                        show_main_window(&fallback_handle);
+                    }
+                }
+            });
+
             // 后台转发软件下载/安装流式进度事件到前端 WebView
             let app_handle = app.handle().clone();
             let mut install_rx = app
@@ -1920,8 +2204,8 @@ pub fn run() {
             });
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
                 let state = window.state::<AppState>();
                 let quitting = state.quitting.load(Ordering::SeqCst);
                 let should_hide = state
@@ -1934,10 +2218,53 @@ pub fn run() {
                     let _ = window.hide();
                 }
             }
+            #[cfg(target_os = "windows")]
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                // 仅窗口处于非最小化状态时同步真实跨屏 DPI 缩放
+                if !window.is_minimized().unwrap_or(false) {
+                    let state = window.state::<AppState>();
+                    let mut should_apply = false;
+                    if let Ok(mut guard) = state.last_scale_factor.lock() {
+                        if should_update_rasterization_scale(*guard, *scale_factor) {
+                            *guard = Some(*scale_factor);
+                            should_apply = true;
+                        }
+                    }
+                    if should_apply {
+                        if let Some(wv) = window.app_handle().get_webview_window(window.label()) {
+                            win_webview_dpi::apply_scale(&wv, *scale_factor);
+                        }
+                    }
+                }
+            }
+            #[cfg(target_os = "windows")]
+            WindowEvent::Resized(size) => {
+                // 还原窗口后核对真实缩放倍率（同屏还原不触发任何变更，避免闪烁）
+                if size.width > 0 && size.height > 0 && !window.is_minimized().unwrap_or(false) {
+                    if let Ok(scale) = window.scale_factor() {
+                        let state = window.state::<AppState>();
+                        let mut should_apply = false;
+                        if let Ok(mut guard) = state.last_scale_factor.lock() {
+                            if should_update_rasterization_scale(*guard, scale) {
+                                *guard = Some(scale);
+                                should_apply = true;
+                            }
+                        }
+                        if should_apply {
+                            if let Some(wv) = window.app_handle().get_webview_window(window.label())
+                            {
+                                win_webview_dpi::apply_scale(&wv, scale);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             get_app_overview,
             set_window_theme,
+            show_app_window,
             get_desktop_settings,
             save_desktop_settings,
             check_app_update,
@@ -1987,6 +2314,7 @@ pub fn run() {
             ssh_read_local_key,
             ssh_test_connection,
             ssh_open_terminal,
+            ssh_attach_terminal,
             ssh_write_terminal,
             ssh_resize_terminal,
             ssh_close_terminal,
@@ -2076,4 +2404,65 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("启动 OxiHelm 桌面客户端失败");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ssh_output_gate_buffers_then_flushes_in_fifo_order() {
+        let mut gate = SshOutputGate::default();
+        let mut emitted: Vec<Vec<u8>> = Vec::new();
+        let mut closed: Vec<String> = Vec::new();
+
+        // 未获得 sid 且未就绪时必须缓冲，不丢失 MOTD 首包
+        gate.push_or_emit(b"Welcome ".to_vec(), false, |b| emitted.push(b.to_vec()));
+        gate.push_or_emit(b"to Ubuntu".to_vec(), true, |b| emitted.push(b.to_vec()));
+        gate.mark_closed_or_emit("eof".to_string(), true, |r| closed.push(r.to_string()));
+        assert!(emitted.is_empty());
+        assert!(closed.is_empty());
+
+        // 前端监听就绪后按 FIFO 顺序冲刷缓冲并补发关闭事件
+        gate.attach_and_flush(|b| emitted.push(b.to_vec()), |r| closed.push(r.to_string()));
+        assert_eq!(emitted, vec![b"Welcome ".to_vec(), b"to Ubuntu".to_vec()]);
+        assert_eq!(closed, vec!["eof".to_string()]);
+
+        // 就绪后后续输出直接透传
+        gate.push_or_emit(b"prompt$ ".to_vec(), true, |b| emitted.push(b.to_vec()));
+        assert_eq!(emitted.last().map(Vec::as_slice), Some(&b"prompt$ "[..]));
+    }
+
+    #[test]
+    fn test_ssh_output_gate_enforces_buffer_limit() {
+        let mut gate = SshOutputGate::default();
+        let big_first = vec![b'A'; SSH_PENDING_BUFFER_MAX_BYTES - 10];
+        let second = vec![b'B'; 64];
+
+        gate.push_or_emit(big_first, true, |_| {});
+        gate.push_or_emit(second.clone(), true, |_| {});
+        assert!(gate.pending_bytes <= SSH_PENDING_BUFFER_MAX_BYTES);
+
+        let mut flushed = Vec::new();
+        gate.attach_and_flush(|b| flushed.extend_from_slice(b), |_| {});
+        assert_eq!(flushed, second);
+    }
+
+    #[test]
+    fn test_minimize_wm_move_guard_and_scale_dedupe() {
+        // 最小化停泊坐标 (-32000, -32000) 或已最小化状态必须拦截
+        assert!(should_suppress_minimized_wm_move(true, 272, 70));
+        assert!(should_suppress_minimized_wm_move(false, -32000, -32000));
+        // 左侧副屏正常坐标 (-1200, 120) 与主屏正常坐标 (272, 70) 必须放行
+        assert!(!should_suppress_minimized_wm_move(false, -1200, 120));
+        assert!(!should_suppress_minimized_wm_move(false, 272, 70));
+
+        // 缩放比例去重：首次应用、跨屏变化触发更新；同屏与非法值跳过
+        assert!(should_update_rasterization_scale(None, 1.0));
+        assert!(!should_update_rasterization_scale(Some(1.0), 1.0));
+        assert!(!should_update_rasterization_scale(Some(1.0), 1.0004));
+        assert!(should_update_rasterization_scale(Some(1.0), 1.5));
+        assert!(!should_update_rasterization_scale(Some(1.0), 0.0));
+        assert!(!should_update_rasterization_scale(Some(1.0), f64::NAN));
+    }
 }
