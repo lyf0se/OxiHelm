@@ -53,7 +53,7 @@ function sortJsonKeys(val: unknown): unknown {
 
 export function JsonParserPanel({ onNotify }: NotifyProps) {
   const [input, setInput] = useState(
-    '{\n  "name": "OxiHelm",\n  "version": "0.1.2",\n  "features": ["MySQL", "Redis", "SSH", "Software"]\n}',
+    '{\n  "name": "OxiHelm",\n  "version": "0.1.3",\n  "features": ["MySQL", "Redis", "SSH", "Software"]\n}',
   );
   const [output, setOutput] = useState("");
   const [error, setError] = useState<string | null>(null);

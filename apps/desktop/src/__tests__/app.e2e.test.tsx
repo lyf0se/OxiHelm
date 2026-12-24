@@ -255,7 +255,7 @@ vi.mock("../lib/bridge", () => ({
   oxiBridge: {
     getOverview: vi.fn(async () => ({
       appName: "OxiHelm（锈舵）",
-      version: "0.1.2",
+      version: "0.1.3",
       vault: {
         initialized: state.initialized,
         unlocked: state.unlocked,
@@ -1094,8 +1094,8 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     });
     mocks.saveDesktopSettings.mockImplementation(async (input) => input);
     mocks.checkAppUpdate.mockResolvedValue({
-      currentVersion: "0.1.2",
-      latestVersion: "0.1.2",
+      currentVersion: "0.1.3",
+      latestVersion: "0.1.3",
       hasUpdate: false,
       releaseName: "",
       releaseNotes: "",
@@ -1104,7 +1104,7 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
       installerUrl: null,
       installerName: null,
       checksumsUrl: null,
-      message: "当前已是最新版本（v0.1.2）",
+      message: "当前已是最新版本（v0.1.3）",
     });
     mocks.downloadAppUpdate.mockReset();
     mocks.cancelAppUpdateDownload.mockResolvedValue(true);
@@ -2505,7 +2505,7 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
       "https://github.com/lyf0se/OxiHelm/releases/download/v0.2.0/SHA256SUMS.txt";
     const savedPath = "C:\\Users\\test\\AppData\\Local\\OxiHelm\\updates\\OxiHelm_0.2.0_x64-setup.exe";
     mocks.checkAppUpdate.mockResolvedValueOnce({
-      currentVersion: "0.1.2",
+      currentVersion: "0.1.3",
       latestVersion: "0.2.0",
       hasUpdate: true,
       releaseName: "OxiHelm v0.2.0",
@@ -2537,7 +2537,7 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
       installerUrl,
       installerName: "OxiHelm_0.2.0_x64-setup.exe",
       checksumsUrl,
-      message: "发现新版本 v0.2.0（当前版本 v0.1.2）",
+      message: "发现新版本 v0.2.0（当前版本 v0.1.3）",
     });
     mocks.downloadAppUpdate.mockImplementationOnce(async (_input, onProgress) => {
       onProgress?.({
@@ -2560,13 +2560,13 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
       };
     });
     await user.click(screen.getByRole("button", { name: "更新管理" }));
-    expect(await screen.findByText("当前版本：v0.1.2")).toBeInTheDocument();
+    expect(await screen.findByText("当前版本：v0.1.3")).toBeInTheDocument();
     expect(mocks.checkAppUpdate).toHaveBeenCalledTimes(0);
     await user.click(screen.getByRole("button", { name: "检查更新" }));
     expect(mocks.checkAppUpdate).toHaveBeenCalledTimes(1);
     const mainArea = screen.getByRole("main");
     expect(await within(mainArea).findByText("发现新版本 v0.2.0")).toBeInTheDocument();
-    expect(within(mainArea).getByText("v0.1.2 → v0.2.0")).toBeInTheDocument();
+    expect(within(mainArea).getByText("v0.1.3 → v0.2.0")).toBeInTheDocument();
     expect(within(mainArea).getByText("应用内无感升级 · SHA-256 自动校验")).toBeInTheDocument();
     expect(within(mainArea).getByText("应用内更新")).toBeInTheDocument();
     expect(within(mainArea).queryByText(/<div align="center">/)).not.toBeInTheDocument();
