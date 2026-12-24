@@ -27,6 +27,7 @@ import {
 import { RiskConfirmModal } from "../components/RiskConfirmModal";
 import { ConnectionBrandIcon } from "../components/SoftwareBrandIcon";
 import { oxiBridge } from "../lib/bridge";
+import { startPanelResizeDrag } from "../lib/resizeDrag";
 import {
   DB_PREFS_CHANGE_EVENT,
   loadDbPreferences,
@@ -382,6 +383,10 @@ export function DevWorkbench({
   onNotify,
 }: DevWorkbenchProps) {
   const [connQuery, setConnQuery] = useState("");
+  const [activeDevConnId, setActiveDevConnId] = useState<string | null>(() => {
+    const matched = connections.find((c) => c.id === selectedConnId && DB_KINDS.includes(c.kind));
+    return matched?.id ?? null;
+  });
   const [testInfoMap, setTestInfoMap] = useState<Record<string, DbTestResult>>({});
   const [openConns, setOpenConns] = useState<Record<string, boolean>>({});
   const [connectingConns, setConnectingConns] = useState<Record<string, boolean>>({});
@@ -409,8 +414,9 @@ export function DevWorkbench({
 
   const [sidebarWidth, setSidebarWidth] = useState(264);
   const [editorHeight, setEditorHeight] = useState(210);
-  const sidebarDragRef = useRef<{ x: number; w: number } | null>(null);
-  const editorDragRef = useRef<{ y: number; h: number } | null>(null);
+  const sidebarAsideRef = useRef<HTMLElement | null>(null);
+  const editorBoxRef = useRef<HTMLDivElement | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
   const [dbPrefs, setDbPrefs] = useState<DbPreferences>(() => loadDbPreferences());
   const [cursorLine, setCursorLine] = useState(0);
   const [editorScrollTop, setEditorScrollTop] = useState(0);
@@ -428,32 +434,9 @@ export function DevWorkbench({
   }, []);
 
   useEffect(() => {
-    const onMove = (e: MouseEvent) => {
-      if (sidebarDragRef.current) {
-        const nextW = Math.min(
-          420,
-          Math.max(210, sidebarDragRef.current.w + (e.clientX - sidebarDragRef.current.x)),
-        );
-        setSidebarWidth(nextW);
-      }
-      if (editorDragRef.current) {
-        const nextH = Math.min(
-          480,
-          Math.max(110, editorDragRef.current.h + (e.clientY - editorDragRef.current.y)),
-        );
-        setEditorHeight(nextH);
-      }
-    };
-    const onUp = () => {
-      sidebarDragRef.current = null;
-      editorDragRef.current = null;
-      document.body.style.cursor = "";
-    };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
     return () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
     };
   }, []);
 
@@ -499,14 +482,31 @@ export function DevWorkbench({
     });
   }, [connections, connQuery, schemasByConn, dbPrefs.showTableComments]);
 
+  // 当全局选中项切换为数据库/缓存连接时同步本地指针；切去运维 SSH 或 HTTP 连接时保留原开发连接与查询草稿
+  useEffect(() => {
+    if (!selectedConnId) return;
+    const matched = connections.find((c) => c.id === selectedConnId && DB_KINDS.includes(c.kind));
+    if (matched) {
+      setActiveDevConnId(matched.id);
+    }
+  }, [selectedConnId, connections]);
+
+  // 仅当开发连接被真正删除时清除本地选中指针
+  useEffect(() => {
+    const validIds = new Set(
+      connections.filter((c) => DB_KINDS.includes(c.kind)).map((c) => c.id),
+    );
+    setActiveDevConnId((prev) => (prev && validIds.has(prev) ? prev : null));
+  }, [connections]);
+
   const connection = useMemo(
     () =>
       connections.find(
         (c) =>
-          c.id === selectedConnId &&
+          c.id === activeDevConnId &&
           DB_KINDS.includes(c.kind),
       ) ?? null,
-    [connections, selectedConnId],
+    [connections, activeDevConnId],
   );
 
   const connectedCount = useMemo(
@@ -1879,7 +1879,11 @@ export function DevWorkbench({
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden bg-panel">
       {/* 左侧冷瓷底融合连接与对象树侧栏 */}
-      <aside style={{ width: sidebarWidth }} className="flex shrink-0 flex-col bg-canvas/55">
+      <aside
+        ref={sidebarAsideRef}
+        style={{ width: sidebarWidth }}
+        className="flex shrink-0 flex-col bg-canvas/55"
+      >
         <div className="flex shrink-0 items-center gap-1.5 border-b border-slate-800 p-2.5">
           <div className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
@@ -2061,10 +2065,18 @@ export function DevWorkbench({
         aria-label="调整连接栏宽度"
         title="拖动调整宽度"
         onMouseDown={(e) => {
-          sidebarDragRef.current = { x: e.clientX, w: sidebarWidth };
-          document.body.style.cursor = "col-resize";
+          dragCleanupRef.current?.();
+          dragCleanupRef.current = startPanelResizeDrag({
+            event: e,
+            axis: "x",
+            startSize: sidebarWidth,
+            min: 210,
+            max: 420,
+            targetEl: sidebarAsideRef.current,
+            onCommit: setSidebarWidth,
+          });
         }}
-        className="w-px shrink-0 cursor-col-resize bg-slate-800 transition hover:w-1 hover:bg-accent/50"
+        className="relative w-px shrink-0 cursor-col-resize bg-slate-800 before:absolute before:inset-y-0 before:-left-1.5 before:-right-1.5 before:z-10 before:content-[''] after:pointer-events-none after:absolute after:inset-y-0 after:-left-px after:z-10 after:w-[3px] after:bg-transparent after:transition-colors after:content-[''] hover:after:bg-accent/55 data-[dragging=1]:after:bg-accent"
       />
 
       {/* 右侧主工作区 */}
@@ -2466,6 +2478,7 @@ export function DevWorkbench({
 
                   {/* IDE 风格带行号槽、当前行高亮与自动补全编辑器区 */}
                   <div
+                    ref={editorBoxRef}
                     style={{ height: editorHeight }}
                     className="relative flex shrink-0 overflow-hidden bg-code"
                   >
@@ -2587,10 +2600,18 @@ export function DevWorkbench({
                     aria-label="调整编辑器高度"
                     title="拖动调整编辑器高度"
                     onMouseDown={(e) => {
-                      editorDragRef.current = { y: e.clientY, h: editorHeight };
-                      document.body.style.cursor = "row-resize";
+                      dragCleanupRef.current?.();
+                      dragCleanupRef.current = startPanelResizeDrag({
+                        event: e,
+                        axis: "y",
+                        startSize: editorHeight,
+                        min: 110,
+                        max: 480,
+                        targetEl: editorBoxRef.current,
+                        onCommit: setEditorHeight,
+                      });
                     }}
-                    className="h-1 shrink-0 cursor-row-resize border-y border-slate-800 bg-elevated/40 transition hover:bg-accent/40"
+                    className="relative h-px shrink-0 cursor-row-resize bg-slate-800 before:absolute before:inset-x-0 before:-top-1.5 before:-bottom-1.5 before:z-10 before:content-[''] after:pointer-events-none after:absolute after:inset-x-0 after:-top-px after:z-10 after:h-[3px] after:bg-transparent after:transition-colors after:content-[''] hover:after:bg-accent/55 data-[dragging=1]:after:bg-accent"
                   />
 
                   {/* 查询结果表格 / 执行摘要区 */}

@@ -84,11 +84,24 @@ const KIND_BADGE: Record<ConnectionKind, string> = {
  */
 export function App() {
   const [activeNav, setActiveNav] = useState<NavModuleId>("home");
+  const [mountedNavs, setMountedNavs] = useState<Record<NavModuleId, boolean>>({
+    home: true,
+    dev: false,
+    ops: false,
+    test: false,
+    services: false,
+    toolbox: false,
+    settings: false,
+  });
   const [settingsSectionRequest, setSettingsSectionRequest] = useState<{
     section: SettingsSection;
     tick: number;
   } | null>(null);
   const [devOpenRequest, setDevOpenRequest] = useState<{
+    connId: string;
+    tick: number;
+  } | null>(null);
+  const [opsOpenRequest, setOpsOpenRequest] = useState<{
     connId: string;
     tick: number;
   } | null>(null);
@@ -129,6 +142,8 @@ export function App() {
   });
 
   const toastTimerRef = useRef<number | null>(null);
+  const windowShownRef = useRef(false);
+  const themeSyncPromiseRef = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
     return () => {
@@ -152,13 +167,10 @@ export function App() {
 
   const refreshState = useCallback(async () => {
     const ov = await oxiBridge.getOverview();
+    const list = ov.vault.unlocked ? await oxiBridge.listConnections() : [];
+    // 一次性原子提交概览与连接列表，避免启动或解锁瞬间出现两段式布局跳变
     setOverview(ov);
-    if (ov.vault.unlocked) {
-      const list = await oxiBridge.listConnections();
-      setConnections(list);
-    } else {
-      setConnections([]);
-    }
+    setConnections(list);
   }, []);
 
   useEffect(() => {
@@ -168,8 +180,42 @@ export function App() {
   // 同步文档 CSS 主题变量、独立强调色与原生 Windows 标题栏深浅色
   useEffect(() => {
     const def = applyThemeToDocument(themeId, accentSpec);
-    void oxiBridge.setWindowTheme(def.mode);
+    themeSyncPromiseRef.current = oxiBridge.setWindowTheme(def.mode).catch(() => {});
   }, [themeId, accentSpec]);
+
+  // 等待原生窗口主题与字体就绪并完成双帧渲染后再显示主窗口，消除启动闪白与字体跳动
+  useEffect(() => {
+    if (!overview || windowShownRef.current) return;
+    windowShownRef.current = true;
+    let cancelled = false;
+    let raf1 = 0;
+    let raf2 = 0;
+
+    const reveal = async () => {
+      await themeSyncPromiseRef.current;
+      if (document.fonts?.ready) {
+        await Promise.race([
+          document.fonts.ready.catch(() => {}),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 250)),
+        ]);
+      }
+      if (cancelled) return;
+      raf1 = window.requestAnimationFrame(() => {
+        if (cancelled) return;
+        raf2 = window.requestAnimationFrame(() => {
+          if (cancelled) return;
+          void oxiBridge.showAppWindow();
+        });
+      });
+    };
+    void reveal();
+
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+    };
+  }, [overview]);
 
   // 跟随系统明暗变化
   useEffect(() => {
@@ -377,6 +423,7 @@ export function App() {
   const handleOpenConnection = useCallback((conn: ConnectionSummary) => {
     setSelectedConnId(conn.id);
     if (["ssh", "ssh_tunnel", "rdp", "telnet", "serial"].includes(conn.kind)) {
+      setOpsOpenRequest({ connId: conn.id, tick: Date.now() });
       setActiveNav("ops");
     } else if (conn.kind === "http_env") {
       setActiveNav("test");
@@ -387,6 +434,28 @@ export function App() {
   }, []);
 
   const unlocked = Boolean(overview?.vault.unlocked);
+
+  // 解锁状态下记录已访问模块以保持页面状态；锁定后立即重置并卸载所有敏感工作台
+  useEffect(() => {
+    if (!unlocked) {
+      setMountedNavs({
+        home: true,
+        dev: false,
+        ops: false,
+        test: false,
+        services: false,
+        toolbox: false,
+        settings: false,
+      });
+      return;
+    }
+    setMountedNavs((prev) => (prev[activeNav] ? prev : { ...prev, [activeNav]: true }));
+  }, [activeNav, unlocked]);
+
+  const isNavMounted = (id: NavModuleId) => activeNav === id || mountedNavs[id];
+  const navPanelClass = (id: NavModuleId) =>
+    activeNav === id ? "flex min-h-0 flex-1 flex-col overflow-hidden" : "hidden";
+
   const showProdBanner =
     unlocked &&
     selectedConn?.env === "prod" &&
@@ -629,81 +698,129 @@ export function App() {
           ) : (
             <div className="flex min-h-0 flex-1 gap-2.5 overflow-hidden bg-canvas p-2.5">
               <main className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-slate-800/90 bg-panel shadow-2xs">
-              {activeNav === "home" && (
-                <HomeWorkbench
-                  connections={connections}
-                  selectedConnId={selectedConnId}
-                  aiConfigTick={aiConfigTick}
-                  onSelectConnection={setSelectedConnId}
-                  onOpenConnection={handleOpenConnection}
-                  onOpenNewConnection={handleOpenNewConnection}
-                  onEditConnection={handleEditConnection}
-                  onDeleteConnection={(conn) => void handleDeleteConnection(conn)}
-                  onOpenAiSettings={() => handleOpenSettingsSection("ai")}
-                  onNotify={showToast}
-                />
+              {isNavMounted("home") && (
+                <div
+                  data-nav-panel="home"
+                  hidden={activeNav !== "home"}
+                  className={navPanelClass("home")}
+                >
+                  <HomeWorkbench
+                    connections={connections}
+                    selectedConnId={selectedConnId}
+                    aiConfigTick={aiConfigTick}
+                    onSelectConnection={setSelectedConnId}
+                    onOpenConnection={handleOpenConnection}
+                    onOpenNewConnection={handleOpenNewConnection}
+                    onEditConnection={handleEditConnection}
+                    onDeleteConnection={(conn) => void handleDeleteConnection(conn)}
+                    onOpenAiSettings={() => handleOpenSettingsSection("ai")}
+                    onNotify={showToast}
+                  />
+                </div>
               )}
 
-              {activeNav === "dev" && (
-                <DevWorkbench
-                  connections={connections}
-                  selectedConnId={selectedConnId}
-                  openRequest={devOpenRequest}
-                  onSelectConnection={setSelectedConnId}
-                  onOpenNewConnection={handleOpenNewConnection}
-                  onEditConnection={handleEditConnection}
-                  onDeleteConnection={(conn) => void handleDeleteConnection(conn)}
-                  onNotify={showToast}
-                />
+              {isNavMounted("dev") && (
+                <div
+                  data-nav-panel="dev"
+                  hidden={activeNav !== "dev"}
+                  className={navPanelClass("dev")}
+                >
+                  <DevWorkbench
+                    connections={connections}
+                    selectedConnId={selectedConnId}
+                    openRequest={devOpenRequest}
+                    onSelectConnection={setSelectedConnId}
+                    onOpenNewConnection={handleOpenNewConnection}
+                    onEditConnection={handleEditConnection}
+                    onDeleteConnection={(conn) => void handleDeleteConnection(conn)}
+                    onNotify={showToast}
+                  />
+                </div>
               )}
 
-              {activeNav === "ops" && (
-                <OpsWorkbench
-                  connections={connections}
-                  selectedConnId={selectedConnId}
-                  onSelectConnection={setSelectedConnId}
-                  onOpenNewConnection={handleOpenNewConnection}
-                  onEditConnection={handleEditConnection}
-                  onDeleteConnection={(conn) => void handleDeleteConnection(conn)}
-                  onNotify={showToast}
-                />
+              {isNavMounted("ops") && (
+                <div
+                  data-nav-panel="ops"
+                  hidden={activeNav !== "ops"}
+                  className={navPanelClass("ops")}
+                >
+                  <OpsWorkbench
+                    isActive={activeNav === "ops"}
+                    connections={connections}
+                    selectedConnId={selectedConnId}
+                    opsOpenRequest={opsOpenRequest}
+                    onSelectConnection={setSelectedConnId}
+                    onOpenNewConnection={handleOpenNewConnection}
+                    onEditConnection={handleEditConnection}
+                    onDeleteConnection={(conn) => void handleDeleteConnection(conn)}
+                    onNotify={showToast}
+                  />
+                </div>
               )}
 
-              {activeNav === "test" && <TestWorkbench onNotify={showToast} />}
-
-              {activeNav === "services" && (
-                <ServicesWorkbench
-                  onNotify={showToast}
-                  onConnectionRegistered={(conn) => {
-                    void refreshState();
-                    setSelectedConnId(conn.id);
-                    setActiveNav("dev");
-                  }}
-                />
+              {isNavMounted("test") && (
+                <div
+                  data-nav-panel="test"
+                  hidden={activeNav !== "test"}
+                  className={navPanelClass("test")}
+                >
+                  <TestWorkbench isActive={activeNav === "test"} onNotify={showToast} />
+                </div>
               )}
 
-              {activeNav === "toolbox" && <ToolboxWorkbench onNotify={showToast} />}
+              {isNavMounted("services") && (
+                <div
+                  data-nav-panel="services"
+                  hidden={activeNav !== "services"}
+                  className={navPanelClass("services")}
+                >
+                  <ServicesWorkbench
+                    onNotify={showToast}
+                    onConnectionRegistered={(conn) => {
+                      void refreshState();
+                      setSelectedConnId(conn.id);
+                      setActiveNav("dev");
+                    }}
+                  />
+                </div>
+              )}
 
-              {activeNav === "settings" && (
-                <SettingsWorkbench
-                  vault={overview.vault}
-                  appVersion={overview.version}
-                  onNotify={showToast}
-                  onAiConfigUpdated={() => setAiConfigTick((n) => n + 1)}
-                  onVaultRestored={() => void refreshState()}
-                  autoLockMinutes={autoLockMinutes}
-                  onChangeAutoLockMinutes={handleChangeAutoLockMinutes}
-                  themeId={themeId}
-                  onChangeTheme={handleChangeTheme}
-                  appearanceMode={appearanceMode}
-                  onChangeAppearanceMode={handleChangeAppearanceMode}
-                  accentSpec={accentSpec}
-                  onChangeAccent={handleChangeAccent}
-                  navLayout={navLayout}
-                  onChangeNavLayout={handleChangeNavLayout}
-                  onRestartTour={() => setTourOpen(true)}
-                  sectionRequest={settingsSectionRequest}
-                />
+              {isNavMounted("toolbox") && (
+                <div
+                  data-nav-panel="toolbox"
+                  hidden={activeNav !== "toolbox"}
+                  className={navPanelClass("toolbox")}
+                >
+                  <ToolboxWorkbench isActive={activeNav === "toolbox"} onNotify={showToast} />
+                </div>
+              )}
+
+              {isNavMounted("settings") && (
+                <div
+                  data-nav-panel="settings"
+                  hidden={activeNav !== "settings"}
+                  className={navPanelClass("settings")}
+                >
+                  <SettingsWorkbench
+                    vault={overview.vault}
+                    appVersion={overview.version}
+                    onNotify={showToast}
+                    onAiConfigUpdated={() => setAiConfigTick((n) => n + 1)}
+                    onVaultRestored={() => void refreshState()}
+                    autoLockMinutes={autoLockMinutes}
+                    onChangeAutoLockMinutes={handleChangeAutoLockMinutes}
+                    themeId={themeId}
+                    onChangeTheme={handleChangeTheme}
+                    appearanceMode={appearanceMode}
+                    onChangeAppearanceMode={handleChangeAppearanceMode}
+                    accentSpec={accentSpec}
+                    onChangeAccent={handleChangeAccent}
+                    navLayout={navLayout}
+                    onChangeNavLayout={handleChangeNavLayout}
+                    onRestartTour={() => setTourOpen(true)}
+                    sectionRequest={settingsSectionRequest}
+                  />
+                </div>
               )}
             </main>
 

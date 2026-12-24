@@ -35,6 +35,7 @@ import type {
 } from "../types/oxihelm";
 
 interface TestWorkbenchProps {
+  isActive?: boolean;
   onNotify: (msg: string) => void;
 }
 
@@ -249,8 +250,20 @@ function KvTableEditor({
 /**
  * 测试实验室：API 多标签页调试、MITM 抓包、并发压测与自动化用例四步闭环。
  */
-export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
+export function TestWorkbench({ isActive = true, onNotify }: TestWorkbenchProps) {
   const [testMode, setTestMode] = useState<"api" | "capture" | "loadtest" | "suite">("api");
+  const [mountedModes, setMountedModes] = useState<
+    Record<"api" | "capture" | "loadtest" | "suite", boolean>
+  >({
+    api: true,
+    capture: false,
+    loadtest: false,
+    suite: false,
+  });
+
+  useEffect(() => {
+    setMountedModes((prev) => (prev[testMode] ? prev : { ...prev, [testMode]: true }));
+  }, [testMode]);
   const [collectionOpen, setCollectionOpen] = useState(true);
   const [respCollapsed, setRespCollapsed] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -636,44 +649,49 @@ export function TestWorkbench({ onNotify }: TestWorkbenchProps) {
     </div>
   );
 
-  if (testMode === "suite") {
-    return (
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {modeSwitchBar}
-        <TestSuitePanel draft={suiteDraft} onNotify={onNotify} />
-      </div>
-    );
-  }
-
-  if (testMode === "capture") {
-    return (
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {modeSwitchBar}
-        <MitmCapturePanel
-          onReplayToApi={handleReplayFromCaptureToApi}
-          onReplayToLoadTest={handleReplayFromCaptureToLoadTest}
-          onNotify={onNotify}
-        />
-      </div>
-    );
-  }
-
-  if (testMode === "loadtest") {
-    return (
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        {modeSwitchBar}
-        <LoadTestPanel draft={loadDraft} onNotify={onNotify} />
-      </div>
-    );
-  }
-
   const activeParamsCount = activeTab.params.filter((p) => p.enabled && p.key.trim()).length;
   const activeHeadersCount = activeTab.headers.filter((h) => h.enabled && h.key.trim()).length;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-panel">
       {modeSwitchBar}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+
+      {(testMode === "suite" || mountedModes.suite) && (
+        <div
+          hidden={testMode !== "suite"}
+          className={testMode === "suite" ? "flex min-h-0 flex-1 flex-col overflow-hidden" : "hidden"}
+        >
+          <TestSuitePanel draft={suiteDraft} onNotify={onNotify} />
+        </div>
+      )}
+
+      {(testMode === "capture" || mountedModes.capture) && (
+        <div
+          hidden={testMode !== "capture"}
+          className={testMode === "capture" ? "flex min-h-0 flex-1 flex-col overflow-hidden" : "hidden"}
+        >
+          <MitmCapturePanel
+            isActive={isActive && testMode === "capture"}
+            onReplayToApi={handleReplayFromCaptureToApi}
+            onReplayToLoadTest={handleReplayFromCaptureToLoadTest}
+            onNotify={onNotify}
+          />
+        </div>
+      )}
+
+      {(testMode === "loadtest" || mountedModes.loadtest) && (
+        <div
+          hidden={testMode !== "loadtest"}
+          className={testMode === "loadtest" ? "flex min-h-0 flex-1 flex-col overflow-hidden" : "hidden"}
+        >
+          <LoadTestPanel draft={loadDraft} onNotify={onNotify} />
+        </div>
+      )}
+
+      <div
+        hidden={testMode !== "api"}
+        className={testMode === "api" ? "flex min-h-0 flex-1 overflow-hidden" : "hidden"}
+      >
         {/* 左侧可折叠加密 API 集合栏 */}
         {collectionOpen && (
           <aside className="flex w-52 shrink-0 flex-col border-r border-slate-800 bg-panel">

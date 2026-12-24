@@ -594,6 +594,12 @@ export const oxiBridge = {
     const unClosed = await listen<string>(`ssh-closed://${sessionId}`, (evt) => {
       onClosed(evt.payload);
     });
+    // 监听建立完毕后再通知 Rust 冲刷建连初期缓存的 MOTD 欢迎页输出
+    try {
+      await invoke<void>("ssh_attach_terminal", { sessionId });
+    } catch {
+      // 会话若已提前关闭则忽略附着异常
+    }
     return () => {
       unOutput();
       unClosed();
@@ -1254,6 +1260,11 @@ export const oxiBridge = {
   async setWindowTheme(mode: "light" | "dark"): Promise<void> {
     if (!isTauriRuntime()) return;
     await invoke<void>("set_window_theme", { mode });
+  },
+
+  async showAppWindow(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke<void>("show_app_window");
   },
 
   async getDesktopSettings(): Promise<DesktopSettings> {

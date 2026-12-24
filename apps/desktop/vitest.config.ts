@@ -8,5 +8,7 @@ export default defineConfig({
     globals: true,
     setupFiles: "./src/__tests__/setup.ts",
     css: false,
+    // 端到端集成用例包含多轮用户交互，放宽单测超时避免 CI 2 核环境偶发 5s 超时
+    testTimeout: 15000,
   },
 });

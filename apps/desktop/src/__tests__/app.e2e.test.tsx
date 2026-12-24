@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   initialized: false,
   unlocked: false,
   password: "",
+  sshSessionSeq: 0,
   connections: [] as ConnectionSummary[],
   httpRequests: [] as SavedHttpRequest[],
   totpCodes: [] as {
@@ -24,6 +25,7 @@ const state = vi.hoisted(() => ({
     period: number;
     remainingSecs: number;
     digits: number;
+    algorithm?: string;
   }[],
   aiConfig: {
     provider: "deepseek",
@@ -145,6 +147,19 @@ const mocks = vi.hoisted(() => ({
     message: "SSH 认证成功：Linux 6.8.0",
   })),
   subscribeSshOutput: vi.fn(async () => () => {}),
+  sshWriteTerminal: vi.fn(async () => {}),
+  sshResizeTerminal: vi.fn(async () => {}),
+  sshHostMetrics: vi.fn(async () => ({
+    hostname: "prod-node-1",
+    kernel: "6.8.0",
+    uptime: "up 5 days",
+    loadAvg: "0.12 0.18 0.25",
+    cpuCores: 4,
+    memTotalMb: 8192,
+    memUsedMb: 2048,
+    diskSummary: "18G/100G (18%)",
+    collectedAtMs: Date.now(),
+  })),
   dbSchemaTree: vi.fn(),
   dbListDatabaseTables: vi.fn(),
   dbTableStructure: vi.fn(),
@@ -199,6 +214,7 @@ const mocks = vi.hoisted(() => ({
   auditListLogs: vi.fn(),
   mcpClientConfig: vi.fn(),
   setWindowTheme: vi.fn(async () => {}),
+  showAppWindow: vi.fn(async () => {}),
   getDesktopSettings: vi.fn(),
   saveDesktopSettings: vi.fn(),
   checkAppUpdate: vi.fn(),
@@ -368,26 +384,19 @@ vi.mock("../lib/bridge", () => ({
       elapsedMs: 12,
       message: "SSH 认证成功：Linux 6.8.0",
     })),
-    sshOpenTerminal: vi.fn(async () => ({
-      sessionId: "sess-1",
-      hostFingerprint: "SHA256:abc123def456",
-    })),
-    sshWriteTerminal: vi.fn(async () => {}),
-    sshResizeTerminal: vi.fn(async () => {}),
+    sshOpenTerminal: vi.fn(async () => {
+      state.sshSessionSeq += 1;
+      return {
+        sessionId: `sess-${state.sshSessionSeq}`,
+        hostFingerprint: "SHA256:abc123def456",
+      };
+    }),
+    sshWriteTerminal: mocks.sshWriteTerminal,
+    sshResizeTerminal: mocks.sshResizeTerminal,
     sshCloseTerminal: vi.fn(async () => {}),
     subscribeSshOutput: mocks.subscribeSshOutput,
     sshExecCommand: mocks.sshExecCommand,
-    sshHostMetrics: vi.fn(async () => ({
-      hostname: "prod-node-1",
-      kernel: "6.8.0",
-      uptime: "up 5 days",
-      loadAvg: "0.12 0.18 0.25",
-      cpuCores: 4,
-      memTotalMb: 8192,
-      memUsedMb: 2048,
-      diskSummary: "18G/100G (18%)",
-      collectedAtMs: Date.now(),
-    })),
+    sshHostMetrics: mocks.sshHostMetrics,
     sftpListDir: vi.fn(async () => ({
       cwd: "/root",
       entries: [
@@ -443,16 +452,23 @@ vi.mock("../lib/bridge", () => ({
     toolboxKillProcess: mocks.toolboxKillProcess,
     toolboxListTotpCodes: vi.fn(async () => [...state.totpCodes]),
     toolboxSaveTotp: vi.fn(async (input) => {
+      const id = input.id || `totp-${state.totpCodes.length + 1}`;
       const entry = {
-        id: "totp-1",
+        id,
         issuer: input.issuer,
         account: input.account,
         code: "123456",
         period: input.period,
         remainingSecs: 25,
         digits: input.digits,
+        algorithm: input.algorithm,
       };
-      state.totpCodes = [entry];
+      const existingIdx = state.totpCodes.findIndex((t) => t.id === id);
+      if (existingIdx >= 0) {
+        state.totpCodes = state.totpCodes.map((t, idx) => (idx === existingIdx ? entry : t));
+      } else {
+        state.totpCodes = [...state.totpCodes, entry];
+      }
       return {
         id: entry.id,
         issuer: entry.issuer,
@@ -586,6 +602,7 @@ vi.mock("../lib/bridge", () => ({
     auditListLogs: mocks.auditListLogs,
     mcpClientConfig: mocks.mcpClientConfig,
     setWindowTheme: mocks.setWindowTheme,
+    showAppWindow: mocks.showAppWindow,
     getDesktopSettings: mocks.getDesktopSettings,
     saveDesktopSettings: mocks.saveDesktopSettings,
     checkAppUpdate: mocks.checkAppUpdate,
@@ -1327,21 +1344,73 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     ];
     await unlockFreshApp(user);
 
-    // 运维页：测试连接 -> 展示指标与 SFTP 文件 -> 删除触发 L2 风控确认
+    // 运维页：自动采集指标（每 5s 刷新）-> 新建终端移至标签栏旁 -> 右键菜单快捷键 -> 跨页 Keep-Alive
+    mocks.sshHostMetrics.mockClear();
+    mocks.sshWriteTerminal.mockClear();
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: vi.fn().mockResolvedValue(undefined),
+        readText: vi.fn().mockResolvedValue("ls -la\n"),
+      },
+      configurable: true,
+    });
+
     await clickTopNav(user, "运维");
-    await user.click(await screen.findByText("线上主机"));
-    await user.click(screen.getByRole("button", { name: "测试连接" }));
+    const opsPanel = document.querySelector('[data-nav-panel="ops"]') as HTMLElement;
+    await user.click(await within(opsPanel).findByText("线上主机"));
+    // 无需手动点击「采集指标」，自动采集主机指标并展示中文运行时间与自动刷新开关
     expect(await screen.findByText(/prod-node-1/)).toBeInTheDocument();
+    expect(screen.getByText("已运行 5天")).toBeInTheDocument();
+    expect(mocks.sshHostMetrics).toHaveBeenCalledWith("ssh-1");
+    expect(screen.getByText("每 5s 自动刷新")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "切换自动刷新指标" }));
+    expect(screen.getByText("已暂停自动刷新")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "切换自动刷新指标" }));
+    expect(screen.getByText("每 5s 自动刷新")).toBeInTheDocument();
+
+    // 测试连接加载 SFTP 文件，并确认不展示 SHA256 主机指纹
+    await user.click(screen.getByRole("button", { name: "测试连接" }));
     expect(await screen.findByText("nginx.conf")).toBeInTheDocument();
-    // 回归验证：不展示 SHA256 主机指纹，且打开终端后切换视图不重订阅销毁 xterm
     expect(screen.queryByText(/SHA256:abc123def456/)).not.toBeInTheDocument();
+
+    // 初始未打开终端时不展示终端标签栏；双击主机自动打开 #1 终端并出现精简「+」图标按钮
+    expect(screen.queryByRole("region", { name: "终端标签栏" })).not.toBeInTheDocument();
     mocks.subscribeSshOutput.mockClear();
-    await user.click(screen.getByRole("button", { name: "新建终端" }));
+    mocks.sshResizeTerminal.mockClear();
+    await user.dblClick(within(opsPanel.querySelector("aside") as HTMLElement).getByText("线上主机"));
     await waitFor(() => expect(mocks.subscribeSshOutput).toHaveBeenCalledTimes(1));
+    const tabBar = await screen.findByRole("region", { name: "终端标签栏" });
+    const tab1 = within(tabBar).getByText("线上主机 #1");
+    expect(tab1).toBeInTheDocument();
+    const plusTabBtn = within(tabBar).getByRole("button", { name: "新建终端" });
+    expect(plusTabBtn.textContent).toBe("");
+    expect(screen.getByText(/Ctrl\+Shift\+C.*Ctrl\+Shift\+V.*右键菜单/)).toBeInTheDocument();
+
+    // 右键打开终端自定义菜单：检查快捷键提示并触发粘贴（验证发送至 sess-1）
+    fireEvent.contextMenu(screen.getByTestId("ssh-terminal-pane"));
+    const ctxMenu = await screen.findByRole("menu", { name: "终端右键菜单" });
+    expect(within(ctxMenu).getByText("Ctrl+Shift+C")).toBeInTheDocument();
+    expect(within(ctxMenu).getByText("Ctrl+Shift+V")).toBeInTheDocument();
+    expect(within(ctxMenu).getByText("Ctrl+Shift+A")).toBeInTheDocument();
+    expect(within(ctxMenu).getByText("Ctrl+L")).toBeInTheDocument();
+    expect(within(ctxMenu).getByText("Ctrl+Shift+T")).toBeInTheDocument();
+    await user.click(within(ctxMenu).getByRole("menuitem", { name: /粘贴/ }));
+    await waitFor(() => expect(mocks.sshWriteTerminal).toHaveBeenCalledWith("sess-1", "ls -la\n"));
+
+    // 点击标签栏旁精简「+」按钮新建第二个终端标签，并在 #1 与 #2 间来回切换验证不误发 resize
+    await user.click(plusTabBtn);
+    await waitFor(() => expect(mocks.subscribeSshOutput).toHaveBeenCalledTimes(2));
+    expect(within(tabBar).getByText("线上主机 #2")).toBeInTheDocument();
+    await user.click(within(tabBar).getByText("线上主机 #1"));
+    await user.click(within(tabBar).getByText("线上主机 #2"));
+    expect(mocks.sshResizeTerminal).toHaveBeenCalledTimes(0);
+
     await user.click(screen.getByRole("button", { name: "终端" }));
     await user.click(screen.getByRole("button", { name: "并排分屏" }));
-    expect(mocks.subscribeSshOutput).toHaveBeenCalledTimes(1);
+    expect(mocks.subscribeSshOutput).toHaveBeenCalledTimes(2);
+    expect(mocks.sshResizeTerminal).toHaveBeenCalledTimes(0);
 
+    // 删除 SFTP 文件触发 L2 风控确认
     await user.click(screen.getByTitle("删除（触发风控确认）"));
     const delBtn = await screen.findByRole("button", { name: "确认解锁并执行高危操作" });
     await user.type(screen.getByPlaceholderText("请输入 线上主机"), "线上主机");
@@ -1358,9 +1427,30 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     await user.click(screen.getByRole("button", { name: "测试已保存配置" }));
     expect((await screen.findAllByText(/模型 qwen2\.5:7b 可用/)).length).toBeGreaterThanOrEqual(1);
 
-    // 切到开发页选中 SQLite，展开右侧 AI 助手抽屉 -> 一键执行建议 SQL -> 出现「发给 AI 分析」
+    // 切到工具箱输入临时 2FA 密钥，再切回运维验证终端与工具箱输入均 Keep-Alive 未丢失
+    await clickTopNav(user, "工具箱");
+    await user.click(screen.getByRole("button", { name: "2FA 验证器" }));
+    const totpInput = await screen.findByPlaceholderText("BK5V TVQ7 D2RB...");
+    await user.type(totpInput, "KEEPALIVEKEY");
+
+    await clickTopNav(user, "运维");
+    expect(within(screen.getByRole("region", { name: "终端标签栏" })).getByText("线上主机 #1")).toBeInTheDocument();
+    expect(mocks.subscribeSshOutput).toHaveBeenCalledTimes(2);
+    expect(mocks.sshResizeTerminal).toHaveBeenCalledTimes(0);
+
+    await clickTopNav(user, "工具箱");
+    expect(screen.getByPlaceholderText("BK5V TVQ7 D2RB...")).toHaveValue("KEEPALIVEKEY");
+
+    // 切到开发页选中 SQLite，再切回运维确认仍保留「线上主机」终端标签
     await clickTopNav(user, "开发");
     await user.click((await screen.findAllByText("本地SQLite"))[0]);
+    await clickTopNav(user, "运维");
+    expect(within(screen.getByRole("region", { name: "终端标签栏" })).getByText("线上主机 #1")).toBeInTheDocument();
+    expect(mocks.subscribeSshOutput).toHaveBeenCalledTimes(2);
+    expect(mocks.sshResizeTerminal).toHaveBeenCalledTimes(0);
+
+    // 返回开发页展开右侧 AI 助手抽屉 -> 一键执行建议 SQL -> 出现「发给 AI 分析」
+    await clickTopNav(user, "开发");
     await clickTopNav(user, "AI 助手");
     const aiPanel = await screen.findByRole("complementary", { name: "AI 安全助手抽屉" });
     const chatBox = within(aiPanel).getByPlaceholderText(/描述你的需求/);
@@ -1396,9 +1486,21 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
       ),
     );
 
-    // 2FA 验证器：仅保留即时生成器，支持直接粘贴 otpauth:// 链接计算与二维码预览
+    // 2FA 验证器：支持即时生成二维码、一键保存到加密保险库、编辑与删除
+    mocks.toolboxComputeTotpEphemeral.mockResolvedValueOnce({
+      secretBase32: "JBSWY3DPEHPK3PXP",
+      issuer: "GitHub",
+      account: "dev@oxihelm.local",
+      algorithm: "sha1",
+      digits: 6,
+      period: 30,
+      code: "654321",
+      remainingSecs: 24,
+      otpauthUri:
+        "otpauth://totp/GitHub:dev@oxihelm.local?secret=JBSWY3DPEHPK3PXP&issuer=GitHub&algorithm=SHA1&digits=6&period=30",
+    });
     await user.click(screen.getByRole("button", { name: "2FA 验证器" }));
-    expect(screen.queryByText("添加加密 2FA 账号")).not.toBeInTheDocument();
+    expect(await screen.findByText("尚未保存任何 2FA 账号")).toBeInTheDocument();
     await user.type(
       screen.getByPlaceholderText("BK5V TVQ7 D2RB..."),
       "otpauth://totp/GitHub:dev@oxihelm.local?secret=JBSWY3DPEHPK3PXP",
@@ -1411,6 +1513,30 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     );
     expect(await screen.findByText("654 321")).toBeInTheDocument();
     expect(await screen.findByAltText("2FA 绑定二维码")).toBeInTheDocument();
+
+    // 一键保存到保险库：验证自动预填与加密落盘列表回显
+    await user.click(screen.getByRole("button", { name: "保存到保险库" }));
+    expect(await screen.findByText("保存 2FA 账号到保险库")).toBeInTheDocument();
+    expect(screen.getByLabelText("签发方 / 平台")).toHaveValue("GitHub");
+    expect(screen.getByLabelText("账号标识")).toHaveValue("dev@oxihelm.local");
+    await user.click(screen.getByRole("button", { name: "确认保存" }));
+    expect(await screen.findByText("dev@oxihelm.local")).toBeInTheDocument();
+    expect(screen.getByText("123 456")).toBeInTheDocument();
+
+    // 编辑已保存账号（留空密钥保持原密文不变）
+    await user.click(screen.getByRole("button", { name: "编辑 GitHub" }));
+    expect(await screen.findByText("编辑已保存的 2FA 账号")).toBeInTheDocument();
+    const editAccountInput = screen.getByLabelText("账号标识");
+    await user.clear(editAccountInput);
+    await user.type(editAccountInput, "ops@oxihelm.local");
+    await user.click(screen.getByRole("button", { name: "确认保存" }));
+    expect(await screen.findByText("ops@oxihelm.local")).toBeInTheDocument();
+
+    // 删除确认弹窗
+    await user.click(screen.getByRole("button", { name: "删除 GitHub" }));
+    expect(await screen.findByText("确认删除 2FA 账号")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "确认删除" }));
+    expect(await screen.findByText("尚未保存任何 2FA 账号")).toBeInTheDocument();
 
     // 加密分类：展开目录并验证文本 Hash 与 Token 生成器
     const navAside = screen.getByLabelText("工具箱目录");
@@ -1508,10 +1634,16 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     const user = userEvent.setup();
     await unlockFreshApp(user);
 
-    // 进入测试实验室 -> 一键加入压测
+    // 进入测试实验室 -> 一键加入压测（Keep-Alive 下 API 面板隐藏，限定非 hidden 节点断言）
     await clickTopNav(user, "测试");
     await user.click(await screen.findByRole("button", { name: "加入压测" }));
-    expect(await screen.findByDisplayValue("https://httpbin.org/get")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByDisplayValue("https://httpbin.org/get")
+          .some((el) => !el.closest("[hidden]")),
+      ).toBe(true),
+    );
 
     // 默认 DEV + VU=10 -> L1 二次确认
     await user.click(screen.getByRole("button", { name: "开始压测" }));
@@ -1647,7 +1779,13 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     await user.click(screen.getByRole("button", { name: "MITM 抓包" }));
     await user.click(await screen.findByText("/v1/orders"));
     await user.click(await screen.findByRole("button", { name: "加入压测" }));
-    expect(await screen.findByDisplayValue("https://api.demo.local/v1/orders")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByDisplayValue("https://api.demo.local/v1/orders")
+          .some((el) => !el.closest("[hidden]")),
+      ).toBe(true),
+    );
     expect(await screen.findByRole("button", { name: "开始压测" })).toBeInTheDocument();
   });
 
@@ -2776,7 +2914,7 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
 
     await user.click(within(aside).getByRole("button", { name: "键盘 Keycode 信息" }));
     expect(await screen.findByText("按下键盘任意按键即可查看 Keycode 信息")).toBeInTheDocument();
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13 }));
+    fireEvent.keyDown(window, { key: "Enter", code: "Enter", keyCode: 13 });
     expect((await screen.findAllByText("Enter")).length).toBeGreaterThanOrEqual(2);
 
     // 5) 图片和视频分类

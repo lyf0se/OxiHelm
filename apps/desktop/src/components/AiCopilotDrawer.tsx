@@ -24,6 +24,7 @@ import {
   X,
 } from "lucide-react";
 import { oxiBridge } from "../lib/bridge";
+import { startPanelResizeDrag } from "../lib/resizeDrag";
 import {
   DB_PREFS_CHANGE_EVENT,
   loadDbPreferences,
@@ -221,7 +222,20 @@ export function AiCopilotDrawer({
   const [mode, setMode] = useState<"chat" | "sandbox">("chat");
   const [aiConfig, setAiConfig] = useState<AiConfigView | null>(null);
   const [configLoaded, setConfigLoaded] = useState(false);
+  const [showLoadingHint, setShowLoadingHint] = useState(false);
   const [dbPrefs, setDbPrefs] = useState<DbPreferences>(() => loadDbPreferences());
+
+  // 延迟 150ms 显示配置加载提示，消除本地高速启动时的文字闪烁
+  useEffect(() => {
+    if (configLoaded) {
+      setShowLoadingHint(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setShowLoadingHint(true);
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [configLoaded]);
 
   useEffect(() => {
     const onPrefs = (e: Event) => {
@@ -232,7 +246,8 @@ export function AiCopilotDrawer({
     return () => window.removeEventListener(DB_PREFS_CHANGE_EVENT, onPrefs);
   }, []);
   const [drawerWidth, setDrawerWidth] = useState(380);
-  const dragStartRef = useRef<{ x: number; w: number } | null>(null);
+  const drawerAsideRef = useRef<HTMLElement | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
 
   // 对话模式状态
   const [turns, setTurns] = useState<ChatTurn[]>([]);
@@ -288,26 +303,13 @@ export function AiCopilotDrawer({
     };
   }, [aiConfigTick]);
 
-  // 抽屉左侧拖拽调宽
+  // 卸载时清理可能尚未结束的抽屉拖拽状态
   useEffect(() => {
-    if (isPage) return;
-    const onMove = (e: MouseEvent) => {
-      if (!dragStartRef.current) return;
-      const delta = dragStartRef.current.x - e.clientX;
-      const next = Math.min(620, Math.max(320, dragStartRef.current.w + delta));
-      setDrawerWidth(next);
-    };
-    const onUp = () => {
-      dragStartRef.current = null;
-      document.body.style.cursor = "";
-    };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
     return () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
     };
-  }, [isPage]);
+  }, []);
 
   // 卸载时主动中断尚未结束的流式请求，防止后台继续消耗 Token
   useEffect(() => {
@@ -876,9 +878,13 @@ export function AiCopilotDrawer({
 
       {mode === "chat" ? (
         !configLoaded ? (
-          <div className="flex flex-1 items-center justify-center text-xs text-slate-500">
-            正在加载助手配置...
-          </div>
+          showLoadingHint ? (
+            <div className="flex flex-1 items-center justify-center text-xs text-slate-500">
+              正在加载助手配置...
+            </div>
+          ) : (
+            <div className="flex-1 bg-panel" />
+          )
         ) : showUnconfiguredEmpty ? (
           /* 未配置 AI 洁净引导空态：隐藏黄条、Prompt 卡片与大输入框，单按钮闭环 */
           <div className="flex flex-1 flex-col items-center justify-center px-6 py-10 text-center">
@@ -1490,6 +1496,7 @@ export function AiCopilotDrawer({
 
   return (
     <aside
+      ref={drawerAsideRef}
       aria-label="AI 安全助手抽屉"
       style={{ width: drawerWidth }}
       className="relative flex shrink-0 flex-col overflow-hidden rounded-xl border border-slate-800 bg-panel shadow-xs"
@@ -1500,10 +1507,19 @@ export function AiCopilotDrawer({
         aria-orientation="vertical"
         aria-label="调整 AI 抽屉宽度"
         onMouseDown={(e) => {
-          dragStartRef.current = { x: e.clientX, w: drawerWidth };
-          document.body.style.cursor = "col-resize";
+          dragCleanupRef.current?.();
+          dragCleanupRef.current = startPanelResizeDrag({
+            event: e,
+            axis: "x",
+            direction: -1,
+            startSize: drawerWidth,
+            min: 320,
+            max: 620,
+            targetEl: drawerAsideRef.current,
+            onCommit: setDrawerWidth,
+          });
         }}
-        className="absolute bottom-0 left-0 top-0 z-10 w-1 cursor-col-resize transition hover:bg-accent/40"
+        className="absolute bottom-0 -left-1.5 top-0 z-10 w-3 cursor-col-resize after:pointer-events-none after:absolute after:inset-y-0 after:left-1 after:w-[3px] after:bg-transparent after:transition-colors after:content-[''] hover:after:bg-accent/55 data-[dragging=1]:after:bg-accent"
       />
       {shellContent}
     </aside>

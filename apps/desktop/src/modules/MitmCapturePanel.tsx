@@ -21,6 +21,7 @@ import type {
 } from "../types/oxihelm";
 
 interface MitmCapturePanelProps {
+  isActive?: boolean;
   onReplayToApi: (detail: CapturedHttpDetail) => void;
   onReplayToLoadTest: (detail: CapturedHttpDetail) => void;
   onNotify: (msg: string) => void;
@@ -79,6 +80,7 @@ function formatMaybeJson(text: string | null | undefined, isJson: boolean): stri
  * 本地 MITM HTTPS 抓包调试面板（全宽 7 列请求表 + 底部抽屉详情检视器）。
  */
 export function MitmCapturePanel({
+  isActive = true,
   onReplayToApi,
   onReplayToLoadTest,
   onNotify,
@@ -123,16 +125,18 @@ export function MitmCapturePanel({
   }, [query, methodFilter, statusGroup]);
 
   useEffect(() => {
+    if (!isActive) return;
     void refreshStatusAndList();
-  }, [refreshStatusAndList]);
+  }, [isActive, refreshStatusAndList]);
 
   useEffect(() => {
-    if (!status?.running) return;
+    if (!isActive || !status?.running) return;
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       void refreshStatusAndList();
     }, 2000);
     return () => window.clearInterval(timer);
-  }, [status?.running, refreshStatusAndList]);
+  }, [isActive, status?.running, refreshStatusAndList]);
 
   const handleSelectEntry = async (item: CapturedHttpSummary) => {
     setSelectedId(item.id);

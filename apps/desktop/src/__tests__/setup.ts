@@ -40,8 +40,19 @@ vi.mock("@xterm/xterm", () => ({
   Terminal: class MockTerminal {
     cols = 100;
     rows = 28;
+    options: { theme: Record<string, unknown> } = { theme: {} };
     loadAddon() {}
     open() {}
+    attachCustomKeyEventHandler() {}
+    hasSelection() {
+      return false;
+    }
+    getSelection() {
+      return "";
+    }
+    selectAll() {}
+    clearSelection() {}
+    clear() {}
     onData() {
       return { dispose: () => {} };
     }
@@ -54,6 +65,9 @@ vi.mock("@xterm/xterm", () => ({
 
 vi.mock("@xterm/addon-fit", () => ({
   FitAddon: class MockFitAddon {
+    proposeDimensions() {
+      return { cols: 100, rows: 28 };
+    }
     fit() {}
   },
 }));

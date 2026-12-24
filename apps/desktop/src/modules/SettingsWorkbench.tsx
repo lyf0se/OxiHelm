@@ -215,6 +215,8 @@ export function SettingsWorkbench({
   const [activeSection, setActiveSection] = useState<SettingsSection>("appearance");
   const [searchQuery, setSearchQuery] = useState("");
   const [dbPrefs, setDbPrefs] = useState<DbPreferences>(() => loadDbPreferences());
+  const dbPrefsRef = useRef<DbPreferences>(dbPrefs);
+  dbPrefsRef.current = dbPrefs;
   const [desktopSettings, setDesktopSettings] = useState<DesktopSettings>({
     trayEnabled: true,
     closeToTray: true,
@@ -376,11 +378,11 @@ export function SettingsWorkbench({
   }, [sectionRequest]);
 
   const updateDbPrefs = (patch: Partial<DbPreferences>) => {
-    setDbPrefs((prev) => {
-      const next = { ...prev, ...patch };
-      saveDbPreferences(next);
-      return next;
-    });
+    const next = { ...dbPrefsRef.current, ...patch };
+    dbPrefsRef.current = next;
+    // 先更新本地状态，再在渲染期之外广播偏好事件，避免触发跨组件 render-phase setState 告警
+    setDbPrefs(next);
+    saveDbPreferences(next);
   };
 
   // AI 配置状态

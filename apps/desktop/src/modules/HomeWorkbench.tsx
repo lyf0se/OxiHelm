@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { AiCopilotDrawer } from "../components/AiCopilotDrawer";
 import { ConnectionBrandIcon } from "../components/SoftwareBrandIcon";
+import { startPanelResizeDrag } from "../lib/resizeDrag";
 import type { ConnectionKind, ConnectionSummary } from "../types/oxihelm";
 
 interface HomeWorkbenchProps {
@@ -68,23 +69,13 @@ export function HomeWorkbench({
   const [query, setQuery] = useState("");
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
   const [sidebarWidth, setSidebarWidth] = useState(340);
-  const dragRef = useRef<{ x: number; w: number } | null>(null);
+  const sidebarAsideRef = useRef<HTMLElement | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    const onMove = (e: MouseEvent) => {
-      if (!dragRef.current) return;
-      const next = Math.min(480, Math.max(250, dragRef.current.w + (e.clientX - dragRef.current.x)));
-      setSidebarWidth(next);
-    };
-    const onUp = () => {
-      dragRef.current = null;
-      document.body.style.cursor = "";
-    };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
     return () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
     };
   }, []);
 
@@ -184,6 +175,7 @@ export function HomeWorkbench({
       {/* 下方非对称双栏：连接指挥池 + AI 智能助手主画布 */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <aside
+          ref={sidebarAsideRef}
           style={{ width: sidebarWidth }}
           className="flex shrink-0 flex-col bg-canvas/45"
         >
@@ -329,10 +321,18 @@ export function HomeWorkbench({
           aria-label="调整连接栏宽度"
           title="拖动调整宽度"
           onMouseDown={(e) => {
-            dragRef.current = { x: e.clientX, w: sidebarWidth };
-            document.body.style.cursor = "col-resize";
+            dragCleanupRef.current?.();
+            dragCleanupRef.current = startPanelResizeDrag({
+              event: e,
+              axis: "x",
+              startSize: sidebarWidth,
+              min: 250,
+              max: 480,
+              targetEl: sidebarAsideRef.current,
+              onCommit: setSidebarWidth,
+            });
           }}
-          className="w-px shrink-0 cursor-col-resize bg-slate-800 transition hover:w-1 hover:bg-accent/50"
+          className="relative w-px shrink-0 cursor-col-resize bg-slate-800 before:absolute before:inset-y-0 before:-left-1.5 before:-right-1.5 before:z-10 before:content-[''] after:pointer-events-none after:absolute after:inset-y-0 after:-left-px after:z-10 after:w-[3px] after:bg-transparent after:transition-colors after:content-[''] hover:after:bg-accent/55 data-[dragging=1]:after:bg-accent"
         />
 
         {/* 右栏：AI 智能助手主画布 */}

@@ -12,7 +12,7 @@
   --color-accent-soft: var(--oxi-accent-soft);
   --color-accent-border: var(--oxi-accent-border);
   --color-accent-fg: var(--oxi-accent-fg);
-  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC",
+  --font-sans: "Microsoft YaHei UI", "Segoe UI", "PingFang SC",
     "Hiragino Sans GB", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "Consolas",
     "Microsoft YaHei UI", monospace;
@@ -106,10 +106,10 @@
 :root[data-color-mode="light"] {
   --color-slate-100: #0f172a;
   --color-slate-200: #1e293b;
-  --color-slate-300: #334155;
-  --color-slate-400: #475569;
-  --color-slate-500: #64748b;
-  --color-slate-600: #94a3b8;
+  --color-slate-300: #1e293b;
+  --color-slate-400: #334155;
+  --color-slate-500: #475569;
+  --color-slate-600: #64748b;
   --color-slate-700: #cbd5e1;
   --color-slate-800: #e5e9f0;
   --color-slate-900: #f1f5f9;
@@ -153,9 +153,9 @@
   body {
     font-family: var(--font-sans);
     font-size: 14px;
-    /* 保留 Windows ClearType 亚像素抗锯齿锐化，避免灰度平滑发虚 */
+    /* 保留 Windows ClearType 亚像素抗锯齿锐化，关闭 optimizeLegibility 以免 96 DPI 中文发虚 */
     -webkit-font-smoothing: auto;
-    text-rendering: optimizeLegibility;
+    text-rendering: auto;
   }
 
   * {
@@ -193,6 +193,16 @@
 /* 暗色模式下为深黑/深藏青官方品牌图标提供柔和浅白底板，保持高清晰度 */
 [data-color-mode="dark"] .oxi-brand-tile-dark-ink {
   background-color: rgba(248, 250, 252, 0.92) !important;
+}
+
+/* 面板分割线拖拽期间禁止全页文字选区与终端画布指针命中检测，保证 60-120fps 跟手顺滑 */
+html[data-resizing="1"],
+html[data-resizing="1"] * {
+  user-select: none !important;
+}
+
+html[data-resizing="1"] .xterm {
+  pointer-events: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
