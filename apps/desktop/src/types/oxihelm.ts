@@ -417,6 +417,22 @@ export interface SftpDeleteInput {
   confirmPhrase?: string | null;
 }
 
+export interface SftpRenameInput {
+  connectionId: string;
+  oldPath: string;
+  newPath: string;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}
+
+export interface SftpChmodInput {
+  connectionId: string;
+  remotePath: string;
+  mode: number;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}
+
 export interface HostMetricsSnapshot {
   hostname: string;
   kernel: string;
@@ -724,6 +740,7 @@ export interface DockerContainerSummary {
   createdTs: number;
   ports: DockerPortMapping[];
   networks: string[];
+  composeProject?: string | null;
 }
 
 export interface DockerImageSummary {

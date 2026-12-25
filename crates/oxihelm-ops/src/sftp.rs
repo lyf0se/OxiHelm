@@ -281,6 +281,59 @@ pub async fn delete_entry(
     Ok(())
 }
 
+/// 重命名或移动远程文件/目录。
+pub async fn rename_entry(
+    conn_info: &ConnectionSummary,
+    secret: Option<&str>,
+    old_path: &str,
+    new_path: &str,
+) -> OxiResult<()> {
+    let src = old_path.trim();
+    let dst = new_path.trim();
+    if src.is_empty() || dst.is_empty() {
+        return Err(OxiError::Validation(
+            "原路径与目标路径均不能为空".to_string(),
+        ));
+    }
+    if src == dst {
+        return Ok(());
+    }
+    let (handle, sftp) = open_sftp(conn_info, secret).await?;
+    sftp.rename(src, dst)
+        .await
+        .map_err(|e| OxiError::Execution(format!("重命名远程目标失败: {e}")))?;
+    let _ = sftp.close().await;
+    drop(handle);
+    Ok(())
+}
+
+/// 修改远程文件或目录 Unix 权限位（chmod）。
+pub async fn chmod_entry(
+    conn_info: &ConnectionSummary,
+    secret: Option<&str>,
+    remote_path: &str,
+    mode: u32,
+) -> OxiResult<()> {
+    let target = remote_path.trim();
+    if target.is_empty() {
+        return Err(OxiError::Validation("目标远程路径不能为空".to_string()));
+    }
+    if mode > 0o7777 {
+        return Err(OxiError::Validation(format!(
+            "无效的 Unix 权限值: {mode:o}（合法范围为 0000~7777）"
+        )));
+    }
+    let (handle, sftp) = open_sftp(conn_info, secret).await?;
+    let mut attrs = russh_sftp::protocol::FileAttributes::empty();
+    attrs.permissions = Some(mode);
+    sftp.set_metadata(target, attrs)
+        .await
+        .map_err(|e| OxiError::Execution(format!("修改远程权限失败: {e}")))?;
+    let _ = sftp.close().await;
+    drop(handle);
+    Ok(())
+}
+
 fn join_remote_path(dir: &str, name: &str) -> String {
     if dir == "/" {
         format!("/{name}")

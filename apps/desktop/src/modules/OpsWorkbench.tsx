@@ -13,10 +13,12 @@ import {
   Eraser,
   FileText,
   Folder,
+  FolderOpen,
   FolderPlus,
   GitFork,
   Globe2,
   HardDrive,
+  Link2,
   Maximize2,
   Pause,
   Pencil,
@@ -38,6 +40,7 @@ import { RiskConfirmModal } from "../components/RiskConfirmModal";
 import { ConnectionBrandIcon } from "../components/SoftwareBrandIcon";
 import { oxiBridge } from "../lib/bridge";
 import { LAYOUT_RESIZE_END_EVENT, startPanelResizeDrag } from "../lib/resizeDrag";
+import { extractTerminalCwd, inferDefaultHomeDir } from "../lib/termCwd";
 import {
   THEME_CHANGE_EVENT,
   getTerminalTheme,
@@ -116,12 +119,16 @@ interface TerminalContextMenuState {
 function SshTerminalPane({
   sessionId,
   active,
+  homeDir,
+  onCwdDetected,
   onClosed,
   onNotify,
   onNewTerminal,
 }: {
   sessionId: string;
   active: boolean;
+  homeDir?: string;
+  onCwdDetected?: (cwd: string) => void;
   onClosed: (reason: string) => void;
   onNotify: (msg: string) => void;
   onNewTerminal: () => void;
@@ -133,6 +140,11 @@ function SshTerminalPane({
   const resizeTimerRef = useRef<number | null>(null);
   const activeRef = useRef(active);
   activeRef.current = active;
+  const homeDirRef = useRef(homeDir);
+  homeDirRef.current = homeDir;
+  const onCwdDetectedRef = useRef(onCwdDetected);
+  onCwdDetectedRef.current = onCwdDetected;
+  const lastCwdRef = useRef<string | null>(null);
   // 记录最近一次实际下发的终端尺寸，避免切换可见性时无意义重复发送 SIGWINCH 导致 bash 重绘提示符
   const lastSentSizeRef = useRef<{ cols: number; rows: number } | null>({ cols: 100, rows: 28 });
   const [contextMenu, setContextMenu] = useState<TerminalContextMenuState | null>(null);
@@ -290,10 +302,20 @@ function SshTerminalPane({
         resizeTimerRef.current = null;
       }
     };
+    const cwdDecoder = new TextDecoder("utf-8", { fatal: false });
     void oxiBridge
       .subscribeSshOutput(
         sessionId,
-        (chunk) => term.write(chunk),
+        (chunk) => {
+          term.write(chunk);
+          const text =
+            typeof chunk === "string" ? chunk : cwdDecoder.decode(chunk, { stream: true });
+          const detected = extractTerminalCwd(text, homeDirRef.current);
+          if (detected && detected !== lastCwdRef.current) {
+            lastCwdRef.current = detected;
+            onCwdDetectedRef.current?.(detected);
+          }
+        },
         (reason) => {
           term.writeln(`\r\n\x1b[33m[OxiHelm] ${reason}\x1b[0m`);
           onClosedRef.current(reason);
@@ -625,14 +647,21 @@ export function OpsWorkbench({
     Record<string, { path: string; entries: SftpFileEntry[] }>
   >({});
   const [loadingSftp, setLoadingSftp] = useState(false);
+  const [followTermCwd, setFollowTermCwd] = useState(true);
+  const cwdSyncTimerRef = useRef<number | null>(null);
 
-  // 在线编辑与传输弹窗
+  // 在线编辑、传输与重命名/权限弹窗
   const [editingFile, setEditingFile] = useState<{ path: string; content: string } | null>(null);
   const [transferModal, setTransferModal] = useState<{
     mode: "upload" | "download" | "mkdir";
     localPath: string;
     remotePath: string;
   } | null>(null);
+  const [entryActionModal, setEntryActionModal] = useState<
+    | { mode: "rename"; entry: SftpFileEntry; nextPath: string }
+    | { mode: "chmod"; entry: SftpFileEntry; octalMode: string }
+    | null
+  >(null);
 
   // 风控确认弹窗
   const [pendingRisk, setPendingRisk] = useState<{
@@ -785,9 +814,12 @@ export function OpsWorkbench({
   );
 
   const handleLoadSftp = useCallback(
-    async (pathOverride?: string) => {
-      if (!connection || !isSshCompatible(connection.kind)) return;
-      const connId = connection.id;
+    async (pathOverride?: string, connIdOverride?: string) => {
+      const targetConn = connIdOverride
+        ? connections.find((c) => c.id === connIdOverride)
+        : connection;
+      if (!targetConn || !isSshCompatible(targetConn.kind)) return;
+      const connId = targetConn.id;
       const targetPath = pathOverride ?? sftpByConn[connId]?.path ?? "";
       setLoadingSftp(true);
       setError(null);
@@ -803,8 +835,35 @@ export function OpsWorkbench({
         setLoadingSftp(false);
       }
     },
-    [connection, sftpByConn],
+    [connection, connections, sftpByConn],
   );
+
+  const handleTerminalCwdDetected = useCallback(
+    (connId: string, cwd: string) => {
+      if (!followTermCwd) return;
+      if (!connection || connection.id !== connId) return;
+      if (viewMode === "terminal") return;
+      const currentPath = sftpByConn[connId]?.path ?? "";
+      if (currentPath === cwd) return;
+      if (cwdSyncTimerRef.current !== null) {
+        window.clearTimeout(cwdSyncTimerRef.current);
+      }
+      cwdSyncTimerRef.current = window.setTimeout(() => {
+        cwdSyncTimerRef.current = null;
+        void handleLoadSftp(cwd, connId);
+      }, 260);
+    },
+    [followTermCwd, connection, viewMode, sftpByConn, handleLoadSftp],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (cwdSyncTimerRef.current !== null) {
+        window.clearTimeout(cwdSyncTimerRef.current);
+        cwdSyncTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const handleOpenTerminalForConn = useCallback(
     async (targetConn: ConnectionSummary, opts?: { onlyIfEmpty?: boolean }) => {
@@ -1017,6 +1076,110 @@ export function OpsWorkbench({
       await handleLoadSftp();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handlePickTransferLocalPath = async () => {
+    if (!transferModal || transferModal.mode === "mkdir") return;
+    try {
+      if (transferModal.mode === "upload") {
+        const picked = await oxiBridge.pickOpenFile({ title: "选择要上传的本地文件" });
+        if (!picked) return;
+        const baseName = picked.split(/[\\/]/).filter(Boolean).pop() ?? "";
+        setTransferModal((prev) => {
+          if (!prev) return prev;
+          const nextRemote =
+            baseName && prev.remotePath.endsWith("/")
+              ? `${prev.remotePath}${baseName}`
+              : prev.remotePath;
+          return { ...prev, localPath: picked, remotePath: nextRemote };
+        });
+      } else {
+        const remoteName = transferModal.remotePath.split("/").filter(Boolean).pop() || "download";
+        const picked = await oxiBridge.pickSaveFile({
+          title: "选择本地保存位置",
+          defaultName: remoteName,
+        });
+        if (!picked) return;
+        setTransferModal((prev) => (prev ? { ...prev, localPath: picked } : prev));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleEntryActionSubmit = async () => {
+    if (!connection || !entryActionModal) return;
+    setError(null);
+    if (entryActionModal.mode === "rename") {
+      const nextPath = entryActionModal.nextPath.trim();
+      if (!nextPath || nextPath === entryActionModal.entry.path) {
+        setEntryActionModal(null);
+        return;
+      }
+      const req: RiskAssessInput = {
+        domain: "shell",
+        command: `mv ${entryActionModal.entry.path} ${nextPath}`,
+        env: connection.env,
+        targetName: connection.name,
+      };
+      const assessment = await oxiBridge.assessCommandRisk(req);
+      const oldPath = entryActionModal.entry.path;
+      setEntryActionModal(null);
+      setPendingRisk({
+        req,
+        assessment,
+        run: async (phrase) => {
+          try {
+            await oxiBridge.sftpRename({
+              connectionId: connection.id,
+              oldPath,
+              newPath: nextPath,
+              confirmed: true,
+              confirmPhrase: phrase ?? null,
+            });
+            onNotify(`已重命名为 ${nextPath}`);
+            await handleLoadSftp();
+          } catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+          }
+        },
+      });
+    } else {
+      const cleaned = entryActionModal.octalMode.trim().replace(/^0o?/i, "");
+      if (!/^[0-7]{3,4}$/.test(cleaned)) {
+        setError("请输入 3~4 位八进制权限值，例如 644 或 755");
+        return;
+      }
+      const modeVal = Number.parseInt(cleaned, 8);
+      const targetPath = entryActionModal.entry.path;
+      const req: RiskAssessInput = {
+        domain: "shell",
+        command: `chmod ${cleaned} ${targetPath}`,
+        env: connection.env,
+        targetName: connection.name,
+      };
+      const assessment = await oxiBridge.assessCommandRisk(req);
+      setEntryActionModal(null);
+      setPendingRisk({
+        req,
+        assessment,
+        run: async (phrase) => {
+          try {
+            await oxiBridge.sftpChmod({
+              connectionId: connection.id,
+              remotePath: targetPath,
+              mode: modeVal,
+              confirmed: true,
+              confirmPhrase: phrase ?? null,
+            });
+            onNotify(`已修改权限为 ${cleaned}`);
+            await handleLoadSftp();
+          } catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+          }
+        },
+      });
     }
   };
 
@@ -1568,28 +1731,37 @@ export function OpsWorkbench({
                       </span>
                     </div>
                     <div className="min-h-0 flex-1 p-1.5">
-                      {tabs.map((tab) => (
-                        <SshTerminalPane
-                          key={tab.sessionId}
-                          sessionId={tab.sessionId}
-                          active={
-                            isActive &&
-                            opsMode === "ssh" &&
-                            viewMode !== "sftp" &&
-                            tab.connectionId === connection.id &&
-                            activeTabId === tab.sessionId
-                          }
-                          onClosed={(reason) =>
-                            setTabs((prev) =>
-                              prev.map((t) =>
-                                t.sessionId === tab.sessionId ? { ...t, closedReason: reason } : t,
-                              ),
-                            )
-                          }
-                          onNotify={onNotify}
-                          onNewTerminal={() => void handleOpenTerminal()}
-                        />
-                      ))}
+                      {tabs.map((tab) => {
+                        const tabConn = connections.find((c) => c.id === tab.connectionId);
+                        return (
+                          <SshTerminalPane
+                            key={tab.sessionId}
+                            sessionId={tab.sessionId}
+                            active={
+                              isActive &&
+                              opsMode === "ssh" &&
+                              viewMode !== "sftp" &&
+                              tab.connectionId === connection.id &&
+                              activeTabId === tab.sessionId
+                            }
+                            homeDir={inferDefaultHomeDir(tabConn?.username)}
+                            onCwdDetected={(cwd) =>
+                              handleTerminalCwdDetected(tab.connectionId, cwd)
+                            }
+                            onClosed={(reason) =>
+                              setTabs((prev) =>
+                                prev.map((t) =>
+                                  t.sessionId === tab.sessionId
+                                    ? { ...t, closedReason: reason }
+                                    : t,
+                                ),
+                              )
+                            }
+                            onNotify={onNotify}
+                            onNewTerminal={() => void handleOpenTerminal()}
+                          />
+                        );
+                      })}
                     </div>
                   </div>
                 </div>
@@ -1619,6 +1791,18 @@ export function OpsWorkbench({
                       placeholder="/root"
                       className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-elevated/50 px-2.5 py-1 font-mono text-xs text-slate-100 outline-none focus:border-accent focus:bg-panel"
                     />
+                    <button
+                      type="button"
+                      title={followTermCwd ? "已开启：跟随终端目录切换" : "已暂停：点击跟随终端目录切换"}
+                      onClick={() => setFollowTermCwd((v) => !v)}
+                      className={`rounded-lg border p-1.5 transition ${
+                        followTermCwd
+                          ? "border-accent-border bg-accent-soft text-accent"
+                          : "border-slate-700 bg-panel text-slate-400 hover:bg-elevated"
+                      }`}
+                    >
+                      <Link2 className="h-3.5 w-3.5" />
+                    </button>
                     <button
                       type="button"
                       title="刷新目录"
@@ -1690,6 +1874,35 @@ export function OpsWorkbench({
                               {entry.isDir ? "DIR" : formatBytes(entry.size)}
                             </span>
                             <div className="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100">
+                              <button
+                                type="button"
+                                title="重命名 / 移动"
+                                onClick={() =>
+                                  setEntryActionModal({
+                                    mode: "rename",
+                                    entry,
+                                    nextPath: entry.path,
+                                  })
+                                }
+                                className="rounded p-1 text-slate-400 hover:bg-panel hover:text-slate-100"
+                              >
+                                <Pencil className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                title={`修改权限（当前 ${entry.permissions}）`}
+                                onClick={() => {
+                                  const m = entry.permissions.match(/\((\d{3,4})\)/);
+                                  setEntryActionModal({
+                                    mode: "chmod",
+                                    entry,
+                                    octalMode: m?.[1] ?? (entry.isDir ? "755" : "644"),
+                                  });
+                                }}
+                                className="rounded p-1 text-slate-400 hover:bg-panel hover:text-slate-100"
+                              >
+                                <ShieldCheck className="h-3 w-3" />
+                              </button>
                               {!entry.isDir && (
                                 <button
                                   type="button"
@@ -1732,7 +1945,7 @@ export function OpsWorkbench({
           hidden={opsMode !== "docker"}
           className={opsMode === "docker" ? "flex min-h-0 flex-1 flex-col overflow-hidden" : "hidden"}
         >
-          <DockerPanel onNotify={onNotify} />
+          <DockerPanel sshConnections={sshOnlyConnections} onNotify={onNotify} />
         </div>
       )}
       {(opsMode === "sites" || mountedOpsModes.sites) && (
@@ -1847,15 +2060,25 @@ export function OpsWorkbench({
             {transferModal.mode !== "mkdir" && (
               <div>
                 <label className="mb-1 block text-[11px] text-slate-400">本地文件路径</label>
-                <input
-                  type="text"
-                  value={transferModal.localPath}
-                  onChange={(e) =>
-                    setTransferModal({ ...transferModal, localPath: e.target.value })
-                  }
-                  placeholder="例如：D:\data\config.yaml"
-                  className="w-full rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
-                />
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={transferModal.localPath}
+                    onChange={(e) =>
+                      setTransferModal({ ...transferModal, localPath: e.target.value })
+                    }
+                    placeholder="例如：D:\data\config.yaml"
+                    className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handlePickTransferLocalPath()}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-elevated px-2.5 py-2 text-xs text-slate-200 hover:bg-panel"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    浏览
+                  </button>
+                </div>
               </div>
             )}
             <div>
@@ -1884,6 +2107,96 @@ export function OpsWorkbench({
                 className="rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-fg hover:bg-accent-hover"
               >
                 确定执行
+              </button>
+            </div>
+          </div>
+        </ModalBackdrop>
+      )}
+
+      {/* SFTP 重命名 / 修改权限弹窗 */}
+      {entryActionModal && (
+        <ModalBackdrop
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
+          onClose={() => setEntryActionModal(null)}
+        >
+          <div className="w-full max-w-md space-y-3 rounded-2xl border border-slate-800 bg-surface p-5 shadow-2xl">
+            <h3 className="text-sm font-bold text-slate-100">
+              {entryActionModal.mode === "rename"
+                ? `重命名 / 移动：${entryActionModal.entry.name}`
+                : `修改权限（chmod）：${entryActionModal.entry.name}`}
+            </h3>
+            {entryActionModal.mode === "rename" ? (
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-400">新远程路径</label>
+                <input
+                  type="text"
+                  value={entryActionModal.nextPath}
+                  onChange={(e) =>
+                    setEntryActionModal({ ...entryActionModal, nextPath: e.target.value })
+                  }
+                  onKeyDown={(e) => e.key === "Enter" && void handleEntryActionSubmit()}
+                  className="w-full rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                />
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                <div className="text-xs text-slate-400">
+                  当前权限：<code className="font-mono text-slate-200">{entryActionModal.entry.permissions}</code>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-slate-400">八进制权限值</label>
+                  <input
+                    type="text"
+                    value={entryActionModal.octalMode}
+                    onChange={(e) =>
+                      setEntryActionModal({ ...entryActionModal, octalMode: e.target.value })
+                    }
+                    onKeyDown={(e) => e.key === "Enter" && void handleEntryActionSubmit()}
+                    placeholder="例如：755 或 644"
+                    className="w-full rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                  />
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      ["644", "普通文件 644"],
+                      ["755", "可执行/目录 755"],
+                      ["600", "私钥/仅属主 600"],
+                      ["775", "组协作 775"],
+                    ] as const
+                  ).map(([code, label]) => (
+                    <button
+                      key={code}
+                      type="button"
+                      onClick={() =>
+                        setEntryActionModal({ ...entryActionModal, octalMode: code })
+                      }
+                      className={`rounded-lg border px-2 py-1 text-[11px] transition ${
+                        entryActionModal.octalMode === code
+                          ? "border-accent-border bg-accent-soft font-medium text-accent"
+                          : "border-slate-700 bg-panel text-slate-300 hover:bg-elevated"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEntryActionModal(null)}
+                className="rounded-lg border border-slate-700 bg-panel px-3 py-1.5 text-xs text-slate-300 hover:bg-elevated"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleEntryActionSubmit()}
+                className="rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-fg hover:bg-accent-hover"
+              >
+                提交变更
               </button>
             </div>
           </div>

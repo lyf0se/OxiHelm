@@ -37,13 +37,14 @@ use oxihelm_types::{
     RunTestSuiteInput, RuntimeDeleteServiceInput, RuntimeServiceActionInput,
     RuntimeServiceLogsResult, SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput,
     SaveIntranetTunnelInput, SaveManagedServiceInput, SaveMonitorChannelInput, SaveTotpInput,
-    SaveWebMonitorInput, SavedHttpRequest, ServiceTemplateItem, SftpDeleteInput, SftpListResult,
-    SftpWriteTextInput, SoftwareCatalogItem, SoftwareConfigFile, SoftwareInstallDirInfo,
-    SoftwareInstallInput, SoftwareInstallResult, SoftwareInstallTaskState, SoftwareLogsResult,
-    SshExecInput, SshExecResult, SshTerminalOpened, SshTestResult, SslCertInfo, TcpProbeResult,
-    TestSuiteRunResult, TotpAccountView, TotpCodeSnapshot, TotpEphemeralResult, UrlTimingResult,
-    VaultChangePasswordInput, VaultExportResult, VaultImportInput, VaultImportResult, VaultStatus,
-    WebMonitorSnapshot, WechatActionResult, WechatLaunchInput, WechatStatusInfo,
+    SaveWebMonitorInput, SavedHttpRequest, ServiceTemplateItem, SftpChmodInput, SftpDeleteInput,
+    SftpListResult, SftpRenameInput, SftpWriteTextInput, SoftwareCatalogItem, SoftwareConfigFile,
+    SoftwareInstallDirInfo, SoftwareInstallInput, SoftwareInstallResult, SoftwareInstallTaskState,
+    SoftwareLogsResult, SshExecInput, SshExecResult, SshTerminalOpened, SshTestResult, SslCertInfo,
+    TcpProbeResult, TestSuiteRunResult, TotpAccountView, TotpCodeSnapshot, TotpEphemeralResult,
+    UrlTimingResult, VaultChangePasswordInput, VaultExportResult, VaultImportInput,
+    VaultImportResult, VaultStatus, WebMonitorSnapshot, WechatActionResult, WechatLaunchInput,
+    WechatStatusInfo,
 };
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -1612,6 +1613,24 @@ async fn sftp_delete(state: State<'_, AppState>, input: SftpDeleteInput) -> Resu
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+async fn sftp_rename(state: State<'_, AppState>, input: SftpRenameInput) -> Result<(), String> {
+    state
+        .core
+        .sftp_rename(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sftp_chmod(state: State<'_, AppState>, input: SftpChmodInput) -> Result<(), String> {
+    state
+        .core
+        .sftp_chmod(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 // ---------------------------------------------------------------------------
 // BYOK AI 助手配置与对话 IPC 命令（Phase 1.2）
 // ---------------------------------------------------------------------------
@@ -2175,10 +2194,13 @@ async fn toolbox_url_timing(
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-async fn docker_overview(state: State<'_, AppState>) -> Result<DockerOverview, String> {
+async fn docker_overview(
+    state: State<'_, AppState>,
+    connection_id: Option<String>,
+) -> Result<DockerOverview, String> {
     state
         .core
-        .docker_overview()
+        .docker_overview_target(connection_id.as_deref())
         .await
         .map_err(|e| e.to_string())
 }
@@ -2188,10 +2210,24 @@ async fn docker_list_containers(
     state: State<'_, AppState>,
     include_all: bool,
     query: Option<String>,
+    connection_id: Option<String>,
 ) -> Result<Vec<DockerContainerSummary>, String> {
     state
         .core
-        .docker_list_containers(include_all, query.as_deref())
+        .docker_list_containers_target(include_all, query.as_deref(), connection_id.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn docker_inspect_container(
+    state: State<'_, AppState>,
+    container_id: String,
+    connection_id: Option<String>,
+) -> Result<String, String> {
+    state
+        .core
+        .docker_inspect_container(&container_id, connection_id.as_deref())
         .await
         .map_err(|e| e.to_string())
 }
@@ -2200,10 +2236,11 @@ async fn docker_list_containers(
 async fn docker_container_logs(
     state: State<'_, AppState>,
     input: DockerContainerLogsInput,
+    connection_id: Option<String>,
 ) -> Result<DockerContainerLogsResult, String> {
     state
         .core
-        .docker_container_logs(input)
+        .docker_container_logs_target(input, connection_id.as_deref())
         .await
         .map_err(|e| e.to_string())
 }
@@ -2212,10 +2249,11 @@ async fn docker_container_logs(
 async fn docker_container_action(
     state: State<'_, AppState>,
     input: DockerContainerActionInput,
+    connection_id: Option<String>,
 ) -> Result<String, String> {
     state
         .core
-        .docker_container_action(input)
+        .docker_container_action_target(input, connection_id.as_deref())
         .await
         .map_err(|e| e.to_string())
 }
@@ -2224,10 +2262,11 @@ async fn docker_container_action(
 async fn docker_list_images(
     state: State<'_, AppState>,
     query: Option<String>,
+    connection_id: Option<String>,
 ) -> Result<Vec<DockerImageSummary>, String> {
     state
         .core
-        .docker_list_images(query.as_deref())
+        .docker_list_images_target(query.as_deref(), connection_id.as_deref())
         .await
         .map_err(|e| e.to_string())
 }
@@ -2236,10 +2275,11 @@ async fn docker_list_images(
 async fn docker_remove_image(
     state: State<'_, AppState>,
     input: DockerRemoveImageInput,
+    connection_id: Option<String>,
 ) -> Result<String, String> {
     state
         .core
-        .docker_remove_image(input)
+        .docker_remove_image_target(input, connection_id.as_deref())
         .await
         .map_err(|e| e.to_string())
 }
@@ -2652,6 +2692,8 @@ pub fn run() {
             sftp_download_file,
             sftp_mkdir,
             sftp_delete,
+            sftp_rename,
+            sftp_chmod,
             ai_get_config,
             ai_save_config,
             ai_test_config,
@@ -2680,6 +2722,7 @@ pub fn run() {
             toolbox_url_timing,
             docker_overview,
             docker_list_containers,
+            docker_inspect_container,
             docker_container_logs,
             docker_container_action,
             docker_list_images,

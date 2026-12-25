@@ -858,6 +858,38 @@ pub struct SftpDeleteInput {
     pub confirm_phrase: Option<String>,
 }
 
+/// SFTP 重命名或移动远程文件/目录输入参数（强制经风控校验）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SftpRenameInput {
+    /// 目标 SSH 连接 ID。
+    pub connection_id: String,
+    /// 原远程路径。
+    pub old_path: String,
+    /// 目标新路径。
+    pub new_path: String,
+    /// 是否已确认变更。
+    pub confirmed: bool,
+    /// L2 确认口令（生产环境必填）。
+    pub confirm_phrase: Option<String>,
+}
+
+/// SFTP 修改远程文件或目录权限（chmod）输入参数（强制经风控校验）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SftpChmodInput {
+    /// 目标 SSH 连接 ID。
+    pub connection_id: String,
+    /// 目标远程路径。
+    pub remote_path: String,
+    /// Unix 权限位数值（如 `0o755` = 493，`0o644` = 420）。
+    pub mode: u32,
+    /// 是否已确认变更。
+    pub confirmed: bool,
+    /// L2 确认口令（生产环境必填）。
+    pub confirm_phrase: Option<String>,
+}
+
 /// 无代理远程主机资源监控快照。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1284,6 +1316,9 @@ pub struct DockerContainerSummary {
     pub ports: Vec<DockerPortMapping>,
     /// 挂载的网络名列表。
     pub networks: Vec<String>,
+    /// 所属 Docker Compose 项目名（来自 `com.docker.compose.project` 标签，可选）。
+    #[serde(default)]
+    pub compose_project: Option<String>,
 }
 
 /// Docker 本地镜像摘要。

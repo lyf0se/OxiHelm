@@ -430,6 +430,8 @@ vi.mock("../lib/bridge", () => ({
     sftpDownloadFile: vi.fn(async () => 128),
     sftpMkdir: vi.fn(async () => {}),
     sftpDelete: mocks.sftpDelete,
+    sftpRename: vi.fn(async () => {}),
+    sftpChmod: vi.fn(async () => {}),
     aiGetConfig: vi.fn(async () => ({ ...state.aiConfig })),
     aiSaveConfig: vi.fn(async (input) => {
       state.aiConfig = {
@@ -561,6 +563,9 @@ vi.mock("../lib/bridge", () => ({
       truncated: false,
       elapsedMs: 8,
     })),
+    dockerInspectContainer: vi.fn(async (containerId: string) =>
+      JSON.stringify({ Id: containerId, State: { Status: "running" } }, null, 2),
+    ),
     dockerContainerAction: mocks.dockerContainerAction,
     dockerListImages: vi.fn(async () => [
       {
