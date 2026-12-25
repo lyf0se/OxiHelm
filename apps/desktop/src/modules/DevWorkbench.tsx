@@ -9,8 +9,14 @@ import {
   Database,
   Download,
   Eye,
+  Filter,
+  Folder,
+  FolderOpen,
+  FolderTree,
   Hash,
+  History,
   Key,
+  List,
   Pencil,
   Play,
   PlugZap,
@@ -25,11 +31,28 @@ import {
   Unplug,
   X,
 } from "lucide-react";
+import { ModalBackdrop } from "../components/ModalBackdrop";
+import {
+  RedisKeyEditorModal,
+  type RedisKeyEditorSubmitPayload,
+} from "../components/RedisKeyEditorModal";
 import { RiskConfirmModal } from "../components/RiskConfirmModal";
 import { ConnectionBrandIcon } from "../components/SoftwareBrandIcon";
 import { TableRowEditorModal } from "../components/TableRowEditorModal";
 import { oxiBridge } from "../lib/bridge";
+import { createImeGate } from "../lib/ime";
 import { startPanelResizeDrag } from "../lib/resizeDrag";
+import {
+  appendSqlHistory,
+  clearSqlHistory,
+  deleteSqlHistoryItem,
+  loadSqlHistory,
+  type SqlHistoryEntry,
+} from "../lib/sqlHistory";
+import {
+  buildRedisKeyTree,
+  type RedisTreeNode,
+} from "./redisTree";
 import {
   buildBatchRowInsertStatements,
   buildBatchRowUpdateStatements,
@@ -550,6 +573,35 @@ export function DevWorkbench({
   const [showPendingSqlPreview, setShowPendingSqlPreview] = useState<Record<string, boolean>>({});
   const [committingTabId, setCommittingTabId] = useState<string | null>(null);
   const insertRowSeqRef = useRef(1);
+  const imeGateRef = useRef(createImeGate(180));
+
+  // SQL 查询历史（按连接持久化）
+  const [sqlHistoryOpen, setSqlHistoryOpen] = useState(false);
+  const [sqlHistoryQuery, setSqlHistoryQuery] = useState("");
+  const [sqlHistoryList, setSqlHistoryList] = useState<SqlHistoryEntry[]>([]);
+
+  // 表查看器当前页列值筛选（按 tabId -> colName -> 允许的值集合，空值记为 "__NULL__"）
+  const [colFiltersByTab, setColFiltersByTab] = useState<
+    Record<string, Record<string, string[]>>
+  >({});
+  const [activeColFilter, setActiveColFilter] = useState<{
+    tabId: string;
+    colName: string;
+    colIndex: number;
+    search: string;
+  } | null>(null);
+
+  // Redis 冒号分组树与图形化新增/编辑键状态
+  const [redisDisplayMode, setRedisDisplayMode] = useState<"tree" | "flat">("tree");
+  const [expandedRedisFolders, setExpandedRedisFolders] = useState<Record<string, boolean>>({});
+  const [redisEditor, setRedisEditor] = useState<{
+    mode: "create" | "edit";
+    conn: ConnectionSummary;
+    dbIndex: number;
+    detail?: RedisKeyDetail | null;
+  } | null>(null);
+  const [redisEditorSubmitting, setRedisEditorSubmitting] = useState(false);
+  const [redisEditorError, setRedisEditorError] = useState<string | null>(null);
 
   // 表数据行选中态（用于顶部「删除」按钮与右键菜单，无需占用额外操作列）
   const [selectedRowKeysByTab, setSelectedRowKeysByTab] = useState<Record<string, string[]>>({});
@@ -1049,6 +1101,7 @@ export function DevWorkbench({
   ) => {
     setRunningSql(true);
     setError(null);
+    const startedAt = Date.now();
     try {
       const res = await oxiBridge.dbExecuteQuery({
         connectionId: conn.id,
@@ -1058,12 +1111,38 @@ export function DevWorkbench({
         confirmPhrase: confirmPhrase ?? null,
       });
       setQueryResultByConn((prev) => ({ ...prev, [conn.id]: res }));
+      const nextHistory = appendSqlHistory({
+        connectionId: conn.id,
+        database: dbName.trim() || conn.database || "",
+        sql: targetSql,
+        elapsedMs: res.elapsedMs,
+        rowCount: res.rows.length,
+        affectedRows: res.affectedRows,
+        ok: true,
+      });
+      if (conn.id === connection?.id) {
+        setSqlHistoryList(nextHistory);
+      }
       onNotify(`${res.message}（${res.elapsedMs} ms）`);
       if (confirmed) {
         await loadSchemaForConn(conn, false);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const errMsg = err instanceof Error ? err.message : String(err);
+      setError(errMsg);
+      const nextHistory = appendSqlHistory({
+        connectionId: conn.id,
+        database: dbName.trim() || conn.database || "",
+        sql: targetSql,
+        elapsedMs: Date.now() - startedAt,
+        rowCount: 0,
+        affectedRows: 0,
+        ok: false,
+        errorMsg: errMsg,
+      });
+      if (conn.id === connection?.id) {
+        setSqlHistoryList(nextHistory);
+      }
     } finally {
       setRunningSql(false);
     }
@@ -1138,6 +1217,13 @@ export function DevWorkbench({
           delete next[tabId];
           return next;
         });
+        setColFiltersByTab((prev) => {
+          if (!prev[tabId]) return prev;
+          const next = { ...prev };
+          delete next[tabId];
+          return next;
+        });
+        setActiveColFilter((prev) => (prev && prev.tabId === tabId ? null : prev));
         setActiveInlineCell((prev) => (prev && prev.tabId === tabId ? null : prev));
       } catch (err) {
         updateTableTab(conn, tabId, (t) => ({ ...t, loading: false }));
@@ -1476,22 +1562,14 @@ export function DevWorkbench({
       const combinedSql = deleteSqls.map((d) => d.sql).join("\n");
 
       const executeDeleteBatch = async (confirmed: boolean, confirmPhrase?: string) => {
-        let totalAffected = 0;
-        let totalElapsed = 0;
-        let completed = 0;
         try {
-          for (const item of deleteSqls) {
-            const res = await oxiBridge.dbExecuteQuery({
-              connectionId: conn.id,
-              database: tab.database || null,
-              sql: item.sql,
-              confirmed,
-              confirmPhrase,
-            });
-            totalAffected += res.affectedRows;
-            totalElapsed += res.elapsedMs;
-            completed += 1;
-          }
+          const res = await oxiBridge.dbExecuteBatchTx({
+            connectionId: conn.id,
+            database: tab.database || null,
+            statements: deleteSqls.map((d) => d.sql),
+            confirmed,
+            confirmPhrase,
+          });
           setSelectedRowKeysByTab((prev) => {
             if (!prev[tab.id]) return prev;
             const next = { ...prev };
@@ -1499,18 +1577,12 @@ export function DevWorkbench({
             return next;
           });
           const skipNote = skippedCount > 0 ? `（另有 ${skippedCount} 行缺少定位条件未删除）` : "";
-          onNotify(`删除成功，共影响 ${totalAffected} 行（${totalElapsed} ms）${skipNote}`);
+          onNotify(
+            `删除成功（原子事务），共影响 ${res.totalAffectedRows} 行（${res.elapsedMs} ms）${skipNote}`,
+          );
           refreshTableTabById(conn, tab.id);
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          onNotify(
-            completed > 0
-              ? `已删除 ${completed} 行，后续行删除失败：${msg}`
-              : `删除失败：${msg}`,
-          );
-          if (completed > 0) {
-            refreshTableTabById(conn, tab.id);
-          }
+          onNotify(`删除失败：${err instanceof Error ? err.message : String(err)}`);
         }
       };
 
@@ -1877,76 +1949,14 @@ export function DevWorkbench({
 
       const executeBatch = async (confirmed: boolean, confirmPhrase?: string) => {
         setCommittingTabId(tab.id);
-        const succeededInsertIds = new Set<string>();
-        const succeededUpdateRows = new Set<number>();
-        let insertedAffected = 0;
-        let updatedAffected = 0;
-        let totalElapsed = 0;
-        let failedMessage: string | null = null;
-        let failedLabel = "";
-
         try {
-          for (const op of ops) {
-            try {
-              const res = await oxiBridge.dbExecuteQuery({
-                connectionId: conn.id,
-                database: tab.database || null,
-                sql: op.sql,
-                confirmed,
-                confirmPhrase,
-              });
-              totalElapsed += res.elapsedMs;
-              if (op.kind === "insert") {
-                succeededInsertIds.add(op.tempId);
-                insertedAffected += res.affectedRows || 1;
-              } else {
-                succeededUpdateRows.add(op.rowIndex);
-                updatedAffected += res.affectedRows;
-              }
-            } catch (err) {
-              failedLabel = op.label;
-              failedMessage = err instanceof Error ? err.message : String(err);
-              break;
-            }
-          }
-
-          if (failedMessage) {
-            if (succeededInsertIds.size > 0) {
-              setPendingInsertsByTab((prev) => {
-                const list = prev[tab.id];
-                if (!list) return prev;
-                const remaining = list.filter((r) => !succeededInsertIds.has(r.tempId));
-                const next = { ...prev };
-                if (remaining.length === 0) delete next[tab.id];
-                else next[tab.id] = remaining;
-                return next;
-              });
-            }
-            if (succeededUpdateRows.size > 0) {
-              setPendingEditsByTab((prev) => {
-                const cur = prev[tab.id];
-                if (!cur) return prev;
-                const remaining: Record<number, PendingRowEditsMap> = {};
-                for (const [k, v] of Object.entries(cur)) {
-                  const idx = Number(k);
-                  if (!succeededUpdateRows.has(idx)) {
-                    remaining[idx] = v;
-                  }
-                }
-                const next = { ...prev };
-                if (Object.keys(remaining).length === 0) delete next[tab.id];
-                else next[tab.id] = remaining;
-                return next;
-              });
-            }
-            const totalOk = succeededInsertIds.size + succeededUpdateRows.size;
-            onNotify(
-              totalOk > 0
-                ? `已提交 ${totalOk} 条，${failedLabel} 失败：${failedMessage}`
-                : `提交失败（${failedLabel}）：${failedMessage}`,
-            );
-            return;
-          }
+          const res = await oxiBridge.dbExecuteBatchTx({
+            connectionId: conn.id,
+            database: tab.database || null,
+            statements: ops.map((op) => op.sql),
+            confirmed,
+            confirmPhrase,
+          });
 
           setPendingInsertsByTab((prev) => {
             if (!prev[tab.id]) return prev;
@@ -1963,16 +1973,20 @@ export function DevWorkbench({
           setShowPendingSqlPreview((prev) => ({ ...prev, [tab.id]: false }));
 
           const parts: string[] = [];
-          if (succeededInsertIds.size > 0) parts.push(`新增 ${insertedAffected} 行`);
-          if (succeededUpdateRows.size > 0) {
-            parts.push(`更新 ${updatedAffected} 行（${updatePlan.totalChanges} 处修改）`);
+          if (insertItems.length > 0) parts.push(`新增 ${insertItems.length} 行`);
+          if (updatePlan.items.length > 0) {
+            parts.push(`更新 ${updatePlan.items.length} 行（${updatePlan.totalChanges} 处修改）`);
           }
           const skippedNote =
             updatePlan.errors.length > 0
               ? `（另有 ${updatePlan.errors.length} 行缺少定位条件未提交）`
               : "";
-          onNotify(`提交成功：${parts.join("，")}（${totalElapsed} ms）${skippedNote}`);
+          onNotify(
+            `提交成功（原子事务）：${parts.join("，")}，共影响 ${res.totalAffectedRows} 行（${res.elapsedMs} ms）${skippedNote}`,
+          );
           refreshTableTabById(conn, tab.id);
+        } catch (err) {
+          onNotify(`提交失败（已自动回滚）：${err instanceof Error ? err.message : String(err)}`);
         } finally {
           setCommittingTabId(null);
         }
@@ -2255,6 +2269,15 @@ export function DevWorkbench({
     await executeRedisDirect(cmdText, false);
   };
 
+  // 同步当前活跃连接的 SQL 查询历史列表
+  useEffect(() => {
+    if (!connection || connection.kind === "redis") {
+      setSqlHistoryList([]);
+      return;
+    }
+    setSqlHistoryList(loadSqlHistory(connection.id));
+  }, [connection]);
+
   const handleSelectRedisKey = async (key: string) => {
     if (!connection) return;
     const connId = connection.id;
@@ -2274,6 +2297,130 @@ export function DevWorkbench({
       setError(err instanceof Error ? err.message : String(err));
     }
   };
+
+  /** 提交 Redis 图形化新增或编辑键（经 Rust 风控确认后写入并刷新列表与详情）。 */
+  const handleSubmitRedisKeyEditor = useCallback(
+    async (payload: RedisKeyEditorSubmitPayload) => {
+      if (!redisEditor) return;
+      const snapshot = redisEditor;
+      setRedisEditorError(null);
+
+      const cmdSummary =
+        payload.keyType === "hash"
+          ? `HSET ${payload.key} ...`
+          : payload.keyType === "list"
+            ? `RPUSH ${payload.key} ...`
+            : payload.keyType === "set"
+              ? `SADD ${payload.key} ...`
+              : payload.keyType === "zset"
+                ? `ZADD ${payload.key} ...`
+                : `SET ${payload.key} ...`;
+
+      const executeSave = async (confirmed: boolean, confirmPhrase?: string) => {
+        setRedisEditorSubmitting(true);
+        setRedisEditorError(null);
+        try {
+          const detail = await oxiBridge.redisSaveKey({
+            connectionId: snapshot.conn.id,
+            db: snapshot.dbIndex,
+            key: payload.key,
+            keyType: payload.keyType,
+            value: payload.value,
+            ttlSecs: payload.ttlSecs,
+            preserveTtl: payload.preserveTtl,
+            confirmed,
+            confirmPhrase,
+          });
+          setRedisEditor(null);
+          setSelectedRedisKeyByConn((prev) => ({ ...prev, [snapshot.conn.id]: detail }));
+          if (detail.decodedValue !== undefined && detail.decodedValue !== null) {
+            setRedisViewMode("decoded");
+          } else {
+            setRedisViewMode("text");
+          }
+          onNotify(
+            snapshot.mode === "create"
+              ? `已新增 Redis 键 ${payload.key}`
+              : `已更新 Redis 键 ${payload.key}`,
+          );
+          await handleScanRedisForConn(snapshot.conn, snapshot.dbIndex, {
+            refreshKeyspace: true,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setRedisEditorError(msg);
+          onNotify(`保存 Redis 键失败：${msg}`);
+        } finally {
+          setRedisEditorSubmitting(false);
+        }
+      };
+
+      const req: RiskAssessInput = {
+        domain: "redis",
+        command: cmdSummary,
+        env: snapshot.conn.env,
+        targetName: snapshot.conn.name,
+      };
+      try {
+        const assessment = await oxiBridge.assessCommandRisk(req);
+        if (assessment.requiresConfirmation) {
+          setPendingRisk({
+            req,
+            assessment,
+            run: (phrase) => executeSave(true, phrase),
+          });
+          return;
+        }
+        await executeSave(false);
+      } catch (err) {
+        setRedisEditorError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [redisEditor, onNotify],
+  );
+
+  /** 图形化删除指定 Redis 键（强制经 Rust 服务端风控复核并刷新键列表）。 */
+  const handleDeleteRedisKey = useCallback(
+    async (conn: ConnectionSummary, dbIndex: number, key: string) => {
+      const executeDelete = async (confirmed: boolean, confirmPhrase?: string) => {
+        try {
+          await oxiBridge.redisDeleteKey({
+            connectionId: conn.id,
+            db: dbIndex,
+            key,
+            confirmed,
+            confirmPhrase,
+          });
+          setSelectedRedisKeyByConn((prev) => {
+            if (prev[conn.id]?.key !== key) return prev;
+            return { ...prev, [conn.id]: null };
+          });
+          onNotify(`已删除 Redis 键 ${key}`);
+          await handleScanRedisForConn(conn, dbIndex, { refreshKeyspace: true });
+        } catch (err) {
+          onNotify(`删除 Redis 键失败：${err instanceof Error ? err.message : String(err)}`);
+        }
+      };
+
+      const req: RiskAssessInput = {
+        domain: "redis",
+        command: `DEL ${key}`,
+        env: conn.env,
+        targetName: conn.name,
+      };
+      const assessment = await oxiBridge.assessCommandRisk(req);
+      if (assessment.requiresConfirmation) {
+        setPendingRisk({
+          req,
+          assessment,
+          run: (phrase) => executeDelete(true, phrase),
+        });
+        return;
+      }
+      await executeDelete(false);
+    },
+    [onNotify],
+  );
 
   const completionInfo = useMemo(() => {
     const activeAuto = dbPrefs.autoComplete && !suggestDismissed;
@@ -2584,6 +2731,22 @@ export function DevWorkbench({
     const selectedKeys = selectedRowKeysByTab[tab.id] ?? [];
     const selectedKeySet = new Set(selectedKeys);
     const selectedCount = selectedKeys.length;
+    const tabColFilters = colFiltersByTab[tab.id] ?? {};
+    const activeColFilterEntries = Object.entries(tabColFilters).filter(
+      ([, vals]) => vals.length > 0,
+    );
+    const cellToFilterToken = (val: unknown): string =>
+      val === null || val === undefined ? "__NULL__" : formatCellValue(val);
+    const indexedRows = (tab.result?.rows ?? [])
+      .map((row, rIdx) => ({ row, rIdx }))
+      .filter(({ row }) => {
+        if (activeColFilterEntries.length === 0) return true;
+        return activeColFilterEntries.every(([colName, allowed]) => {
+          const idx = gridColumns.indexOf(colName);
+          if (idx < 0) return true;
+          return allowed.includes(cellToFilterToken(row[idx]));
+        });
+      });
 
     return (
       <div
@@ -2722,8 +2885,10 @@ export function DevWorkbench({
                   onChange={(e) =>
                     updateTableTab(conn, tab.id, (t) => ({ ...t, whereClause: e.target.value }))
                   }
+                  onCompositionStart={() => imeGateRef.current.onCompositionStart()}
+                  onCompositionEnd={() => imeGateRef.current.onCompositionEnd()}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") {
+                    if (e.key === "Enter" && !imeGateRef.current.isComposingOrRecent(e)) {
                       const next = { ...tab, page: 1 };
                       updateTableTab(conn, tab.id, () => next);
                       void runTableQuery(conn, next);
@@ -2744,8 +2909,10 @@ export function DevWorkbench({
                   onChange={(e) =>
                     updateTableTab(conn, tab.id, (t) => ({ ...t, orderByClause: e.target.value }))
                   }
+                  onCompositionStart={() => imeGateRef.current.onCompositionStart()}
+                  onCompositionEnd={() => imeGateRef.current.onCompositionEnd()}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") {
+                    if (e.key === "Enter" && !imeGateRef.current.isComposingOrRecent(e)) {
                       const next = { ...tab, page: 1 };
                       updateTableTab(conn, tab.id, () => next);
                       void runTableQuery(conn, next);
@@ -2918,6 +3085,142 @@ export function DevWorkbench({
               </div>
             )}
 
+            {/* 当前页列值筛选状态条与弹出筛选器 */}
+            {(activeColFilterEntries.length > 0 ||
+              (activeColFilter && activeColFilter.tabId === tab.id)) && (
+              <div className="shrink-0 space-y-2 border-b border-slate-800 bg-elevated/30 px-4 py-2 text-xs">
+                {activeColFilterEntries.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-slate-500">
+                      当前页列筛选（命中 {indexedRows.length} / {tab.result?.rows.length ?? 0} 行）：
+                    </span>
+                    {activeColFilterEntries.map(([colName, vals]) => (
+                      <span
+                        key={colName}
+                        className="inline-flex items-center gap-1 rounded-full border border-accent-border bg-accent-soft px-2 py-0.5 font-mono text-[10px] text-accent"
+                      >
+                        <span>
+                          {colName}: {vals.length} 项
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`清除 ${colName} 列筛选`}
+                          onClick={() =>
+                            setColFiltersByTab((prev) => {
+                              const cur = { ...(prev[tab.id] ?? {}) };
+                              delete cur[colName];
+                              return { ...prev, [tab.id]: cur };
+                            })
+                          }
+                          className="rounded-full p-0.5 hover:bg-panel/60"
+                        >
+                          <X className="h-2.5 w-2.5" />
+                        </button>
+                      </span>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setColFiltersByTab((prev) => {
+                          const next = { ...prev };
+                          delete next[tab.id];
+                          return next;
+                        });
+                        setActiveColFilter(null);
+                      }}
+                      className="ml-1 text-[11px] text-slate-400 underline-offset-2 hover:text-slate-100 hover:underline"
+                    >
+                      清除全部
+                    </button>
+                  </div>
+                )}
+
+                {activeColFilter && activeColFilter.tabId === tab.id && (() => {
+                  const counts = new Map<string, number>();
+                  for (const r of tab.result?.rows ?? []) {
+                    const tok = cellToFilterToken(r[activeColFilter.colIndex]);
+                    counts.set(tok, (counts.get(tok) ?? 0) + 1);
+                  }
+                  const searchLower = activeColFilter.search.trim().toLowerCase();
+                  const distinct = Array.from(counts.entries())
+                    .sort((a, b) => b[1] - a[1])
+                    .filter(([tok]) => {
+                      if (!searchLower) return true;
+                      const label = tok === "__NULL__" ? "null" : tok.toLowerCase();
+                      return label.includes(searchLower);
+                    })
+                    .slice(0, 60);
+                  const selectedSet = new Set(tabColFilters[activeColFilter.colName] ?? []);
+                  const toggleVal = (tok: string) => {
+                    setColFiltersByTab((prev) => {
+                      const curTab = { ...(prev[tab.id] ?? {}) };
+                      const curVals = curTab[activeColFilter.colName] ?? [];
+                      const nextVals = curVals.includes(tok)
+                        ? curVals.filter((v) => v !== tok)
+                        : [...curVals, tok];
+                      if (nextVals.length === 0) {
+                        delete curTab[activeColFilter.colName];
+                      } else {
+                        curTab[activeColFilter.colName] = nextVals;
+                      }
+                      return { ...prev, [tab.id]: curTab };
+                    });
+                  };
+                  return (
+                    <div className="rounded-xl border border-slate-700 bg-surface p-2.5 shadow-md">
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <span className="font-mono text-[11px] font-semibold text-slate-200">
+                          筛选列：{activeColFilter.colName}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={activeColFilter.search}
+                            onChange={(e) =>
+                              setActiveColFilter((prev) =>
+                                prev ? { ...prev, search: e.target.value } : prev,
+                              )
+                            }
+                            placeholder="搜索候选值..."
+                            className="w-40 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-[11px] text-slate-100 outline-none focus:border-accent"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setActiveColFilter(null)}
+                            className="rounded p-1 text-slate-400 hover:bg-elevated hover:text-slate-100"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
+                        {distinct.map(([tok, cnt]) => {
+                          const checked = selectedSet.has(tok);
+                          return (
+                            <button
+                              key={tok}
+                              type="button"
+                              onClick={() => toggleVal(tok)}
+                              className={`inline-flex max-w-[220px] items-center gap-1.5 rounded-lg border px-2 py-0.5 font-mono text-[11px] transition ${
+                                checked
+                                  ? "border-accent bg-accent-soft font-semibold text-accent"
+                                  : "border-slate-700 bg-panel text-slate-300 hover:bg-elevated"
+                              }`}
+                            >
+                              <span className="truncate">
+                                {tok === "__NULL__" ? "NULL" : tok || '""'}
+                              </span>
+                              <span className="shrink-0 text-[10px] opacity-65">({cnt})</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
+
             {/* 数据网格 */}
             <div className="flex-1 overflow-auto">
               {tab.loading && !tab.result && gridColumns.length === 0 ? (
@@ -2936,6 +3239,7 @@ export function DevWorkbench({
                         const meta = colMetaMap.get(col);
                         const typeLabel =
                           meta?.dataType || inferColumnType(tab.result?.rows ?? [], colIdx);
+                        const hasColFilter = (tabColFilters[col]?.length ?? 0) > 0;
                         return (
                           <th
                             key={col}
@@ -2943,18 +3247,40 @@ export function DevWorkbench({
                             title={`${col} (${typeLabel})，点击切换升/降序`}
                             className="cursor-pointer select-none whitespace-nowrap border-b border-r border-slate-800 bg-elevated px-3 py-2 font-semibold hover:bg-panel/80"
                           >
-                            <div className="flex flex-col leading-tight">
-                              <span className="inline-flex items-center gap-1">
-                                {meta?.isPrimaryKey && (
-                                  <Hash className="h-3 w-3 shrink-0 text-amber-400" />
-                                )}
-                                <span>{col}</span>
-                              </span>
-                              {dbPrefs.showColumnTypes && (
-                                <span className="mt-0.5 text-[10px] font-normal text-slate-500">
-                                  {typeLabel}
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex flex-col leading-tight">
+                                <span className="inline-flex items-center gap-1">
+                                  {meta?.isPrimaryKey && (
+                                    <Hash className="h-3 w-3 shrink-0 text-amber-400" />
+                                  )}
+                                  <span>{col}</span>
                                 </span>
-                              )}
+                                {dbPrefs.showColumnTypes && (
+                                  <span className="mt-0.5 text-[10px] font-normal text-slate-500">
+                                    {typeLabel}
+                                  </span>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                aria-label={`筛选列 ${col}`}
+                                title={`按当前页 ${col} 列值快速筛选`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setActiveColFilter((prev) =>
+                                    prev && prev.tabId === tab.id && prev.colName === col
+                                      ? null
+                                      : { tabId: tab.id, colName: col, colIndex: colIdx, search: "" },
+                                  );
+                                }}
+                                className={`mt-0.5 shrink-0 rounded p-0.5 transition ${
+                                  hasColFilter
+                                    ? "bg-accent-soft text-accent"
+                                    : "text-slate-500 hover:bg-panel hover:text-slate-200"
+                                }`}
+                              >
+                                <Filter className="h-3 w-3" />
+                              </button>
                             </div>
                           </th>
                         );
@@ -3296,7 +3622,7 @@ export function DevWorkbench({
                       );
                     })}
 
-                    {(tab.result?.rows.length ?? 0) === 0 && effectiveInserts.length === 0 ? (
+                    {indexedRows.length === 0 && effectiveInserts.length === 0 ? (
                       <tr>
                         <td
                           colSpan={gridColumns.length + 1}
@@ -3304,9 +3630,11 @@ export function DevWorkbench({
                         >
                           <div className="flex flex-col items-center justify-center gap-2.5">
                             <span>
-                              {hasFilter ? "当前筛选条件下暂无记录" : "当前数据表暂无记录"}
+                              {hasFilter || activeColFilterEntries.length > 0
+                                ? "当前筛选条件下暂无记录"
+                                : "当前数据表暂无记录"}
                             </span>
-                            {!tab.isView && !hasFilter && (
+                            {!tab.isView && !hasFilter && activeColFilterEntries.length === 0 && (
                               <button
                                 type="button"
                                 onClick={() => void handleOpenInsertRow(conn, tab)}
@@ -3320,7 +3648,7 @@ export function DevWorkbench({
                         </td>
                       </tr>
                     ) : (
-                      (tab.result?.rows ?? []).map((row, rIdx) => {
+                      indexedRows.map(({ row, rIdx }) => {
                         const rowNo = (tab.page - 1) * tab.pageSize + rIdx + 1;
                         const rowKey = `row:${rIdx}`;
                         const isRowSelected = selectedKeySet.has(rowKey);
@@ -4206,6 +4534,22 @@ export function DevWorkbench({
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
+                    onClick={() => {
+                      setRedisEditorError(null);
+                      setRedisEditor({
+                        mode: "create",
+                        conn: connection,
+                        dbIndex: activeRedisDb,
+                        detail: null,
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-accent-fg hover:bg-accent-hover"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>新增键</span>
+                  </button>
+                  <button
+                    type="button"
                     disabled={testing}
                     onClick={() => void openConnection(connection)}
                     className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-elevated disabled:opacity-50"
@@ -4230,32 +4574,72 @@ export function DevWorkbench({
               </div>
               <div className="flex min-h-0 flex-1 overflow-hidden">
                 <div className="flex w-72 shrink-0 flex-col border-r border-slate-800 bg-panel">
-                  <div className="flex gap-1.5 border-b border-slate-800 p-2.5">
-                    <input
-                      type="text"
-                      value={redisPattern}
-                      onChange={(e) => setRedisPattern(e.target.value)}
-                      onKeyDown={(e) =>
-                        e.key === "Enter" &&
-                        void handleScanRedisForConn(connection, activeRedisDb, {
-                          refreshKeyspace: true,
-                        })
-                      }
-                      placeholder="SCAN 模式，如 user:*"
-                      className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-elevated/50 px-2.5 py-1 font-mono text-xs text-slate-100 outline-none focus:border-accent focus:bg-panel"
-                    />
-                    <button
-                      type="button"
-                      disabled={scanningRedis}
-                      onClick={() =>
-                        void handleScanRedisForConn(connection, activeRedisDb, {
-                          refreshKeyspace: true,
-                        })
-                      }
-                      className="rounded-lg border border-accent-border bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent hover:brightness-95"
-                    >
-                      扫描
-                    </button>
+                  <div className="space-y-1.5 border-b border-slate-800 p-2.5">
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={redisPattern}
+                        onChange={(e) => setRedisPattern(e.target.value)}
+                        onCompositionStart={() => imeGateRef.current.onCompositionStart()}
+                        onCompositionEnd={() => imeGateRef.current.onCompositionEnd()}
+                        onKeyDown={(e) =>
+                          e.key === "Enter" &&
+                          !imeGateRef.current.isComposingOrRecent(e) &&
+                          void handleScanRedisForConn(connection, activeRedisDb, {
+                            refreshKeyspace: true,
+                          })
+                        }
+                        placeholder="SCAN 模式，如 user:*"
+                        className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-elevated/50 px-2.5 py-1 font-mono text-xs text-slate-100 outline-none focus:border-accent focus:bg-panel"
+                      />
+                      <button
+                        type="button"
+                        disabled={scanningRedis}
+                        onClick={() =>
+                          void handleScanRedisForConn(connection, activeRedisDb, {
+                            refreshKeyspace: true,
+                          })
+                        }
+                        className="rounded-lg border border-accent-border bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent hover:brightness-95"
+                      >
+                        扫描
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-slate-500">
+                      <span>共 {redisKeys.length} 个键</span>
+                      <div
+                        role="group"
+                        aria-label="Redis 键列表视图切换"
+                        className="inline-flex rounded-md border border-slate-800 bg-elevated/60 p-0.5"
+                      >
+                        <button
+                          type="button"
+                          title="按冒号命名空间分组展示"
+                          onClick={() => setRedisDisplayMode("tree")}
+                          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+                            redisDisplayMode === "tree"
+                              ? "bg-panel text-accent shadow-2xs"
+                              : "text-slate-400 hover:text-slate-100"
+                          }`}
+                        >
+                          <FolderTree className="h-3 w-3" />
+                          <span>分组树</span>
+                        </button>
+                        <button
+                          type="button"
+                          title="平铺列表展示"
+                          onClick={() => setRedisDisplayMode("flat")}
+                          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+                            redisDisplayMode === "flat"
+                              ? "bg-panel text-accent shadow-2xs"
+                              : "text-slate-400 hover:text-slate-100"
+                          }`}
+                        >
+                          <List className="h-3 w-3" />
+                          <span>列表</span>
+                        </button>
+                      </div>
+                    </div>
                   </div>
                   <div className="flex-1 space-y-0.5 overflow-y-auto p-2">
                     {redisKeys.length === 0 ? (
@@ -4313,6 +4697,84 @@ export function DevWorkbench({
                           <div>双击连接或点击「扫描」浏览键空间</div>
                         )}
                       </div>
+                    ) : redisDisplayMode === "tree" ? (
+                      (() => {
+                        const treeNodes = buildRedisKeyTree(redisKeys);
+                        const renderNodes = (nodes: RedisTreeNode[], depth = 0) =>
+                          nodes.map((node) => {
+                            if (node.kind === "folder") {
+                              const folderStateKey = `${connection.id}:${activeRedisDb}:${node.id}`;
+                              const isExpanded = Boolean(expandedRedisFolders[folderStateKey]);
+                              return (
+                                <div key={node.id}>
+                                  <button
+                                    type="button"
+                                    style={{ paddingLeft: `${8 + depth * 12}px` }}
+                                    onClick={() =>
+                                      setExpandedRedisFolders((prev) => ({
+                                        ...prev,
+                                        [folderStateKey]: !prev[folderStateKey],
+                                      }))
+                                    }
+                                    className="flex w-full items-center justify-between gap-1.5 rounded-lg py-1.5 pr-2 text-left text-xs text-slate-300 transition hover:bg-elevated hover:text-slate-100"
+                                  >
+                                    <span className="flex min-w-0 items-center gap-1.5">
+                                      {isExpanded ? (
+                                        <ChevronDown className="h-3 w-3 shrink-0 text-slate-500" />
+                                      ) : (
+                                        <ChevronRight className="h-3 w-3 shrink-0 text-slate-500" />
+                                      )}
+                                      {isExpanded ? (
+                                        <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                                      ) : (
+                                        <Folder className="h-3.5 w-3.5 shrink-0 text-amber-400/80" />
+                                      )}
+                                      <span className="truncate font-mono font-medium">
+                                        {node.label}
+                                      </span>
+                                    </span>
+                                    <span className="shrink-0 rounded-full bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-slate-500">
+                                      {node.keyCount}
+                                    </span>
+                                  </button>
+                                  {isExpanded && (
+                                    <div className="space-y-0.5">
+                                      {renderNodes(node.children, depth + 1)}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            }
+                            const item = node.entry;
+                            return (
+                              <button
+                                key={item.key}
+                                type="button"
+                                style={{ paddingLeft: `${10 + depth * 12}px` }}
+                                title={item.key}
+                                onClick={() => void handleSelectRedisKey(item.key)}
+                                className={`flex w-full items-center justify-between gap-2 rounded-lg py-1.5 pr-2 text-left text-xs transition ${
+                                  selectedRedisKey?.key === item.key
+                                    ? "bg-accent-soft font-medium text-accent"
+                                    : "text-slate-300 hover:bg-elevated"
+                                }`}
+                              >
+                                <span className="flex min-w-0 items-center gap-1.5">
+                                  <Key className="h-3 w-3 shrink-0 opacity-70" />
+                                  <span className="truncate font-mono">{node.label}</span>
+                                </span>
+                                <span
+                                  className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase ${
+                                    REDIS_TYPE_BADGE[item.keyType] ?? "bg-elevated text-slate-400"
+                                  }`}
+                                >
+                                  {item.keyType}
+                                </span>
+                              </button>
+                            );
+                          });
+                        return renderNodes(treeNodes);
+                      })()
                     ) : (
                       redisKeys.map((item) => (
                         <button
@@ -4467,6 +4929,40 @@ export function DevWorkbench({
                                 >
                                   <Copy className="h-3 w-3" />
                                   <span>复制</span>
+                                </button>
+                                {["string", "hash", "list", "set", "zset"].includes(
+                                  selectedRedisKey.keyType.toLowerCase(),
+                                ) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setRedisEditorError(null);
+                                      setRedisEditor({
+                                        mode: "edit",
+                                        conn: connection,
+                                        dbIndex: activeRedisDb,
+                                        detail: selectedRedisKey,
+                                      });
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-[11px] text-slate-300 hover:bg-elevated hover:text-slate-100"
+                                  >
+                                    <Pencil className="h-3 w-3" />
+                                    <span>编辑</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleDeleteRedisKey(
+                                      connection,
+                                      activeRedisDb,
+                                      selectedRedisKey.key,
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-md border border-red-500/35 bg-red-500/10 px-2 py-0.5 text-[11px] text-red-400 hover:bg-red-500/20"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                  <span>删除</span>
                                 </button>
                                 <span className="font-mono text-[11px] text-slate-500">
                                   TTL：
@@ -4712,6 +5208,23 @@ export function DevWorkbench({
                         className="rounded-lg px-2.5 py-1 text-xs text-slate-400 hover:bg-elevated hover:text-slate-100"
                       >
                         清空
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSqlHistoryQuery("");
+                          setSqlHistoryOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-xs font-medium text-slate-300 hover:bg-elevated hover:text-slate-100"
+                      >
+                        <History className="h-3.5 w-3.5 text-slate-400" />
+                        <span>历史</span>
+                        {sqlHistoryList.length > 0 && (
+                          <span className="rounded-full bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                            {sqlHistoryList.length}
+                          </span>
+                        )}
                       </button>
                     </div>
 
@@ -5131,6 +5644,181 @@ export function DevWorkbench({
             })()
           )}
         </div>
+      )}
+
+      {sqlHistoryOpen && connection && (
+        <ModalBackdrop
+          onClose={() => setSqlHistoryOpen(false)}
+          className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="SQL 查询历史"
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[82vh] w-full max-w-[700px] flex-col overflow-hidden rounded-2xl border border-slate-800 bg-surface shadow-2xl"
+          >
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-5 py-3.5">
+              <div className="flex items-center gap-2">
+                <History className="h-4 w-4 text-accent" />
+                <h3 className="text-sm font-bold text-slate-100">
+                  SQL 查询历史 · {connection.name}
+                </h3>
+                <span className="rounded-full bg-elevated px-2 py-0.5 font-mono text-[10px] text-slate-400">
+                  {sqlHistoryList.length} 条
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                {sqlHistoryList.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSqlHistoryList(clearSqlHistory(connection.id))}
+                    className="rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-[11px] font-medium text-red-400 hover:bg-red-500/20"
+                  >
+                    清空历史
+                  </button>
+                )}
+                <button
+                  type="button"
+                  aria-label="关闭查询历史"
+                  onClick={() => setSqlHistoryOpen(false)}
+                  className="flex h-7 w-7 items-center justify-center rounded-full bg-elevated text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="border-b border-slate-800 bg-elevated/25 px-5 py-2.5">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+                <input
+                  type="text"
+                  value={sqlHistoryQuery}
+                  onChange={(e) => setSqlHistoryQuery(e.target.value)}
+                  placeholder="按 SQL 关键字或库名搜索历史记录..."
+                  className="w-full rounded-lg border border-slate-700 bg-panel py-1.5 pl-8 pr-3 text-xs text-slate-100 outline-none focus:border-accent"
+                />
+              </div>
+            </div>
+
+            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-5 py-3">
+              {(() => {
+                const q = sqlHistoryQuery.trim().toLowerCase();
+                const filtered = q
+                  ? sqlHistoryList.filter(
+                      (item) =>
+                        item.sql.toLowerCase().includes(q) ||
+                        item.database.toLowerCase().includes(q),
+                    )
+                  : sqlHistoryList;
+                if (filtered.length === 0) {
+                  return (
+                    <div className="py-12 text-center text-xs text-slate-500">
+                      {q ? "没有匹配的 SQL 历史记录" : "当前连接暂无执行历史"}
+                    </div>
+                  );
+                }
+                return filtered.map((item) => (
+                  <div
+                    key={item.id}
+                    className="rounded-xl border border-slate-800 bg-panel p-3 text-xs"
+                  >
+                    <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                            item.ok
+                              ? "bg-emerald-500/15 text-emerald-400"
+                              : "bg-red-500/15 text-red-400"
+                          }`}
+                        >
+                          {item.ok ? "成功" : "失败"}
+                        </span>
+                        {item.database && (
+                          <span className="rounded bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                            {item.database}
+                          </span>
+                        )}
+                        <span className="font-mono text-slate-500">{item.elapsedMs} ms</span>
+                        {item.ok && (
+                          <span className="text-slate-500">
+                            {item.rowCount > 0
+                              ? `${item.rowCount} 行`
+                              : `影响 ${item.affectedRows} 行`}
+                          </span>
+                        )}
+                        <span className="text-slate-500">
+                          {new Date(item.executedAt).toLocaleString()}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (activeTab?.kind === "query") {
+                              updateActiveSql(item.sql);
+                            } else {
+                              handleNewQueryTab(item.sql);
+                            }
+                            setSqlHistoryOpen(false);
+                          }}
+                          className="rounded-md border border-accent-border bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent hover:brightness-95"
+                        >
+                          填入编辑器
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleNewQueryTab(item.sql);
+                            setSqlHistoryOpen(false);
+                          }}
+                          className="rounded-md border border-slate-700 bg-surface px-2 py-0.5 text-[11px] text-slate-300 hover:bg-elevated"
+                        >
+                          新标签
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="删除历史项"
+                          onClick={() =>
+                            setSqlHistoryList(deleteSqlHistoryItem(connection.id, item.id))
+                          }
+                          className="rounded p-1 text-slate-500 hover:bg-red-500/15 hover:text-red-400"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                    <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-elevated/40 p-2 font-mono text-[11px] text-slate-200">
+                      {item.sql}
+                    </pre>
+                    {item.errorMsg && (
+                      <div className="mt-1 text-[11px] text-red-400">{item.errorMsg}</div>
+                    )}
+                  </div>
+                ));
+              })()}
+            </div>
+          </div>
+        </ModalBackdrop>
+      )}
+
+      {redisEditor && (
+        <RedisKeyEditorModal
+          mode={redisEditor.mode}
+          dbIndex={redisEditor.dbIndex}
+          initialDetail={redisEditor.detail}
+          submitting={redisEditorSubmitting}
+          error={redisEditorError}
+          onClose={() => {
+            if (!redisEditorSubmitting) {
+              setRedisEditor(null);
+              setRedisEditorError(null);
+            }
+          }}
+          onSubmit={(payload) => void handleSubmitRedisKeyEditor(payload)}
+        />
       )}
 
       {rowEditor && (

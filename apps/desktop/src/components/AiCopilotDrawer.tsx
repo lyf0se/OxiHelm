@@ -23,7 +23,13 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import {
+  buildRelevantSchemaPrompt,
+  extractAtTableMentions,
+  flattenSchemaTables,
+} from "../lib/aiSchemaContext";
 import { oxiBridge } from "../lib/bridge";
+import { createImeGate } from "../lib/ime";
 import { startPanelResizeDrag } from "../lib/resizeDrag";
 import {
   DB_PREFS_CHANGE_EVENT,
@@ -36,6 +42,8 @@ import type {
   AiConfigView,
   AiSuggestedAction,
   ConnectionSummary,
+  DbSchemaTree,
+  DbTableStructure,
   EnvironmentTag,
   RiskAssessInput,
   RiskAssessment,
@@ -224,6 +232,33 @@ export function AiCopilotDrawer({
   const [configLoaded, setConfigLoaded] = useState(false);
   const [showLoadingHint, setShowLoadingHint] = useState(false);
   const [dbPrefs, setDbPrefs] = useState<DbPreferences>(() => loadDbPreferences());
+  const imeGateRef = useRef(createImeGate(180));
+  const [schemaTreeByConn, setSchemaTreeByConn] = useState<Record<string, DbSchemaTree>>({});
+  const schemaStructCacheRef = useRef<Record<string, DbTableStructure>>({});
+
+  const isActiveSqlConn = Boolean(
+    activeConnection &&
+      (activeConnection.kind === "mysql" ||
+        activeConnection.kind === "mariadb" ||
+        activeConnection.kind === "postgres" ||
+        activeConnection.kind === "sqlite"),
+  );
+
+  /** 按需懒加载当前关系型数据库的对象树（仅在用户输入 `@` 或发起 AI 对话时触发，绝不静默建连）。 */
+  const ensureSchemaTree = async (conn: ConnectionSummary): Promise<DbSchemaTree | null> => {
+    const cached = schemaTreeByConn[conn.id];
+    if (cached) return cached;
+    try {
+      const tree = await oxiBridge.dbSchemaTree(conn.id);
+      if (tree) {
+        setSchemaTreeByConn((prev) => ({ ...prev, [conn.id]: tree }));
+        return tree;
+      }
+    } catch {
+      // 未连通或未解锁时静默忽略，不打扰正常对话
+    }
+    return null;
+  };
 
   // 延迟 150ms 显示配置加载提示，消除本地高速启动时的文字闪烁
   useEffect(() => {
@@ -364,11 +399,64 @@ export function AiCopilotDrawer({
     if (!textOverride) setPrompt("");
 
     try {
+      let mergedExtraContext = extraContext ?? null;
+      if (activeConnection && isActiveSqlConn) {
+        const tree = await ensureSchemaTree(activeConnection);
+        if (tree) {
+          const mentions = extractAtTableMentions(text);
+          if (mentions.length > 0) {
+            const allCands = flattenSchemaTables(tree, activeConnection.database);
+            const matchedCands = allCands
+              .filter((cand) =>
+                mentions.some(
+                  (m) =>
+                    cand.table.name.toLowerCase() === m ||
+                    cand.fullName.toLowerCase() === m ||
+                    cand.table.name.toLowerCase().includes(m),
+                ),
+              )
+              .slice(0, 3);
+            await Promise.all(
+              matchedCands.map(async (cand) => {
+                const key = `${cand.database}::${cand.table.name}`;
+                if (schemaStructCacheRef.current[key]) return;
+                try {
+                  const st = await oxiBridge.dbTableStructure(
+                    activeConnection.id,
+                    cand.database || null,
+                    cand.table.name,
+                  );
+                  if (st) {
+                    schemaStructCacheRef.current[key] = st;
+                  }
+                } catch {
+                  // 忽略单表结构拉取异常
+                }
+              }),
+            );
+          }
+
+          const { contextText } = buildRelevantSchemaPrompt({
+            prompt: text,
+            connectionName: activeConnection.name,
+            dialect: activeConnection.kind,
+            preferredDb: activeConnection.database,
+            schemaTree: tree,
+            structuresByKey: schemaStructCacheRef.current,
+          });
+          if (contextText) {
+            mergedExtraContext = mergedExtraContext
+              ? `${contextText}\n\n${mergedExtraContext}`
+              : contextText;
+          }
+        }
+      }
+
       const reply = await oxiBridge.aiChatStream(
         {
           messages: nextHistory.map((m) => ({ role: m.role, content: m.content })),
           connectionId: activeConnection?.id ?? null,
-          extraContext: extraContext ?? null,
+          extraContext: mergedExtraContext,
         },
         {
           streamId,
@@ -1289,19 +1377,83 @@ export function AiCopilotDrawer({
           </div>
 
           {/* 底部悬浮大圆角输入容器 */}
-          <div className={`shrink-0 px-4 pb-4 pt-2 ${isPage ? "mx-auto w-full max-w-2xl" : ""}`}>
+          <div className={`relative shrink-0 px-4 pb-4 pt-2 ${isPage ? "mx-auto w-full max-w-2xl" : ""}`}>
+            {(() => {
+              if (!activeConnection || !isActiveSqlConn) return null;
+              const atMatch = prompt.match(/(?:^|\s)@([a-zA-Z0-9_.-]*)$/);
+              if (!atMatch) return null;
+              const prefix = atMatch[1].toLowerCase();
+              const allTables = flattenSchemaTables(
+                schemaTreeByConn[activeConnection.id],
+                activeConnection.database,
+              );
+              const suggestions = allTables
+                .filter(
+                  (t) =>
+                    !prefix ||
+                    t.table.name.toLowerCase().includes(prefix) ||
+                    t.fullName.toLowerCase().includes(prefix),
+                )
+                .slice(0, 8);
+              if (suggestions.length === 0) return null;
+              return (
+                <div className="mb-1.5 max-h-44 overflow-y-auto rounded-xl border border-slate-700 bg-surface p-1 shadow-lg">
+                  <div className="px-2 py-1 text-[10px] font-medium text-slate-500">
+                    选择表名注入精确字段结构
+                  </div>
+                  {suggestions.map((item) => (
+                    <button
+                      key={item.fullName}
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setPrompt((prev) =>
+                          prev.replace(/(^|\s)@[a-zA-Z0-9_.-]*$/, `$1@${item.table.name} `),
+                        );
+                      }}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-slate-200 hover:bg-accent-soft hover:text-accent"
+                    >
+                      <span className="truncate font-mono">{item.table.name}</span>
+                      <span className="shrink-0 font-mono text-[10px] text-slate-500">
+                        {item.database}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              );
+            })()}
             <div className="overflow-hidden rounded-2xl border border-slate-700 bg-surface shadow-xs transition focus-within:border-accent">
               <textarea
                 rows={isPage ? 3 : 2}
                 value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setPrompt(val);
+                  if (
+                    activeConnection &&
+                    isActiveSqlConn &&
+                    /(?:^|\s)@[a-zA-Z0-9_.-]*$/.test(val)
+                  ) {
+                    void ensureSchemaTree(activeConnection);
+                  }
+                }}
+                onCompositionStart={() => imeGateRef.current.onCompositionStart()}
+                onCompositionEnd={() => imeGateRef.current.onCompositionEnd()}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  if (
+                    e.key === "Enter" &&
+                    !e.shiftKey &&
+                    !imeGateRef.current.isComposingOrRecent(e)
+                  ) {
                     e.preventDefault();
                     if (!sending) void sendChat();
                   }
                 }}
-                placeholder="描述你的需求（Enter 发送，Shift+Enter 换行）..."
+                placeholder={
+                  isActiveSqlConn
+                    ? "描述你的需求（支持输入 @表名 精准注入字段；Enter 发送，Shift+Enter 换行）..."
+                    : "描述你的需求（Enter 发送，Shift+Enter 换行）..."
+                }
                 className="w-full resize-none bg-transparent px-3.5 py-2.5 text-xs leading-relaxed text-slate-100 outline-none placeholder:text-slate-500"
               />
 
@@ -1313,6 +1465,26 @@ export function AiCopilotDrawer({
                       {activeConnection ? activeConnection.name : "未选连接"}
                     </span>
                   </span>
+                  {activeConnection &&
+                    isActiveSqlConn &&
+                    flattenSchemaTables(
+                      schemaTreeByConn[activeConnection.id],
+                      activeConnection.database,
+                    ).length > 0 && (
+                      <span
+                        title="已自动加载当前库表结构，支持输入 @表名 精准注入列定义"
+                        className="hidden shrink-0 rounded bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-accent sm:inline"
+                      >
+                        Schema{" "}
+                        {
+                          flattenSchemaTables(
+                            schemaTreeByConn[activeConnection.id],
+                            activeConnection.database,
+                          ).length
+                        }{" "}
+                        表
+                      </span>
+                    )}
                   {turns.length > 0 && (
                     <button
                       type="button"

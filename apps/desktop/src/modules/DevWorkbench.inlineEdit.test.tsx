@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DevWorkbench } from "./DevWorkbench";
 import { oxiBridge } from "../lib/bridge";
@@ -117,6 +117,17 @@ describe("DevWorkbench 行内新增行与双击单元格直接编辑提交", () 
         message: "ok",
       };
     });
+    vi.spyOn(oxiBridge, "dbExecuteBatchTx").mockImplementation(async (input) => {
+      for (const s of input.statements) {
+        executedSqls.push(s);
+      }
+      return {
+        executedCount: input.statements.length,
+        totalAffectedRows: input.statements.length,
+        elapsedMs: 3,
+        message: `原子事务提交成功：共执行 ${input.statements.length} 条语句，影响 ${input.statements.length} 行`,
+      };
+    });
   });
 
   async function openUsersTable() {
@@ -233,6 +244,26 @@ describe("DevWorkbench 行内新增行与双击单元格直接编辑提交", () 
 
     await waitFor(() => {
       expect(executedSqls).toContain(`DELETE FROM "users" WHERE "id" = 1;`);
+    });
+  });
+
+  it("支持表头当前页列值快速筛选且不影响原行定位删除", async () => {
+    await openUsersTable();
+
+    fireEvent.click(screen.getByRole("button", { name: "筛选列 name" }));
+    fireEvent.click(screen.getByRole("button", { name: /bob/ }));
+
+    const table = screen.getByRole("table");
+    expect(within(table).queryByText("alice")).toBeNull();
+    expect(within(table).getByText("bob")).toBeTruthy();
+
+    // 在筛选态选中 bob 并删除，依然精准命中原行 id = 2
+    fireEvent.click(within(table).getByText("bob"));
+    fireEvent.click(screen.getByRole("button", { name: "删除" }));
+    fireEvent.click(await screen.findByRole("button", { name: /确认执行/ }));
+
+    await waitFor(() => {
+      expect(executedSqls).toContain(`DELETE FROM "users" WHERE "id" = 2;`);
     });
   });
 });

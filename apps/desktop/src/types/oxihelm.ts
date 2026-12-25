@@ -176,6 +176,21 @@ export interface DbQueryResult {
   message: string;
 }
 
+export interface DbBatchTxInput {
+  connectionId: string;
+  database?: string | null;
+  statements: string[];
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}
+
+export interface DbBatchTxResult {
+  executedCount: number;
+  totalAffectedRows: number;
+  elapsedMs: number;
+  message: string;
+}
+
 // ===========================================================================
 // Redis 类型
 // ===========================================================================
@@ -217,6 +232,26 @@ export interface RedisCommandInput {
 export interface RedisCommandResult {
   output: unknown;
   elapsedMs: number;
+}
+
+export interface RedisSaveKeyInput {
+  connectionId: string;
+  db?: number | null;
+  key: string;
+  keyType: "string" | "hash" | "list" | "set" | "zset";
+  value: unknown;
+  ttlSecs?: number | null;
+  preserveTtl?: boolean;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}
+
+export interface RedisDeleteKeyInput {
+  connectionId: string;
+  db?: number | null;
+  key: string;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
 }
 
 // ===========================================================================

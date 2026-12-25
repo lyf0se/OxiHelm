@@ -333,9 +333,17 @@ vi.mock("../lib/bridge", () => ({
     dbListDatabaseTables: mocks.dbListDatabaseTables,
     dbTableStructure: mocks.dbTableStructure,
     dbExecuteQuery: mocks.dbExecuteQuery,
+    dbExecuteBatchTx: vi.fn(async (input: { statements: string[] }) => ({
+      executedCount: input.statements.length,
+      totalAffectedRows: input.statements.length,
+      elapsedMs: 3,
+      message: `原子事务提交成功：共执行 ${input.statements.length} 条语句`,
+    })),
     redisScanKeys: vi.fn(async () => []),
     redisKeyDetail: vi.fn(),
     redisExecuteCommand: vi.fn(),
+    redisSaveKey: vi.fn(),
+    redisDeleteKey: vi.fn(async () => 1),
     httpSendRequest: mocks.httpSendRequest,
     httpParseCurl: vi.fn(async () => ({
       id: null,

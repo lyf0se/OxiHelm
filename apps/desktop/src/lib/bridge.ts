@@ -13,6 +13,8 @@ import type {
   CapturedHttpDetail,
   CapturedHttpSummary,
   ConnectionSummary,
+  DbBatchTxInput,
+  DbBatchTxResult,
   DbQueryInput,
   DbQueryResult,
   DbSchemaTree,
@@ -60,8 +62,10 @@ import type {
   PortProcessInfo,
   RedisCommandInput,
   RedisCommandResult,
+  RedisDeleteKeyInput,
   RedisKeyDetail,
   RedisKeyEntry,
+  RedisSaveKeyInput,
   RedisScanInput,
   RegisterServiceConnectionInput,
   RemoteSitesOverview,
@@ -489,6 +493,11 @@ export const oxiBridge = {
     return invoke<DbQueryResult>("db_execute_query", { input });
   },
 
+  async dbExecuteBatchTx(input: DbBatchTxInput): Promise<DbBatchTxResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<DbBatchTxResult>("db_execute_batch_tx", { input });
+  },
+
   async redisScanKeys(input: RedisScanInput): Promise<RedisKeyEntry[]> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
     return invoke<RedisKeyEntry[]>("redis_scan_keys", { input });
@@ -510,6 +519,16 @@ export const oxiBridge = {
   async redisExecuteCommand(input: RedisCommandInput): Promise<RedisCommandResult> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
     return invoke<RedisCommandResult>("redis_execute_command", { input });
+  },
+
+  async redisSaveKey(input: RedisSaveKeyInput): Promise<RedisKeyDetail> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<RedisKeyDetail>("redis_save_key", { input });
+  },
+
+  async redisDeleteKey(input: RedisDeleteKeyInput): Promise<number> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<number>("redis_delete_key", { input });
   },
 
   // -------------------------------------------------------------------------
