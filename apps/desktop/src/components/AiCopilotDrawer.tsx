@@ -251,8 +251,57 @@ export function AiCopilotDrawer({
     try {
       const tree = await oxiBridge.dbSchemaTree(conn.id);
       if (tree) {
-        setSchemaTreeByConn((prev) => ({ ...prev, [conn.id]: tree }));
-        return tree;
+        let hydrated = tree;
+        const hasLoadedTables = tree.databases.some((d) => d.tables.length > 0);
+        if (!hasLoadedTables) {
+          // PostgreSQL 等多库引擎下若默认库为空，按需补充加载前 4 个非系统用户库表清单，确保 `@表名` 补全即开即用
+          const systemDbs = new Set([
+            "postgres",
+            "template0",
+            "template1",
+            "information_schema",
+            "pg_catalog",
+            "mysql",
+            "performance_schema",
+            "sys",
+          ]);
+          const pendingUserDbs = tree.databases
+            .filter(
+              (d) =>
+                d.tables.length === 0 &&
+                !systemDbs.has(d.name.toLowerCase()) &&
+                d.name !== conn.database,
+            )
+            .slice(0, 4);
+          if (pendingUserDbs.length > 0) {
+            const loadedPairs = await Promise.all(
+              pendingUserDbs.map(async (db) => {
+                try {
+                  const tables = await oxiBridge.dbListDatabaseTables(conn.id, db.name);
+                  return [db.name, tables] as const;
+                } catch {
+                  return [db.name, null] as const;
+                }
+              }),
+            );
+            const tableMap = new Map(
+              loadedPairs.filter((p): p is readonly [string, NonNullable<(typeof p)[1]>] =>
+                Array.isArray(p[1]),
+              ),
+            );
+            if (tableMap.size > 0) {
+              hydrated = {
+                ...tree,
+                databases: tree.databases.map((db) => {
+                  const extra = tableMap.get(db.name);
+                  return extra ? { ...db, tables: extra } : db;
+                }),
+              };
+            }
+          }
+        }
+        setSchemaTreeByConn((prev) => ({ ...prev, [conn.id]: hydrated }));
+        return hydrated;
       }
     } catch {
       // 未连通或未解锁时静默忽略，不打扰正常对话
@@ -1380,7 +1429,7 @@ export function AiCopilotDrawer({
           <div className={`relative shrink-0 px-4 pb-4 pt-2 ${isPage ? "mx-auto w-full max-w-2xl" : ""}`}>
             {(() => {
               if (!activeConnection || !isActiveSqlConn) return null;
-              const atMatch = prompt.match(/(?:^|\s)@([a-zA-Z0-9_.-]*)$/);
+              const atMatch = prompt.match(/(?:^|[\s\u4e00-\u9fa5，。：；（）()])@([a-zA-Z0-9_.-]*)$/);
               if (!atMatch) return null;
               const prefix = atMatch[1].toLowerCase();
               const allTables = flattenSchemaTables(
@@ -1408,7 +1457,10 @@ export function AiCopilotDrawer({
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => {
                         setPrompt((prev) =>
-                          prev.replace(/(^|\s)@[a-zA-Z0-9_.-]*$/, `$1@${item.table.name} `),
+                          prev.replace(
+                            /(^|[\s\u4e00-\u9fa5，。：；（）()])@[a-zA-Z0-9_.-]*$/,
+                            `$1@${item.table.name} `,
+                          ),
                         );
                       }}
                       className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-slate-200 hover:bg-accent-soft hover:text-accent"
@@ -1432,7 +1484,7 @@ export function AiCopilotDrawer({
                   if (
                     activeConnection &&
                     isActiveSqlConn &&
-                    /(?:^|\s)@[a-zA-Z0-9_.-]*$/.test(val)
+                    /(?:^|[\s\u4e00-\u9fa5，。：；（）()])@[a-zA-Z0-9_.-]*$/.test(val)
                   ) {
                     void ensureSchemaTree(activeConnection);
                   }

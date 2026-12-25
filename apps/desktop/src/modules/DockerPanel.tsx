@@ -161,6 +161,9 @@ export function DockerPanel({ sshConnections = [], onNotify }: DockerPanelProps)
   }, [activeTab, effectiveConnId, includeAll, query]);
 
   useEffect(() => {
+    setOverview(null);
+    setContainers([]);
+    setImages([]);
     setLogTarget(null);
     setLogData(null);
     setInspectModal(null);
@@ -402,7 +405,7 @@ export function DockerPanel({ sshConnections = [], onNotify }: DockerPanelProps)
             }`}
           >
             <Layers className="h-4 w-4 shrink-0" />
-            本地镜像
+            {targetServer ? "远端镜像" : "本地镜像"}
           </button>
         </div>
 
@@ -948,6 +951,7 @@ export function DockerPanel({ sshConnections = [], onNotify }: DockerPanelProps)
                 )}
                 <button
                   type="button"
+                  aria-label="关闭容器详情"
                   onClick={() => setInspectModal(null)}
                   className="rounded-full bg-elevated p-1 text-slate-400 hover:text-slate-100"
                 >
