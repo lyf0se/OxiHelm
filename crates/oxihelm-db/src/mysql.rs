@@ -1,18 +1,18 @@
 //! MySQL / MariaDB 异步原生驱动（基于 mysql_async + 系统 native-tls）。
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use mysql_async::consts::{ColumnFlags, ColumnType};
 use mysql_async::prelude::*;
-use mysql_async::{Conn, OptsBuilder, Row, Value as MysqlValue};
+use mysql_async::{Conn, Row, TxOpts, Value as MysqlValue};
 use oxihelm_types::{
-    ConnectionSummary, DbColumnMeta, DbDatabaseNode, DbQueryResult, DbSchemaTree, DbTableNode,
-    DbTableStructure, DbTestResult, OxiError, OxiResult,
+    ConnectionSummary, DbBatchTxResult, DbColumnMeta, DbDatabaseNode, DbQueryResult, DbSchemaTree,
+    DbTableNode, DbTableStructure, DbTestResult, OxiError, OxiResult,
 };
 use serde_json::Value as JsonValue;
 
-/// 默认建连与查询超时时间，防止目标无响应导致界面挂起。
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+use crate::pool::acquire_mysql_conn;
+
 /// 单次查询最大预览行数。
 const MAX_PREVIEW_ROWS: usize = 500;
 /// 对象树自动展开表信息的非系统库数量上限。
@@ -21,47 +21,13 @@ const MAX_SCHEMA_DBS: usize = 10;
 const MAX_JS_SAFE_INT: i64 = 9_007_199_254_740_991;
 const MAX_JS_SAFE_UINT: u64 = 9_007_199_254_740_991;
 
-/// 构建单次 MySQL 连接（附带超时保护）。
+/// 从连接复用池获取 MySQL 连接（附带超时保护与断线自动重建）。
 async fn open_conn(
     conn_info: &ConnectionSummary,
     password: Option<&str>,
     db_override: Option<&str>,
 ) -> OxiResult<Conn> {
-    let mut builder = OptsBuilder::default()
-        .ip_or_hostname(conn_info.host.clone())
-        .tcp_port(if conn_info.port == 0 {
-            3306
-        } else {
-            conn_info.port
-        });
-
-    if let Some(user) = conn_info.username.as_deref().filter(|s| !s.is_empty()) {
-        builder = builder.user(Some(user.to_string()));
-    }
-    if let Some(pass) = password.filter(|s| !s.is_empty()) {
-        builder = builder.pass(Some(pass.to_string()));
-    }
-    let effective_db = db_override.filter(|s| !s.trim().is_empty()).or_else(|| {
-        conn_info
-            .database
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-    });
-    if let Some(db) = effective_db {
-        builder = builder.db_name(Some(db.to_string()));
-    }
-
-    tokio::time::timeout(CONNECT_TIMEOUT, Conn::new(builder))
-        .await
-        .map_err(|_| {
-            OxiError::Execution(format!(
-                "连接 MySQL {}:{} 超时（{}秒）",
-                conn_info.host,
-                conn_info.port,
-                CONNECT_TIMEOUT.as_secs()
-            ))
-        })?
-        .map_err(|e| OxiError::Execution(format!("连接 MySQL 失败: {e}")))
+    acquire_mysql_conn(conn_info, password, db_override).await
 }
 
 /// 测试 MySQL 连通性并返回服务端版本。
@@ -75,7 +41,7 @@ pub async fn test_connection(
         .query_first("SELECT VERSION()")
         .await
         .map_err(|e| OxiError::Execution(format!("读取 MySQL 版本失败: {e}")))?;
-    let _ = conn.disconnect().await;
+    drop(conn);
 
     let server_version = version.unwrap_or_else(|| "unknown".to_string());
     let elapsed_ms = start.elapsed().as_millis() as u64;
@@ -159,7 +125,7 @@ pub async fn fetch_schema_tree(
         });
     }
 
-    let _ = conn.disconnect().await;
+    drop(conn);
     Ok(DbSchemaTree { databases })
 }
 
@@ -175,7 +141,7 @@ pub async fn list_database_tables(
     }
     let mut conn = open_conn(conn_info, password, Some(target)).await?;
     let tables = query_db_tables(&mut conn, target).await?;
-    let _ = conn.disconnect().await;
+    drop(conn);
     Ok(tables)
 }
 
@@ -275,7 +241,7 @@ pub async fn fetch_table_structure(
         .flatten()
         .and_then(|row| mysql_row_string(&row, 1));
 
-    let _ = conn.disconnect().await;
+    drop(conn);
     Ok(DbTableStructure {
         database: db_name,
         table: table_name.to_string(),
@@ -313,7 +279,7 @@ pub async fn execute_query(
     if columns.is_empty() {
         let affected = result.affected_rows();
         let _ = result.drop_result().await;
-        let _ = conn.disconnect().await;
+        drop(conn);
         let elapsed_ms = start.elapsed().as_millis() as u64;
         return Ok(DbQueryResult {
             columns: vec![],
@@ -342,7 +308,7 @@ pub async fn execute_query(
         rows.push(vals);
     }
 
-    let _ = conn.disconnect().await;
+    drop(conn);
     let elapsed_ms = start.elapsed().as_millis() as u64;
     let msg = if truncated {
         format!("返回超过 {MAX_PREVIEW_ROWS} 行，已截断预览前 {MAX_PREVIEW_ROWS} 行")
@@ -357,6 +323,66 @@ pub async fn execute_query(
         elapsed_ms,
         truncated,
         message: msg,
+    })
+}
+
+/// 在单个 MySQL 事务内原子执行多条写语句，任一条失败即自动整批回滚。
+pub async fn execute_batch_tx(
+    conn_info: &ConnectionSummary,
+    password: Option<&str>,
+    database: Option<&str>,
+    statements: &[String],
+) -> OxiResult<DbBatchTxResult> {
+    if statements.is_empty() {
+        return Err(OxiError::Validation("批量事务语句列表不能为空".to_string()));
+    }
+    let start = Instant::now();
+    let mut conn = open_conn(conn_info, password, database).await?;
+    let mut tx = conn
+        .start_transaction(TxOpts::default())
+        .await
+        .map_err(|e| OxiError::Execution(format!("开启 MySQL 事务失败: {e}")))?;
+
+    let mut total_affected = 0u64;
+    let mut executed = 0usize;
+    for (idx, raw_sql) in statements.iter().enumerate() {
+        let trimmed = raw_sql.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match tx.query_iter(trimmed).await {
+            Ok(res) => {
+                total_affected += res.affected_rows();
+                if let Err(e) = res.drop_result().await {
+                    let _ = tx.rollback().await;
+                    return Err(OxiError::Execution(format!(
+                        "第 {} 条 SQL 执行失败（已整批回滚）：{e}",
+                        idx + 1
+                    )));
+                }
+                executed += 1;
+            }
+            Err(e) => {
+                let _ = tx.rollback().await;
+                return Err(OxiError::Execution(format!(
+                    "第 {} 条 SQL 执行失败（已整批回滚）：{e}",
+                    idx + 1
+                )));
+            }
+        }
+    }
+
+    tx.commit()
+        .await
+        .map_err(|e| OxiError::Execution(format!("提交 MySQL 事务失败: {e}")))?;
+    drop(conn);
+
+    let elapsed_ms = start.elapsed().as_millis() as u64;
+    Ok(DbBatchTxResult {
+        executed_count: executed,
+        total_affected_rows: total_affected,
+        elapsed_ms,
+        message: format!("原子事务提交成功：共执行 {executed} 条语句，影响 {total_affected} 行"),
     })
 }
 

@@ -5,8 +5,8 @@
 use std::time::Instant;
 
 use oxihelm_types::{
-    DbColumnMeta, DbDatabaseNode, DbQueryResult, DbSchemaTree, DbTableNode, DbTableStructure,
-    DbTestResult, OxiError, OxiResult,
+    DbBatchTxResult, DbColumnMeta, DbDatabaseNode, DbQueryResult, DbSchemaTree, DbTableNode,
+    DbTableStructure, DbTestResult, OxiError, OxiResult,
 };
 use rusqlite::types::ValueRef;
 use rusqlite::Connection;
@@ -277,4 +277,55 @@ fn sqlite_val_to_json(v: ValueRef<'_>) -> JsonValue {
         ValueRef::Text(bytes) => JsonValue::String(String::from_utf8_lossy(bytes).into_owned()),
         ValueRef::Blob(bytes) => JsonValue::String(format!("<BLOB {} bytes>", bytes.len())),
     }
+}
+
+/// 在单个 SQLite 事务内原子执行多条写语句，任一条失败即自动整批回滚。
+pub async fn execute_batch_tx(path: String, statements: Vec<String>) -> OxiResult<DbBatchTxResult> {
+    if statements.is_empty() {
+        return Err(OxiError::Validation("批量事务语句列表不能为空".to_string()));
+    }
+    tokio::task::spawn_blocking(move || {
+        let start = Instant::now();
+        let mut conn = Connection::open(&path)
+            .map_err(|e| OxiError::Execution(format!("打开 SQLite 文件失败 ({path}): {e}")))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| OxiError::Execution(format!("开启 SQLite 事务失败: {e}")))?;
+
+        let mut total_affected = 0u64;
+        let mut executed = 0usize;
+        for (idx, raw_sql) in statements.iter().enumerate() {
+            let trimmed = raw_sql.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            match tx.execute(trimmed, []) {
+                Ok(affected) => {
+                    total_affected += affected as u64;
+                    executed += 1;
+                }
+                Err(e) => {
+                    return Err(OxiError::Execution(format!(
+                        "第 {} 条 SQL 执行失败（已整批回滚）：{e}",
+                        idx + 1
+                    )));
+                }
+            }
+        }
+
+        tx.commit()
+            .map_err(|e| OxiError::Execution(format!("提交 SQLite 事务失败: {e}")))?;
+
+        let elapsed_ms = start.elapsed().as_millis() as u64;
+        Ok(DbBatchTxResult {
+            executed_count: executed,
+            total_affected_rows: total_affected,
+            elapsed_ms,
+            message: format!(
+                "原子事务提交成功：共执行 {executed} 条语句，影响 {total_affected} 行"
+            ),
+        })
+    })
+    .await
+    .map_err(|e| OxiError::Execution(format!("SQLite 事务任务异常: {e}")))?
 }

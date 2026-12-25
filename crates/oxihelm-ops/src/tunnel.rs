@@ -30,13 +30,29 @@ pub struct TunnelManager {
 
 impl Drop for TunnelManager {
     fn drop(&mut self) {
-        if let Ok(mut map) = self.running.lock() {
-            for (_, mut entry) in map.drain() {
-                let _ = entry.child.kill();
-                let _ = entry.child.wait();
-            }
-        }
+        self.stop_all_tunnels();
     }
+}
+
+/// 终止指定子进程及其全部派生进程树（Windows 使用静默 `taskkill /F /T` 防止遗留孤儿进程）。
+fn terminate_child_tree(child: &mut Child, pid: u32) {
+    #[cfg(windows)]
+    {
+        let mut kill_cmd = std::process::Command::new("taskkill");
+        kill_cmd
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        apply_no_window(&mut kill_cmd);
+        let _ = kill_cmd.status();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 impl TunnelManager {
@@ -213,8 +229,7 @@ impl TunnelManager {
                 .lock()
                 .map_err(|_| OxiError::Storage("内网穿透运行锁异常".to_string()))?;
             if let Some(mut old) = running.remove(id) {
-                let _ = old.child.kill();
-                let _ = old.child.wait();
+                terminate_child_tree(&mut old.child, old.pid);
             }
         }
 
@@ -344,11 +359,19 @@ impl TunnelManager {
             .lock()
             .map_err(|_| OxiError::Storage("内网穿透运行锁异常".to_string()))?;
         if let Some(mut rt) = running.remove(id) {
-            let _ = rt.child.kill();
-            let _ = rt.child.wait();
+            terminate_child_tree(&mut rt.child, rt.pid);
         }
         drop(running);
         self.overview()
+    }
+
+    /// 停止全部运行中的内网穿透子进程及其进程树（应用退出时调用）。
+    pub fn stop_all_tunnels(&self) {
+        if let Ok(mut map) = self.running.lock() {
+            for (_, mut entry) in map.drain() {
+                terminate_child_tree(&mut entry.child, entry.pid);
+            }
+        }
     }
 }
 

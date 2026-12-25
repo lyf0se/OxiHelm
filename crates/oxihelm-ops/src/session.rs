@@ -12,7 +12,7 @@ use russh::ChannelMsg;
 use tokio::sync::{mpsc, Mutex};
 use uuid::Uuid;
 
-use crate::auth::connect_and_auth;
+use crate::auth::{acquire_pooled_handle, connect_and_auth, invalidate_ssh_pool};
 
 /// 单次非交互命令超时上限。
 const EXEC_TIMEOUT: Duration = Duration::from_secs(30);
@@ -175,6 +175,15 @@ impl SshSessionManager {
         }
         Ok(())
     }
+
+    /// 立即通知关闭全部活跃 SSH 交互终端会话（应用退出时非阻塞调用）。
+    pub fn close_all_now(&self) {
+        if let Ok(mut guard) = self.sessions.try_lock() {
+            for (_, sender) in guard.drain() {
+                let _ = sender.send(TerminalCommand::Close);
+            }
+        }
+    }
 }
 
 /// 测试 SSH 连通性、获取主机指纹与系统版本。
@@ -230,11 +239,19 @@ pub async fn exec_command(
     }
 
     let start = Instant::now();
-    let (handle, _) = connect_and_auth(conn_info, secret).await?;
-    let mut channel = handle
-        .channel_open_session()
-        .await
-        .map_err(|e| OxiError::Execution(format!("打开执行通道失败: {e}")))?;
+    let (handle, _) = acquire_pooled_handle(conn_info, secret).await?;
+    let mut channel = match handle.channel_open_session().await {
+        Ok(ch) => ch,
+        Err(_) => {
+            // 复用连接可能已被远端回收，淘汰后透明重连一次
+            invalidate_ssh_pool(&conn_info.id);
+            let (fresh_handle, _) = acquire_pooled_handle(conn_info, secret).await?;
+            fresh_handle
+                .channel_open_session()
+                .await
+                .map_err(|e| OxiError::Execution(format!("打开执行通道失败: {e}")))?
+        }
+    };
     channel
         .exec(true, trimmed)
         .await
@@ -267,11 +284,10 @@ pub async fn exec_command(
     })
     .await;
 
-    let _ = handle
-        .disconnect(russh::Disconnect::ByApplication, "", "en")
-        .await;
+    let _ = channel.close().await;
 
     if collect_res.is_err() {
+        invalidate_ssh_pool(&conn_info.id);
         return Err(OxiError::Execution(format!(
             "远程命令执行超时（{}秒）",
             EXEC_TIMEOUT.as_secs()

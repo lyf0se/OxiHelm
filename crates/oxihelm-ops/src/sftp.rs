@@ -1,24 +1,36 @@
 //! SFTP 远程文件浏览器与安全读写引擎（基于 `russh-sftp`）。
 
+use std::sync::Arc;
+
 use oxihelm_types::{ConnectionSummary, OxiError, OxiResult, SftpFileEntry, SftpListResult};
 use russh::client::Handle;
 use russh_sftp::client::SftpSession;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::auth::{connect_and_auth, OxiSshHandler};
+use crate::auth::{acquire_pooled_handle, invalidate_ssh_pool, OxiSshHandler};
 
 /// 在线编辑文本文件体积上限（512 KB），防止误打开超大二进制文件拖垮界面。
 const MAX_EDITABLE_BYTES: usize = 512 * 1024;
+/// SFTP 上传/下载流式分块大小（256 KB），避免大文件整包进内存引发 OOM。
+const STREAM_CHUNK_BYTES: usize = 256 * 1024;
 
 async fn open_sftp(
     conn_info: &ConnectionSummary,
     secret: Option<&str>,
-) -> OxiResult<(Handle<OxiSshHandler>, SftpSession)> {
-    let (handle, _) = connect_and_auth(conn_info, secret).await?;
-    let channel = handle
-        .channel_open_session()
-        .await
-        .map_err(|e| OxiError::Execution(format!("打开 SFTP 通道失败: {e}")))?;
+) -> OxiResult<(Arc<Handle<OxiSshHandler>>, SftpSession)> {
+    let (handle, _) = acquire_pooled_handle(conn_info, secret).await?;
+    let (handle, channel) = match handle.channel_open_session().await {
+        Ok(ch) => (handle, ch),
+        Err(_) => {
+            invalidate_ssh_pool(&conn_info.id);
+            let (fresh, _) = acquire_pooled_handle(conn_info, secret).await?;
+            let ch = fresh
+                .channel_open_session()
+                .await
+                .map_err(|e| OxiError::Execution(format!("打开 SFTP 通道失败: {e}")))?;
+            (fresh, ch)
+        }
+    };
     channel
         .request_subsystem(true, "sftp")
         .await
@@ -81,9 +93,7 @@ pub async fn list_dir(
     });
 
     let _ = sftp.close().await;
-    let _ = handle
-        .disconnect(russh::Disconnect::ByApplication, "", "en")
-        .await;
+    drop(handle);
 
     Ok(SftpListResult { cwd, entries })
 }
@@ -113,9 +123,7 @@ pub async fn read_text_file(
         buf.extend_from_slice(&chunk[..n]);
         if buf.len() > MAX_EDITABLE_BYTES {
             let _ = sftp.close().await;
-            let _ = handle
-                .disconnect(russh::Disconnect::ByApplication, "", "en")
-                .await;
+            drop(handle);
             return Err(OxiError::Validation(format!(
                 "文件超过 {} KB，不支持在线文本预览，请使用下载功能",
                 MAX_EDITABLE_BYTES / 1024
@@ -124,9 +132,7 @@ pub async fn read_text_file(
     }
 
     let _ = sftp.close().await;
-    let _ = handle
-        .disconnect(russh::Disconnect::ByApplication, "", "en")
-        .await;
+    drop(handle);
 
     String::from_utf8(buf)
         .map_err(|_| OxiError::Validation("该文件似乎为二进制文件，不支持在线文本编辑".to_string()))
@@ -152,46 +158,54 @@ pub async fn write_text_file(
         .map_err(|e| OxiError::Execution(format!("刷新远程文件失败: {e}")))?;
 
     let _ = sftp.close().await;
-    let _ = handle
-        .disconnect(russh::Disconnect::ByApplication, "", "en")
-        .await;
+    drop(handle);
     Ok(())
 }
 
-/// 上传本地文件到远程路径。
+/// 按 256 KB 分块流式上传本地文件到远程路径（低内存占用）。
 pub async fn upload_file(
     conn_info: &ConnectionSummary,
     secret: Option<&str>,
     local_path: &str,
     remote_path: &str,
 ) -> OxiResult<u64> {
-    let bytes = tokio::fs::read(local_path)
+    let mut local = tokio::fs::File::open(local_path)
         .await
         .map_err(|e| OxiError::Execution(format!("读取本地文件失败 ({local_path}): {e}")))?;
-    let size = bytes.len() as u64;
 
     let (handle, sftp) = open_sftp(conn_info, secret).await?;
     let mut remote = sftp
         .create(remote_path)
         .await
         .map_err(|e| OxiError::Execution(format!("创建远程文件失败 ({remote_path}): {e}")))?;
-    remote
-        .write_all(&bytes)
-        .await
-        .map_err(|e| OxiError::Execution(format!("上传文件内容失败: {e}")))?;
+
+    let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
+    let mut total = 0u64;
+    loop {
+        let n = local
+            .read(&mut buf)
+            .await
+            .map_err(|e| OxiError::Execution(format!("读取本地文件块失败: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        remote
+            .write_all(&buf[..n])
+            .await
+            .map_err(|e| OxiError::Execution(format!("上传文件内容失败: {e}")))?;
+        total += n as u64;
+    }
     remote
         .flush()
         .await
         .map_err(|e| OxiError::Execution(format!("刷新上传缓冲区失败: {e}")))?;
 
     let _ = sftp.close().await;
-    let _ = handle
-        .disconnect(russh::Disconnect::ByApplication, "", "en")
-        .await;
-    Ok(size)
+    drop(handle);
+    Ok(total)
 }
 
-/// 从远程路径下载文件到本地路径。
+/// 按 256 KB 分块流式从远程路径下载文件到本地路径（低内存占用）。
 pub async fn download_file(
     conn_info: &ConnectionSummary,
     secret: Option<&str>,
@@ -203,22 +217,34 @@ pub async fn download_file(
         .open(remote_path)
         .await
         .map_err(|e| OxiError::Execution(format!("打开远程文件失败 ({remote_path}): {e}")))?;
-    let mut bytes = Vec::new();
-    remote
-        .read_to_end(&mut bytes)
+    let mut local = tokio::fs::File::create(local_path)
         .await
-        .map_err(|e| OxiError::Execution(format!("下载远程文件失败: {e}")))?;
+        .map_err(|e| OxiError::Execution(format!("创建本地文件失败 ({local_path}): {e}")))?;
+
+    let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
+    let mut total = 0u64;
+    loop {
+        let n = remote
+            .read(&mut buf)
+            .await
+            .map_err(|e| OxiError::Execution(format!("下载远程文件失败: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        local
+            .write_all(&buf[..n])
+            .await
+            .map_err(|e| OxiError::Execution(format!("写入本地文件失败 ({local_path}): {e}")))?;
+        total += n as u64;
+    }
+    local
+        .flush()
+        .await
+        .map_err(|e| OxiError::Execution(format!("刷新本地文件失败 ({local_path}): {e}")))?;
 
     let _ = sftp.close().await;
-    let _ = handle
-        .disconnect(russh::Disconnect::ByApplication, "", "en")
-        .await;
-
-    let size = bytes.len() as u64;
-    tokio::fs::write(local_path, &bytes)
-        .await
-        .map_err(|e| OxiError::Execution(format!("写入本地文件失败 ({local_path}): {e}")))?;
-    Ok(size)
+    drop(handle);
+    Ok(total)
 }
 
 /// 创建远程目录。
@@ -232,9 +258,7 @@ pub async fn mkdir(
         .await
         .map_err(|e| OxiError::Execution(format!("新建远程目录失败: {e}")))?;
     let _ = sftp.close().await;
-    let _ = handle
-        .disconnect(russh::Disconnect::ByApplication, "", "en")
-        .await;
+    drop(handle);
     Ok(())
 }
 
@@ -253,9 +277,7 @@ pub async fn delete_entry(
     };
     res.map_err(|e| OxiError::Execution(format!("删除远程目标失败: {e}")))?;
     let _ = sftp.close().await;
-    let _ = handle
-        .disconnect(russh::Disconnect::ByApplication, "", "en")
-        .await;
+    drop(handle);
     Ok(())
 }
 

@@ -317,8 +317,7 @@ impl RuntimeServiceManager {
             return Ok(format!("服务 `{name}` 当前未运行"));
         };
 
-        let _ = entry.child.kill();
-        let exit_code = entry.child.wait().ok().and_then(|s| s.code());
+        let exit_code = terminate_managed_tree(&mut entry.child, entry.pid);
 
         if let Ok(mut inner) = self.inner.lock() {
             if let Some(code) = exit_code {
@@ -393,17 +392,42 @@ impl RuntimeServiceManager {
             truncated: ls.truncated || skip > 0,
         }
     }
+
+    /// 立即停止全部运行中的托管服务及其子进程树（应用退出时调用）。
+    pub fn stop_all_services(&self) {
+        if let Ok(mut inner) = self.inner.lock() {
+            for (_, mut entry) in inner.running.drain() {
+                let _ = terminate_managed_tree(&mut entry.child, entry.pid);
+            }
+        }
+    }
 }
 
 impl Drop for RuntimeServiceManager {
     fn drop(&mut self) {
-        if let Ok(mut inner) = self.inner.lock() {
-            for (_, mut entry) in inner.running.drain() {
-                let _ = entry.child.kill();
-                let _ = entry.child.wait();
-            }
-        }
+        self.stop_all_services();
     }
+}
+
+/// 终止托管服务及其全部子进程树（Windows 下静默调用 `taskkill /F /T` 防止孤儿进程残留）。
+fn terminate_managed_tree(child: &mut Child, pid: u32) -> Option<i32> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000)
+            .status();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+    }
+    let _ = child.kill();
+    child.wait().ok().and_then(|s| s.code())
 }
 
 fn spawn_log_reader<R: std::io::Read + Send + 'static>(

@@ -2,6 +2,7 @@
 //!
 //! 本层不包含任何窗口或 UI 依赖，可同时服务于 Tauri 2 桌面端、CLI（`oxh`）与 MCP Server。
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -14,22 +15,23 @@ use oxihelm_runtime::{RuntimeServiceManager, SoftwareInstallManager};
 use oxihelm_test::MitmProxyManager;
 use oxihelm_types::{
     ActionDomain, AiChatInput, AiChatReply, AiConfigView, AppOverview, AuditLogEntry,
-    CapturedHttpDetail, CapturedHttpSummary, ConnectionSummary, DbQueryInput, DbQueryResult,
-    DbSchemaTree, DbTableNode, DbTableStructure, DbTestResult, DeploySiteInput, DeploySiteResult,
-    DockerContainerAction, DockerContainerActionInput, DockerContainerLogsInput,
-    DockerContainerLogsResult, DockerContainerSummary, DockerImageSummary, DockerOverview,
-    DockerRemoveImageInput, EnvironmentTag, GenerateTestCasesInput, GenerateTestCasesResult,
-    HashDigestResult, HostMetricsSnapshot, HttpRequestInput, HttpResponseResult,
-    HttpSpeedTestResult, IntranetTunnelOverview, IssueSslCertInput, IssueSslCertResult,
-    JwtDecodeResult, KillProcessInput, KillProcessResult, LoadTestInput, LoadTestResult,
-    LocalRuntimeInfo, ManagedServiceConfig, ManagedServiceStatus, McpClientConfigInfo,
-    McpToolBrief, MitmCaInfo, MitmListFilter, MitmProxyStatus, MitmStartInput, ModuleCapability,
-    NetworkDiagnoseResult, NetworkEgressInfo, OxiError, OxiResult, ParsedOtpAuthUri,
-    PasswordGenOptions, PortProcessInfo, RedisCommandInput, RedisCommandResult, RedisKeyDetail,
-    RedisKeyEntry, RedisScanInput, RegisterServiceConnectionInput, RemoteSitesOverview,
-    RiskAssessInput, RiskAssessment, RiskLevel, RunTestSuiteInput, RuntimeDeleteServiceInput,
-    RuntimeServiceAction, RuntimeServiceActionInput, RuntimeServiceLogsResult, SaveAiConfigInput,
-    SaveConnectionInput, SaveHttpRequestInput, SaveIntranetTunnelInput, SaveManagedServiceInput,
+    CapturedHttpDetail, CapturedHttpSummary, ConnectionSummary, DbBatchTxInput, DbBatchTxResult,
+    DbQueryInput, DbQueryResult, DbSchemaTree, DbTableNode, DbTableStructure, DbTestResult,
+    DeploySiteInput, DeploySiteResult, DockerContainerAction, DockerContainerActionInput,
+    DockerContainerLogsInput, DockerContainerLogsResult, DockerContainerSummary,
+    DockerImageSummary, DockerOverview, DockerRemoveImageInput, EnvironmentTag,
+    GenerateTestCasesInput, GenerateTestCasesResult, HashDigestResult, HostMetricsSnapshot,
+    HttpRequestInput, HttpResponseResult, HttpSpeedTestResult, IntranetTunnelOverview,
+    IssueSslCertInput, IssueSslCertResult, JwtDecodeResult, KillProcessInput, KillProcessResult,
+    LoadTestInput, LoadTestResult, LocalRuntimeInfo, ManagedServiceConfig, ManagedServiceStatus,
+    McpClientConfigInfo, McpToolBrief, MitmCaInfo, MitmListFilter, MitmProxyStatus, MitmStartInput,
+    ModuleCapability, NetworkDiagnoseResult, NetworkEgressInfo, OxiError, OxiResult,
+    ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo, RedisCommandInput, RedisCommandResult,
+    RedisDeleteKeyInput, RedisKeyDetail, RedisKeyEntry, RedisSaveKeyInput, RedisScanInput,
+    RegisterServiceConnectionInput, RemoteSitesOverview, RiskAssessInput, RiskAssessment,
+    RiskLevel, RunTestSuiteInput, RuntimeDeleteServiceInput, RuntimeServiceAction,
+    RuntimeServiceActionInput, RuntimeServiceLogsResult, SaveAiConfigInput, SaveConnectionInput,
+    SaveHttpRequestInput, SaveIntranetTunnelInput, SaveManagedServiceInput,
     SaveMonitorChannelInput, SaveTotpInput, SaveWebMonitorInput, SavedHttpRequest,
     ServiceTemplateItem, SftpDeleteInput, SftpListResult, SftpWriteTextInput, SoftwareCatalogItem,
     SoftwareConfigFile, SoftwareInstallDirInfo, SoftwareInstallInput, SoftwareInstallResult,
@@ -63,12 +65,27 @@ impl Drop for ActiveLoadTestGuard {
     }
 }
 
+/// 活跃批量事务防重入 RAII 守卫，防止同一连接重复点击触发并发事务写冲突。
+struct ActiveBatchTxGuard {
+    set: Arc<Mutex<HashSet<String>>>,
+    conn_id: String,
+}
+
+impl Drop for ActiveBatchTxGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.set.lock() {
+            guard.remove(&self.conn_id);
+        }
+    }
+}
+
 /// OxiHelm 应用核心实例，持有受互斥锁保护的本地加密保险库、SSH 交互会话池、压测取消通道、MITM 抓包代理与本地托管服务管理器。
 pub struct OxiHelmCore {
     data_dir: PathBuf,
     vault: Mutex<VaultStore>,
     ssh_sessions: SshSessionManager,
     load_test_cancel: Arc<Mutex<Option<tokio::sync::watch::Sender<bool>>>>,
+    active_batch_tx: Arc<Mutex<HashSet<String>>>,
     mitm_proxy: MitmProxyManager,
     runtime_manager: RuntimeServiceManager,
     software_installer: SoftwareInstallManager,
@@ -92,12 +109,28 @@ impl OxiHelmCore {
             vault: Mutex::new(store),
             ssh_sessions: SshSessionManager::new(),
             load_test_cancel: Arc::new(Mutex::new(None)),
+            active_batch_tx: Arc::new(Mutex::new(HashSet::new())),
             mitm_proxy: MitmProxyManager::new(dir_buf.clone()),
             runtime_manager: RuntimeServiceManager::new(dir_buf.clone()),
             software_installer: SoftwareInstallManager::new(),
             web_monitor: WebMonitorManager::new(dir_buf.clone()),
             tunnel_manager: TunnelManager::new(dir_buf),
         })
+    }
+
+    /// 应用退出前显式回收全部子系统资源（压测任务、MITM 代理、托管服务、内网穿透、SSH/DB/Redis 连接池）。
+    pub fn shutdown_all(&self) {
+        if let Ok(mut slot) = self.load_test_cancel.lock() {
+            if let Some(tx) = slot.take() {
+                let _ = tx.send(true);
+            }
+        }
+        let _ = self.mitm_proxy.stop();
+        self.runtime_manager.stop_all_services();
+        self.tunnel_manager.stop_all_tunnels();
+        self.ssh_sessions.close_all_now();
+        oxihelm_db::pool::clear_all_pools();
+        oxihelm_ops::auth::clear_ssh_pool();
     }
 
     /// 获取全局状态概览与各阶段模块就绪情况。
@@ -138,8 +171,11 @@ impl OxiHelmCore {
         guard.unlock(master_password)
     }
 
-    /// 锁定保险库并立即擦除内存主密钥。
+    /// 锁定保险库并立即擦除内存主密钥与全部已认证连接池。
     pub fn vault_lock(&self) -> OxiResult<VaultStatus> {
+        oxihelm_db::pool::clear_all_pools();
+        oxihelm_ops::auth::clear_ssh_pool();
+        self.ssh_sessions.close_all_now();
         let mut guard = self
             .vault
             .lock()
@@ -343,17 +379,24 @@ impl OxiHelmCore {
         guard.list_connections()
     }
 
-    /// 新建或更新连接（敏感凭证自动加密落盘）。
+    /// 新建或更新连接（敏感凭证自动加密落盘，并淘汰旧连接复用池）。
     pub fn save_connection(&self, input: SaveConnectionInput) -> OxiResult<ConnectionSummary> {
-        let guard = self
-            .vault
-            .lock()
-            .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
-        guard.save_connection(input)
+        let saved = {
+            let guard = self
+                .vault
+                .lock()
+                .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
+            guard.save_connection(input)?
+        };
+        oxihelm_db::pool::invalidate_connection(&saved.id);
+        oxihelm_ops::auth::invalidate_ssh_pool(&saved.id);
+        Ok(saved)
     }
 
-    /// 删除指定连接。
+    /// 删除指定连接并清理关联的复用连接池。
     pub fn delete_connection(&self, connection_id: &str) -> OxiResult<()> {
+        oxihelm_db::pool::invalidate_connection(connection_id);
+        oxihelm_ops::auth::invalidate_ssh_pool(connection_id);
         let guard = self
             .vault
             .lock()
@@ -633,6 +676,61 @@ impl OxiHelmCore {
         .await
     }
 
+    /// 在单个数据库事务内原子执行多条写 SQL（整批经服务端风控校验 + 防重入保护）。
+    pub async fn db_execute_batch_tx(&self, input: DbBatchTxInput) -> OxiResult<DbBatchTxResult> {
+        let cleaned: Vec<String> = input
+            .statements
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if cleaned.is_empty() {
+            return Err(OxiError::Validation(
+                "待提交的 SQL 语句不能为空".to_string(),
+            ));
+        }
+        if cleaned.len() > 500 {
+            return Err(OxiError::Validation(
+                "单次原子事务最多支持 500 条语句，请分批提交".to_string(),
+            ));
+        }
+
+        let (conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        let combined = cleaned.join("\n");
+        self.enforce_risk_guard(
+            ActionDomain::Sql,
+            &combined,
+            conn.env,
+            &conn.name,
+            input.confirmed,
+            input.confirm_phrase.as_deref(),
+        )?;
+
+        {
+            let mut active = self
+                .active_batch_tx
+                .lock()
+                .map_err(|_| OxiError::Execution("批量事务并发锁异常".to_string()))?;
+            if !active.insert(conn.id.clone()) {
+                return Err(OxiError::Validation(
+                    "当前连接已有正在提交的批量事务，请稍候完成再操作".to_string(),
+                ));
+            }
+        }
+        let _guard = ActiveBatchTxGuard {
+            set: Arc::clone(&self.active_batch_tx),
+            conn_id: conn.id.clone(),
+        };
+
+        oxihelm_db::execute_sql_batch_tx(
+            &conn,
+            secret.as_deref(),
+            input.database.as_deref(),
+            &cleaned,
+        )
+        .await
+    }
+
     /// 扫描 Redis 键空间（支持通过 `input.db` 临时切换逻辑库 `db0`–`db15`）。
     pub async fn redis_scan_keys(&self, input: RedisScanInput) -> OxiResult<Vec<RedisKeyEntry>> {
         let (mut conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
@@ -683,6 +781,58 @@ impl OxiHelmCore {
             input.confirm_phrase.as_deref(),
         )?;
         oxihelm_db::redis_execute_command(&conn, secret.as_deref(), &input.command).await
+    }
+
+    /// 图形化新增或更新 Redis 键（自动经服务端风控复核并支持保留原 TTL）。
+    pub async fn redis_save_key(&self, input: RedisSaveKeyInput) -> OxiResult<RedisKeyDetail> {
+        let (mut conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        if let Some(db) = input.db {
+            conn.database = Some(db.max(0).to_string());
+        }
+        let kind_upper = input.key_type.trim().to_uppercase();
+        let pseudo_cmd = match kind_upper.as_str() {
+            "HASH" => format!("HSET {} ...", input.key.trim()),
+            "LIST" => format!("RPUSH {} ...", input.key.trim()),
+            "SET" => format!("SADD {} ...", input.key.trim()),
+            "ZSET" => format!("ZADD {} ...", input.key.trim()),
+            _ => format!("SET {} ...", input.key.trim()),
+        };
+        self.enforce_risk_guard(
+            ActionDomain::Redis,
+            &pseudo_cmd,
+            conn.env,
+            &conn.name,
+            input.confirmed,
+            input.confirm_phrase.as_deref(),
+        )?;
+        oxihelm_db::redis_save_key(
+            &conn,
+            secret.as_deref(),
+            &input.key,
+            &input.key_type,
+            &input.value,
+            input.ttl_secs,
+            input.preserve_ttl,
+        )
+        .await
+    }
+
+    /// 图形化删除单个 Redis 键（强制经服务端风控复核）。
+    pub async fn redis_delete_key(&self, input: RedisDeleteKeyInput) -> OxiResult<u64> {
+        let (mut conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        if let Some(db) = input.db {
+            conn.database = Some(db.max(0).to_string());
+        }
+        let pseudo_cmd = format!("DEL {}", input.key.trim());
+        self.enforce_risk_guard(
+            ActionDomain::Redis,
+            &pseudo_cmd,
+            conn.env,
+            &conn.name,
+            input.confirmed,
+            input.confirm_phrase.as_deref(),
+        )?;
+        oxihelm_db::redis_delete_key(&conn, secret.as_deref(), &input.key).await
     }
 
     // -----------------------------------------------------------------------

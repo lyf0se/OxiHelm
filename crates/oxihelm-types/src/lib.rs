@@ -401,6 +401,36 @@ pub struct DbQueryResult {
     pub message: String,
 }
 
+/// 跨引擎单事务原子批量执行 SQL 输入参数（用于表查看器行内批量新增/修改/删除）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbBatchTxInput {
+    /// 目标连接 ID。
+    pub connection_id: String,
+    /// 目标数据库名（可选，覆盖连接默认库）。
+    pub database: Option<String>,
+    /// 顺序在同一事务内执行的 SQL 语句列表。
+    pub statements: Vec<String>,
+    /// 用户是否已完成 L1/L2 弹窗确认。
+    pub confirmed: bool,
+    /// L2 高危场景下用户手动输入的确认口令。
+    pub confirm_phrase: Option<String>,
+}
+
+/// 单事务原子批量执行 SQL 结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbBatchTxResult {
+    /// 成功执行的语句条数。
+    pub executed_count: usize,
+    /// 累计影响行数。
+    pub total_affected_rows: u64,
+    /// 事务总耗时（毫秒）。
+    pub elapsed_ms: u64,
+    /// 中文执行结果摘要。
+    pub message: String,
+}
+
 // ===========================================================================
 // Redis 共享模型
 // ===========================================================================
@@ -480,6 +510,54 @@ pub struct RedisCommandResult {
     pub output: serde_json::Value,
     /// 执行耗时（毫秒）。
     pub elapsed_ms: u64,
+}
+
+fn default_preserve_ttl() -> bool {
+    true
+}
+
+/// Redis 图形化新增/修改键输入参数（自动经服务端风控复核，支持保留原 TTL）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisSaveKeyInput {
+    /// 目标连接 ID。
+    pub connection_id: String,
+    /// 可选逻辑库索引（`0`–`15`）。
+    #[serde(default)]
+    pub db: Option<i64>,
+    /// 目标键名。
+    pub key: String,
+    /// 键数据类型：`string` / `hash` / `list` / `set` / `zset`。
+    pub key_type: String,
+    /// 键载荷：string 为字符串，hash 为对象，list/set 为数组，zset 为 `{member, score}` 数组。
+    pub value: serde_json::Value,
+    /// 可选新 TTL（秒）：`None` 按 `preserve_ttl` 决定，`<= 0` 设为永不过期（PERSIST），`> 0` 设为 EXPIRE。
+    #[serde(default)]
+    pub ttl_secs: Option<i64>,
+    /// 未指定新 TTL 时是否自动保留原键剩余 TTL（默认 `true`）。
+    #[serde(default = "default_preserve_ttl")]
+    pub preserve_ttl: bool,
+    /// 用户是否已完成 L1/L2 弹窗确认。
+    pub confirmed: bool,
+    /// L2 高危场景确认口令。
+    pub confirm_phrase: Option<String>,
+}
+
+/// Redis 图形化删除键输入参数（自动经服务端风控复核）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisDeleteKeyInput {
+    /// 目标连接 ID。
+    pub connection_id: String,
+    /// 可选逻辑库索引（`0`–`15`）。
+    #[serde(default)]
+    pub db: Option<i64>,
+    /// 待删除键名。
+    pub key: String,
+    /// 用户是否已完成 L1/L2 弹窗确认。
+    pub confirmed: bool,
+    /// L2 高危场景确认口令。
+    pub confirm_phrase: Option<String>,
 }
 
 // ===========================================================================

@@ -2,66 +2,29 @@
 //!
 //! 使用 `ConnectionInfo` + `RedisConnectionInfo` 构造连接，避免密码含 `@:/?#` 等特殊字符引发 URL 解析异常。
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use oxihelm_types::{
     ConnectionSummary, DbTestResult, OxiError, OxiResult, RedisCommandResult, RedisKeyDetail,
     RedisKeyEntry,
 };
 use redis::aio::MultiplexedConnection;
-use redis::{Client, IntoConnectionInfo, RedisConnectionInfo, Value as RedisValue};
+use redis::Value as RedisValue;
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
-/// 默认建连与命令超时时间。
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+use crate::pool::acquire_redis_conn;
+
 /// 单次键空间扫描上限。
 const MAX_SCAN_LIMIT: usize = 200;
 /// 集合类键值详情最大返回元素数量。
 const MAX_COLLECTION_ITEMS: isize = 200;
 
-/// 构建 Redis 异步复用连接（附带超时保护）。
+/// 从连接复用缓存获取 Redis 异步多路复用连接（复用前自动 PING 探活）。
 async fn open_conn(
     conn_info: &ConnectionSummary,
     password: Option<&str>,
 ) -> OxiResult<MultiplexedConnection> {
-    let port = if conn_info.port == 0 {
-        6379
-    } else {
-        conn_info.port
-    };
-    let db_index: i64 = conn_info
-        .database
-        .as_deref()
-        .and_then(|s| s.trim().parse::<i64>().ok())
-        .unwrap_or(0);
-
-    let mut rci = RedisConnectionInfo::default().set_db(db_index);
-    if let Some(user) = conn_info.username.as_deref().filter(|s| !s.is_empty()) {
-        rci = rci.set_username(user);
-    }
-    if let Some(pass) = password.filter(|s| !s.is_empty()) {
-        rci = rci.set_password(pass);
-    }
-
-    let info = (conn_info.host.clone(), port)
-        .into_connection_info()
-        .map_err(|e| OxiError::Execution(format!("构造 Redis 连接地址失败: {e}")))?
-        .set_redis_settings(rci);
-
-    let client = Client::open(info)
-        .map_err(|e| OxiError::Execution(format!("构造 Redis 客户端失败: {e}")))?;
-
-    tokio::time::timeout(CONNECT_TIMEOUT, client.get_multiplexed_async_connection())
-        .await
-        .map_err(|_| {
-            OxiError::Execution(format!(
-                "连接 Redis {}:{} 超时（{}秒）",
-                conn_info.host,
-                port,
-                CONNECT_TIMEOUT.as_secs()
-            ))
-        })?
-        .map_err(|e| OxiError::Execution(format!("连接 Redis 失败: {e}")))
+    acquire_redis_conn(conn_info, password).await
 }
 
 /// 测试 Redis 连通性并尝试提取 `redis_version`。
@@ -622,6 +585,215 @@ fn redis_val_to_json(v: &RedisValue) -> JsonValue {
         RedisValue::BigNumber(n) => JsonValue::String(String::from_utf8_lossy(n).into_owned()),
         other => JsonValue::String(format!("{other:?}")),
     }
+}
+
+/// 将 JSON 标量转为字符串载荷，便于写入 Redis Hash/List/Set/ZSet 成员。
+fn json_scalar_to_string(v: &JsonValue) -> String {
+    match v {
+        JsonValue::String(s) => s.clone(),
+        JsonValue::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// 图形化新增或更新 Redis 键（支持 String/Hash/List/Set/ZSet，保留原 TTL 或按需更新 TTL）。
+pub async fn save_key(
+    conn_info: &ConnectionSummary,
+    password: Option<&str>,
+    key: &str,
+    key_type: &str,
+    value: &JsonValue,
+    ttl_secs: Option<i64>,
+    preserve_ttl: bool,
+) -> OxiResult<RedisKeyDetail> {
+    let trimmed_key = key.trim();
+    if trimmed_key.is_empty() {
+        return Err(OxiError::Validation("Redis 键名不能为空".to_string()));
+    }
+    let normalized_type = key_type.trim().to_lowercase();
+    let mut conn = open_conn(conn_info, password).await?;
+
+    // 在修改集合型键前预先读取旧的毫秒级 TTL，确保覆写后可原子还原剩余过期时间
+    let existing_pttl: i64 = if ttl_secs.is_none() && preserve_ttl && normalized_type != "string" {
+        redis::cmd("PTTL")
+            .arg(trimmed_key)
+            .query_async(&mut conn)
+            .await
+            .unwrap_or(-2)
+    } else {
+        -2
+    };
+
+    match normalized_type.as_str() {
+        "string" => {
+            let text = json_scalar_to_string(value);
+            let mut cmd = redis::cmd("SET");
+            cmd.arg(trimmed_key).arg(&text);
+            match ttl_secs {
+                Some(sec) if sec > 0 => {
+                    cmd.arg("EX").arg(sec);
+                }
+                Some(_) => {
+                    // <= 0 表示永不过期（SET 默认清除 TTL）
+                }
+                None if preserve_ttl => {
+                    cmd.arg("KEEPTTL");
+                }
+                None => {}
+            }
+            cmd.query_async::<String>(&mut conn)
+                .await
+                .map_err(|e| OxiError::Execution(format!("写入 Redis String 失败: {e}")))?;
+        }
+        "hash" => {
+            let obj = value
+                .as_object()
+                .ok_or_else(|| OxiError::Validation("Hash 键值必须为 JSON 对象".to_string()))?;
+            if obj.is_empty() {
+                return Err(OxiError::Validation(
+                    "Hash 至少需要包含一个字段，若需清空请直接删除该键".to_string(),
+                ));
+            }
+            let mut pipe = redis::pipe();
+            pipe.atomic().cmd("DEL").arg(trimmed_key);
+            let mut hset = redis::cmd("HSET");
+            hset.arg(trimmed_key);
+            for (field, val) in obj {
+                hset.arg(field).arg(json_scalar_to_string(val));
+            }
+            pipe.add_command(hset);
+            apply_pipeline_ttl(&mut pipe, trimmed_key, ttl_secs, existing_pttl);
+            pipe.query_async::<Vec<RedisValue>>(&mut conn)
+                .await
+                .map_err(|e| OxiError::Execution(format!("写入 Redis Hash 失败: {e}")))?;
+        }
+        "list" => {
+            let arr = value
+                .as_array()
+                .ok_or_else(|| OxiError::Validation("List 键值必须为 JSON 数组".to_string()))?;
+            if arr.is_empty() {
+                return Err(OxiError::Validation(
+                    "List 至少需要包含一个元素，若需清空请直接删除该键".to_string(),
+                ));
+            }
+            let mut pipe = redis::pipe();
+            pipe.atomic().cmd("DEL").arg(trimmed_key);
+            let mut rpush = redis::cmd("RPUSH");
+            rpush.arg(trimmed_key);
+            for item in arr {
+                rpush.arg(json_scalar_to_string(item));
+            }
+            pipe.add_command(rpush);
+            apply_pipeline_ttl(&mut pipe, trimmed_key, ttl_secs, existing_pttl);
+            pipe.query_async::<Vec<RedisValue>>(&mut conn)
+                .await
+                .map_err(|e| OxiError::Execution(format!("写入 Redis List 失败: {e}")))?;
+        }
+        "set" => {
+            let arr = value
+                .as_array()
+                .ok_or_else(|| OxiError::Validation("Set 键值必须为 JSON 数组".to_string()))?;
+            if arr.is_empty() {
+                return Err(OxiError::Validation(
+                    "Set 至少需要包含一个成员，若需清空请直接删除该键".to_string(),
+                ));
+            }
+            let mut pipe = redis::pipe();
+            pipe.atomic().cmd("DEL").arg(trimmed_key);
+            let mut sadd = redis::cmd("SADD");
+            sadd.arg(trimmed_key);
+            for item in arr {
+                sadd.arg(json_scalar_to_string(item));
+            }
+            pipe.add_command(sadd);
+            apply_pipeline_ttl(&mut pipe, trimmed_key, ttl_secs, existing_pttl);
+            pipe.query_async::<Vec<RedisValue>>(&mut conn)
+                .await
+                .map_err(|e| OxiError::Execution(format!("写入 Redis Set 失败: {e}")))?;
+        }
+        "zset" => {
+            let arr = value
+                .as_array()
+                .ok_or_else(|| OxiError::Validation("ZSet 键值必须为数组".to_string()))?;
+            if arr.is_empty() {
+                return Err(OxiError::Validation(
+                    "ZSet 至少需要包含一个成员，若需清空请直接删除该键".to_string(),
+                ));
+            }
+            let mut pipe = redis::pipe();
+            pipe.atomic().cmd("DEL").arg(trimmed_key);
+            let mut zadd = redis::cmd("ZADD");
+            zadd.arg(trimmed_key);
+            for item in arr {
+                let obj = item.as_object().ok_or_else(|| {
+                    OxiError::Validation("ZSet 每项须包含 member 与 score 字段".to_string())
+                })?;
+                let member = obj
+                    .get("member")
+                    .map(json_scalar_to_string)
+                    .unwrap_or_default();
+                let score = obj
+                    .get("score")
+                    .and_then(|s| {
+                        s.as_f64()
+                            .or_else(|| s.as_str().and_then(|t| t.trim().parse::<f64>().ok()))
+                    })
+                    .ok_or_else(|| {
+                        OxiError::Validation(format!("ZSet 成员 `{member}` 的 score 不是有效数字"))
+                    })?;
+                zadd.arg(score).arg(member);
+            }
+            pipe.add_command(zadd);
+            apply_pipeline_ttl(&mut pipe, trimmed_key, ttl_secs, existing_pttl);
+            pipe.query_async::<Vec<RedisValue>>(&mut conn)
+                .await
+                .map_err(|e| OxiError::Execution(format!("写入 Redis ZSet 失败: {e}")))?;
+        }
+        other => {
+            return Err(OxiError::Validation(format!(
+                "暂不支持直接可视化写入 `{other}` 类型，请使用命令行操作"
+            )));
+        }
+    }
+
+    get_key_detail(conn_info, password, trimmed_key).await
+}
+
+fn apply_pipeline_ttl(
+    pipe: &mut redis::Pipeline,
+    key: &str,
+    ttl_secs: Option<i64>,
+    existing_pttl: i64,
+) {
+    match ttl_secs {
+        Some(sec) if sec > 0 => {
+            pipe.cmd("EXPIRE").arg(key).arg(sec);
+        }
+        Some(_) => {}
+        None if existing_pttl > 0 => {
+            pipe.cmd("PEXPIRE").arg(key).arg(existing_pttl);
+        }
+        None => {}
+    }
+}
+
+/// 删除指定的单个 Redis 键，返回被删除的键数量（0 或 1）。
+pub async fn delete_key(
+    conn_info: &ConnectionSummary,
+    password: Option<&str>,
+    key: &str,
+) -> OxiResult<u64> {
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return Err(OxiError::Validation("待删除键名不能为空".to_string()));
+    }
+    let mut conn = open_conn(conn_info, password).await?;
+    let removed: u64 = redis::cmd("DEL")
+        .arg(trimmed)
+        .query_async(&mut conn)
+        .await
+        .map_err(|e| OxiError::Execution(format!("删除 Redis 键失败: {e}")))?;
+    Ok(removed)
 }
 
 #[cfg(test)]

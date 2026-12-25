@@ -2,13 +2,15 @@
 
 pub mod java_ser;
 pub mod mysql;
+pub mod pool;
 pub mod postgres;
 pub mod redis_driver;
 pub mod sqlite;
 
 use oxihelm_types::{
-    ConnectionKind, ConnectionSummary, DbQueryResult, DbSchemaTree, DbTableNode, DbTableStructure,
-    DbTestResult, OxiError, OxiResult, RedisCommandResult, RedisKeyDetail, RedisKeyEntry,
+    ConnectionKind, ConnectionSummary, DbBatchTxResult, DbQueryResult, DbSchemaTree, DbTableNode,
+    DbTableStructure, DbTestResult, OxiError, OxiResult, RedisCommandResult, RedisKeyDetail,
+    RedisKeyEntry,
 };
 
 /// 当前已支持的数据库与缓存引擎清单。
@@ -161,6 +163,29 @@ pub async fn execute_sql(
     }
 }
 
+/// 在单个数据库事务内原子执行多条写 SQL（任一条失败整批自动回滚）。
+pub async fn execute_sql_batch_tx(
+    conn_info: &ConnectionSummary,
+    secret: Option<&str>,
+    database: Option<&str>,
+    statements: &[String],
+) -> OxiResult<DbBatchTxResult> {
+    match conn_info.kind {
+        ConnectionKind::Sqlite => {
+            sqlite::execute_batch_tx(conn_info.host.clone(), statements.to_vec()).await
+        }
+        ConnectionKind::Mysql | ConnectionKind::Mariadb => {
+            mysql::execute_batch_tx(conn_info, secret, database, statements).await
+        }
+        ConnectionKind::Postgres => {
+            postgres::execute_batch_tx(conn_info, secret, database, statements).await
+        }
+        other => Err(OxiError::NotImplemented(format!(
+            "{other:?} 暂不支持批量原子事务执行"
+        ))),
+    }
+}
+
 /// 扫描 Redis 键空间。
 pub async fn redis_scan_keys(
     conn_info: &ConnectionSummary,
@@ -202,6 +227,45 @@ pub async fn redis_execute_command(
         ));
     }
     redis_driver::execute_command(conn_info, secret, command).await
+}
+
+/// 图形化新增或更新 Redis 键（支持自动保留原 TTL）。
+pub async fn redis_save_key(
+    conn_info: &ConnectionSummary,
+    secret: Option<&str>,
+    key: &str,
+    key_type: &str,
+    value: &serde_json::Value,
+    ttl_secs: Option<i64>,
+    preserve_ttl: bool,
+) -> OxiResult<RedisKeyDetail> {
+    if conn_info.kind != ConnectionKind::Redis {
+        return Err(OxiError::Validation(
+            "仅 Redis 连接支持保存键值".to_string(),
+        ));
+    }
+    redis_driver::save_key(
+        conn_info,
+        secret,
+        key,
+        key_type,
+        value,
+        ttl_secs,
+        preserve_ttl,
+    )
+    .await
+}
+
+/// 图形化删除单个 Redis 键。
+pub async fn redis_delete_key(
+    conn_info: &ConnectionSummary,
+    secret: Option<&str>,
+    key: &str,
+) -> OxiResult<u64> {
+    if conn_info.kind != ConnectionKind::Redis {
+        return Err(OxiError::Validation("仅 Redis 连接支持删除键".to_string()));
+    }
+    redis_driver::delete_key(conn_info, secret, key).await
 }
 
 #[cfg(test)]
@@ -269,6 +333,39 @@ mod tests {
         assert_eq!(res.rows.len(), 2);
         assert_eq!(res.rows[0][1], serde_json::json!("mars"));
         assert!(res.rows[0][3].is_null());
+
+        // 验证单事务原子提交成功
+        let tx_ok = sqlite::execute_batch_tx(
+            path_str.clone(),
+            vec![
+                "UPDATE users SET score = 95.0 WHERE id = 1;".to_string(),
+                "INSERT INTO users (id, name, score, bio) VALUES (3, 'helm', 88.0, 'tx');"
+                    .to_string(),
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(tx_ok.executed_count, 2);
+        assert_eq!(tx_ok.total_affected_rows, 2);
+
+        // 验证任一条主键冲突时整批自动回滚（第 1 条修改绝不残留）
+        let tx_fail = sqlite::execute_batch_tx(
+            path_str.clone(),
+            vec![
+                "UPDATE users SET name = 'should_rollback' WHERE id = 1;".to_string(),
+                "INSERT INTO users (id, name, score, bio) VALUES (1, 'dup', 1.0, NULL);"
+                    .to_string(),
+            ],
+        )
+        .await;
+        assert!(tx_fail.is_err());
+        let after = sqlite::execute_query(
+            path_str.clone(),
+            "SELECT name FROM users WHERE id = 1".to_string(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(after.rows[0][0], serde_json::json!("mars"));
 
         let _ = std::fs::remove_file(&db_path);
     }

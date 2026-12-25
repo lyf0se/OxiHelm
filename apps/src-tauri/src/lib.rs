@@ -20,19 +20,20 @@ use desktop_settings::{
 use oxihelm_core::OxiHelmCore;
 use oxihelm_types::{
     AiChatInput, AiChatReply, AiChatStreamChunk, AiConfigView, AppOverview, AuditLogEntry,
-    CapturedHttpDetail, CapturedHttpSummary, ConnectionSummary, DbQueryInput, DbQueryResult,
-    DbSchemaTree, DbTableNode, DbTableStructure, DbTestResult, DeploySiteInput, DeploySiteResult,
-    DockerContainerActionInput, DockerContainerLogsInput, DockerContainerLogsResult,
-    DockerContainerSummary, DockerImageSummary, DockerOverview, DockerRemoveImageInput,
-    GenerateTestCasesInput, GenerateTestCasesResult, HashDigestResult, HostMetricsSnapshot,
-    HttpRequestInput, HttpResponseResult, HttpSpeedTestResult, IntranetTunnelOverview,
-    IssueSslCertInput, IssueSslCertResult, JwtDecodeResult, KillProcessInput, KillProcessResult,
-    LoadTestInput, LoadTestResult, LocalRuntimeInfo, LocalSshKeyInfo, ManagedServiceConfig,
-    ManagedServiceStatus, McpClientConfigInfo, MitmCaInfo, MitmListFilter, MitmProxyStatus,
-    MitmStartInput, NetworkDiagnoseResult, NetworkEgressInfo, ParsedOtpAuthUri, PasswordGenOptions,
-    PortProcessInfo, RedisCommandInput, RedisCommandResult, RedisKeyDetail, RedisKeyEntry,
-    RedisScanInput, RegisterServiceConnectionInput, RemoteSitesOverview, RiskAssessInput,
-    RiskAssessment, RunTestSuiteInput, RuntimeDeleteServiceInput, RuntimeServiceActionInput,
+    CapturedHttpDetail, CapturedHttpSummary, ConnectionSummary, DbBatchTxInput, DbBatchTxResult,
+    DbQueryInput, DbQueryResult, DbSchemaTree, DbTableNode, DbTableStructure, DbTestResult,
+    DeploySiteInput, DeploySiteResult, DockerContainerActionInput, DockerContainerLogsInput,
+    DockerContainerLogsResult, DockerContainerSummary, DockerImageSummary, DockerOverview,
+    DockerRemoveImageInput, GenerateTestCasesInput, GenerateTestCasesResult, HashDigestResult,
+    HostMetricsSnapshot, HttpRequestInput, HttpResponseResult, HttpSpeedTestResult,
+    IntranetTunnelOverview, IssueSslCertInput, IssueSslCertResult, JwtDecodeResult,
+    KillProcessInput, KillProcessResult, LoadTestInput, LoadTestResult, LocalRuntimeInfo,
+    LocalSshKeyInfo, ManagedServiceConfig, ManagedServiceStatus, McpClientConfigInfo, MitmCaInfo,
+    MitmListFilter, MitmProxyStatus, MitmStartInput, NetworkDiagnoseResult, NetworkEgressInfo,
+    ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo, RedisCommandInput, RedisCommandResult,
+    RedisDeleteKeyInput, RedisKeyDetail, RedisKeyEntry, RedisSaveKeyInput, RedisScanInput,
+    RegisterServiceConnectionInput, RemoteSitesOverview, RiskAssessInput, RiskAssessment,
+    RunTestSuiteInput, RuntimeDeleteServiceInput, RuntimeServiceActionInput,
     RuntimeServiceLogsResult, SaveAiConfigInput, SaveConnectionInput, SaveHttpRequestInput,
     SaveIntranetTunnelInput, SaveManagedServiceInput, SaveMonitorChannelInput, SaveTotpInput,
     SaveWebMonitorInput, SavedHttpRequest, ServiceTemplateItem, SftpDeleteInput, SftpListResult,
@@ -607,6 +608,18 @@ async fn db_execute_query(
 }
 
 #[tauri::command]
+async fn db_execute_batch_tx(
+    state: State<'_, AppState>,
+    input: DbBatchTxInput,
+) -> Result<DbBatchTxResult, String> {
+    state
+        .core
+        .db_execute_batch_tx(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn redis_scan_keys(
     state: State<'_, AppState>,
     input: RedisScanInput,
@@ -640,6 +653,30 @@ async fn redis_execute_command(
     state
         .core
         .redis_execute_command(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn redis_save_key(
+    state: State<'_, AppState>,
+    input: RedisSaveKeyInput,
+) -> Result<RedisKeyDetail, String> {
+    state
+        .core
+        .redis_save_key(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn redis_delete_key(
+    state: State<'_, AppState>,
+    input: RedisDeleteKeyInput,
+) -> Result<u64, String> {
+    state
+        .core
+        .redis_delete_key(input)
         .await
         .map_err(|e| e.to_string())
 }
@@ -2291,9 +2328,12 @@ pub fn run() {
             db_list_database_tables,
             db_table_structure,
             db_execute_query,
+            db_execute_batch_tx,
             redis_scan_keys,
             redis_key_detail,
             redis_execute_command,
+            redis_save_key,
+            redis_delete_key,
             http_send_request,
             http_parse_curl,
             http_export_curl,
@@ -2403,8 +2443,15 @@ pub fn run() {
             runtime_uninstall_software_version,
             runtime_pick_directory,
         ])
-        .run(tauri::generate_context!())
-        .expect("启动 OxiHelm 桌面客户端失败");
+        .build(tauri::generate_context!())
+        .expect("构建 OxiHelm 桌面客户端失败")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    state.core.shutdown_all();
+                }
+            }
+        });
 }
 
 #[cfg(test)]

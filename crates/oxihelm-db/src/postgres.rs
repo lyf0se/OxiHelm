@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use oxihelm_types::{
-    ConnectionSummary, DbColumnMeta, DbDatabaseNode, DbQueryResult, DbSchemaTree, DbTableNode,
-    DbTableStructure, DbTestResult, OxiError, OxiResult,
+    ConnectionSummary, DbBatchTxResult, DbColumnMeta, DbDatabaseNode, DbQueryResult, DbSchemaTree,
+    DbTableNode, DbTableStructure, DbTestResult, OxiError, OxiResult,
 };
 use postgres_native_tls::MakeTlsConnector;
 use serde_json::Value as JsonValue;
@@ -538,6 +538,58 @@ async fn execute_simple_query(
         elapsed_ms,
         truncated,
         message,
+    })
+}
+
+/// 在单个 PostgreSQL 事务内原子执行多条写语句，任一条失败自动整批回滚。
+pub async fn execute_batch_tx(
+    conn_info: &ConnectionSummary,
+    password: Option<&str>,
+    database: Option<&str>,
+    statements: &[String],
+) -> OxiResult<DbBatchTxResult> {
+    if statements.is_empty() {
+        return Err(OxiError::Validation("批量事务语句列表不能为空".to_string()));
+    }
+    let start = Instant::now();
+    let mut client = open_client(conn_info, password, database).await?;
+    let tx = client.transaction().await.map_err(|e| {
+        OxiError::Execution(format!("开启 PostgreSQL 事务失败: {}", format_pg_error(&e)))
+    })?;
+
+    let mut total_affected = 0u64;
+    let mut executed = 0usize;
+    for (idx, raw_sql) in statements.iter().enumerate() {
+        let trimmed = raw_sql.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match tx.execute(trimmed, &[]).await {
+            Ok(affected) => {
+                total_affected += affected;
+                executed += 1;
+            }
+            Err(e) => {
+                let _ = tx.rollback().await;
+                return Err(OxiError::Execution(format!(
+                    "第 {} 条 SQL 执行失败（已整批回滚）：{}",
+                    idx + 1,
+                    format_pg_error(&e)
+                )));
+            }
+        }
+    }
+
+    tx.commit().await.map_err(|e| {
+        OxiError::Execution(format!("提交 PostgreSQL 事务失败: {}", format_pg_error(&e)))
+    })?;
+
+    let elapsed_ms = start.elapsed().as_millis() as u64;
+    Ok(DbBatchTxResult {
+        executed_count: executed,
+        total_affected_rows: total_affected,
+        elapsed_ms,
+        message: format!("原子事务提交成功：共执行 {executed} 条语句，影响 {total_affected} 行"),
     })
 }
 
