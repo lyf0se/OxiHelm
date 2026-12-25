@@ -2142,6 +2142,12 @@ pub struct SoftwareCatalogItem {
     pub docker_command: Option<String>,
     /// 可选版本清单。
     pub available_versions: Vec<SoftwareVersionOption>,
+    /// 当前通过 OxiHelm 设为默认全局 PATH 的版本号（仅语言运行时）。
+    #[serde(default)]
+    pub active_version: Option<String>,
+    /// 是否支持一键自动冷初始化并启动本地托管服务。
+    #[serde(default)]
+    pub quick_service_supported: bool,
 }
 
 /// 本地软件默认安装目录信息。

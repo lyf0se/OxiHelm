@@ -1384,6 +1384,24 @@ export const oxiBridge = {
     await invoke<void>("runtime_uninstall_software_version", { softwareId, version });
   },
 
+  async runtimeQuickStartSoftware(
+    softwareId: string,
+    version?: string | null,
+    port?: number | null,
+  ): Promise<ManagedServiceStatus> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<ManagedServiceStatus>("runtime_quick_start_software", {
+      softwareId,
+      version: version ?? null,
+      port: port ?? null,
+    });
+  },
+
+  async runtimeActivateSoftwareVersion(softwareId: string, version: string): Promise<string> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<string>("runtime_activate_software_version", { softwareId, version });
+  },
+
   async runtimePickDirectory(initialDir?: string | null): Promise<string | null> {
     if (!isTauriRuntime()) return null;
     return invoke<string | null>("runtime_pick_directory", { initialDir: initialDir ?? null });

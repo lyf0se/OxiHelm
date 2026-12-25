@@ -1141,6 +1141,35 @@ async fn runtime_uninstall_software_version(
     .map_err(|e| format!("卸载任务异常: {e}"))?
 }
 
+#[tauri::command]
+async fn runtime_quick_start_software(
+    state: State<'_, AppState>,
+    software_id: String,
+    version: Option<String>,
+    port: Option<u16>,
+) -> Result<ManagedServiceStatus, String> {
+    state
+        .core
+        .runtime_quick_start_software(&software_id, version.as_deref(), port)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn runtime_activate_software_version(
+    state: State<'_, AppState>,
+    software_id: String,
+    version: String,
+) -> Result<String, String> {
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        OxiHelmCore::activate_software_version_at(&data_dir, &software_id, &version)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("切换全局默认版本异常: {e}"))?
+}
+
 /// 启动后台非阻塞软件下载/安装任务并立即返回初始状态快照。
 #[tauri::command]
 async fn runtime_start_software_install(
@@ -2768,6 +2797,8 @@ pub fn run() {
             runtime_software_logs,
             runtime_clear_software_logs,
             runtime_uninstall_software_version,
+            runtime_quick_start_software,
+            runtime_activate_software_version,
             runtime_pick_directory,
         ])
         .build(tauri::generate_context!())

@@ -44,6 +44,9 @@ struct SoftServicesSettings {
     /// 受管自定义安装路径映射：`software_id -> clean_ver -> install_dir`。
     #[serde(default)]
     installed_versions: HashMap<String, HashMap<String, String>>,
+    /// 当前激活为全局默认 PATH 的语言运行时版本：`software_id -> clean_ver`。
+    #[serde(default)]
+    active_versions: HashMap<String, String>,
 }
 
 /// 配置文件定位方式。
@@ -2731,6 +2734,12 @@ async fn probe_spec(
         None => (None, false),
     };
 
+    let active_version = load_settings(&data_dir)
+        .active_versions
+        .get(spec.id)
+        .cloned();
+    let quick_service_supported = crate::service_bootstrap::supports_quick_service(spec.id);
+
     SoftwareCatalogItem {
         id: spec.id.to_string(),
         name: spec.name.to_string(),
@@ -2752,6 +2761,8 @@ async fn probe_spec(
         install_mode: install_mode.to_string(),
         docker_command: spec.docker_command.map(str::to_string),
         available_versions: version_options,
+        active_version,
+        quick_service_supported,
     }
 }
 
@@ -3179,4 +3190,159 @@ pub fn open_software_homepage(software_id: &str) -> OxiResult<()> {
             .map_err(|e| OxiError::Execution(format!("打开浏览器失败: {e}")))?;
         Ok(())
     }
+}
+
+/// 将指定已安装的语言运行时版本切换为当前用户默认全局 PATH。
+pub fn activate_software_version(
+    data_dir: &Path,
+    software_id: &str,
+    version: &str,
+) -> OxiResult<String> {
+    let spec = find_spec(software_id)?;
+    let clean_ver = clean_version_folder(version);
+    let install_root = PathBuf::from(get_install_dir(data_dir).install_dir);
+    let managed_software_root = install_root.join(spec.id);
+    let settings = load_settings(data_dir);
+
+    let ver_dir = settings
+        .installed_versions
+        .get(spec.id)
+        .and_then(|m| m.get(&clean_ver))
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(|| managed_software_root.join(&clean_ver));
+
+    let bin_path = find_bin_in_dir(&ver_dir, spec.bins).ok_or_else(|| {
+        OxiError::NotFound(format!(
+            "未在 {} 中找到 {} 可执行文件，请先完成该版本安装",
+            ver_dir.display(),
+            spec.name
+        ))
+    })?;
+    let bin_dir = bin_path
+        .parent()
+        .ok_or_else(|| OxiError::Execution("无法定位可执行文件所在目录".to_string()))?;
+    let home_root = if bin_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("bin"))
+    {
+        bin_dir.parent()
+    } else {
+        Some(bin_dir)
+    };
+
+    let msg = crate::env_switch::activate_runtime_path(
+        spec.id,
+        &managed_software_root,
+        bin_dir,
+        home_root,
+    )?;
+
+    let mut next_settings = load_settings(data_dir);
+    next_settings
+        .active_versions
+        .insert(spec.id.to_string(), clean_ver);
+    let _ = save_settings(data_dir, &next_settings);
+    Ok(msg)
+}
+
+/// 为一键启动服务定位指定软件的服务端守护进程二进制（优先使用指定已安装版本目录）。
+pub(crate) fn resolve_software_version_bin(
+    data_dir: &Path,
+    software_id: &str,
+    version: Option<&str>,
+) -> OxiResult<(String, String, String, PathBuf, Option<u16>)> {
+    let spec = find_spec(software_id)?;
+    let server_bins: &[&str] = match spec.id {
+        "mysql" | "mariadb" => &["mysqld", "mariadbd"],
+        "postgresql" => &["postgres"],
+        "redis" => &["redis-server"],
+        "nginx" => &["nginx"],
+        "caddy" => &["caddy"],
+        "minio" => &["minio"],
+        "mongodb" => &["mongod"],
+        _ => spec.bins,
+    };
+
+    let install_root = PathBuf::from(get_install_dir(data_dir).install_dir);
+    let software_root = install_root.join(spec.id);
+    let settings = load_settings(data_dir);
+
+    let mut candidate_dirs: Vec<(String, PathBuf)> = Vec::new();
+    if let Some(ver_raw) = version.map(str::trim).filter(|s| !s.is_empty()) {
+        let clean = clean_version_folder(ver_raw);
+        if let Some(recorded) = settings
+            .installed_versions
+            .get(spec.id)
+            .and_then(|m| m.get(&clean))
+        {
+            candidate_dirs.push((clean.clone(), PathBuf::from(recorded)));
+        }
+        candidate_dirs.push((clean.clone(), software_root.join(&clean)));
+    }
+    if let Some(vers) = settings.installed_versions.get(spec.id) {
+        for (v, p) in vers {
+            candidate_dirs.push((v.clone(), PathBuf::from(p)));
+        }
+    }
+    if let Ok(entries) = fs::read_dir(&software_root) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                let ver_name = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("default")
+                    .to_string();
+                candidate_dirs.push((ver_name, p));
+            }
+        }
+    }
+
+    for (ver_label, dir) in candidate_dirs {
+        if let Some(bin) = find_bin_in_dir(&dir, server_bins) {
+            return Ok((
+                spec.name.to_string(),
+                spec.category.to_string(),
+                clean_version_folder(&ver_label),
+                bin,
+                spec.default_port,
+            ));
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(wid) = spec.winget_id {
+            if let Some(bin) = find_winget_package_bin(wid, server_bins) {
+                return Ok((
+                    spec.name.to_string(),
+                    spec.category.to_string(),
+                    clean_version_folder(version.unwrap_or(spec.latest_version)),
+                    bin,
+                    spec.default_port,
+                ));
+            }
+        }
+        if let Some(bin) = find_common_windows_bin(spec) {
+            if let Some(parent) = bin.parent() {
+                if let Some(srv) = find_bin_in_dir(parent, server_bins) {
+                    return Ok((
+                        spec.name.to_string(),
+                        spec.category.to_string(),
+                        clean_version_folder(version.unwrap_or(spec.latest_version)),
+                        srv,
+                        spec.default_port,
+                    ));
+                }
+            }
+        }
+    }
+
+    Err(OxiError::NotFound(format!(
+        "未检测到已安装的 {} 服务端主程序（{}），请先在「版本管理」中完成安装",
+        spec.name,
+        server_bins.join(" / ")
+    )))
 }

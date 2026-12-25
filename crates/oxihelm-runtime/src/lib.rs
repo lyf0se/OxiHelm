@@ -2,18 +2,21 @@
 
 pub mod catalog;
 pub mod detect;
+pub mod env_switch;
 pub mod manager;
+pub mod service_bootstrap;
 pub mod software;
 
 pub use catalog::builtin_service_templates;
 pub use detect::detect_local_runtimes;
 pub use manager::RuntimeServiceManager;
+pub use service_bootstrap::{prepare_and_start_software_service, supports_quick_service};
 pub use software::{
-    clean_version_folder, clear_software_logs, get_install_dir, has_portable_download,
-    install_software, is_winget_already_installed, open_install_dir, open_software_dir,
-    open_software_homepage, parse_concise_version, probe_software_catalog, read_software_config,
-    read_software_logs, set_install_dir, uninstall_software_version, write_software_config,
-    SoftwareInstallManager,
+    activate_software_version, clean_version_folder, clear_software_logs, get_install_dir,
+    has_portable_download, install_software, is_winget_already_installed, open_install_dir,
+    open_software_dir, open_software_homepage, parse_concise_version, probe_software_catalog,
+    read_software_config, read_software_logs, set_install_dir, uninstall_software_version,
+    write_software_config, SoftwareInstallManager,
 };
 
 #[cfg(test)]

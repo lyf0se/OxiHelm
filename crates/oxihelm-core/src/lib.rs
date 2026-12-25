@@ -2290,6 +2290,41 @@ impl OxiHelmCore {
     pub fn runtime_open_homepage(&self, software_id: &str) -> OxiResult<()> {
         oxihelm_runtime::open_software_homepage(software_id)
     }
+
+    /// 一键冷初始化并启动受管本地软件服务（MySQL / MariaDB / PostgreSQL / Redis / Nginx / Caddy / MinIO / MongoDB）。
+    pub async fn runtime_quick_start_software(
+        &self,
+        software_id: &str,
+        version: Option<&str>,
+        port: Option<u16>,
+    ) -> OxiResult<ManagedServiceStatus> {
+        oxihelm_runtime::prepare_and_start_software_service(
+            &self.data_dir,
+            &self.runtime_manager,
+            software_id,
+            version,
+            port,
+        )
+        .await
+    }
+
+    /// 将指定已安装的语言运行时版本设为当前用户全局默认 PATH。
+    pub fn runtime_activate_software_version(
+        &self,
+        software_id: &str,
+        version: &str,
+    ) -> OxiResult<String> {
+        Self::activate_software_version_at(&self.data_dir, software_id, version)
+    }
+
+    /// 静态无锁版本切换入口（供桌面端 `spawn_blocking` 异步执行注册表与环境变量广播）。
+    pub fn activate_software_version_at(
+        data_dir: &Path,
+        software_id: &str,
+        version: &str,
+    ) -> OxiResult<String> {
+        oxihelm_runtime::activate_software_version(data_dir, software_id, version)
+    }
 }
 
 /// 决定本地数据目录：优先检测可执行文件同级 `oxihelm-data` 目录（确保桌面快捷方式启动仍生效），

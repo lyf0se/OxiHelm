@@ -107,9 +107,14 @@ const SPECS: &[RuntimeSpec] = &[
 
 /// 并发静默扫描本机 12 类常见开发运行环境与客户端版本信息。
 pub async fn detect_local_runtimes() -> Vec<LocalRuntimeInfo> {
+    let live_path = tokio::task::spawn_blocking(crate::env_switch::read_live_system_path)
+        .await
+        .ok()
+        .flatten();
     let mut set = JoinSet::new();
     for (idx, spec) in SPECS.iter().enumerate() {
-        set.spawn(async move { (idx, probe_single(spec).await) });
+        let path_override = live_path.clone();
+        set.spawn(async move { (idx, probe_single(spec, path_override.as_deref()).await) });
     }
 
     let mut results = Vec::with_capacity(SPECS.len());
@@ -120,11 +125,11 @@ pub async fn detect_local_runtimes() -> Vec<LocalRuntimeInfo> {
     results.into_iter().map(|(_, info)| info).collect()
 }
 
-async fn probe_single(spec: &RuntimeSpec) -> LocalRuntimeInfo {
-    let version = run_quiet_first_line(spec.bin, spec.version_args).await;
+async fn probe_single(spec: &RuntimeSpec, path_override: Option<&str>) -> LocalRuntimeInfo {
+    let version = run_quiet_first_line(spec.bin, spec.version_args, path_override).await;
     match version {
         Some(ver) => {
-            let path = locate_executable(spec.bin).await;
+            let path = locate_executable(spec.bin, path_override).await;
             LocalRuntimeInfo {
                 id: spec.id.to_string(),
                 name: spec.name.to_string(),
@@ -145,22 +150,29 @@ async fn probe_single(spec: &RuntimeSpec) -> LocalRuntimeInfo {
     }
 }
 
-async fn locate_executable(bin: &str) -> Option<String> {
+async fn locate_executable(bin: &str, path_override: Option<&str>) -> Option<String> {
     #[cfg(target_os = "windows")]
     {
-        run_quiet_first_line("where.exe", &[bin]).await
+        run_quiet_first_line("where.exe", &[bin], path_override).await
     }
     #[cfg(not(target_os = "windows"))]
     {
-        run_quiet_first_line("which", &[bin]).await
+        run_quiet_first_line("which", &[bin], path_override).await
     }
 }
 
-async fn run_quiet_first_line(program: &str, args: &[&str]) -> Option<String> {
+async fn run_quiet_first_line(
+    program: &str,
+    args: &[&str],
+    path_override: Option<&str>,
+) -> Option<String> {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    if let Some(p) = path_override {
+        cmd.env("PATH", p);
+    }
     #[cfg(target_os = "windows")]
     {
         cmd.creation_flags(0x0800_0000);

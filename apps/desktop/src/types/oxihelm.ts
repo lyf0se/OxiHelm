@@ -1141,6 +1141,8 @@ export interface SoftwareCatalogItem {
   installMode?: "portable" | "package_manager" | "manual";
   dockerCommand?: string | null;
   availableVersions: SoftwareVersionOption[];
+  activeVersion?: string | null;
+  quickServiceSupported?: boolean;
 }
 
 export interface SoftwareInstallDirInfo {

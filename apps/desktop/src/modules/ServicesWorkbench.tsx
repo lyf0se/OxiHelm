@@ -190,6 +190,26 @@ export function ServicesWorkbench({
   const [swLogs, setSwLogs] = useState<SoftwareLogsResult | null>(null);
   const [swLogTab, setSwLogTab] = useState<"stdout" | "stderr">("stdout");
   const [loadingSwLogs, setLoadingSwLogs] = useState(false);
+  const [quickStartPort, setQuickStartPort] = useState("");
+  const [quickStarting, setQuickStarting] = useState(false);
+  const [activatingVer, setActivatingVer] = useState<string | null>(null);
+
+  const PATH_ACTIVATABLE_IDS = new Set([
+    "nodejs",
+    "java",
+    "go",
+    "python",
+    "php",
+    "bun",
+    "deno",
+    "rust",
+    "zig",
+    "ruby",
+    "perl",
+    "gradle",
+    "dotnet",
+    "flutter",
+  ]);
 
   // 托管进程管理抽屉（保留原有完整自定义进程守护能力）
   const [managedDrawerOpen, setManagedDrawerOpen] = useState(false);
@@ -753,6 +773,51 @@ export function ServicesWorkbench({
   const drawerManagedSvc = drawerItem?.managedServiceId
     ? services.find((s) => s.config.id === drawerItem.managedServiceId) ?? null
     : null;
+
+  useEffect(() => {
+    setQuickStartPort(drawerItem?.defaultPort ? String(drawerItem.defaultPort) : "");
+  }, [drawerItem?.id, drawerItem?.defaultPort]);
+
+  const handleQuickStartSoftware = async (item: SoftwareCatalogItem) => {
+    setQuickStarting(true);
+    setError(null);
+    try {
+      const parsedPort = Number(quickStartPort.trim());
+      const portArg = Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : null;
+      const status = await oxiBridge.runtimeQuickStartSoftware(
+        item.id,
+        item.installedVersion ?? null,
+        portArg,
+      );
+      onNotify(
+        `${item.name} 已初始化并启动（PID ${status.pid ?? "-"}，端口 ${status.config.port ?? "-"}）`,
+      );
+      await loadAll();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(msg);
+      onNotify(msg);
+    } finally {
+      setQuickStarting(false);
+    }
+  };
+
+  const handleActivateVersion = async (item: SoftwareCatalogItem, version: string) => {
+    const key = `${item.id}:${version}`;
+    setActivatingVer(key);
+    setError(null);
+    try {
+      const msg = await oxiBridge.runtimeActivateSoftwareVersion(item.id, version);
+      onNotify(msg);
+      await loadAll();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(msg);
+      onNotify(msg);
+    } finally {
+      setActivatingVer(null);
+    }
+  };
 
   return (
     <div className="relative flex min-h-0 flex-1 overflow-hidden bg-panel">
@@ -1546,6 +1611,48 @@ export function ServicesWorkbench({
                       )}
                     </div>
 
+                    {drawerItem.quickServiceSupported && (!drawerManagedSvc || !drawerManagedSvc.running) && (
+                      <div className="space-y-2.5 rounded-xl border border-accent-border/60 bg-accent-soft/25 p-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="font-semibold text-slate-100">
+                              一键自动初始化并启动 {drawerItem.name}
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-slate-400">
+                              自动创建版本隔离数据目录、冷初始化配置并检测端口冲突，退出 OxiHelm 时自动清理进程树。
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label className="inline-flex items-center gap-1.5 text-xs text-slate-400">
+                            <span>监听端口</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={65535}
+                              value={quickStartPort}
+                              onChange={(e) => setQuickStartPort(e.target.value)}
+                              placeholder={String(drawerItem.defaultPort ?? 8080)}
+                              className="w-24 rounded-lg border border-slate-700 bg-panel px-2.5 py-1.5 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            disabled={quickStarting}
+                            onClick={() => void handleQuickStartSoftware(drawerItem)}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-fg transition hover:bg-accent-hover disabled:opacity-50"
+                          >
+                            {quickStarting ? (
+                              <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Play className="h-3.5 w-3.5 fill-current" />
+                            )}
+                            <span>{quickStarting ? "初始化并启动中..." : "一键初始化并启动"}</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                     <div className="flex flex-wrap gap-2">
                       {drawerItem.connectKind && (
                         <button
@@ -1727,6 +1834,25 @@ export function ServicesWorkbench({
                                   </div>
                                 ) : isVerInstalled ? (
                                   <div className="inline-flex items-center gap-2">
+                                    {PATH_ACTIVATABLE_IDS.has(drawerItem.id) &&
+                                      (drawerItem.activeVersion === cleanVer ? (
+                                        <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                                          默认 PATH
+                                        </span>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          disabled={activatingVer === `${drawerItem.id}:${ver.version}`}
+                                          onClick={() =>
+                                            void handleActivateVersion(drawerItem, ver.version)
+                                          }
+                                          className="font-semibold text-accent hover:underline disabled:opacity-50"
+                                        >
+                                          {activatingVer === `${drawerItem.id}:${ver.version}`
+                                            ? "切换中..."
+                                            : "设为默认"}
+                                        </button>
+                                      ))}
                                     <button
                                       type="button"
                                       onClick={() =>
