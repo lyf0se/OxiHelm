@@ -41,7 +41,7 @@ export function NavRail({
   activeNav,
   unlocked,
   aiDrawerOpen,
-  appVersion = "0.1.5",
+  appVersion = "0.1.6",
   dbCount = 0,
   serverCount = 0,
   onSelectNav,

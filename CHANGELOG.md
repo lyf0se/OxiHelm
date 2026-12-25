@@ -2,6 +2,25 @@
 
 本项目遵循 [语义化版本（Semantic Versioning）](https://semver.org/lang/zh-CN/) 规范。
 
+## [0.1.6] - 2026-12-25
+
+桌面端视觉体系全面重设计与前端架构模块化重构版本：推出 **Graphite & Signal 设计令牌体系 v2**、**全新统一 UI 基础组件库（`components/ui/`）**、**220px 可折叠工作空间侧边栏与无盒下划线顶栏**、**首页极简无框连接池 + 居中沉浸式 AI 主画布**、**设置页左侧纵向分组导航**、**键盘优先三分组 `Ctrl+K` 命令面板**，并对全部巨型工作台文件完成职责解耦与纯函数/子组件拆分。
+
+### 新增与改进
+
+- **Graphite & Signal 设计令牌体系 v2 与字阶收敛（`index.css` / `lib/theme.ts`）**
+  - 为 4 套内置主题建立完整 50–950 中性色阶与语义状态令牌：默认浅色升级为干净中性冷灰与纯白主表面，默认暗色升级为高对比度曜石石墨黑并校准 400–600 灰阶可读性；新增顶部丝绒柔光与触感信号按钮光泽，补齐全局 `:focus-visible` 焦点环并消除所有 `transition-all`。
+  - 全量收敛 23 个前端业务文件中的 417 处 `text-[10–13px]` 魔法像素字号至标准字阶令牌（`text-2xs` / `text-xs` / `text-ui-sm`），彻底消除 10px 极小字。
+- **全新基础 UI 组件库与现代双模式外壳（`components/ui/` / `app/` / `hooks/`）**
+  - 新增统一基础组件库：`Button` / `IconButton`、`Input` / `SearchInput`、`SegmentedControl`、`Switch`、`Badge` / `Kbd`、`EmptyState`、`PanelHeader`、`ResizeHandle` 与四语义堆叠 `ToastStack`。
+  - 将原 `App.tsx` 外壳与状态逻辑拆分为 `AppShell`、`NavRail`（220px 分组侧边栏，支持一键折叠为 66px，内置搜索栏、连接计数与保险库状态卡，锁定态自动禁用导航）、`TopNav`（48px 无盒下划线满幅顶栏）、`CommandPalette`（支持 `↑↓`/`Enter`/`Esc` 键盘导航的三分组命令面板）与 `useThemePrefs` / `useAutoLock` / `useToast` Hooks。
+- **首页、门禁与六大工作台视觉重构**
+  - **首页工作台（`HomeWorkbench` / `AiCopilotDrawer`）**：彻底去盒子化并取消冗余卡片堆叠，左侧重构为极简无框分组连接池与选中连接快捷条；右侧回归单一焦点——居中悬浮大输入框开箱即用的沉浸式 AI 指挥画布（内置上下文连接、模型配置快捷入口与 3 枚轻盈快捷指令胶囊）。
+  - **设置工作台（`SettingsWorkbench`）**：将顶部 9 项横向标签升级为左侧 224px 纵向分组导航，统一 3 张亮/暗/跟随系统几何缩略预览卡风格。
+  - **保险库门禁与业务模块（`VaultGate` / `DevWorkbench` / `OpsWorkbench` / `TestWorkbench` / `ServicesWorkbench` / `ToolboxWorkbench`）**：门禁页新增几何航标纹样与三步本地加密管线视觉；运维与测试顶栏统一为 2px 下划线现代 Tab 栏；开发与运维空态提供轻盈协议/能力快捷胶囊；修复工具箱窄栏分类文字与计数贴合过紧的问题。
+- **巨型工作台文件模块化拆分（纯搬迁零行为变更）**
+  - 从 `DevWorkbench`、`OpsWorkbench`、`TestWorkbench`、`ServicesWorkbench`、`SettingsWorkbench` 分别抽离 `modules/dev/helpers.ts`、`modules/ops/SshTerminalPane.tsx`、`modules/ops/helpers.ts`、`modules/test/KvTableEditor.tsx`、`modules/test/helpers.ts`、`modules/services/helpers.ts`、`modules/settings/AppearanceSection.tsx` 与 `modules/settings/AboutSection.tsx`，显著提升长期可维护性。
+
 ## [0.1.5] - 2026-12-25
 
 全栈底层架构与六大工作台进阶能力大版本：上线 **MySQL / Redis / SSH 连接复用池与跨引擎原子事务**、**SQL 运行中取消与流式导入导出**、**Redis 冒号命名空间分组树与可视化读写**、**远端 SSH Docker / Compose 分组 / Inspect 与 SFTP 终端目录自动跟随**、**本地软件一键冷初始化启停与语言运行时全局 PATH 切版**、**MITM 可选系统代理接管（崩溃自动还原）+ CA 一键信任 + 实时事件推流**，以及 **API 多语言代码导出与 AI 原生 SVG 统计图表渲染**。

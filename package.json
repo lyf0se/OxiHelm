@@ -1,6 +1,6 @@
 {
   "name": "oxihelm-workspace",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "private": true,
   "description": "OxiHelm（锈舵）—— 开源、轻量、本地优先的 Rust 开发运维测试一体化工作台",
   "license": "Apache-2.0",

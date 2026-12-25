@@ -2043,7 +2043,7 @@ where
 {
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(20))
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) OxiHelm/0.1.5")
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) OxiHelm/0.1.6")
         .build()
         .map_err(|e| OxiError::Execution(format!("初始化下载客户端失败: {e}")))?;
 
