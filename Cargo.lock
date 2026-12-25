@@ -3461,7 +3461,7 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
 name = "oxihelm-ai"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "oxihelm-types",
  "reqwest",
@@ -3474,7 +3474,7 @@ dependencies = [
 
 [[package]]
 name = "oxihelm-cli"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "clap",
  "oxihelm-core",
@@ -3486,7 +3486,7 @@ dependencies = [
 
 [[package]]
 name = "oxihelm-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -3506,7 +3506,7 @@ dependencies = [
 
 [[package]]
 name = "oxihelm-db"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "chrono",
  "mysql_async",
@@ -3525,7 +3525,7 @@ dependencies = [
 
 [[package]]
 name = "oxihelm-desktop"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "base64 0.22.1",
  "oxihelm-core",
@@ -3545,7 +3545,7 @@ dependencies = [
 
 [[package]]
 name = "oxihelm-mcp"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "clap",
  "oxihelm-core",
@@ -3557,7 +3557,7 @@ dependencies = [
 
 [[package]]
 name = "oxihelm-ops"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "bollard",
  "chrono",
@@ -3579,7 +3579,7 @@ dependencies = [
 
 [[package]]
 name = "oxihelm-runtime"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -3593,7 +3593,7 @@ dependencies = [
 
 [[package]]
 name = "oxihelm-test"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -3616,7 +3616,7 @@ dependencies = [
 
 [[package]]
 name = "oxihelm-toolbox"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3634,7 +3634,7 @@ dependencies = [
 
 [[package]]
 name = "oxihelm-types"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "chrono",
  "serde",
@@ -3644,7 +3644,7 @@ dependencies = [
 
 [[package]]
 name = "oxihelm-vault"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2 0.5.3",

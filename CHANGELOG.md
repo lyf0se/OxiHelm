@@ -2,6 +2,32 @@
 
 本项目遵循 [语义化版本（Semantic Versioning）](https://semver.org/lang/zh-CN/) 规范。
 
+## [0.1.5] - 2026-12-25
+
+全栈底层架构与六大工作台进阶能力大版本：上线 **MySQL / Redis / SSH 连接复用池与跨引擎原子事务**、**SQL 运行中取消与流式导入导出**、**Redis 冒号命名空间分组树与可视化读写**、**远端 SSH Docker / Compose 分组 / Inspect 与 SFTP 终端目录自动跟随**、**本地软件一键冷初始化启停与语言运行时全局 PATH 切版**、**MITM 可选系统代理接管（崩溃自动还原）+ CA 一键信任 + 实时事件推流**，以及 **API 多语言代码导出与 AI 原生 SVG 统计图表渲染**。
+
+### 新增与改进
+
+- **底层连接池、原子事务与进程树安全回收（`oxihelm-db` / `oxihelm-ops` / `oxihelm-core`）**
+  - 新增 MySQL `Pool` / Redis `MultiplexedConnection`（1.5s `PING` 健康探活）与 `russh` SSH 句柄全局连接复用池，高频查询、远程 Docker 与 SFTP 操作零重复握手。
+  - 新增跨 SQLite / MySQL / PostgreSQL 单事务原子批量执行引擎（`db_execute_batch_tx`），数据表行内批量修改与删除统一原子提交、异常即整批回滚。
+  - 新增 Windows 静默进程树终止（`taskkill /F /T`）与应用退出全子系统统一回收钩子（`shutdown_all`），彻底杜绝退出后孤儿进程或端口残留。
+- **开发工作台进阶：查询取消、SQL 流式导入导出、Redis 分组树与 AI `@表名`（`oxihelm-db` / `DevWorkbench` / `AiCopilotDrawer`）**
+  - 新增跨引擎运行中 SQL 查询取消能力（SQLite `InterruptHandle` / PostgreSQL `CancelToken` / MySQL `KILL QUERY`），长查询随时一键中断。
+  - 新增纯 Rust 流式 SQL 状态机切分器与原子 `.part` 转正导出（支持多字节 UTF-8、注释、`DELIMITER`、`$$` 美元引号、200 行合并 `INSERT` 与中途取消），接入 Win32 原生置顶文件选择/保存对话框。
+  - 新增 Redis 冒号命名空间分组树（支持与扁平列表切换）与可视化键新增/编辑/删除弹窗（保留 `KEEPTTL` 与 `MULTI...EXEC` 原子更新）；新增按连接隔离的 SQL 执行历史与表头当前页列值快速筛选。
+  - AI 抽屉支持按需懒加载 Schema（含 PostgreSQL 多库自动补拉）与 `@表名` 自动补全（支持中文后直接输入 `@`），精准注入表列定义；新增 180ms 中文输入法（IME）防误提交守卫。
+- **运维中枢进阶：远端 SSH Docker、Compose 分组、Inspect 与 SFTP 联动（`oxihelm-ops` / `DockerPanel` / `OpsWorkbench`）**
+  - Docker 管理中心支持在**本机 Docker** 与任意已配置 **SSH 服务器** 间一键切换（远端 `PROD` 主机自动执行 L2 高危口令锁），新增 **Compose 项目分组折叠视图** 与容器 **`详情`（Inspect）JSON 查看器**。
+  - SFTP 全面升级为 256 KB 分块流式上传/下载，新增**重命名/移动**、**修改权限（`chmod` + 644/755/600 快捷预设）**、传输弹窗原生文件浏览，以及基于 OSC 7 / Shell 提示符解析的**终端工作目录自动联动 SFTP 跟随**。
+- **软件服务管理进阶：一键冷初始化启停与语言运行时全局 PATH 切版（`oxihelm-runtime` / `ServicesWorkbench`）**
+  - 支持 MySQL / MariaDB / PostgreSQL / Redis / Nginx / Caddy / MinIO / MongoDB **一键自动冷初始化并启动**（版本隔离运行目录、120ms 端口冲突检测、600ms 存活校验与启动报错尾部定位）。
+  - 支持 Node.js / Java / Go / Python / PHP / Bun / Rust 等语言运行时**一键设为默认全局 PATH**（Windows 原子更新 `HKCU\Environment`、`JAVA_HOME`/`GOROOT` 并异步广播 `WM_SETTINGCHANGE`，环境巡检实时读取最新系统 PATH 无需重启软件）。
+- **测试实验室与 AI 可视化进阶（`oxihelm-test` / `MitmCapturePanel` / `TestWorkbench` / `MarkdownRenderer`）**
+  - MITM 抓包新增可选 **「接管系统代理（退出自动还原）」**（先落盘备份原配置，停止/退出/异常崩溃重启自动精确还原）、**「一键信任根 CA」**（导入当前用户根证书存储，经 L1 风控确认），以及后端 `mitm-entry-captured` 实时推流告别高频轮询。
+  - API 调试工作台新增 **`x-www-form-urlencoded`** 键值对表单模式，以及 **`JavaScript fetch` / `Python requests` / `Go net/http`** 一键代码导出。
+  - AI Markdown 渲染器内置零依赖纯 React SVG **`chart-json`** 统计图表引擎，支持柱状图 / 折线图 / 饼图交互提示与一键导出 SVG / CSV。
+
 ## [0.1.4] - 2026-12-25
 
 数据库工作台深度增强与 Windows 无感升级版本：全面上线数据表**行内双击修改、行内新增记录、选中/右键删除与一次风控批量提交**，新增 **Redis `db0–db15` 逻辑库自动探测与 Java 序列化/JSON/Hex 多视图智能解码**，优化 PostgreSQL 顶栏标签防挤压，并升级 Windows 应用内更新为 NSIS 原位无感覆盖自动重启。
