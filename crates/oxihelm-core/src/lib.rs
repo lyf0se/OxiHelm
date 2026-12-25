@@ -2,8 +2,9 @@
 //!
 //! 本层不包含任何窗口或 UI 依赖，可同时服务于 Tauri 2 桌面端、CLI（`oxh`）与 MCP Server。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use oxihelm_ai::{
@@ -16,7 +17,8 @@ use oxihelm_test::MitmProxyManager;
 use oxihelm_types::{
     ActionDomain, AiChatInput, AiChatReply, AiConfigView, AppOverview, AuditLogEntry,
     CapturedHttpDetail, CapturedHttpSummary, ConnectionSummary, DbBatchTxInput, DbBatchTxResult,
-    DbQueryInput, DbQueryResult, DbSchemaTree, DbTableNode, DbTableStructure, DbTestResult,
+    DbDumpSqlInput, DbDumpSqlResult, DbImportSqlInput, DbImportSqlResult, DbQueryInput,
+    DbQueryResult, DbSchemaTree, DbSqlIoProgress, DbTableNode, DbTableStructure, DbTestResult,
     DeploySiteInput, DeploySiteResult, DockerContainerAction, DockerContainerActionInput,
     DockerContainerLogsInput, DockerContainerLogsResult, DockerContainerSummary,
     DockerImageSummary, DockerOverview, DockerRemoveImageInput, EnvironmentTag,
@@ -86,6 +88,7 @@ pub struct OxiHelmCore {
     ssh_sessions: SshSessionManager,
     load_test_cancel: Arc<Mutex<Option<tokio::sync::watch::Sender<bool>>>>,
     active_batch_tx: Arc<Mutex<HashSet<String>>>,
+    sql_io_cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     mitm_proxy: MitmProxyManager,
     runtime_manager: RuntimeServiceManager,
     software_installer: SoftwareInstallManager,
@@ -110,6 +113,7 @@ impl OxiHelmCore {
             ssh_sessions: SshSessionManager::new(),
             load_test_cancel: Arc::new(Mutex::new(None)),
             active_batch_tx: Arc::new(Mutex::new(HashSet::new())),
+            sql_io_cancels: Arc::new(Mutex::new(HashMap::new())),
             mitm_proxy: MitmProxyManager::new(dir_buf.clone()),
             runtime_manager: RuntimeServiceManager::new(dir_buf.clone()),
             software_installer: SoftwareInstallManager::new(),
@@ -129,6 +133,12 @@ impl OxiHelmCore {
         self.runtime_manager.stop_all_services();
         self.tunnel_manager.stop_all_tunnels();
         self.ssh_sessions.close_all_now();
+        if let Ok(mut guard) = self.sql_io_cancels.lock() {
+            for (_, flag) in guard.drain() {
+                flag.store(true, Ordering::SeqCst);
+            }
+        }
+        oxihelm_db::query_cancel::cancel_all_queries();
         oxihelm_db::pool::clear_all_pools();
         oxihelm_ops::auth::clear_ssh_pool();
     }
@@ -658,6 +668,15 @@ impl OxiHelmCore {
 
     /// 执行 SQL 语句（强制经 Rust 服务端风控校验）。
     pub async fn db_execute_query(&self, input: DbQueryInput) -> OxiResult<DbQueryResult> {
+        self.db_execute_query_with_id(input, None).await
+    }
+
+    /// 执行带可选取消令牌 ID 的 SQL 语句（前端执行期间可调用 `db_cancel_query` 中断慢查询）。
+    pub async fn db_execute_query_with_id(
+        &self,
+        input: DbQueryInput,
+        query_id: Option<&str>,
+    ) -> OxiResult<DbQueryResult> {
         let (conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
         self.enforce_risk_guard(
             ActionDomain::Sql,
@@ -667,13 +686,99 @@ impl OxiHelmCore {
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
-        oxihelm_db::execute_sql(
+        oxihelm_db::execute_sql_cancellable(
             &conn,
             secret.as_deref(),
             input.database.as_deref(),
             &input.sql,
+            query_id,
         )
         .await
+    }
+
+    /// 按 `query_id` 取消正在执行的 SQL 查询（SQLite/PG/MySQL 原生中断）。
+    pub fn db_cancel_query(&self, query_id: &str) -> bool {
+        oxihelm_db::query_cancel::cancel_query(query_id)
+    }
+
+    /// 流式原子转储单表或整库为 `.sql` 文件（只读操作，支持实时进度与取消）。
+    pub async fn db_dump_sql<F>(
+        &self,
+        input: DbDumpSqlInput,
+        task_id: String,
+        on_progress: F,
+    ) -> OxiResult<DbDumpSqlResult>
+    where
+        F: FnMut(DbSqlIoProgress),
+    {
+        let (conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        if let Ok(mut guard) = self.sql_io_cancels.lock() {
+            guard.insert(task_id.clone(), Arc::clone(&cancel_flag));
+        }
+        let res = oxihelm_db::sql_io::dump_sql_file(
+            &conn,
+            secret.as_deref(),
+            &input,
+            &task_id,
+            cancel_flag,
+            on_progress,
+        )
+        .await;
+        if let Ok(mut guard) = self.sql_io_cancels.lock() {
+            guard.remove(&task_id);
+        }
+        res
+    }
+
+    /// 流式导入 `.sql` 脚本文件（强制经 Rust 服务端风控复核，支持遇错继续与实时取消）。
+    pub async fn db_import_sql<F>(
+        &self,
+        input: DbImportSqlInput,
+        task_id: String,
+        on_progress: F,
+    ) -> OxiResult<DbImportSqlResult>
+    where
+        F: FnMut(DbSqlIoProgress),
+    {
+        let (conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        let pseudo_cmd = format!("IMPORT SQL FILE {}", input.file_path.trim());
+        self.enforce_risk_guard(
+            ActionDomain::Sql,
+            &pseudo_cmd,
+            conn.env,
+            &conn.name,
+            input.confirmed,
+            input.confirm_phrase.as_deref(),
+        )?;
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        if let Ok(mut guard) = self.sql_io_cancels.lock() {
+            guard.insert(task_id.clone(), Arc::clone(&cancel_flag));
+        }
+        let res = oxihelm_db::sql_io::import_sql_file(
+            &conn,
+            secret.as_deref(),
+            &input,
+            &task_id,
+            cancel_flag,
+            on_progress,
+        )
+        .await;
+        if let Ok(mut guard) = self.sql_io_cancels.lock() {
+            guard.remove(&task_id);
+        }
+        res
+    }
+
+    /// 取消正在进行的 SQL 导入或转储任务。
+    pub fn db_cancel_sql_io(&self, task_id: &str) -> bool {
+        if let Ok(guard) = self.sql_io_cancels.lock() {
+            if let Some(flag) = guard.get(task_id.trim()) {
+                flag.store(true, Ordering::SeqCst);
+                return true;
+            }
+        }
+        false
     }
 
     /// 在单个数据库事务内原子执行多条写 SQL（整批经服务端风控校验 + 防重入保护）。

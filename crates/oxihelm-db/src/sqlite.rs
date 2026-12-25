@@ -166,6 +166,15 @@ pub async fn fetch_table_structure(
 
 /// 执行 SQLite SQL 语句并自动区分查询结果集与写入变更。
 pub async fn execute_query(path: String, sql: String) -> OxiResult<DbQueryResult> {
+    execute_query_cancellable(path, sql, None).await
+}
+
+/// 执行可取消的 SQLite SQL 语句（通过 `rusqlite::InterruptHandle` 原生中断慢查询）。
+pub async fn execute_query_cancellable(
+    path: String,
+    sql: String,
+    query_id: Option<String>,
+) -> OxiResult<DbQueryResult> {
     tokio::task::spawn_blocking(move || {
         let trimmed = sql.trim();
         if trimmed.is_empty() {
@@ -174,6 +183,11 @@ pub async fn execute_query(path: String, sql: String) -> OxiResult<DbQueryResult
         let start = Instant::now();
         let conn = Connection::open(&path)
             .map_err(|e| OxiError::Execution(format!("打开 SQLite 文件失败 ({path}): {e}")))?;
+        let interrupt = conn.get_interrupt_handle();
+        let _cancel_guard = crate::query_cancel::QueryCancelGuard::register(
+            query_id.as_deref(),
+            Box::new(move || interrupt.interrupt()),
+        );
 
         // 若为多语句脚本（包含多个非空片段），使用 execute_batch 顺序执行
         let stmts: Vec<&str> = trimmed

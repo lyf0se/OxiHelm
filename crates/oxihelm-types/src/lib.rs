@@ -431,6 +431,78 @@ pub struct DbBatchTxResult {
     pub message: String,
 }
 
+/// 单表或整库流式 SQL 转储导出输入参数。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbDumpSqlInput {
+    /// 目标连接 ID。
+    pub connection_id: String,
+    /// 目标数据库名（可选，覆盖默认库）。
+    pub database: Option<String>,
+    /// 待导出表名列表（为空时自动导出当前库全部基础表）。
+    #[serde(default)]
+    pub tables: Vec<String>,
+    /// 本地导出目标 `.sql` 文件路径。
+    pub output_path: String,
+    /// 是否导出建表 DDL 结构。
+    pub include_schema: bool,
+    /// 是否导出表行数据（200 行合并 `INSERT`）。
+    pub include_data: bool,
+    /// 是否在建表前写入 `DROP TABLE IF EXISTS`。
+    pub drop_if_exists: bool,
+}
+
+/// SQL 转储导出结果摘要。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbDumpSqlResult {
+    pub output_path: String,
+    pub tables_exported: usize,
+    pub rows_exported: u64,
+    pub bytes_written: u64,
+    pub elapsed_ms: u64,
+    pub message: String,
+}
+
+/// 流式 SQL 脚本导入输入参数（强制经服务端风控复核）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbImportSqlInput {
+    pub connection_id: String,
+    pub database: Option<String>,
+    pub file_path: String,
+    /// 某条语句失败时是否跳过继续执行后续语句。
+    #[serde(default)]
+    pub continue_on_error: bool,
+    pub confirmed: bool,
+    pub confirm_phrase: Option<String>,
+}
+
+/// 流式 SQL 导入结果摘要。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbImportSqlResult {
+    pub executed_count: usize,
+    pub failed_count: usize,
+    pub total_affected_rows: u64,
+    pub elapsed_ms: u64,
+    pub errors: Vec<String>,
+    pub message: String,
+}
+
+/// SQL 导入 / 转储实时进度事件载荷。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbSqlIoProgress {
+    pub task_id: String,
+    /// `"dump"` 或 `"import"`。
+    pub phase: String,
+    pub current: u64,
+    pub total: u64,
+    pub current_item: String,
+    pub message: String,
+}
+
 // ===========================================================================
 // Redis 共享模型
 // ===========================================================================

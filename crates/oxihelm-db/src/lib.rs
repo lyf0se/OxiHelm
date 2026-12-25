@@ -4,7 +4,9 @@ pub mod java_ser;
 pub mod mysql;
 pub mod pool;
 pub mod postgres;
+pub mod query_cancel;
 pub mod redis_driver;
+pub mod sql_io;
 pub mod sqlite;
 
 use oxihelm_types::{
@@ -149,14 +151,32 @@ pub async fn execute_sql(
     database: Option<&str>,
     sql: &str,
 ) -> OxiResult<DbQueryResult> {
+    execute_sql_cancellable(conn_info, secret, database, sql, None).await
+}
+
+/// 按连接类型执行支持取消令牌的 SQL 语句。
+pub async fn execute_sql_cancellable(
+    conn_info: &ConnectionSummary,
+    secret: Option<&str>,
+    database: Option<&str>,
+    sql: &str,
+    query_id: Option<&str>,
+) -> OxiResult<DbQueryResult> {
     match conn_info.kind {
         ConnectionKind::Sqlite => {
-            sqlite::execute_query(conn_info.host.clone(), sql.to_string()).await
+            sqlite::execute_query_cancellable(
+                conn_info.host.clone(),
+                sql.to_string(),
+                query_id.map(str::to_string),
+            )
+            .await
         }
         ConnectionKind::Mysql | ConnectionKind::Mariadb => {
-            mysql::execute_query(conn_info, secret, database, sql).await
+            mysql::execute_query_cancellable(conn_info, secret, database, sql, query_id).await
         }
-        ConnectionKind::Postgres => postgres::execute_query(conn_info, secret, database, sql).await,
+        ConnectionKind::Postgres => {
+            postgres::execute_query_cancellable(conn_info, secret, database, sql, query_id).await
+        }
         other => Err(OxiError::NotImplemented(format!(
             "{other:?} 不支持 SQL 执行接口"
         ))),

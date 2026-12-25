@@ -25,10 +25,12 @@ import {
   RotateCcw,
   Search,
   Sparkles,
+  Square,
   Table2,
   TerminalSquare,
   Trash2,
   Unplug,
+  Upload,
   X,
 } from "lucide-react";
 import { ModalBackdrop } from "../components/ModalBackdrop";
@@ -38,6 +40,7 @@ import {
 } from "../components/RedisKeyEditorModal";
 import { RiskConfirmModal } from "../components/RiskConfirmModal";
 import { ConnectionBrandIcon } from "../components/SoftwareBrandIcon";
+import { SqlIoModal } from "../components/SqlIoModal";
 import { TableRowEditorModal } from "../components/TableRowEditorModal";
 import { oxiBridge } from "../lib/bridge";
 import { createImeGate } from "../lib/ime";
@@ -603,6 +606,15 @@ export function DevWorkbench({
   const [redisEditorSubmitting, setRedisEditorSubmitting] = useState(false);
   const [redisEditorError, setRedisEditorError] = useState<string | null>(null);
 
+  // SQL 流式导入 / 转储弹窗与可取消查询 ID
+  const [sqlIoModal, setSqlIoModal] = useState<{
+    mode: "dump" | "import";
+    conn: ConnectionSummary;
+    database: string;
+    initialTables?: string[];
+  } | null>(null);
+  const activeQueryIdRef = useRef<string | null>(null);
+
   // 表数据行选中态（用于顶部「删除」按钮与右键菜单，无需占用额外操作列）
   const [selectedRowKeysByTab, setSelectedRowKeysByTab] = useState<Record<string, string[]>>({});
   const [selectionAnchorByTab, setSelectionAnchorByTab] = useState<Record<string, number>>({});
@@ -1102,14 +1114,19 @@ export function DevWorkbench({
     setRunningSql(true);
     setError(null);
     const startedAt = Date.now();
+    const queryId = `sql-${startedAt}-${Math.random().toString(36).slice(2, 7)}`;
+    activeQueryIdRef.current = queryId;
     try {
-      const res = await oxiBridge.dbExecuteQuery({
-        connectionId: conn.id,
-        database: dbName.trim() || null,
-        sql: targetSql,
-        confirmed,
-        confirmPhrase: confirmPhrase ?? null,
-      });
+      const res = await oxiBridge.dbExecuteQuery(
+        {
+          connectionId: conn.id,
+          database: dbName.trim() || null,
+          sql: targetSql,
+          confirmed,
+          confirmPhrase: confirmPhrase ?? null,
+        },
+        queryId,
+      );
       setQueryResultByConn((prev) => ({ ...prev, [conn.id]: res }));
       const nextHistory = appendSqlHistory({
         connectionId: conn.id,
@@ -1144,6 +1161,9 @@ export function DevWorkbench({
         setSqlHistoryList(nextHistory);
       }
     } finally {
+      if (activeQueryIdRef.current === queryId) {
+        activeQueryIdRef.current = null;
+      }
       setRunningSql(false);
     }
   };
@@ -2984,6 +3004,24 @@ export function DevWorkbench({
                   <Download className="h-3 w-3" />
                   JSON
                 </button>
+                {!tab.isView && (
+                  <button
+                    type="button"
+                    title="将此表结构与数据流式导出为 .sql 转储文件"
+                    onClick={() =>
+                      setSqlIoModal({
+                        mode: "dump",
+                        conn,
+                        database: tab.database,
+                        initialTables: [tab.tableName],
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-[11px] font-medium text-slate-300 hover:bg-elevated"
+                  >
+                    <Download className="h-3 w-3" />
+                    SQL
+                  </button>
+                )}
               </div>
             </div>
 
@@ -5176,6 +5214,25 @@ export function DevWorkbench({
                         {runningSql ? "执行中..." : "执行 SQL"}
                       </button>
 
+                      {runningSql && (
+                        <button
+                          type="button"
+                          title="中断当前正在执行的慢查询"
+                          onClick={() => {
+                            const qid = activeQueryIdRef.current;
+                            if (qid) {
+                              void oxiBridge.dbCancelQuery(qid).then((ok) => {
+                                onNotify(ok ? "已下发查询中断请求" : "当前查询即将完成");
+                              });
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/15 px-2.5 py-1 text-xs font-semibold text-red-400 hover:bg-red-500/25"
+                        >
+                          <Square className="h-3 w-3 fill-current" />
+                          <span>停止</span>
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         disabled={aiConverting}
@@ -5184,6 +5241,38 @@ export function DevWorkbench({
                       >
                         <Sparkles className="h-3.5 w-3.5 text-accent" />
                         {aiConverting ? "生成中..." : "AI 生成 SQL"}
+                      </button>
+
+                      <button
+                        type="button"
+                        title="流式导入本地 .sql 脚本文件"
+                        onClick={() =>
+                          setSqlIoModal({
+                            mode: "import",
+                            conn: connection,
+                            database: activeDatabase,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-xs text-slate-300 hover:bg-elevated hover:text-slate-100"
+                      >
+                        <Upload className="h-3.5 w-3.5 text-slate-400" />
+                        <span>导入 SQL</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        title="导出当前库或选定表为 .sql 转储文件"
+                        onClick={() =>
+                          setSqlIoModal({
+                            mode: "dump",
+                            conn: connection,
+                            database: activeDatabase,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-xs text-slate-300 hover:bg-elevated hover:text-slate-100"
+                      >
+                        <Download className="h-3.5 w-3.5 text-slate-400" />
+                        <span>导出 SQL</span>
                       </button>
 
                       <button
@@ -5802,6 +5891,30 @@ export function DevWorkbench({
             </div>
           </div>
         </ModalBackdrop>
+      )}
+
+      {sqlIoModal && (
+        <SqlIoModal
+          mode={sqlIoModal.mode}
+          connection={sqlIoModal.conn}
+          database={sqlIoModal.database}
+          availableTables={
+            (schemasByConn[sqlIoModal.conn.id]?.databases.find(
+              (d) => d.name === (sqlIoModal.database || "main"),
+            )?.tables ?? [])
+              .filter((t) => t.tableType.toUpperCase() === "TABLE")
+              .map((t) => t.name)
+          }
+          initialTables={sqlIoModal.initialTables}
+          onClose={() => setSqlIoModal(null)}
+          onRequestRisk={(req, assessment, run) => setPendingRisk({ req, assessment, run })}
+          onSuccess={(msg, refresh) => {
+            onNotify(msg);
+            if (refresh) {
+              void loadSchemaForConn(sqlIoModal.conn, false);
+            }
+          }}
+        />
       )}
 
       {redisEditor && (

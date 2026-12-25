@@ -191,6 +191,52 @@ export interface DbBatchTxResult {
   message: string;
 }
 
+export interface DbDumpSqlInput {
+  connectionId: string;
+  database?: string | null;
+  tables: string[];
+  outputPath: string;
+  includeSchema: boolean;
+  includeData: boolean;
+  dropIfExists: boolean;
+}
+
+export interface DbDumpSqlResult {
+  outputPath: string;
+  tablesExported: number;
+  rowsExported: number;
+  bytesWritten: number;
+  elapsedMs: number;
+  message: string;
+}
+
+export interface DbImportSqlInput {
+  connectionId: string;
+  database?: string | null;
+  filePath: string;
+  continueOnError: boolean;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}
+
+export interface DbImportSqlResult {
+  executedCount: number;
+  failedCount: number;
+  totalAffectedRows: number;
+  elapsedMs: number;
+  errors: string[];
+  message: string;
+}
+
+export interface DbSqlIoProgress {
+  taskId: string;
+  phase: "dump" | "import" | string;
+  current: number;
+  total: number;
+  currentItem: string;
+  message: string;
+}
+
 // ===========================================================================
 // Redis 类型
 // ===========================================================================

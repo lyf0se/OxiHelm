@@ -333,12 +333,18 @@ vi.mock("../lib/bridge", () => ({
     dbListDatabaseTables: mocks.dbListDatabaseTables,
     dbTableStructure: mocks.dbTableStructure,
     dbExecuteQuery: mocks.dbExecuteQuery,
+    dbCancelQuery: vi.fn(async () => true),
     dbExecuteBatchTx: vi.fn(async (input: { statements: string[] }) => ({
       executedCount: input.statements.length,
       totalAffectedRows: input.statements.length,
       elapsedMs: 3,
       message: `原子事务提交成功：共执行 ${input.statements.length} 条语句`,
     })),
+    dbDumpSql: vi.fn(),
+    dbImportSql: vi.fn(),
+    dbCancelSqlIo: vi.fn(async () => true),
+    pickOpenFile: vi.fn(async () => null),
+    pickSaveFile: vi.fn(async () => null),
     redisScanKeys: vi.fn(async () => []),
     redisKeyDetail: vi.fn(),
     redisExecuteCommand: vi.fn(),
@@ -1290,6 +1296,7 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
           confirmed: true,
           confirmPhrase: "本地SQLite",
         }),
+        expect.any(String),
       );
     });
   });

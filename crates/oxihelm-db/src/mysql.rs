@@ -257,12 +257,47 @@ pub async fn execute_query(
     database: Option<&str>,
     sql: &str,
 ) -> OxiResult<DbQueryResult> {
+    execute_query_cancellable(conn_info, password, database, sql, None).await
+}
+
+/// 执行可取消的 MySQL 查询语句（通过连接线程 ID 发起 `KILL QUERY <id>` 中断慢查询）。
+pub async fn execute_query_cancellable(
+    conn_info: &ConnectionSummary,
+    password: Option<&str>,
+    database: Option<&str>,
+    sql: &str,
+    query_id: Option<&str>,
+) -> OxiResult<DbQueryResult> {
     let trimmed = sql.trim();
     if trimmed.is_empty() {
         return Err(OxiError::Validation("SQL 语句不能为空".to_string()));
     }
     let start = Instant::now();
     let mut conn = open_conn(conn_info, password, database).await?;
+    let server_conn_id = conn.id();
+    let _cancel_guard = if query_id.is_some() {
+        let info_clone = conn_info.clone();
+        let pass_clone = password.map(str::to_string);
+        let db_clone = database.map(str::to_string);
+        crate::query_cancel::QueryCancelGuard::register(
+            query_id,
+            Box::new(move || {
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    rt.spawn(async move {
+                        if let Ok(mut killer) =
+                            open_conn(&info_clone, pass_clone.as_deref(), db_clone.as_deref()).await
+                        {
+                            let _ = killer
+                                .query_drop(format!("KILL QUERY {server_conn_id}"))
+                                .await;
+                        }
+                    });
+                }
+            }),
+        )
+    } else {
+        crate::query_cancel::QueryCancelGuard::none()
+    };
 
     let mut result = conn
         .query_iter(trimmed)

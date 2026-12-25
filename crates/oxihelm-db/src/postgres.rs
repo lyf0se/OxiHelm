@@ -376,6 +376,17 @@ pub async fn execute_query(
     database: Option<&str>,
     sql: &str,
 ) -> OxiResult<DbQueryResult> {
+    execute_query_cancellable(conn_info, password, database, sql, None).await
+}
+
+/// 执行可取消的 PostgreSQL 查询语句（通过 `tokio_postgres::CancelToken` 向服务端发送取消报文）。
+pub async fn execute_query_cancellable(
+    conn_info: &ConnectionSummary,
+    password: Option<&str>,
+    database: Option<&str>,
+    sql: &str,
+    query_id: Option<&str>,
+) -> OxiResult<DbQueryResult> {
     let trimmed = sql.trim();
     if trimmed.is_empty() {
         return Err(OxiError::Validation("SQL 语句不能为空".to_string()));
@@ -383,6 +394,24 @@ pub async fn execute_query(
 
     let start = Instant::now();
     let client = open_client(conn_info, password, database).await?;
+    let _cancel_guard = if query_id.is_some() {
+        let token = client.cancel_token();
+        crate::query_cancel::QueryCancelGuard::register(
+            query_id,
+            Box::new(move || {
+                if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                    rt.spawn(async move {
+                        if let Ok(connector) = native_tls::TlsConnector::builder().build() {
+                            let tls = MakeTlsConnector::new(connector);
+                            let _ = token.cancel_query(tls).await;
+                        }
+                    });
+                }
+            }),
+        )
+    } else {
+        crate::query_cancel::QueryCancelGuard::none()
+    };
 
     match client.prepare(trimmed).await {
         Ok(stmt) => {
