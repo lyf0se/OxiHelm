@@ -1189,6 +1189,26 @@ export const oxiBridge = {
     return invoke<MitmCaInfo>("mitm_regenerate_ca");
   },
 
+  async mitmInstallCaCert(confirmed: boolean, confirmPhrase?: string | null): Promise<string> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<string>("mitm_install_ca_cert", {
+      confirmed,
+      confirmPhrase: confirmPhrase ?? null,
+    });
+  },
+
+  async subscribeMitmCaptures(
+    onEntry: (summary: CapturedHttpSummary) => void,
+  ): Promise<() => void> {
+    if (!isTauriRuntime()) return () => {};
+    const unlisten = await listen<CapturedHttpSummary>("mitm-entry-captured", (event) => {
+      onEntry(event.payload);
+    });
+    return () => {
+      unlisten();
+    };
+  },
+
   async mitmListEntries(filter?: MitmListFilter): Promise<CapturedHttpSummary[]> {
     if (!isTauriRuntime()) return [];
     return invoke<CapturedHttpSummary[]>("mitm_list_entries", { filter: filter ?? null });

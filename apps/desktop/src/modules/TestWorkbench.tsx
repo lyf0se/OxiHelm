@@ -19,6 +19,12 @@ import {
 } from "lucide-react";
 import { ModalBackdrop } from "../components/ModalBackdrop";
 import { RiskConfirmModal } from "../components/RiskConfirmModal";
+import {
+  encodeFormUrlEncoded,
+  generateFetchSnippet,
+  generateGoHttpSnippet,
+  generatePythonRequestsSnippet,
+} from "../lib/apiCodegen";
 import { oxiBridge } from "../lib/bridge";
 import { LoadTestPanel, type LoadTestDraft } from "./LoadTestPanel";
 import { MitmCapturePanel } from "./MitmCapturePanel";
@@ -40,6 +46,7 @@ interface TestWorkbenchProps {
 }
 
 type AuthType = "none" | "bearer" | "basic";
+type BodyMode = "raw" | "form";
 
 interface ApiTabState {
   tabId: string;
@@ -50,7 +57,9 @@ interface ApiTabState {
   url: string;
   params: HttpHeader[];
   headers: HttpHeader[];
+  bodyMode: BodyMode;
   body: string;
+  formParams: HttpHeader[];
   authType: AuthType;
   authToken: string;
   authUser: string;
@@ -93,7 +102,9 @@ function createEmptyTab(tabId: string): ApiTabState {
     url: "https://httpbin.org/get",
     params: [{ key: "", value: "", enabled: true }],
     headers: [{ key: "Accept", value: "application/json", enabled: true }],
+    bodyMode: "raw",
     body: "",
+    formParams: [{ key: "", value: "", enabled: true }],
     authType: "none",
     authToken: "",
     authUser: "",
@@ -339,19 +350,41 @@ export function TestWorkbench({ isActive = true, onNotify }: TestWorkbenchProps)
     tab: ApiTabState,
     confirmed: boolean,
     confirmPhrase?: string,
-  ): HttpRequestInput => ({
-    id: tab.savedId,
-    name: tab.name.trim() || "未命名请求",
-    method: tab.method,
-    url: tab.url.trim(),
-    headers: buildEffectiveHeaders(tab),
-    body: tab.body.trim() ? tab.body : null,
-    timeoutMs: Number(tab.timeoutMs) || 15000,
-    followRedirects: tab.followRedirects,
-    env: tab.env,
-    confirmed,
-    confirmPhrase: confirmPhrase ?? null,
-  });
+  ): HttpRequestInput => {
+    const baseHeaders = buildEffectiveHeaders(tab);
+    let bodyPayload: string | null = tab.body.trim() ? tab.body : null;
+    let effectiveHeaders = baseHeaders;
+    if (tab.bodyMode === "form") {
+      const encoded = encodeFormUrlEncoded(tab.formParams);
+      bodyPayload = encoded.length > 0 ? encoded : null;
+      const hasCt = baseHeaders.some(
+        (h) => h.enabled && h.key.toLowerCase() === "content-type",
+      );
+      if (!hasCt) {
+        effectiveHeaders = [
+          ...baseHeaders,
+          {
+            key: "Content-Type",
+            value: "application/x-www-form-urlencoded",
+            enabled: true,
+          },
+        ];
+      }
+    }
+    return {
+      id: tab.savedId,
+      name: tab.name.trim() || "未命名请求",
+      method: tab.method,
+      url: tab.url.trim(),
+      headers: effectiveHeaders,
+      body: bodyPayload,
+      timeoutMs: Number(tab.timeoutMs) || 15000,
+      followRedirects: tab.followRedirects,
+      env: tab.env,
+      confirmed,
+      confirmPhrase: confirmPhrase ?? null,
+    };
+  };
 
   const handleCreateTab = () => {
     tabCounterRef.current += 1;
@@ -507,6 +540,35 @@ export function TestWorkbench({ isActive = true, onNotify }: TestWorkbenchProps)
       const cmd = await oxiBridge.httpExportCurl(buildRequestInput(activeTab, false));
       await navigator.clipboard.writeText(cmd);
       onNotify("已复制 cURL 命令到剪贴板");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleExportSnippet = async (lang: "fetch" | "python" | "go") => {
+    setMoreMenuOpen(false);
+    try {
+      const req = buildRequestInput(activeTab, false);
+      const spec = {
+        method: req.method,
+        url: req.url,
+        headers: req.headers,
+        body: req.body,
+      };
+      const code =
+        lang === "fetch"
+          ? generateFetchSnippet(spec)
+          : lang === "python"
+            ? generatePythonRequestsSnippet(spec)
+            : generateGoHttpSnippet(spec);
+      const label =
+        lang === "fetch"
+          ? "JavaScript fetch"
+          : lang === "python"
+            ? "Python requests"
+            : "Go net/http";
+      await navigator.clipboard.writeText(code);
+      onNotify(`已复制 ${label} 调用代码`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -888,7 +950,7 @@ export function TestWorkbench({ isActive = true, onNotify }: TestWorkbenchProps)
                   <span>更多</span>
                 </button>
                 {moreMenuOpen && (
-                  <div className="absolute right-0 top-8 z-30 w-40 rounded-xl border border-slate-800 bg-surface p-1 shadow-xl">
+                  <div className="absolute right-0 top-8 z-30 w-48 rounded-xl border border-slate-800 bg-surface p-1 shadow-xl">
                     <button
                       type="button"
                       onClick={() => void handleExportCurl()}
@@ -897,6 +959,31 @@ export function TestWorkbench({ isActive = true, onNotify }: TestWorkbenchProps)
                       <Code2 className="h-3.5 w-3.5 text-slate-400" />
                       导出 cURL
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleExportSnippet("fetch")}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-slate-200 hover:bg-elevated"
+                    >
+                      <FileCode2 className="h-3.5 w-3.5 text-slate-400" />
+                      导出 fetch (JS)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleExportSnippet("python")}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-slate-200 hover:bg-elevated"
+                    >
+                      <FileCode2 className="h-3.5 w-3.5 text-slate-400" />
+                      导出 Python requests
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleExportSnippet("go")}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-slate-200 hover:bg-elevated"
+                    >
+                      <FileCode2 className="h-3.5 w-3.5 text-slate-400" />
+                      导出 Go net/http
+                    </button>
+                    <div className="my-1 border-t border-slate-800" />
                     <button
                       type="button"
                       onClick={() => {
@@ -1016,13 +1103,41 @@ export function TestWorkbench({ isActive = true, onNotify }: TestWorkbenchProps)
                   ))}
                 </div>
                 {reqTab === "body" && (
-                  <button
-                    type="button"
-                    onClick={handleFormatJsonBody}
-                    className="rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-[10px] text-slate-300 hover:bg-elevated"
-                  >
-                    格式化 JSON
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <div className="inline-flex items-center gap-0.5 rounded-md bg-elevated p-0.5 text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => updateActiveTab({ bodyMode: "raw" })}
+                        className={`rounded px-2 py-0.5 font-medium transition ${
+                          activeTab.bodyMode === "raw"
+                            ? "bg-panel text-accent shadow-2xs"
+                            : "text-slate-400 hover:text-slate-100"
+                        }`}
+                      >
+                        Raw / JSON
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updateActiveTab({ bodyMode: "form" })}
+                        className={`rounded px-2 py-0.5 font-medium transition ${
+                          activeTab.bodyMode === "form"
+                            ? "bg-panel text-accent shadow-2xs"
+                            : "text-slate-400 hover:text-slate-100"
+                        }`}
+                      >
+                        x-www-form-urlencoded
+                      </button>
+                    </div>
+                    {activeTab.bodyMode === "raw" && (
+                      <button
+                        type="button"
+                        onClick={handleFormatJsonBody}
+                        className="rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-[10px] text-slate-300 hover:bg-elevated"
+                      >
+                        格式化 JSON
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
 
@@ -1053,14 +1168,23 @@ export function TestWorkbench({ isActive = true, onNotify }: TestWorkbenchProps)
                   />
                 )}
 
-                {reqTab === "body" && (
-                  <textarea
-                    value={activeTab.body}
-                    onChange={(e) => updateActiveTab({ body: e.target.value })}
-                    placeholder='{"hello":"oxihelm"}'
-                    className="h-full min-h-[220px] w-full resize-none rounded-xl border border-slate-800 bg-code p-3.5 font-mono text-xs text-slate-100 outline-none focus:border-accent"
-                  />
-                )}
+                {reqTab === "body" &&
+                  (activeTab.bodyMode === "form" ? (
+                    <KvTableEditor
+                      rows={activeTab.formParams}
+                      keyPlaceholder="表单字段名"
+                      valuePlaceholder="表单字段值"
+                      addLabel="+ 添加表单字段"
+                      onChange={(nextForm) => updateActiveTab({ formParams: nextForm })}
+                    />
+                  ) : (
+                    <textarea
+                      value={activeTab.body}
+                      onChange={(e) => updateActiveTab({ body: e.target.value })}
+                      placeholder='{"hello":"oxihelm"}'
+                      className="h-full min-h-[220px] w-full resize-none rounded-xl border border-slate-800 bg-code p-3.5 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                    />
+                  ))}
 
                 {reqTab === "auth" && (
                   <div className="space-y-3 text-xs">

@@ -27,12 +27,13 @@ use oxihelm_types::{
 };
 use reqwest::redirect::Policy;
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 use tokio_rustls::TlsAcceptor;
 use uuid::Uuid;
 
 use crate::ca::{normalize_host, LocalCaAuthority};
+use crate::sys_proxy;
 
 /// 默认有界捕获缓冲区容量。
 const DEFAULT_MAX_ENTRIES: usize = 500;
@@ -64,13 +65,15 @@ impl CaptureStore {
         }
     }
 
-    fn push(&mut self, mut detail: CapturedHttpDetail) {
+    fn push(&mut self, mut detail: CapturedHttpDetail) -> CapturedHttpSummary {
         self.total_seen += 1;
         detail.summary.seq = self.total_seen;
+        let summary = detail.summary.clone();
         self.entries.push_back(detail);
         while self.entries.len() > self.max_entries {
             self.entries.pop_front();
         }
+        summary
     }
 }
 
@@ -79,6 +82,7 @@ struct ActiveProxy {
     listen_addr: String,
     port: u16,
     allow_insecure_upstream: bool,
+    system_proxy_active: bool,
     shutdown_tx: watch::Sender<bool>,
     accept_task: JoinHandle<()>,
 }
@@ -89,17 +93,34 @@ pub struct MitmProxyManager {
     ca: RwLock<Option<Arc<LocalCaAuthority>>>,
     runtime: Mutex<Option<ActiveProxy>>,
     store: Arc<RwLock<CaptureStore>>,
+    event_tx: broadcast::Sender<CapturedHttpSummary>,
 }
 
 impl MitmProxyManager {
-    /// 创建抓包管理器（CA 文件按需延迟加载或自动签发于 `<data_dir>/mitm`）。
+    /// 创建抓包管理器（CA 文件按需延迟加载或自动签发于 `<data_dir>/mitm`；若检测到上次崩溃残留的系统代理备份则立即自动还原）。
     pub fn new(data_dir: PathBuf) -> Self {
+        let ca_dir = data_dir.join("mitm");
+        let _ = sys_proxy::restore_system_proxy_if_needed(&ca_dir);
+        let (event_tx, _) = broadcast::channel(256);
         Self {
-            ca_dir: data_dir.join("mitm"),
+            ca_dir,
             ca: RwLock::new(None),
             runtime: Mutex::new(None),
             store: Arc::new(RwLock::new(CaptureStore::new(DEFAULT_MAX_ENTRIES))),
+            event_tx,
         }
+    }
+
+    /// 订阅实时捕获请求摘要事件流（供桌面端实时推流刷新列表，告别高频轮询）。
+    pub fn subscribe_captures(&self) -> broadcast::Receiver<CapturedHttpSummary> {
+        self.event_tx.subscribe()
+    }
+
+    /// 一键将本地私有根 CA 导入当前用户受信任根证书存储。
+    pub fn install_ca_cert(&self) -> OxiResult<String> {
+        let ca = self.ensure_ca()?;
+        let info = ca.info();
+        sys_proxy::install_ca_to_current_user_trust(std::path::Path::new(&info.cert_path))
     }
 
     /// 延迟加载或生成本地私有根 CA。
@@ -139,6 +160,7 @@ impl MitmProxyManager {
                 captured_count,
                 total_seen,
                 allow_insecure_upstream: active.allow_insecure_upstream,
+                system_proxy_active: active.system_proxy_active,
                 ca: ca.info(),
             })
         } else {
@@ -149,6 +171,7 @@ impl MitmProxyManager {
                 captured_count,
                 total_seen,
                 allow_insecure_upstream: false,
+                system_proxy_active: false,
                 ca: ca.info(),
             })
         }
@@ -204,6 +227,7 @@ impl MitmProxyManager {
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         let store = Arc::clone(&self.store);
         let ca_for_task = Arc::clone(&ca);
+        let event_tx = self.event_tx.clone();
 
         let accept_task = tokio::spawn(async move {
             loop {
@@ -220,6 +244,7 @@ impl MitmProxyManager {
                         let ca_conn = Arc::clone(&ca_for_task);
                         let client_conn = upstream.clone();
                         let store_conn = Arc::clone(&store);
+                        let tx_conn = event_tx.clone();
                         tokio::spawn(async move {
                             let io = TokioIo::new(stream);
                             let svc = service_fn(move |req| {
@@ -228,6 +253,7 @@ impl MitmProxyManager {
                                     Arc::clone(&ca_conn),
                                     client_conn.clone(),
                                     Arc::clone(&store_conn),
+                                    tx_conn.clone(),
                                 )
                             });
                             let _ = http1::Builder::new()
@@ -242,6 +268,16 @@ impl MitmProxyManager {
             }
         });
 
+        let mut system_proxy_active = false;
+        if input.set_system_proxy {
+            if let Err(err) = sys_proxy::enable_system_proxy(&self.ca_dir, local_addr.port()) {
+                let _ = shutdown_tx.send(true);
+                accept_task.abort();
+                return Err(err);
+            }
+            system_proxy_active = true;
+        }
+
         let listen_str = format!("127.0.0.1:{}", local_addr.port());
         let mut guard = self
             .runtime
@@ -251,6 +287,7 @@ impl MitmProxyManager {
             listen_addr: listen_str.clone(),
             port: local_addr.port(),
             allow_insecure_upstream: input.allow_insecure_upstream,
+            system_proxy_active,
             shutdown_tx,
             accept_task,
         });
@@ -259,7 +296,7 @@ impl MitmProxyManager {
         self.status()
     }
 
-    /// 停止运行中的 MITM 抓包代理并释放监听端口。
+    /// 停止运行中的 MITM 抓包代理、释放监听端口并还原系统代理（若曾接管）。
     pub fn stop(&self) -> OxiResult<MitmProxyStatus> {
         let active = {
             let mut guard = self
@@ -272,6 +309,7 @@ impl MitmProxyManager {
             let _ = proxy.shutdown_tx.send(true);
             proxy.accept_task.abort();
         }
+        let _ = sys_proxy::restore_system_proxy_if_needed(&self.ca_dir);
         self.status()
     }
 
@@ -401,6 +439,7 @@ impl Drop for MitmProxyManager {
                 proxy.accept_task.abort();
             }
         }
+        let _ = sys_proxy::restore_system_proxy_if_needed(&self.ca_dir);
     }
 }
 
@@ -410,6 +449,7 @@ async fn handle_proxy_request(
     ca: Arc<LocalCaAuthority>,
     upstream: reqwest::Client,
     store: Arc<RwLock<CaptureStore>>,
+    event_tx: broadcast::Sender<CapturedHttpSummary>,
 ) -> Result<Response<Full<Bytes>>, hyper::Error> {
     if req.method() == Method::CONNECT {
         let authority = req
@@ -452,6 +492,7 @@ async fn handle_proxy_request(
                     Some(Arc::clone(&authority_ref)),
                     upstream.clone(),
                     Arc::clone(&store),
+                    event_tx.clone(),
                 )
             });
             let _ = http1::Builder::new()
@@ -467,9 +508,13 @@ async fn handle_proxy_request(
             .unwrap());
     }
 
-    Ok(forward_and_capture(req, "http", None, upstream, store)
-        .await
-        .unwrap_or_else(|e| plain_response(StatusCode::BAD_GATEWAY, &format!("代理转发异常: {e}"))))
+    Ok(
+        forward_and_capture(req, "http", None, upstream, store, event_tx)
+            .await
+            .unwrap_or_else(|e| {
+                plain_response(StatusCode::BAD_GATEWAY, &format!("代理转发异常: {e}"))
+            }),
+    )
 }
 
 /// 转发单条解密/明文 HTTP 请求至上游服务器，记录摘要与预览并原样返回客户端。
@@ -479,6 +524,7 @@ async fn forward_and_capture(
     tunnel_authority: Option<Arc<String>>,
     upstream: reqwest::Client,
     store: Arc<RwLock<CaptureStore>>,
+    event_tx: broadcast::Sender<CapturedHttpSummary>,
 ) -> Result<Response<Full<Bytes>>, hyper::Error> {
     let (parts, incoming_body) = req.into_parts();
     let method_str = parts.method.as_str().to_uppercase();
@@ -552,6 +598,7 @@ async fn forward_and_capture(
 
             record_capture(
                 &store,
+                &event_tx,
                 CapturedHttpDetail {
                     summary: CapturedHttpSummary {
                         id: Uuid::new_v4().to_string(),
@@ -588,6 +635,7 @@ async fn forward_and_capture(
             let err_msg = err.to_string();
             record_capture(
                 &store,
+                &event_tx,
                 CapturedHttpDetail {
                     summary: CapturedHttpSummary {
                         id: Uuid::new_v4().to_string(),
@@ -622,9 +670,14 @@ async fn forward_and_capture(
     }
 }
 
-fn record_capture(store: &Arc<RwLock<CaptureStore>>, detail: CapturedHttpDetail) {
+fn record_capture(
+    store: &Arc<RwLock<CaptureStore>>,
+    event_tx: &broadcast::Sender<CapturedHttpSummary>,
+    detail: CapturedHttpDetail,
+) {
     if let Ok(mut guard) = store.write() {
-        guard.push(detail);
+        let summary = guard.push(detail);
+        let _ = event_tx.send(summary);
     }
 }
 
@@ -861,6 +914,7 @@ mod tests {
                 port: 0,
                 max_entries: Some(100),
                 allow_insecure_upstream: true,
+                set_system_proxy: false,
             })
             .await
             .unwrap();

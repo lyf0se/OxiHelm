@@ -5,6 +5,7 @@ pub mod curl;
 pub mod http_client;
 pub mod load_test;
 pub mod mitm;
+pub mod sys_proxy;
 pub mod test_cases;
 
 pub use ca::LocalCaAuthority;

@@ -12,12 +12,15 @@ import {
   Square,
   Trash2,
 } from "lucide-react";
+import { RiskConfirmModal } from "../components/RiskConfirmModal";
 import { oxiBridge } from "../lib/bridge";
 import type {
   CapturedHttpDetail,
   CapturedHttpSummary,
   HttpHeader,
   MitmProxyStatus,
+  RiskAssessInput,
+  RiskAssessment,
 } from "../types/oxihelm";
 
 interface MitmCapturePanelProps {
@@ -88,6 +91,12 @@ export function MitmCapturePanel({
   const [status, setStatus] = useState<MitmProxyStatus | null>(null);
   const [port, setPort] = useState(9090);
   const [allowInsecureUpstream, setAllowInsecureUpstream] = useState(false);
+  const [setSystemProxy, setSetSystemProxy] = useState(false);
+  const [installingCa, setInstallingCa] = useState(false);
+  const [pendingCaRisk, setPendingCaRisk] = useState<{
+    req: RiskAssessInput;
+    assessment: RiskAssessment;
+  } | null>(null);
   const [showCaPanel, setShowCaPanel] = useState(false);
 
   const [query, setQuery] = useState("");
@@ -131,12 +140,65 @@ export function MitmCapturePanel({
 
   useEffect(() => {
     if (!isActive || !status?.running) return;
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void oxiBridge
+      .subscribeMitmCaptures((summary) => {
+        if (disposed) return;
+        setStatus((prev) =>
+          prev
+            ? {
+                ...prev,
+                totalSeen: Math.max(prev.totalSeen + 1, summary.seq),
+                capturedCount: prev.capturedCount + 1,
+              }
+            : prev,
+        );
+        const q = query.trim().toLowerCase();
+        if (q) {
+          const hay = `${summary.url} ${summary.host} ${summary.path}`.toLowerCase();
+          if (!hay.includes(q)) return;
+        }
+        if (methodFilter !== "ALL" && summary.method !== methodFilter) return;
+        if (statusGroup !== "ALL") {
+          const ok =
+            statusGroup === "2xx"
+              ? summary.status >= 200 && summary.status <= 299
+              : statusGroup === "3xx"
+                ? summary.status >= 300 && summary.status <= 399
+                : statusGroup === "4xx"
+                  ? summary.status >= 400 && summary.status <= 499
+                  : statusGroup === "5xx"
+                    ? summary.status >= 500 && summary.status <= 599
+                    : statusGroup === "err"
+                      ? summary.status === 0 || summary.status >= 400
+                      : true;
+          if (!ok) return;
+        }
+        setEntries((prev) => {
+          if (prev.some((e) => e.id === summary.id)) return prev;
+          return [summary, ...prev].slice(0, 200);
+        });
+      })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      });
+
+    // 保留 12 秒低频兜底同步，实时增量由后端事件推流驱动
     const timer = window.setInterval(() => {
       if (document.hidden) return;
       void refreshStatusAndList();
-    }, 2000);
-    return () => window.clearInterval(timer);
-  }, [isActive, status?.running, refreshStatusAndList]);
+    }, 12000);
+    return () => {
+      disposed = true;
+      unlisten?.();
+      window.clearInterval(timer);
+    };
+  }, [isActive, status?.running, query, methodFilter, statusGroup, refreshStatusAndList]);
 
   const handleSelectEntry = async (item: CapturedHttpSummary) => {
     setSelectedId(item.id);
@@ -157,14 +219,49 @@ export function MitmCapturePanel({
         port: Number(port) || 9090,
         maxEntries: 500,
         allowInsecureUpstream,
+        ...(setSystemProxy ? { setSystemProxy: true } : {}),
       });
       setStatus(st);
       await refreshStatusAndList();
-      onNotify(`MITM 抓包代理已启动：${st.listenAddr}`);
+      onNotify(
+        st.systemProxyActive
+          ? `MITM 抓包代理已启动：${st.listenAddr}（已接管系统代理，停止或退出时自动还原）`
+          : `MITM 抓包代理已启动：${st.listenAddr}`,
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleRequestInstallCa = async () => {
+    setError(null);
+    const req: RiskAssessInput = {
+      domain: "shell",
+      command: "certutil -user -addstore Root oxihelm-ca.crt",
+      env: "dev",
+      targetName: "OxiHelm Local MITM Root CA",
+    };
+    try {
+      const assessment = await oxiBridge.assessCommandRisk(req);
+      setPendingCaRisk({ req, assessment });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleConfirmInstallCa = async (phrase?: string) => {
+    setPendingCaRisk(null);
+    setInstallingCa(true);
+    setError(null);
+    try {
+      const msg = await oxiBridge.mitmInstallCaCert(true, phrase ?? null);
+      onNotify(msg);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setInstallingCa(false);
     }
   };
 
@@ -295,6 +392,23 @@ export function MitmCapturePanel({
             />
             允许上游自签名证书
           </label>
+
+          <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-400">
+            <input
+              type="checkbox"
+              disabled={status?.running}
+              checked={setSystemProxy}
+              onChange={(e) => setSetSystemProxy(e.target.checked)}
+              className="accent-accent"
+            />
+            接管系统代理（退出自动还原）
+          </label>
+
+          {status?.systemProxyActive && (
+            <span className="rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+              系统代理已接管
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -375,6 +489,15 @@ export function MitmCapturePanel({
               </button>
               <button
                 type="button"
+                disabled={installingCa}
+                onClick={() => void handleRequestInstallCa()}
+                className="inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-[11px] font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-50"
+              >
+                <ShieldCheck className="h-3 w-3" />
+                {installingCa ? "导入中..." : "一键信任根 CA"}
+              </button>
+              <button
+                type="button"
                 onClick={handleDownloadCa}
                 className="inline-flex items-center gap-1 rounded-lg border border-accent-border bg-accent-soft px-2.5 py-1 text-[11px] font-medium text-accent hover:brightness-95"
               >
@@ -415,7 +538,7 @@ export function MitmCapturePanel({
             </div>
           </div>
           <div className="text-[10px] text-slate-500">
-            安全原则：固定只监听本机 127.0.0.1 且不自动修改系统全局代理，避免异常退出断网。
+            安全原则：固定只监听本机 127.0.0.1；默认不改系统代理，若勾选「接管系统代理」则会先落盘备份原配置，在停止代理、退出应用或异常重启后自动还原。
           </div>
         </div>
       )}
@@ -722,6 +845,14 @@ export function MitmCapturePanel({
             )}
           </div>
         </div>
+      )}
+      {pendingCaRisk && (
+        <RiskConfirmModal
+          request={pendingCaRisk.req}
+          assessment={pendingCaRisk.assessment}
+          onCancel={() => setPendingCaRisk(null)}
+          onConfirm={(phrase) => void handleConfirmInstallCa(phrase)}
+        />
       )}
     </div>
   );

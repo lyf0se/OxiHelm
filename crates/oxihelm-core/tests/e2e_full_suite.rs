@@ -1412,6 +1412,7 @@ async fn e2e_mitm_capture_to_api_replay_and_curl() {
             port: 0,
             max_entries: Some(100),
             allow_insecure_upstream: false,
+            set_system_proxy: false,
         })
         .await
         .unwrap();

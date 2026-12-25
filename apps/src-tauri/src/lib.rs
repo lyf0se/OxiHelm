@@ -885,6 +885,18 @@ fn mitm_regenerate_ca(state: State<'_, AppState>) -> Result<MitmCaInfo, String> 
 }
 
 #[tauri::command]
+fn mitm_install_ca_cert(
+    state: State<'_, AppState>,
+    confirmed: bool,
+    confirm_phrase: Option<String>,
+) -> Result<String, String> {
+    state
+        .core
+        .mitm_install_ca_cert(confirmed, confirm_phrase.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn mitm_list_entries(
     state: State<'_, AppState>,
     filter: Option<MitmListFilter>,
@@ -2570,6 +2582,21 @@ pub fn run() {
                 }
             });
 
+            // 后台转发 MITM 实时抓包请求事件到前端 WebView
+            let app_handle_mitm = app.handle().clone();
+            let mut mitm_rx = app.state::<AppState>().core.subscribe_mitm_captures();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    match mitm_rx.recv().await {
+                        Ok(summary) => {
+                            let _ = app_handle_mitm.emit("mitm-entry-captured", &summary);
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+
             // 后台转发软件下载/安装流式进度事件到前端 WebView
             let app_handle = app.handle().clone();
             let mut install_rx = app
@@ -2699,6 +2726,7 @@ pub fn run() {
             mitm_start,
             mitm_stop,
             mitm_regenerate_ca,
+            mitm_install_ca_cert,
             mitm_list_entries,
             mitm_get_entry_detail,
             mitm_clear_entries,

@@ -74,4 +74,27 @@ describe("MarkdownRenderer", () => {
     expect(safeLink).toHaveAttribute("rel", "noopener noreferrer");
     expect(container.querySelector("a[href^='javascript']")).toBeNull();
   });
+
+  it("将 chart-json 代码块渲染为可交互 SVG 图表并支持切换 JSON 源码视图", () => {
+    const md = [
+      "以下为各服务吞吐对比：",
+      "```chart-json",
+      JSON.stringify({
+        type: "bar",
+        title: "月度请求量",
+        unit: "次",
+        labels: ["API", "DB", "Cache"],
+        values: [120, 260, 410],
+      }),
+      "```",
+    ].join("\n");
+
+    const { container } = render(<MarkdownRenderer content={md} />);
+    expect(screen.getByTestId("markdown-chart-block")).toBeInTheDocument();
+    expect(screen.getByText("月度请求量")).toBeInTheDocument();
+    expect(container.querySelectorAll("svg rect")).toHaveLength(3);
+
+    fireEvent.click(screen.getByRole("button", { name: "JSON" }));
+    expect(screen.getByText(/"Cache"/)).toBeInTheDocument();
+  });
 });

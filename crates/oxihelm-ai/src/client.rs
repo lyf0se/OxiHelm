@@ -556,6 +556,7 @@ fn build_system_prompt(
          - 服务器 Shell 使用 ```bash\n\
          - Redis 命令使用 ```redis\n\
          - HTTP 请求使用 ```http\n\
+         - 需要输出统计对比图表时使用 ```chart-json，内容为 JSON：{{\"type\":\"bar|line|pie\",\"title\":\"标题\",\"labels\":[...],\"values\":[...],\"unit\":\"单位\"}}\n\
          切勿将多条无关高危命令混入同一代码块；查询语句请尽量附带 LIMIT 以保护数据库。"
     );
     if let Some(ctx) = context_summary.filter(|s| !s.trim().is_empty()) {

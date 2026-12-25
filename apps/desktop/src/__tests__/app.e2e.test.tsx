@@ -584,6 +584,8 @@ vi.mock("../lib/bridge", () => ({
     mitmStart: mocks.mitmStart,
     mitmStop: mocks.mitmStop,
     mitmRegenerateCa: mocks.mitmRegenerateCa,
+    mitmInstallCaCert: vi.fn(async () => "已安装当前用户受信任根 CA"),
+    subscribeMitmCaptures: vi.fn(async () => () => {}),
     mitmListEntries: mocks.mitmListEntries,
     mitmGetEntryDetail: mocks.mitmGetEntryDetail,
     mitmClearEntries: mocks.mitmClearEntries,

@@ -1587,6 +1587,9 @@ pub struct MitmStartInput {
     pub max_entries: Option<usize>,
     /// 是否允许向上游本地开发自签名 HTTPS 服务发起转发（默认 `false`）。
     pub allow_insecure_upstream: bool,
+    /// 是否显式接管当前用户系统代理（默认 `false`；退出或停止时自动还原备份）。
+    #[serde(default)]
+    pub set_system_proxy: bool,
 }
 
 /// 本地 MITM 抓包代理实时状态快照。
@@ -1605,6 +1608,9 @@ pub struct MitmProxyStatus {
     pub total_seen: u64,
     /// 当前是否允许上游自签名 TLS 证书。
     pub allow_insecure_upstream: bool,
+    /// 当前是否由 OxiHelm 接管了操作系统代理。
+    #[serde(default)]
+    pub system_proxy_active: bool,
     /// 关联的本地私有根 CA 证书信息。
     pub ca: MitmCaInfo,
 }

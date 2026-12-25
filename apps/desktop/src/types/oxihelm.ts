@@ -871,6 +871,7 @@ export interface MitmStartInput {
   port: number;
   maxEntries?: number | null;
   allowInsecureUpstream: boolean;
+  setSystemProxy?: boolean;
 }
 
 export interface MitmProxyStatus {
@@ -880,6 +881,7 @@ export interface MitmProxyStatus {
   capturedCount: number;
   totalSeen: number;
   allowInsecureUpstream: boolean;
+  systemProxyActive?: boolean;
   ca: MitmCaInfo;
 }
 

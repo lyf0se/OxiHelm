@@ -1088,6 +1088,28 @@ impl OxiHelmCore {
         self.mitm_proxy.regenerate_ca()
     }
 
+    /// 订阅 MITM 实时抓包请求摘要事件流。
+    pub fn subscribe_mitm_captures(&self) -> tokio::sync::broadcast::Receiver<CapturedHttpSummary> {
+        self.mitm_proxy.subscribe_captures()
+    }
+
+    /// 一键将本地私有根 CA 导入当前用户受信任根证书存储（需经 L1 风控确认）。
+    pub fn mitm_install_ca_cert(
+        &self,
+        confirmed: bool,
+        confirm_phrase: Option<&str>,
+    ) -> OxiResult<String> {
+        self.enforce_risk_guard(
+            ActionDomain::Shell,
+            "certutil -user -addstore Root oxihelm-ca.crt",
+            EnvironmentTag::Dev,
+            "OxiHelm Local MITM Root CA",
+            confirmed,
+            confirm_phrase,
+        )?;
+        self.mitm_proxy.install_ca_cert()
+    }
+
     /// 按筛选条件列出捕获请求摘要（最新优先）。
     pub fn mitm_list_entries(&self, filter: Option<MitmListFilter>) -> Vec<CapturedHttpSummary> {
         self.mitm_proxy.list_entries(filter)

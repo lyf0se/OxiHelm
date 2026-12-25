@@ -1,5 +1,6 @@
 import { memo, useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
+import { MarkdownChartBlock, parseChartJsonSpec } from "./MarkdownChartBlock";
 
 interface MarkdownRendererProps {
   content: string;
@@ -503,6 +504,18 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
         }
 
         if (block.type === "code") {
+          const lowerLang = block.lang.trim().toLowerCase();
+          if (block.closed && (lowerLang === "chart-json" || lowerLang === "chart")) {
+            const chartSpec = parseChartJsonSpec(block.code);
+            if (chartSpec) {
+              return (
+                <div key={bIdx}>
+                  <MarkdownChartBlock spec={chartSpec} rawJson={block.code} />
+                  {tailCursor}
+                </div>
+              );
+            }
+          }
           return (
             <div key={bIdx}>
               <CodeFenceBlock lang={block.lang} code={block.code} onCopy={onCopyCode} />
