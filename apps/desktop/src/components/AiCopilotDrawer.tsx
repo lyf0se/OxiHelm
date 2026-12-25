@@ -840,8 +840,11 @@ export function AiCopilotDrawer({
 
   const needsKey =
     aiConfig !== null && aiConfig.provider !== "ollama" && !aiConfig.hasApiKey;
+  // 首页全画布始终直接呈现居中旗舰对话舞台（未配置 Key 时以内联提示引导，不再整屏拦死输入框）
   const showUnconfiguredEmpty =
-    needsKey && turns.length === 0 && !bypassUnconfigured;
+    !isPage && needsKey && turns.length === 0 && !bypassUnconfigured;
+  const isCenteredHomeEmpty =
+    isPage && mode === "chat" && configLoaded && turns.length === 0;
 
   const isWideDrawer = drawerWidth >= 520;
 
@@ -852,18 +855,210 @@ export function AiCopilotDrawer({
         ? "新对话"
         : "AI 助手";
 
+  /** 复用同一套输入容器（支持 @表名 补全、IME 防误发与流式中止），在首页空态居中呈现、对话态贴底呈现。 */
+  const renderComposer = (centered: boolean) => (
+    <div
+      className={
+        centered
+          ? "relative w-full max-w-[680px]"
+          : `relative shrink-0 px-4 pb-4 pt-2 ${isPage ? "mx-auto w-full max-w-[740px]" : ""}`
+      }
+    >
+      {(() => {
+        if (!activeConnection || !isActiveSqlConn) return null;
+        const atMatch = prompt.match(/(?:^|[\s\u4e00-\u9fa5，。：；（）()])@([a-zA-Z0-9_.-]*)$/);
+        if (!atMatch) return null;
+        const prefix = atMatch[1].toLowerCase();
+        const allTables = flattenSchemaTables(
+          schemaTreeByConn[activeConnection.id],
+          activeConnection.database,
+        );
+        const suggestions = allTables
+          .filter(
+            (t) =>
+              !prefix ||
+              t.table.name.toLowerCase().includes(prefix) ||
+              t.fullName.toLowerCase().includes(prefix),
+          )
+          .slice(0, 8);
+        if (suggestions.length === 0) return null;
+        return (
+          <div className="oxi-shadow-popover mb-1.5 max-h-44 overflow-y-auto rounded-xl border border-slate-700 bg-surface p-1">
+            <div className="px-2 py-1 text-2xs font-medium text-slate-500">
+              选择表名注入精确字段结构
+            </div>
+            {suggestions.map((item) => (
+              <button
+                key={item.fullName}
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setPrompt((prev) =>
+                    prev.replace(
+                      /(^|[\s\u4e00-\u9fa5，。：；（）()])@[a-zA-Z0-9_.-]*$/,
+                      `$1@${item.table.name} `,
+                    ),
+                  );
+                }}
+                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-slate-200 hover:bg-accent-soft hover:text-accent"
+              >
+                <span className="truncate font-mono">{item.table.name}</span>
+                <span className="shrink-0 font-mono text-2xs text-slate-500">
+                  {item.database}
+                </span>
+              </button>
+            ))}
+          </div>
+        );
+      })()}
+
+      <div
+        className={`overflow-hidden rounded-2xl border bg-surface transition-colors duration-150 focus-within:border-accent ${
+          centered
+            ? "oxi-composer border-slate-700/85"
+            : "border-slate-700/80 shadow-xs"
+        }`}
+      >
+        <textarea
+          rows={centered ? 3 : isPage ? 2 : 2}
+          value={prompt}
+          onChange={(e) => {
+            const val = e.target.value;
+            setPrompt(val);
+            if (
+              activeConnection &&
+              isActiveSqlConn &&
+              /(?:^|[\s\u4e00-\u9fa5，。：；（）()])@[a-zA-Z0-9_.-]*$/.test(val)
+            ) {
+              void ensureSchemaTree(activeConnection);
+            }
+          }}
+          onCompositionStart={() => imeGateRef.current.onCompositionStart()}
+          onCompositionEnd={() => imeGateRef.current.onCompositionEnd()}
+          onKeyDown={(e) => {
+            if (
+              e.key === "Enter" &&
+              !e.shiftKey &&
+              !imeGateRef.current.isComposingOrRecent(e)
+            ) {
+              e.preventDefault();
+              if (!sending) void sendChat();
+            }
+          }}
+          placeholder={
+            isActiveSqlConn
+              ? "描述你的需求（支持输入 @表名 精准注入字段；Enter 发送，Shift+Enter 换行）..."
+              : "描述你的需求（Enter 发送，Shift+Enter 换行）..."
+          }
+          className={`w-full resize-none bg-transparent text-slate-100 outline-none placeholder:text-slate-500 ${
+            centered ? "px-4 pt-3.5 pb-2 text-sm leading-relaxed" : "px-3.5 py-2.5 text-xs leading-relaxed"
+          }`}
+        />
+
+        <div className="flex items-center justify-between px-3.5 py-2.5">
+          <div className="flex min-w-0 items-center gap-2 text-2xs text-slate-500">
+            <span className="inline-flex min-w-0 items-center gap-1.5 rounded-lg bg-elevated/75 px-2 py-1 text-slate-400">
+              <Database className="h-3 w-3 shrink-0" />
+              <span className="max-w-[160px] truncate">
+                {activeConnection ? activeConnection.name : "未选连接"}
+              </span>
+            </span>
+            {activeConnection &&
+              isActiveSqlConn &&
+              flattenSchemaTables(
+                schemaTreeByConn[activeConnection.id],
+                activeConnection.database,
+              ).length > 0 && (
+                <span
+                  title="已自动加载当前库表结构，支持输入 @表名 精准注入列定义"
+                  className="hidden shrink-0 rounded-md bg-accent-soft px-1.5 py-0.5 text-2xs font-medium text-accent sm:inline"
+                >
+                  Schema{" "}
+                  {
+                    flattenSchemaTables(
+                      schemaTreeByConn[activeConnection.id],
+                      activeConnection.database,
+                    ).length
+                  }{" "}
+                  表
+                </span>
+              )}
+            {turns.length > 0 && (
+              <button
+                type="button"
+                onClick={() => handleResetChat(true)}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-slate-500 hover:bg-elevated hover:text-slate-200"
+              >
+                <Trash2 className="h-3 w-3" />
+                <span>清空</span>
+              </button>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-2.5">
+            {needsKey ? (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="cursor-pointer rounded-md px-2 py-1 text-2xs font-medium text-accent transition-colors hover:bg-accent-soft"
+              >
+                配置 AI 服务
+              </button>
+            ) : (
+              <span className="font-mono text-2xs text-slate-500">
+                {aiConfig ? aiConfig.model : "加载中..."}
+              </span>
+            )}
+            {sending ? (
+              <button
+                type="button"
+                aria-label="停止生成"
+                title="停止生成"
+                onClick={stopActiveStream}
+                className="flex h-7.5 w-7.5 cursor-pointer items-center justify-center rounded-full bg-red-500 text-white transition-colors hover:bg-red-600"
+              >
+                <Square className="h-3 w-3 fill-current" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                aria-label="发送"
+                disabled={!prompt.trim()}
+                onClick={() => void sendChat()}
+                className="oxi-btn-signal flex h-7.5 w-7.5 cursor-pointer items-center justify-center rounded-full bg-accent text-accent-fg transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-35"
+              >
+                <ArrowUp className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
   const shellContent = (
-    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-panel">
-      {/* 头部标题栏 */}
-      <div className="flex h-12 shrink-0 items-center justify-between border-b border-slate-800 px-4">
+    <div
+      className={`relative flex min-h-0 flex-1 flex-col overflow-hidden bg-panel ${
+        isCenteredHomeEmpty ? "oxi-velvet-stage" : ""
+      }`}
+    >
+      {/* 头部标题栏（首页空态下隐藏冗余底线与占位字，保留右上角静谧工具组） */}
+      <div
+        className={`flex h-11 shrink-0 items-center justify-between px-4 ${
+          isCenteredHomeEmpty ? "" : "border-b border-slate-800/90"
+        }`}
+      >
         <div className="flex min-w-0 flex-1 items-center gap-2 pr-3">
-          <Sparkles className="h-4 w-4 shrink-0 text-accent" />
-          <span
-            title={mode === "sandbox" ? "风控演练台" : firstTitle}
-            className="truncate text-sm font-semibold text-slate-100"
-          >
-            {mode === "sandbox" ? "风控演练台" : firstTitle}
-          </span>
+          {!isCenteredHomeEmpty && (
+            <>
+              <Sparkles className="h-4 w-4 shrink-0 text-accent" />
+              <span
+                title={mode === "sandbox" ? "风控演练台" : firstTitle}
+                className="truncate text-ui-sm font-semibold text-slate-100"
+              >
+                {mode === "sandbox" ? "风控演练台" : firstTitle}
+              </span>
+            </>
+          )}
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <button
@@ -873,7 +1068,7 @@ export function AiCopilotDrawer({
               setMode((m) => (m === "chat" ? "sandbox" : "chat"));
               setHistoryOpen(false);
             }}
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition ${
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-2xs font-medium transition ${
               mode === "sandbox"
                 ? "bg-accent-soft text-accent"
                 : "text-slate-400 hover:bg-elevated hover:text-slate-100"
@@ -949,7 +1144,7 @@ export function AiCopilotDrawer({
       {/* 本地历史对话下拉面板 */}
       {historyOpen && (
         <div className="absolute right-3 top-12 z-20 w-72 rounded-xl border border-slate-800 bg-surface p-2 shadow-xl">
-          <div className="mb-1.5 flex items-center justify-between px-2 py-1 text-[11px] font-semibold text-slate-400">
+          <div className="mb-1.5 flex items-center justify-between px-2 py-1 text-2xs font-semibold text-slate-400">
             <span>历史对话 ({savedSessions.length})</span>
             <button
               type="button"
@@ -960,7 +1155,7 @@ export function AiCopilotDrawer({
             </button>
           </div>
           {savedSessions.length === 0 ? (
-            <div className="px-2 py-4 text-center text-[11px] text-slate-500">
+            <div className="px-2 py-4 text-center text-2xs text-slate-500">
               暂无历史记录，发起对话后点击新建即可归档
             </div>
           ) : (
@@ -991,7 +1186,7 @@ export function AiCopilotDrawer({
                     <div title={sess.title} className="truncate font-medium text-slate-200">
                       {sess.title}
                     </div>
-                    <div className="text-[10px] text-slate-500">
+                    <div className="text-2xs text-slate-500">
                       {new Date(sess.updatedAt).toLocaleString()} · {sess.turns.length} 条
                     </div>
                   </div>
@@ -1023,29 +1218,29 @@ export function AiCopilotDrawer({
             <div className="flex-1 bg-panel" />
           )
         ) : showUnconfiguredEmpty ? (
-          /* 未配置 AI 洁净引导空态：隐藏黄条、Prompt 卡片与大输入框，单按钮闭环 */
-          <div className="flex flex-1 flex-col items-center justify-center px-6 py-10 text-center">
-            <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-soft text-accent">
-              <Sparkles className="h-6 w-6" />
+          /* 抽屉态未配置 AI 引导 */
+          <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-8 text-center">
+            <div className="mx-auto mb-4 flex h-11 w-11 items-center justify-center rounded-2xl bg-accent-soft text-accent">
+              <Sparkles className="h-5 w-5" />
             </div>
-            <h2 className="text-lg font-bold tracking-tight text-slate-100">
-              {isPage ? "OxiHelm 智能助手" : "还没有配置 AI"}
+            <h2 className="text-base font-bold tracking-tight text-slate-100">
+              还没有配置 AI
             </h2>
-            <p className="mt-2 max-w-sm text-xs leading-relaxed text-slate-400">
+            <p className="mt-2 max-w-xs text-xs leading-relaxed text-slate-400">
               在设置中配置 AI 服务，即可在这里提问、生成 SQL 与排查故障（支持本地 Ollama 免密直连）。
             </p>
             <button
               type="button"
               onClick={onOpenSettings}
-              className="mt-5 rounded-lg bg-accent px-5 py-2 text-xs font-semibold text-accent-fg transition hover:bg-accent-hover"
+              className="oxi-btn-signal mt-5 cursor-pointer rounded-xl bg-accent px-5 py-2 text-xs font-semibold text-accent-fg transition-colors hover:bg-accent-hover"
             >
               配置 AI 服务
             </button>
-            <div className="mt-4 flex items-center gap-3 text-[11px] text-slate-500">
+            <div className="mt-4 flex items-center justify-center gap-3 text-2xs text-slate-500">
               <button
                 type="button"
                 onClick={() => setMode("sandbox")}
-                className="transition hover:text-accent"
+                className="cursor-pointer transition-colors hover:text-accent"
               >
                 风控演练台
               </button>
@@ -1053,10 +1248,69 @@ export function AiCopilotDrawer({
               <button
                 type="button"
                 onClick={() => setBypassUnconfigured(true)}
-                className="transition hover:text-slate-300"
+                className="cursor-pointer transition-colors hover:text-slate-300"
               >
                 仍进入对话
               </button>
+            </div>
+          </div>
+        ) : isCenteredHomeEmpty ? (
+          /* 首页旗舰居中沉浸舞台：单一视觉主角，居中悬浮大输入框 + 轻盈快捷指令芯片 */
+          <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 pb-16 pt-4">
+            <div className="flex w-full max-w-[680px] flex-col items-center">
+              <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-soft text-accent ring-1 ring-accent-border/60">
+                <Sparkles className="h-6 w-6" />
+              </div>
+              <h1 className="text-center text-[26px] font-bold tracking-tight text-slate-100">
+                OxiHelm 智能助手
+              </h1>
+              <p className="mt-2 max-w-md text-center text-ui-sm leading-relaxed text-slate-400">
+                结合左侧本地连接，安全生成 SQL、排查服务器与容器故障
+              </p>
+
+              {/* 核心居中大输入框 */}
+              <div className="mt-7 w-full">{renderComposer(true)}</div>
+
+              {/* 极轻盈快捷指令微按钮（无重卡片框堆砌） */}
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                {HERO_CARDS.map((card) => {
+                  const Icon = card.icon;
+                  return (
+                    <button
+                      key={card.title}
+                      type="button"
+                      title={card.desc}
+                      onClick={() => void sendChat(card.prompt)}
+                      className="group inline-flex cursor-pointer items-center gap-2 rounded-full border border-slate-800/90 bg-panel/85 px-3.5 py-1.5 text-xs font-medium text-slate-300 transition-colors duration-150 hover:border-accent-border hover:bg-accent-soft/45 hover:text-slate-100"
+                    >
+                      <Icon className="h-3.5 w-3.5 text-accent" />
+                      <span>{card.title}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* 底部极简一行状态说明 */}
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-2 text-2xs text-slate-500">
+                {needsKey ? (
+                  <>
+                    <span>尚未配置大模型 · 支持 DeepSeek、OpenAI、通义千问或本地 Ollama</span>
+                    <span>·</span>
+                    <button
+                      type="button"
+                      onClick={onOpenSettings}
+                      className="cursor-pointer font-medium text-accent hover:underline"
+                    >
+                      前往配置
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheck className="h-3.5 w-3.5 text-accent/80" />
+                    <span>所有非只读操作均经 Rust 三级风控引擎本地复核</span>
+                  </>
+                )}
+              </div>
             </div>
           </div>
         ) : (
@@ -1112,7 +1366,7 @@ export function AiCopilotDrawer({
                           <div className="mt-3 text-xs font-semibold text-slate-100">
                             {card.title}
                           </div>
-                          <div className="mt-1 text-[11px] leading-snug text-slate-500">
+                          <div className="mt-1 text-2xs leading-snug text-slate-500">
                             {card.desc}
                           </div>
                         </button>
@@ -1162,7 +1416,7 @@ export function AiCopilotDrawer({
                       </div>
                     ) : (
                       <div className="space-y-2.5">
-                        <div className="flex items-center justify-between text-[10px] text-slate-500">
+                        <div className="flex items-center justify-between text-2xs text-slate-500">
                           <span className="inline-flex items-center gap-1 font-medium text-slate-400">
                             <Sparkles className="h-3 w-3 text-accent" />
                             {turn.model ?? "OxiHelm AI"}
@@ -1189,7 +1443,7 @@ export function AiCopilotDrawer({
                                 onClick={() =>
                                   setExpandedReasoning((prev) => ({ ...prev, [rKey]: !isOpen }))
                                 }
-                                className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-[11px] font-medium text-slate-400 transition hover:text-slate-200"
+                                className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-2xs font-medium text-slate-400 transition hover:text-slate-200"
                               >
                                 {isOpen ? (
                                   <ChevronDown className="h-3.5 w-3.5 shrink-0" />
@@ -1199,7 +1453,7 @@ export function AiCopilotDrawer({
                                 <span>{turn.streaming && !turn.content ? "深度思考中..." : "思考过程"}</span>
                               </button>
                               {isOpen && (
-                                <div className="whitespace-pre-wrap break-words border-t border-slate-800/70 px-2.5 py-2 text-[11px] leading-relaxed text-slate-400">
+                                <div className="whitespace-pre-wrap break-words border-t border-slate-800/70 px-2.5 py-2 text-2xs leading-relaxed text-slate-400">
                                   {turn.reasoning}
                                 </div>
                               )}
@@ -1236,7 +1490,7 @@ export function AiCopilotDrawer({
                                 >
                                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-elevated/60 px-2.5 py-1.5">
                                     <span
-                                      className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${riskBadgeClass(
+                                      className={`rounded-full border px-2 py-0.5 text-2xs font-medium ${riskBadgeClass(
                                         act.assessment.level,
                                       )}`}
                                     >
@@ -1254,7 +1508,7 @@ export function AiCopilotDrawer({
                                               [actionKey]: e.target.value,
                                             }))
                                           }
-                                          className="max-w-[160px] rounded-md border border-slate-700 bg-panel px-1.5 py-0.5 text-[10px] text-slate-200 outline-none focus:border-accent"
+                                          className="max-w-[160px] rounded-md border border-slate-700 bg-panel px-1.5 py-0.5 text-2xs text-slate-200 outline-none focus:border-accent"
                                         >
                                           {compatible.map((c) => (
                                             <option key={c.id} value={c.id}>
@@ -1263,17 +1517,17 @@ export function AiCopilotDrawer({
                                           ))}
                                         </select>
                                       ) : compatible.length === 1 ? (
-                                        <span className="inline-flex items-center gap-1 rounded-md border border-slate-700/80 bg-panel px-1.5 py-0.5 text-[10px] text-slate-300">
+                                        <span className="inline-flex items-center gap-1 rounded-md border border-slate-700/80 bg-panel px-1.5 py-0.5 text-2xs text-slate-300">
                                           <Database className="h-2.5 w-2.5 text-accent" />
                                           目标：{compatible[0].name}
                                         </span>
                                       ) : (
-                                        <span className="text-[10px] text-slate-500">
+                                        <span className="text-2xs text-slate-500">
                                           未配置 {domainDisplayName(act.domain)} 连接
                                         </span>
                                       ))}
                                   </div>
-                                  <pre className="max-h-28 overflow-auto p-2.5 font-mono text-[11px] text-slate-100">
+                                  <pre className="max-h-28 overflow-auto p-2.5 font-mono text-2xs text-slate-100">
                                     {act.command}
                                   </pre>
                                   <div className="flex items-center justify-end gap-2 border-t border-slate-800/80 bg-panel px-2.5 py-1.5">
@@ -1283,7 +1537,7 @@ export function AiCopilotDrawer({
                                         void navigator.clipboard?.writeText(act.command);
                                         onNotify("已复制命令");
                                       }}
-                                      className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] text-slate-400 hover:bg-elevated hover:text-slate-100"
+                                      className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-2xs text-slate-400 hover:bg-elevated hover:text-slate-100"
                                     >
                                       <Copy className="h-3 w-3" />
                                       复制
@@ -1292,7 +1546,7 @@ export function AiCopilotDrawer({
                                       type="button"
                                       disabled={isRunning}
                                       onClick={() => void handleClickRunAction(actionKey, act)}
-                                      className="inline-flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-[10px] font-semibold text-accent-fg transition hover:bg-accent-hover disabled:opacity-60"
+                                      className="inline-flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-2xs font-semibold text-accent-fg transition hover:bg-accent-hover disabled:opacity-60"
                                     >
                                       {isRunning ? (
                                         <>
@@ -1316,7 +1570,7 @@ export function AiCopilotDrawer({
                                           : "border-red-500/30 bg-red-500/10"
                                       }`}
                                     >
-                                      <div className="mb-1.5 flex items-center justify-between gap-2 text-[10px]">
+                                      <div className="mb-1.5 flex items-center justify-between gap-2 text-2xs">
                                         <span
                                           className={`font-semibold ${
                                             inlineRes.ok ? "text-accent" : "text-red-400"
@@ -1373,7 +1627,7 @@ export function AiCopilotDrawer({
                                         </div>
                                       </div>
                                       <pre
-                                        className={`max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border p-2 font-mono text-[10px] leading-relaxed ${
+                                        className={`max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border p-2 font-mono text-2xs leading-relaxed ${
                                           inlineRes.ok
                                             ? "border-slate-800 bg-panel text-slate-100"
                                             : "border-red-500/20 bg-panel text-red-400"
@@ -1395,7 +1649,7 @@ export function AiCopilotDrawer({
 
                 {execResultPreview && (
                   <div className="overflow-hidden rounded-xl border border-accent-border bg-accent-soft/60 p-3">
-                    <div className="mb-1.5 flex items-center justify-between text-[11px] text-accent">
+                    <div className="mb-1.5 flex items-center justify-between text-2xs text-accent">
                       <span className="font-semibold">最近执行输出</span>
                       <button
                         type="button"
@@ -1405,19 +1659,19 @@ export function AiCopilotDrawer({
                             execResultPreview.output,
                           )
                         }
-                        className="rounded-md bg-accent px-2 py-0.5 text-[10px] font-medium text-accent-fg hover:bg-accent-hover"
+                        className="rounded-md bg-accent px-2 py-0.5 text-2xs font-medium text-accent-fg hover:bg-accent-hover"
                       >
                         发给 AI 分析
                       </button>
                     </div>
-                    <pre className="max-h-40 overflow-auto rounded-lg border border-slate-800 bg-panel p-2.5 font-mono text-[10px] text-slate-100">
+                    <pre className="max-h-40 overflow-auto rounded-lg border border-slate-800 bg-panel p-2.5 font-mono text-2xs text-slate-100">
                       {execResultPreview.output}
                     </pre>
                   </div>
                 )}
 
                 {chatError && (
-                  <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-2.5 text-[11px] text-red-400">
+                  <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-2.5 text-2xs text-red-400">
                     {chatError}
                   </div>
                 )}
@@ -1426,157 +1680,7 @@ export function AiCopilotDrawer({
           </div>
 
           {/* 底部悬浮大圆角输入容器 */}
-          <div className={`relative shrink-0 px-4 pb-4 pt-2 ${isPage ? "mx-auto w-full max-w-2xl" : ""}`}>
-            {(() => {
-              if (!activeConnection || !isActiveSqlConn) return null;
-              const atMatch = prompt.match(/(?:^|[\s\u4e00-\u9fa5，。：；（）()])@([a-zA-Z0-9_.-]*)$/);
-              if (!atMatch) return null;
-              const prefix = atMatch[1].toLowerCase();
-              const allTables = flattenSchemaTables(
-                schemaTreeByConn[activeConnection.id],
-                activeConnection.database,
-              );
-              const suggestions = allTables
-                .filter(
-                  (t) =>
-                    !prefix ||
-                    t.table.name.toLowerCase().includes(prefix) ||
-                    t.fullName.toLowerCase().includes(prefix),
-                )
-                .slice(0, 8);
-              if (suggestions.length === 0) return null;
-              return (
-                <div className="mb-1.5 max-h-44 overflow-y-auto rounded-xl border border-slate-700 bg-surface p-1 shadow-lg">
-                  <div className="px-2 py-1 text-[10px] font-medium text-slate-500">
-                    选择表名注入精确字段结构
-                  </div>
-                  {suggestions.map((item) => (
-                    <button
-                      key={item.fullName}
-                      type="button"
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => {
-                        setPrompt((prev) =>
-                          prev.replace(
-                            /(^|[\s\u4e00-\u9fa5，。：；（）()])@[a-zA-Z0-9_.-]*$/,
-                            `$1@${item.table.name} `,
-                          ),
-                        );
-                      }}
-                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-slate-200 hover:bg-accent-soft hover:text-accent"
-                    >
-                      <span className="truncate font-mono">{item.table.name}</span>
-                      <span className="shrink-0 font-mono text-[10px] text-slate-500">
-                        {item.database}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              );
-            })()}
-            <div className="overflow-hidden rounded-2xl border border-slate-700 bg-surface shadow-xs transition focus-within:border-accent">
-              <textarea
-                rows={isPage ? 3 : 2}
-                value={prompt}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setPrompt(val);
-                  if (
-                    activeConnection &&
-                    isActiveSqlConn &&
-                    /(?:^|[\s\u4e00-\u9fa5，。：；（）()])@[a-zA-Z0-9_.-]*$/.test(val)
-                  ) {
-                    void ensureSchemaTree(activeConnection);
-                  }
-                }}
-                onCompositionStart={() => imeGateRef.current.onCompositionStart()}
-                onCompositionEnd={() => imeGateRef.current.onCompositionEnd()}
-                onKeyDown={(e) => {
-                  if (
-                    e.key === "Enter" &&
-                    !e.shiftKey &&
-                    !imeGateRef.current.isComposingOrRecent(e)
-                  ) {
-                    e.preventDefault();
-                    if (!sending) void sendChat();
-                  }
-                }}
-                placeholder={
-                  isActiveSqlConn
-                    ? "描述你的需求（支持输入 @表名 精准注入字段；Enter 发送，Shift+Enter 换行）..."
-                    : "描述你的需求（Enter 发送，Shift+Enter 换行）..."
-                }
-                className="w-full resize-none bg-transparent px-3.5 py-2.5 text-xs leading-relaxed text-slate-100 outline-none placeholder:text-slate-500"
-              />
-
-              <div className="flex items-center justify-between border-t border-slate-800/60 px-3 py-2">
-                <div className="flex min-w-0 items-center gap-2 text-[11px] text-slate-500">
-                  <span className="inline-flex min-w-0 items-center gap-1 truncate">
-                    <Database className="h-3 w-3 shrink-0" />
-                    <span className="truncate">
-                      {activeConnection ? activeConnection.name : "未选连接"}
-                    </span>
-                  </span>
-                  {activeConnection &&
-                    isActiveSqlConn &&
-                    flattenSchemaTables(
-                      schemaTreeByConn[activeConnection.id],
-                      activeConnection.database,
-                    ).length > 0 && (
-                      <span
-                        title="已自动加载当前库表结构，支持输入 @表名 精准注入列定义"
-                        className="hidden shrink-0 rounded bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-accent sm:inline"
-                      >
-                        Schema{" "}
-                        {
-                          flattenSchemaTables(
-                            schemaTreeByConn[activeConnection.id],
-                            activeConnection.database,
-                          ).length
-                        }{" "}
-                        表
-                      </span>
-                    )}
-                  {turns.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => handleResetChat(true)}
-                      className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-slate-500 hover:bg-elevated hover:text-slate-200"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                      <span>清空</span>
-                    </button>
-                  )}
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  <span className="font-mono text-[10px] text-slate-400">
-                    {aiConfig ? aiConfig.model : "加载中..."}
-                  </span>
-                  {sending ? (
-                    <button
-                      type="button"
-                      aria-label="停止生成"
-                      title="停止生成"
-                      onClick={stopActiveStream}
-                      className="flex h-7 w-7 items-center justify-center rounded-full bg-red-500 text-white transition hover:bg-red-600"
-                    >
-                      <Square className="h-3 w-3 fill-current" />
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      aria-label="发送"
-                      disabled={!prompt.trim()}
-                      onClick={() => void sendChat()}
-                      className="flex h-7 w-7 items-center justify-center rounded-full bg-accent text-accent-fg transition hover:bg-accent-hover disabled:opacity-40"
-                    >
-                      <ArrowUp className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
+          {renderComposer(false)}
         </div>
         )
       ) : (
@@ -1606,7 +1710,7 @@ export function AiCopilotDrawer({
                     setCommand(sample.command);
                     setTargetName(sample.env === "prod" ? "prod_orders_db" : "local_mysql");
                   }}
-                  className="rounded-full border border-slate-700 bg-panel px-2.5 py-1 text-[11px] text-slate-300 transition hover:border-accent hover:text-accent"
+                  className="rounded-full border border-slate-700 bg-panel px-2.5 py-1 text-2xs text-slate-300 transition hover:border-accent hover:text-accent"
                 >
                   {sample.label}
                 </button>
@@ -1673,7 +1777,7 @@ export function AiCopilotDrawer({
           <div>
             <div className="mb-2 text-xs font-medium text-slate-400">本地演练记录</div>
             {auditLogs.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-800 p-4 text-center text-[11px] text-slate-500">
+              <div className="rounded-xl border border-dashed border-slate-800 p-4 text-center text-2xs text-slate-500">
                 点击上方按钮验证 L0 / L1 / L2 安全拦截弹窗
               </div>
             ) : (
@@ -1681,7 +1785,7 @@ export function AiCopilotDrawer({
                 {auditLogs.map((log, i) => (
                   <div
                     key={i}
-                    className="rounded-xl border border-slate-800 bg-surface p-2.5 text-[11px]"
+                    className="rounded-xl border border-slate-800 bg-surface p-2.5 text-2xs"
                   >
                     <div className="flex items-center justify-between text-slate-400">
                       <span className="font-mono">{log.time}</span>

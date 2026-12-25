@@ -275,7 +275,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
         nodes.push(
           <code
             key={`${keyPrefix}-c-${seq++}`}
-            className="rounded border border-slate-800 bg-code px-1 py-0.5 font-mono text-[11px] text-accent"
+            className="rounded border border-slate-800 bg-code px-1 py-0.5 font-mono text-2xs text-accent"
           >
             {codeText}
           </code>,
@@ -408,13 +408,13 @@ function CodeFenceBlock({
   return (
     <div className="my-1.5 overflow-hidden rounded-xl border border-slate-800 bg-code">
       <div className="flex items-center justify-between border-b border-slate-800 bg-elevated/60 px-2.5 py-1">
-        <span className="font-mono text-[10px] font-medium uppercase tracking-wide text-slate-400">
+        <span className="font-mono text-2xs font-medium uppercase tracking-wide text-slate-400">
           {lang || "text"}
         </span>
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-slate-400 transition hover:bg-elevated hover:text-slate-100"
+          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs text-slate-400 transition hover:bg-elevated hover:text-slate-100"
         >
           {copied ? (
             <>
@@ -429,7 +429,7 @@ function CodeFenceBlock({
           )}
         </button>
       </div>
-      <pre className="max-h-80 overflow-x-auto p-2.5 font-mono text-[11px] leading-relaxed text-slate-100">
+      <pre className="max-h-80 overflow-x-auto p-2.5 font-mono text-2xs leading-relaxed text-slate-100">
         <code>{code}</code>
       </pre>
     </div>
@@ -489,7 +489,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
           }
           if (block.level === 3) {
             return (
-              <h3 key={bIdx} className="pt-0.5 text-[13px] font-semibold text-slate-100">
+              <h3 key={bIdx} className="pt-0.5 text-ui-sm font-semibold text-slate-100">
                 {inline}
                 {tailCursor}
               </h3>
@@ -549,7 +549,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
           return (
             <div key={bIdx}>
               <div className="my-1.5 overflow-x-auto rounded-lg border border-slate-800">
-                <table className="w-full border-collapse text-left text-[11px]">
+                <table className="w-full border-collapse text-left text-2xs">
                   <thead className="bg-elevated/70 text-slate-100">
                     <tr>
                       {block.headers.map((head, hIdx) => (

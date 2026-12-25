@@ -320,7 +320,7 @@ export function TestSuitePanel({ draft, onNotify }: TestSuitePanelProps) {
             <option value="staging">STAGING</option>
             <option value="prod">PROD 红线</option>
           </select>
-          <span className="hidden text-[11px] text-slate-500 xl:inline">
+          <span className="hidden text-2xs text-slate-500 xl:inline">
             基准：{draft ? `${draft.method} ${draft.url}` : "未载入（默认 httpbin）"}
           </span>
         </div>
@@ -379,7 +379,7 @@ export function TestSuitePanel({ draft, onNotify }: TestSuitePanelProps) {
               key={chip.id}
               type="button"
               onClick={() => setCategoryFilter(chip.id)}
-              className={`rounded-full px-3 py-1 text-[11px] font-medium transition ${
+              className={`rounded-full px-3 py-1 text-2xs font-medium transition ${
                 active
                   ? "border border-accent-border bg-accent-soft font-semibold text-accent"
                   : "border border-slate-800 bg-panel text-slate-400 hover:text-slate-100"
@@ -392,7 +392,7 @@ export function TestSuitePanel({ draft, onNotify }: TestSuitePanelProps) {
       </div>
 
       {genNotice && (
-        <div className="shrink-0 border-b border-sky-500/25 bg-sky-500/10 px-4 py-1.5 text-[11px] text-sky-400">
+        <div className="shrink-0 border-b border-sky-500/25 bg-sky-500/10 px-4 py-1.5 text-2xs text-sky-400">
           {genNotice}
         </div>
       )}
@@ -411,7 +411,7 @@ export function TestSuitePanel({ draft, onNotify }: TestSuitePanelProps) {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-3 text-xs">
                   <span className="font-bold text-slate-100">{runResult.suiteName}</span>
-                  <span className="rounded-full border border-accent-border bg-accent-soft px-2.5 py-0.5 font-mono text-[11px] font-semibold text-accent">
+                  <span className="rounded-full border border-accent-border bg-accent-soft px-2.5 py-0.5 font-mono text-2xs font-semibold text-accent">
                     通过率 {runResult.passRatePct.toFixed(2)}%
                   </span>
                   <span className="font-mono text-slate-300">
@@ -425,7 +425,7 @@ export function TestSuitePanel({ draft, onNotify }: TestSuitePanelProps) {
                   <button
                     type="button"
                     onClick={() => void handleCopyReport()}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-[11px] text-slate-200 hover:bg-elevated"
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-2xs text-slate-200 hover:bg-elevated"
                   >
                     <ClipboardCopy className="h-3.5 w-3.5" />
                     复制 Markdown 报告
@@ -433,7 +433,7 @@ export function TestSuitePanel({ draft, onNotify }: TestSuitePanelProps) {
                   <button
                     type="button"
                     onClick={handleDownloadReport}
-                    className="inline-flex items-center gap-1 rounded-lg border border-accent-border bg-accent-soft px-2.5 py-1 text-[11px] font-medium text-accent hover:brightness-95"
+                    className="inline-flex items-center gap-1 rounded-lg border border-accent-border bg-accent-soft px-2.5 py-1 text-2xs font-medium text-accent hover:brightness-95"
                   >
                     <Download className="h-3.5 w-3.5" />
                     导出 .md
@@ -458,19 +458,19 @@ export function TestSuitePanel({ draft, onNotify }: TestSuitePanelProps) {
                         <XCircle className="h-4 w-4 text-red-400" />
                       )}
                       <span className="font-semibold text-slate-100">{r.caseName}</span>
-                      <span className="font-mono text-[10px] text-slate-500">
+                      <span className="font-mono text-2xs text-slate-500">
                         {r.method} · HTTP {r.status || "ERR"} · {r.elapsedMs} ms
                       </span>
                     </div>
                     {r.error && (
-                      <div className="mt-1.5 text-[11px] text-red-400">执行异常：{r.error}</div>
+                      <div className="mt-1.5 text-2xs text-red-400">执行异常：{r.error}</div>
                     )}
                     {r.assertionResults.length > 0 && (
                       <div className="mt-2 space-y-1">
                         {r.assertionResults.map((ao, idx) => (
                           <div
                             key={idx}
-                            className={`font-mono text-[11px] ${
+                            className={`font-mono text-2xs ${
                               ao.passed ? "text-accent" : "text-red-400"
                             }`}
                           >
@@ -493,7 +493,7 @@ export function TestSuitePanel({ draft, onNotify }: TestSuitePanelProps) {
                   ? "点击「本地模板生成」或「AI 智能生成」构建正向/负向/边界/安全测试用例"
                   : "当前分类下暂无用例"}
               </p>
-              <p className="text-[11px] text-slate-500">
+              <p className="text-2xs text-slate-500">
                 AI 模式会自动脱敏 Authorization / Token / Cookie 等敏感请求头
               </p>
             </div>
@@ -509,7 +509,7 @@ export function TestSuitePanel({ draft, onNotify }: TestSuitePanelProps) {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-1 flex-wrap items-center gap-2">
                         <span
-                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${meta.cls}`}
+                          className={`rounded-full border px-2 py-0.5 text-2xs font-semibold ${meta.cls}`}
                         >
                           {meta.label}
                         </span>
@@ -545,14 +545,14 @@ export function TestSuitePanel({ draft, onNotify }: TestSuitePanelProps) {
                       type="text"
                       value={tc.url}
                       onChange={(e) => updateCase(tc.id, { url: e.target.value })}
-                      className="w-full rounded-lg border border-slate-800 bg-code px-2.5 py-1.5 font-mono text-[11px] text-slate-200 outline-none focus:border-accent"
+                      className="w-full rounded-lg border border-slate-800 bg-code px-2.5 py-1.5 font-mono text-2xs text-slate-200 outline-none focus:border-accent"
                     />
                     {tc.description && (
-                      <div className="text-[11px] text-slate-500">{tc.description}</div>
+                      <div className="text-2xs text-slate-500">{tc.description}</div>
                     )}
 
                     <div className="space-y-1.5 rounded-xl border border-slate-800 bg-elevated/40 p-2.5">
-                      <div className="flex items-center justify-between text-[10px] text-slate-500">
+                      <div className="flex items-center justify-between text-2xs text-slate-500">
                         <span>断言规则（{tc.assertions.length}）</span>
                         <button
                           type="button"
@@ -574,7 +574,7 @@ export function TestSuitePanel({ draft, onNotify }: TestSuitePanelProps) {
                                   kind: e.target.value as AssertionKind,
                                 })
                               }
-                              className="rounded-lg border border-slate-700 bg-panel px-2 py-1 text-[11px] text-slate-200 outline-none"
+                              className="rounded-lg border border-slate-700 bg-panel px-2 py-1 text-2xs text-slate-200 outline-none"
                             >
                               {ASSERTION_OPTIONS.map((o) => (
                                 <option key={o.value} value={o.value}>
@@ -590,7 +590,7 @@ export function TestSuitePanel({ draft, onNotify }: TestSuitePanelProps) {
                                   updateAssertion(tc.id, idx, { target: e.target.value })
                                 }
                                 placeholder="头名或 $.path"
-                                className="w-32 rounded-lg border border-slate-700 bg-panel px-2 py-1 font-mono text-[11px] text-slate-100 outline-none"
+                                className="w-32 rounded-lg border border-slate-700 bg-panel px-2 py-1 font-mono text-2xs text-slate-100 outline-none"
                               />
                             )}
                             <input
@@ -600,7 +600,7 @@ export function TestSuitePanel({ draft, onNotify }: TestSuitePanelProps) {
                                 updateAssertion(tc.id, idx, { expected: e.target.value })
                               }
                               placeholder="期望值"
-                              className="min-w-[100px] flex-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 font-mono text-[11px] text-slate-100 outline-none"
+                              className="min-w-[100px] flex-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 font-mono text-2xs text-slate-100 outline-none"
                             />
                             <button
                               type="button"

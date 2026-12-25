@@ -96,7 +96,7 @@ export function RiskConfirmModal({
         <div className="space-y-4 p-5 text-xs">
           {/* 2. 目标与风险等级行 */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-800 bg-elevated px-3 py-1 font-mono text-[11px] text-slate-200">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-800 bg-elevated px-3 py-1 font-mono text-2xs text-slate-200">
               <span className="uppercase text-slate-500">{request.domain}</span>
               <span className="text-slate-500">/</span>
               <strong className="text-slate-100">{request.targetName}</strong>
@@ -105,19 +105,19 @@ export function RiskConfirmModal({
                 {request.env.toUpperCase()}
               </span>
             </span>
-            <span className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${badgeStyle}`}>
+            <span className={`rounded-full border px-2.5 py-0.5 text-2xs font-semibold ${badgeStyle}`}>
               {assessment.summary}
             </span>
           </div>
 
           {/* 3. 待执行完整语句代码卡片 */}
           <div className="overflow-hidden rounded-xl border border-slate-800">
-            <div className="flex items-center justify-between border-b border-slate-800 bg-elevated/70 px-3 py-1.5 text-[11px] text-slate-400">
+            <div className="flex items-center justify-between border-b border-slate-800 bg-elevated/70 px-3 py-1.5 text-2xs text-slate-400">
               <span className="font-medium">待执行完整语句</span>
               <button
                 type="button"
                 onClick={() => void handleCopy()}
-                className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-[10px] text-slate-300 hover:bg-elevated"
+                className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs text-slate-300 hover:bg-elevated"
               >
                 {copied ? <Check className="h-3 w-3 text-accent" /> : <Copy className="h-3 w-3" />}
                 {copied ? "已复制" : "复制"}
@@ -129,7 +129,7 @@ export function RiskConfirmModal({
           </div>
 
           {/* 4. 分析依据 */}
-          <div className="flex items-start gap-2 rounded-xl border border-slate-800 bg-elevated/40 px-3 py-2.5 text-[11px] text-slate-400">
+          <div className="flex items-start gap-2 rounded-xl border border-slate-800 bg-elevated/40 px-3 py-2.5 text-2xs text-slate-400">
             <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-500" />
             <div className="space-y-1">
               <div className="font-medium text-slate-300">Rust 本地风控引擎分析依据</div>
@@ -165,7 +165,7 @@ export function RiskConfirmModal({
 
         {/* 底栏操作 */}
         <div className="flex items-center justify-between gap-3 border-t border-slate-800 px-5 py-3.5">
-          <span className="text-[11px] text-slate-500">
+          <span className="text-2xs text-slate-500">
             请核对目标与完整内容，未授权绝不向目标发送变更指令。
           </span>
           <div className="flex shrink-0 gap-2">

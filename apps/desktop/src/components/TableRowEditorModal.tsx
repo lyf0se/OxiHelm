@@ -275,16 +275,16 @@ export function TableRowEditorModal({
                 <h3 className="text-sm font-bold text-slate-100">
                   {mode === "insert" ? "新增数据记录" : "修改数据记录"}
                 </h3>
-                <span className="rounded-full bg-elevated px-2 py-0.5 font-mono text-[10px] text-slate-400">
+                <span className="rounded-full bg-elevated px-2 py-0.5 font-mono text-2xs text-slate-400">
                   {columns.length} 字段
                 </span>
                 {mode === "edit" && changedColumns.size > 0 && (
-                  <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-semibold text-accent">
+                  <span className="rounded-full bg-accent-soft px-2 py-0.5 text-2xs font-semibold text-accent">
                     已修改 {changedColumns.size} 项
                   </span>
                 )}
               </div>
-              <div className="mt-0.5 truncate font-mono text-[11px] text-slate-500">
+              <div className="mt-0.5 truncate font-mono text-2xs text-slate-500">
                 {connection.name} &gt; {database || "main"} &gt; {tableName}
               </div>
             </div>
@@ -397,23 +397,23 @@ export function TableRowEditorModal({
                         {col}
                       </span>
                       {meta?.dataType && (
-                        <span className="rounded bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                        <span className="rounded bg-elevated px-1.5 py-0.5 font-mono text-2xs text-slate-400">
                           {meta.dataType}
                         </span>
                       )}
                       {isRequired && (
-                        <span className="rounded bg-red-500/15 px-1.5 py-0.5 text-[10px] font-medium text-red-400">
+                        <span className="rounded bg-red-500/15 px-1.5 py-0.5 text-2xs font-medium text-red-400">
                           必填
                         </span>
                       )}
                       {isChanged && (
-                        <span className="rounded bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-accent">
+                        <span className="rounded bg-accent-soft px-1.5 py-0.5 text-2xs font-medium text-accent">
                           已修改
                         </span>
                       )}
                       {meta?.comment && (
                         <span
-                          className="max-w-[240px] truncate text-[11px] text-slate-500"
+                          className="max-w-[240px] truncate text-2xs text-slate-500"
                           title={meta.comment}
                         >
                           {meta.comment}
@@ -426,7 +426,7 @@ export function TableRowEditorModal({
                         <button
                           type="button"
                           onClick={() => handleFormatJson(col)}
-                          className="inline-flex items-center gap-1 rounded border border-slate-700 bg-elevated/80 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-elevated hover:text-slate-100"
+                          className="inline-flex items-center gap-1 rounded border border-slate-700 bg-elevated/80 px-1.5 py-0.5 text-2xs text-slate-300 hover:bg-elevated hover:text-slate-100"
                           title="格式化 JSON"
                         >
                           <Braces className="h-2.5 w-2.5" />
@@ -442,7 +442,7 @@ export function TableRowEditorModal({
                               isNull: false,
                             })
                           }
-                          className={`rounded border px-1.5 py-0.5 text-[10px] font-medium transition ${
+                          className={`rounded border px-1.5 py-0.5 text-2xs font-medium transition ${
                             draft.useDefault
                               ? "border-accent/50 bg-accent-soft text-accent"
                               : "border-slate-700 bg-elevated/70 text-slate-400 hover:text-slate-100"
@@ -460,7 +460,7 @@ export function TableRowEditorModal({
                               useDefault: false,
                             })
                           }
-                          className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium transition ${
+                          className={`rounded border px-1.5 py-0.5 font-mono text-2xs font-medium transition ${
                             draft.isNull && !draft.useDefault
                               ? "border-amber-500/45 bg-amber-500/15 text-amber-400"
                               : "border-slate-700 bg-elevated/70 text-slate-400 hover:text-slate-100"
@@ -511,7 +511,7 @@ export function TableRowEditorModal({
                         );
                       })}
                       {(draft.isNull || draft.useDefault) && (
-                        <span className="ml-1 text-[11px] italic text-slate-500">
+                        <span className="ml-1 text-2xs italic text-slate-500">
                           当前为 {draft.useDefault ? "数据库默认值" : "NULL"}
                         </span>
                       )}
@@ -563,12 +563,12 @@ export function TableRowEditorModal({
                   )}
 
                   {isBinaryValue && (
-                    <div className="mt-1 text-[10px] text-slate-500">
+                    <div className="mt-1 text-2xs text-slate-500">
                       原始二进制占位值：保持未修改即可避免覆盖原二进制内容。
                     </div>
                   )}
                   {jsonWarnByCol[col] && (
-                    <div className="mt-1 text-[10px] text-amber-400">{jsonWarnByCol[col]}</div>
+                    <div className="mt-1 text-2xs text-amber-400">{jsonWarnByCol[col]}</div>
                   )}
                 </div>
               );
@@ -586,21 +586,21 @@ export function TableRowEditorModal({
 
           <div className="rounded-xl border border-slate-800 bg-panel px-3 py-2">
             <div className="mb-1 flex items-center justify-between gap-2">
-              <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+              <span className="text-2xs font-semibold uppercase tracking-wide text-slate-500">
                 SQL 预览
               </span>
               {generatedSql && (
                 <button
                   type="button"
                   onClick={() => onCopySql(generatedSql)}
-                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-elevated hover:text-slate-100"
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs text-slate-400 hover:bg-elevated hover:text-slate-100"
                 >
                   <Copy className="h-3 w-3" />
                   <span>复制 SQL</span>
                 </button>
               )}
             </div>
-            <pre className="max-h-20 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed text-slate-200">
+            <pre className="max-h-20 overflow-auto whitespace-pre-wrap break-all font-mono text-2xs leading-relaxed text-slate-200">
               {generatedSql ??
                 (mode === "edit" && !whereInfo
                   ? "无法构造安全的 WHERE 定位条件"
@@ -609,8 +609,8 @@ export function TableRowEditorModal({
           </div>
 
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-slate-500">
-              按 <kbd className="rounded border border-slate-700 bg-panel px-1 py-0.5 font-mono text-[10px]">Ctrl+Enter</kbd> 快速提交，执行前经本地安全风控复核
+            <span className="text-2xs text-slate-500">
+              按 <kbd className="rounded border border-slate-700 bg-panel px-1 py-0.5 font-mono text-2xs">Ctrl+Enter</kbd> 快速提交，执行前经本地安全风控复核
             </span>
             <div className="flex items-center gap-2">
               <button

@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { ModalBackdrop } from "../components/ModalBackdrop";
 import { RiskConfirmModal } from "../components/RiskConfirmModal";
+import { EmptyState } from "../components/ui";
 import {
   encodeFormUrlEncoded,
   generateFetchSnippet,
@@ -28,13 +29,23 @@ import {
 import { oxiBridge } from "../lib/bridge";
 import { LoadTestPanel, type LoadTestDraft } from "./LoadTestPanel";
 import { MitmCapturePanel } from "./MitmCapturePanel";
+import { KvTableEditor } from "./test/KvTableEditor";
+import {
+  HTTP_METHODS,
+  METHOD_BADGE,
+  METHOD_COLOR,
+  buildEffectiveHeaders,
+  createEmptyTab,
+  parseUrlParams,
+  syncParamsToUrl,
+  type ApiTabState,
+} from "./test/helpers";
 import { TestSuitePanel, type TestSuiteDraft } from "./TestSuitePanel";
 import type {
   CapturedHttpDetail,
   EnvironmentTag,
   HttpHeader,
   HttpRequestInput,
-  HttpResponseResult,
   RiskAssessInput,
   RiskAssessment,
   SavedHttpRequest,
@@ -43,219 +54,6 @@ import type {
 interface TestWorkbenchProps {
   isActive?: boolean;
   onNotify: (msg: string) => void;
-}
-
-type AuthType = "none" | "bearer" | "basic";
-type BodyMode = "raw" | "form";
-
-interface ApiTabState {
-  tabId: string;
-  savedId: string | null;
-  folder: string;
-  name: string;
-  method: string;
-  url: string;
-  params: HttpHeader[];
-  headers: HttpHeader[];
-  bodyMode: BodyMode;
-  body: string;
-  formParams: HttpHeader[];
-  authType: AuthType;
-  authToken: string;
-  authUser: string;
-  authPass: string;
-  timeoutMs: number;
-  followRedirects: boolean;
-  env: EnvironmentTag;
-  response: HttpResponseResult | null;
-}
-
-const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
-
-const METHOD_COLOR: Record<string, string> = {
-  GET: "text-accent",
-  POST: "text-amber-400",
-  PUT: "text-blue-400",
-  PATCH: "text-purple-400",
-  DELETE: "text-red-400",
-  HEAD: "text-slate-400",
-  OPTIONS: "text-cyan-400",
-};
-
-const METHOD_BADGE: Record<string, string> = {
-  GET: "bg-accent-soft text-accent",
-  POST: "bg-amber-500/15 text-amber-400",
-  PUT: "bg-blue-500/15 text-blue-400",
-  PATCH: "bg-purple-500/15 text-purple-400",
-  DELETE: "bg-red-500/15 text-red-400",
-  HEAD: "bg-elevated text-slate-400",
-  OPTIONS: "bg-cyan-500/15 text-cyan-400",
-};
-
-function createEmptyTab(tabId: string): ApiTabState {
-  return {
-    tabId,
-    savedId: null,
-    folder: "默认集合",
-    name: "未命名请求",
-    method: "GET",
-    url: "https://httpbin.org/get",
-    params: [{ key: "", value: "", enabled: true }],
-    headers: [{ key: "Accept", value: "application/json", enabled: true }],
-    bodyMode: "raw",
-    body: "",
-    formParams: [{ key: "", value: "", enabled: true }],
-    authType: "none",
-    authToken: "",
-    authUser: "",
-    authPass: "",
-    timeoutMs: 15000,
-    followRedirects: true,
-    env: "dev",
-    response: null,
-  };
-}
-
-/** 将 URL 查询参数解析到 Params 列表。 */
-function parseUrlParams(rawUrl: string): HttpHeader[] {
-  try {
-    const u = new URL(rawUrl);
-    const list: HttpHeader[] = [];
-    u.searchParams.forEach((value, key) => {
-      list.push({ key, value, enabled: true });
-    });
-    return list.length > 0 ? list : [{ key: "", value: "", enabled: true }];
-  } catch {
-    return [{ key: "", value: "", enabled: true }];
-  }
-}
-
-/** 将已启用 Params 写回 URL 查询串。 */
-function syncParamsToUrl(rawUrl: string, params: HttpHeader[]): string {
-  try {
-    const u = new URL(rawUrl);
-    u.search = "";
-    for (const row of params) {
-      if (row.enabled && row.key.trim()) {
-        u.searchParams.append(row.key.trim(), row.value);
-      }
-    }
-    return u.toString();
-  } catch {
-    return rawUrl;
-  }
-}
-
-/**
- * 合并授权配置与请求头列表（不修改用户显式填写的 Authorization）。
- */
-function buildEffectiveHeaders(tab: ApiTabState): HttpHeader[] {
-  const base = tab.headers.filter((h) => h.key.trim().length > 0);
-  const hasAuth = base.some((h) => h.enabled && h.key.toLowerCase() === "authorization");
-  if (!hasAuth && tab.authType === "bearer" && tab.authToken.trim()) {
-    return [
-      ...base,
-      { key: "Authorization", value: `Bearer ${tab.authToken.trim()}`, enabled: true },
-    ];
-  }
-  if (!hasAuth && tab.authType === "basic" && (tab.authUser || tab.authPass)) {
-    const encoded = btoa(`${tab.authUser}:${tab.authPass}`);
-    return [...base, { key: "Authorization", value: `Basic ${encoded}`, enabled: true }];
-  }
-  return base;
-}
-
-/**
- * 规范化带表头 KV 表格编辑器（供 Params 与 Headers 复用）。
- */
-function KvTableEditor({
-  rows,
-  keyPlaceholder,
-  valuePlaceholder,
-  addLabel,
-  onChange,
-}: {
-  rows: HttpHeader[];
-  keyPlaceholder: string;
-  valuePlaceholder: string;
-  addLabel: string;
-  onChange: (next: HttpHeader[]) => void;
-}) {
-  return (
-    <div className="space-y-2">
-      <div className="overflow-hidden rounded-lg border border-slate-800 bg-panel">
-        <table className="w-full border-collapse text-left text-xs">
-          <thead className="border-b border-slate-800 bg-elevated/70 text-[11px] text-slate-500">
-            <tr>
-              <th className="w-9 px-2.5 py-1.5 text-center font-medium">启用</th>
-              <th className="w-2/5 border-l border-slate-800 px-2.5 py-1.5 font-medium">键</th>
-              <th className="border-l border-slate-800 px-2.5 py-1.5 font-medium">值</th>
-              <th className="w-9 border-l border-slate-800 px-1 py-1.5" />
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-800/70">
-            {rows.map((row, idx) => (
-              <tr key={idx} className="hover:bg-elevated/35">
-                <td className="px-2 py-1 text-center">
-                  <input
-                    type="checkbox"
-                    checked={row.enabled}
-                    onChange={(e) =>
-                      onChange(
-                        rows.map((r, i) => (i === idx ? { ...r, enabled: e.target.checked } : r)),
-                      )
-                    }
-                    className="accent-accent"
-                  />
-                </td>
-                <td className="border-l border-slate-800/70 px-1.5 py-1">
-                  <input
-                    type="text"
-                    value={row.key}
-                    onChange={(e) =>
-                      onChange(rows.map((r, i) => (i === idx ? { ...r, key: e.target.value } : r)))
-                    }
-                    placeholder={keyPlaceholder}
-                    className="w-full bg-transparent px-1.5 py-1 font-mono text-xs text-slate-100 outline-none placeholder:font-sans placeholder:text-slate-500 focus:bg-code"
-                  />
-                </td>
-                <td className="border-l border-slate-800/70 px-1.5 py-1">
-                  <input
-                    type="text"
-                    value={row.value}
-                    onChange={(e) =>
-                      onChange(
-                        rows.map((r, i) => (i === idx ? { ...r, value: e.target.value } : r)),
-                      )
-                    }
-                    placeholder={valuePlaceholder}
-                    className="w-full bg-transparent px-1.5 py-1 font-mono text-xs text-slate-100 outline-none placeholder:font-sans placeholder:text-slate-500 focus:bg-code"
-                  />
-                </td>
-                <td className="border-l border-slate-800/70 px-1 py-1 text-center">
-                  <button
-                    type="button"
-                    aria-label="删除行"
-                    onClick={() => onChange(rows.filter((_, i) => i !== idx))}
-                    className="rounded p-1 text-slate-500 hover:bg-elevated hover:text-red-400"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <button
-        type="button"
-        onClick={() => onChange([...rows, { key: "", value: "", enabled: true }])}
-        className="rounded-md border border-slate-800 bg-panel px-2.5 py-1 text-[11px] font-medium text-slate-400 transition hover:border-accent-border hover:text-accent"
-      >
-        {addLabel}
-      </button>
-    </div>
-  );
 }
 
 /**
@@ -682,8 +480,8 @@ export function TestWorkbench({ isActive = true, onNotify }: TestWorkbenchProps)
   };
 
   const modeSwitchBar = (
-    <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-canvas/55 px-4 py-2">
-      <div className="inline-flex items-center gap-1 overflow-x-auto rounded-xl border border-slate-800/80 bg-elevated/75 p-1 text-xs">
+    <div className="flex h-11 shrink-0 items-center justify-between border-b border-slate-800 bg-panel px-4">
+      <div className="flex h-full items-center gap-1 overflow-x-auto">
         {[
           { id: "api" as const, label: "API 调试 & cURL", icon: Send },
           { id: "capture" as const, label: "MITM 抓包", icon: Radar },
@@ -696,14 +494,20 @@ export function TestWorkbench({ isActive = true, onNotify }: TestWorkbenchProps)
               key={id}
               type="button"
               onClick={() => setTestMode(id)}
-              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 font-medium transition ${
+              className={`relative inline-flex h-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap px-3 text-ui-sm transition-colors duration-150 ${
                 active
-                  ? "bg-panel font-semibold text-accent shadow-2xs ring-1 ring-slate-800/80"
-                  : "text-slate-500 hover:text-slate-100"
+                  ? "font-semibold text-accent"
+                  : "font-medium text-slate-400 hover:text-slate-100"
               }`}
             >
               <Icon className="h-3.5 w-3.5" />
-              {label}
+              <span>{label}</span>
+              {active && (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-2 bottom-0 h-[2px] rounded-t-full bg-accent"
+                />
+              )}
             </button>
           );
         })}
@@ -782,7 +586,7 @@ export function TestWorkbench({ isActive = true, onNotify }: TestWorkbenchProps)
             </div>
             <div className="flex-1 space-y-0.5 overflow-y-auto p-2">
               {savedList.length === 0 ? (
-                <div className="p-3 text-center text-[11px] leading-relaxed text-slate-500">
+                <div className="p-3 text-center text-2xs leading-relaxed text-slate-500">
                   点击右侧「加密保存」将当前请求加密存入本地保险库
                 </div>
               ) : (
@@ -809,7 +613,7 @@ export function TestWorkbench({ isActive = true, onNotify }: TestWorkbenchProps)
                           </span>
                           <span className="truncate">{item.name}</span>
                         </div>
-                        <div className="mt-0.5 truncate pl-0.5 text-[10px] font-normal text-slate-500">
+                        <div className="mt-0.5 truncate pl-0.5 text-2xs font-normal text-slate-500">
                           {item.folder}
                         </div>
                       </div>
@@ -859,7 +663,7 @@ export function TestWorkbench({ isActive = true, onNotify }: TestWorkbenchProps)
                   }`}
                 >
                   <span
-                    className={`font-mono text-[10px] font-bold ${
+                    className={`font-mono text-2xs font-bold ${
                       METHOD_COLOR[tab.method] ?? "text-slate-400"
                     }`}
                   >
@@ -906,13 +710,13 @@ export function TestWorkbench({ isActive = true, onNotify }: TestWorkbenchProps)
                 value={activeTab.folder}
                 onChange={(e) => updateActiveTab({ folder: e.target.value })}
                 placeholder="分组名"
-                className="w-24 rounded-md border border-slate-800 bg-elevated/40 px-2 py-1 text-[11px] text-slate-400 outline-none focus:border-accent focus:bg-panel"
+                className="w-24 rounded-md border border-slate-800 bg-elevated/40 px-2 py-1 text-2xs text-slate-400 outline-none focus:border-accent focus:bg-panel"
               />
               <select
                 value={activeTab.env}
                 onChange={(e) => updateActiveTab({ env: e.target.value as EnvironmentTag })}
                 aria-label="请求环境"
-                className="rounded-md border border-slate-800 bg-elevated/40 px-2 py-1 text-[11px] text-slate-300 outline-none focus:border-accent"
+                className="rounded-md border border-slate-800 bg-elevated/40 px-2 py-1 text-2xs text-slate-300 outline-none focus:border-accent"
               >
                 <option value="dev">DEV</option>
                 <option value="test">TEST</option>
@@ -1104,7 +908,7 @@ export function TestWorkbench({ isActive = true, onNotify }: TestWorkbenchProps)
                 </div>
                 {reqTab === "body" && (
                   <div className="flex items-center gap-1.5">
-                    <div className="inline-flex items-center gap-0.5 rounded-md bg-elevated p-0.5 text-[10px]">
+                    <div className="inline-flex items-center gap-0.5 rounded-md bg-elevated p-0.5 text-2xs">
                       <button
                         type="button"
                         onClick={() => updateActiveTab({ bodyMode: "raw" })}
@@ -1132,7 +936,7 @@ export function TestWorkbench({ isActive = true, onNotify }: TestWorkbenchProps)
                       <button
                         type="button"
                         onClick={handleFormatJsonBody}
-                        className="rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-[10px] text-slate-300 hover:bg-elevated"
+                        className="rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs text-slate-300 hover:bg-elevated"
                       >
                         格式化 JSON
                       </button>
@@ -1213,7 +1017,7 @@ export function TestWorkbench({ isActive = true, onNotify }: TestWorkbenchProps)
 
                     {activeTab.authType === "bearer" && (
                       <div className="space-y-1">
-                        <label className="block text-[11px] text-slate-500">Token</label>
+                        <label className="block text-2xs text-slate-500">Token</label>
                         <input
                           type="password"
                           value={activeTab.authToken}
@@ -1227,7 +1031,7 @@ export function TestWorkbench({ isActive = true, onNotify }: TestWorkbenchProps)
                     {activeTab.authType === "basic" && (
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div>
-                          <label className="mb-1 block text-[11px] text-slate-500">用户名</label>
+                          <label className="mb-1 block text-2xs text-slate-500">用户名</label>
                           <input
                             type="text"
                             value={activeTab.authUser}
@@ -1236,7 +1040,7 @@ export function TestWorkbench({ isActive = true, onNotify }: TestWorkbenchProps)
                           />
                         </div>
                         <div>
-                          <label className="mb-1 block text-[11px] text-slate-500">密码</label>
+                          <label className="mb-1 block text-2xs text-slate-500">密码</label>
                           <input
                             type="password"
                             value={activeTab.authPass}
@@ -1308,7 +1112,7 @@ export function TestWorkbench({ isActive = true, onNotify }: TestWorkbenchProps)
                   </div>
 
                   {/* 将「加入压测 / 生成用例」下沉至响应栏右上角，克制无框次级动作 */}
-                  <div className="flex items-center gap-1.5 text-[11px]">
+                  <div className="flex items-center gap-1.5 text-2xs">
                     <button
                       type="button"
                       onClick={handleSendToLoadTest}
@@ -1330,10 +1134,10 @@ export function TestWorkbench({ isActive = true, onNotify }: TestWorkbenchProps)
 
                 {activeTab.response ? (
                   <>
-                    <div className="flex shrink-0 items-center justify-between border-b border-slate-800/70 bg-elevated/35 px-4 py-1.5 text-[11px]">
+                    <div className="flex shrink-0 items-center justify-between border-b border-slate-800/70 bg-elevated/35 px-4 py-1.5 text-2xs">
                       <div className="flex items-center gap-2">
                         <span
-                          className={`rounded-full px-2.5 py-0.5 font-mono text-[10px] font-bold ${statusColor}`}
+                          className={`rounded-full px-2.5 py-0.5 font-mono text-2xs font-bold ${statusColor}`}
                         >
                           {activeTab.response.status} {activeTab.response.statusText}
                         </span>
@@ -1350,7 +1154,7 @@ export function TestWorkbench({ isActive = true, onNotify }: TestWorkbenchProps)
                           await navigator.clipboard.writeText(prettyBody);
                           onNotify("已复制响应正文");
                         }}
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-[10px] text-slate-300 hover:bg-elevated"
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs text-slate-300 hover:bg-elevated"
                       >
                         <ClipboardCopy className="h-3 w-3" />
                         复制
@@ -1376,15 +1180,12 @@ export function TestWorkbench({ isActive = true, onNotify }: TestWorkbenchProps)
                     </div>
                   </>
                 ) : (
-                  <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center">
-                    <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-800 bg-elevated/60 font-mono text-sm font-bold text-slate-400">
-                      &#123;-&#125;
-                    </div>
-                    <div className="text-sm font-semibold text-slate-200">等待发送请求</div>
-                    <div className="text-xs text-slate-500">
-                      输入 URL 或粘贴 cURL，在地址栏按 Enter 发送
-                    </div>
-                  </div>
+                  <EmptyState
+                    className="flex-1"
+                    icon={<span className="font-mono text-sm font-bold text-slate-400">&#123;-&#125;</span>}
+                    title="等待发送请求"
+                    description="输入 URL 或粘贴 cURL，在地址栏按 Enter 发送"
+                  />
                 )}
               </div>
             )}

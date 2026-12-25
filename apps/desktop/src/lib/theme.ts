@@ -105,18 +105,18 @@ export const DEFAULT_DB_PREFS: DbPreferences = {
   indentSpaces: 2,
 };
 
-/** 4 套高对比度内置主题注册表（默认清爽浅色）。 */
+/** 4 套高对比度内置主题注册表（Graphite & Signal 精工色系，默认清爽冷瓷浅色）。 */
 export const APP_THEMES: ThemeDefinition[] = [
   {
     id: "clean-light",
     name: "冷瓷浅色",
     shortName: "浅色",
     mode: "light",
-    description: "纯白工作表面配柔和冷雾侧栏与海洋青黛主色",
-    previewColors: ["#F5F7FA", "#FFFFFF", "#0D9488"],
+    description: "中性冷灰底配纯净白表面与青黛信号色",
+    previewColors: ["#F3F4F6", "#FFFFFF", "#0D9488"],
     xtermTheme: {
-      background: "#0B1117",
-      foreground: "#E6F4F1",
+      background: "#0C0D10",
+      foreground: "#E8EDF2",
       cursor: "#14B8A6",
       green: "#34D399",
       blue: "#60A5FA",
@@ -128,10 +128,10 @@ export const APP_THEMES: ThemeDefinition[] = [
     name: "暖白护眼",
     shortName: "暖白",
     mode: "light",
-    description: "柔和暖米白底，适合长时间阅读",
-    previewColors: ["#F6F4EF", "#FCFBF8", "#15803D"],
+    description: "温润暖石纸底，适合长时间阅读",
+    previewColors: ["#F5F3EE", "#FCFBF8", "#15803D"],
     xtermTheme: {
-      background: "#121614",
+      background: "#121412",
       foreground: "#E7EFEA",
       cursor: "#22C55E",
       green: "#4ADE80",
@@ -144,10 +144,10 @@ export const APP_THEMES: ThemeDefinition[] = [
     name: "极夜科技蓝",
     shortName: "深蓝",
     mode: "dark",
-    description: "深邃灰蓝底，低光环境高对比度",
-    previewColors: ["#0B1120", "#0F172A", "#3B82F6"],
+    description: "深邃冷炭蓝底，低光环境高对比度",
+    previewColors: ["#0A0E18", "#101624", "#3B82F6"],
     xtermTheme: {
-      background: "#080D1A",
+      background: "#070A12",
       foreground: "#E2E8F0",
       cursor: "#3B82F6",
       selectionBackground: "rgba(59, 130, 246, 0.35)",
@@ -158,11 +158,11 @@ export const APP_THEMES: ThemeDefinition[] = [
     name: "深海夜幕",
     shortName: "深色",
     mode: "dark",
-    description: "中性深靛炭灰底，海洋青高对比护眼暗色",
-    previewColors: ["#0B101B", "#162032", "#14B8A6"],
+    description: "石墨黑精工底，中性低饱和护眼暗色",
+    previewColors: ["#0C0D10", "#13151A", "#14B8A6"],
     xtermTheme: {
-      background: "#080C15",
-      foreground: "#E5F2F0",
+      background: "#0A0B0E",
+      foreground: "#E6ECEB",
       cursor: "#14B8A6",
       selectionBackground: "rgba(20, 184, 166, 0.32)",
     },
@@ -391,8 +391,9 @@ export function computeAccentTokens(spec: AccentSpec, mode: "light" | "dark") {
   const [r, g, b] = hexToRgb(hex);
   const soft = mode === "dark" ? `rgba(${r}, ${g}, ${b}, 0.16)` : `rgba(${r}, ${g}, ${b}, 0.1)`;
   const border = mode === "dark" ? `rgba(${r}, ${g}, ${b}, 0.36)` : `rgba(${r}, ${g}, ${b}, 0.28)`;
+  const ring = mode === "dark" ? `rgba(${r}, ${g}, ${b}, 0.38)` : `rgba(${r}, ${g}, ${b}, 0.32)`;
 
-  return { hex, hover, soft, border, fg };
+  return { hex, hover, soft, border, ring, fg };
 }
 
 /** 获取指定主题对应的 xterm.js 终端配色。 */
@@ -418,6 +419,7 @@ export function applyThemeToDocument(
   root.style.setProperty("--oxi-accent-hover", tokens.hover);
   root.style.setProperty("--oxi-accent-soft", tokens.soft);
   root.style.setProperty("--oxi-accent-border", tokens.border);
+  root.style.setProperty("--oxi-accent-ring", tokens.ring);
   root.style.setProperty("--oxi-accent-fg", tokens.fg);
 
   try {

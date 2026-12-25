@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Archive,
-  Check,
   CheckCircle2,
   CloudDownload,
   Copy,
@@ -15,16 +14,12 @@ import {
   Info,
   KeyRound,
   Lock,
-  Monitor,
-  Moon,
   Palette,
   RefreshCw,
   Save,
-  Search,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
-  Sun,
   Terminal,
   Upload,
   X,
@@ -32,11 +27,10 @@ import {
 import { MarkdownRenderer } from "../components/MarkdownRenderer";
 import { OxiHelmLogo } from "../components/OxiHelmLogo";
 import { RiskConfirmModal } from "../components/RiskConfirmModal";
+import { EmptyState, SearchInput, Switch, cn } from "../components/ui";
 import { oxiBridge } from "../lib/bridge";
 import { isRedundantReleaseName, parseReleaseNotesForApp } from "../lib/releaseNotes";
 import {
-  ACCENT_PRESETS,
-  getAccentDisplayName,
   loadDbPreferences,
   saveDbPreferences,
   type AccentSpec,
@@ -46,6 +40,8 @@ import {
   type ThemeAppearanceMode,
   type ThemeId,
 } from "../lib/theme";
+import { AboutSection } from "./settings/AboutSection";
+import { AppearanceSection } from "./settings/AppearanceSection";
 import type {
   AiConfigView,
   AiProviderKind,
@@ -170,23 +166,12 @@ function SettingsToggle({
   onToggle: () => void;
 }) {
   return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={ariaLabel}
+    <Switch
+      checked={checked}
       disabled={disabled}
-      onClick={onToggle}
-      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
-        checked ? "bg-accent" : "bg-slate-600/35"
-      }`}
-    >
-      <span
-        className={`pointer-events-none inline-block h-5 w-5 rounded-full bg-white shadow-xs transition-transform ${
-          checked ? "translate-x-5" : "translate-x-0"
-        }`}
-      />
-    </button>
+      ariaLabel={ariaLabel}
+      onToggle={onToggle}
+    />
   );
 }
 
@@ -660,33 +645,24 @@ export function SettingsWorkbench({
   const activeMeta = SECTION_ITEMS.find((s) => s.id === activeSection) ?? SECTION_ITEMS[0];
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-panel">
-      {/* 顶部标题 + 搜索 + 单一柔和凹槽分页栏（告别按钮墙与冗余前缀） */}
-      <div className="shrink-0 space-y-3 border-b border-slate-800 bg-panel px-6 pt-5 pb-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight text-slate-100">
-              {isSearching ? `搜索设置：${searchQuery}` : activeMeta.label}
-            </h1>
-            <p className="mt-0.5 text-xs text-slate-500">
-              个性化界面外观、数据库连接行为、本地加密安全与更新策略
-            </p>
+    <div className="flex min-h-0 flex-1 overflow-hidden bg-panel">
+      {/* 左侧 224px 纵向设置导航栏（告别顶部 9 标签横向拥挤，始终一屏直达全部分组） */}
+      <aside className="flex w-[224px] shrink-0 flex-col border-r border-slate-800 bg-canvas/45">
+        <div className="shrink-0 space-y-2.5 border-b border-slate-800 px-3.5 py-3">
+          <div className="flex items-center justify-between">
+            <h1 className="text-ui-base font-bold tracking-tight text-slate-100">设置</h1>
+            <span className="font-mono text-2xs text-slate-500">v{normalizedAppVersion}</span>
           </div>
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="搜索设置项..."
-              className="w-60 rounded-xl border border-slate-800 bg-canvas/70 py-2 pl-9 pr-3 text-sm text-slate-100 outline-none transition focus:border-accent focus:bg-panel"
-            />
-          </div>
+          <SearchInput
+            value={searchQuery}
+            onChange={setSearchQuery}
+            placeholder="搜索设置项..."
+          />
         </div>
 
         <nav
           aria-label="设置分组"
-          className="inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-xl border border-slate-800/80 bg-canvas/85 p-1"
+          className="flex-1 space-y-0.5 overflow-y-auto px-2 py-2.5"
         >
           {SECTION_ITEMS.map(({ id, label, icon: Icon }) => {
             const active = !isSearching && activeSection === id;
@@ -698,262 +674,53 @@ export function SettingsWorkbench({
                   setSearchQuery("");
                   setActiveSection(id);
                 }}
-                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs transition ${
+                className={cn(
+                  "relative flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left text-ui-sm transition-colors duration-150",
                   active
-                    ? "bg-panel font-semibold text-accent shadow-xs ring-1 ring-slate-800/60"
-                    : "font-medium text-slate-500 hover:bg-panel/50 hover:text-slate-100"
-                }`}
+                    ? "bg-panel font-semibold text-accent shadow-2xs ring-1 ring-slate-800/80"
+                    : "font-medium text-slate-400 hover:bg-panel/60 hover:text-slate-100",
+                )}
               >
-                <Icon className="h-3.5 w-3.5 shrink-0" />
-                <span>{label}</span>
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-accent"
+                  />
+                )}
+                <Icon className="h-4 w-4 shrink-0" />
+                <span className="truncate">{label}</span>
               </button>
             );
           })}
         </nav>
-      </div>
+      </aside>
 
-      {/* 居中宽幅配置画布 */}
-      <div className="flex-1 overflow-y-auto bg-canvas/45 p-7">
-        <div className="mx-auto max-w-4xl space-y-5">
+      {/* 右侧聚焦配置主画布 */}
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-panel px-6 py-3.5">
+          <div>
+            <h2 className="text-ui-title font-bold tracking-tight text-slate-100">
+              {isSearching ? `搜索设置：${searchQuery}` : activeMeta.label}
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500">
+              个性化界面外观、数据库连接行为、本地加密安全与更新策略
+            </p>
+          </div>
+        </div>
 
-          {/* 1. 外观主题（几何分栏缩略图 + 带名强调色芯片网格 + 布局切换） */}
+        <div className="flex-1 overflow-y-auto bg-canvas/35 p-6">
+          <div className="mx-auto max-w-3xl space-y-5">
+
+          {/* 1. 外观主题 */}
           {shouldShow("appearance") && (
-            <div className="space-y-6 rounded-2xl border border-slate-800 bg-surface p-6">
-              {/* 主题模式原创几何建筑分栏缩略图（无 macOS 红黄绿三点） */}
-              <div className="space-y-3">
-                <div className="text-sm font-bold text-slate-100">主题</div>
-                <div className="grid grid-cols-3 gap-4">
-                  {(
-                    [
-                      { id: "light", label: "亮色", icon: Sun },
-                      { id: "dark", label: "暗色", icon: Moon },
-                      { id: "system", label: "跟随系统", icon: Monitor },
-                    ] as const
-                  ).map((opt) => {
-                    const active = appearanceMode === opt.id;
-                    const ModeIcon = opt.icon;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => onChangeAppearanceMode?.(opt.id)}
-                        className={`relative flex flex-col overflow-hidden rounded-xl border-2 text-left transition ${
-                          active
-                            ? "border-accent shadow-xs"
-                            : "border-slate-800 hover:border-slate-700"
-                        }`}
-                      >
-                        <div className="relative h-24 w-full overflow-hidden border-b border-slate-800/80">
-                          {opt.id === "light" && (
-                            <div className="flex h-full bg-[#F5F7FA]">
-                              <div className="flex w-7 shrink-0 flex-col items-center gap-1.5 border-r border-[#E2E8F0] bg-[#EEF2F6] py-2.5">
-                                <div className="h-2.5 w-2.5 rounded-sm bg-[#0D9488]" />
-                                <div className="h-1 w-3 rounded bg-[#0D9488]/60" />
-                                <div className="h-1 w-3 rounded bg-[#94A3B8]/55" />
-                                <div className="h-1 w-3 rounded bg-[#94A3B8]/40" />
-                              </div>
-                              <div className="flex flex-1 flex-col gap-2 p-2.5">
-                                <div className="h-2.5 w-2/5 rounded bg-[#CBD5E1]" />
-                                <div className="grid flex-1 grid-cols-3 gap-1.5">
-                                  <div className="rounded-md border border-[#E5E9F0] bg-white" />
-                                  <div className="col-span-2 rounded-md border border-[#E5E9F0] bg-white p-1.5">
-                                    <div className="h-1.5 w-1/2 rounded bg-[#0D9488]/70" />
-                                    <div className="mt-1.5 h-1 w-4/5 rounded bg-[#E5E9F0]" />
-                                  </div>
-                                </div>
-                              </div>
-                            </div>
-                          )}
-                          {opt.id === "dark" && (
-                            <div className="flex h-full bg-[#0B101B]">
-                              <div className="flex w-7 shrink-0 flex-col items-center gap-1.5 border-r border-white/10 bg-[#0C121E] py-2.5">
-                                <div className="h-2.5 w-2.5 rounded-sm bg-[#14B8A6]" />
-                                <div className="h-1 w-3 rounded bg-[#14B8A6]/60" />
-                                <div className="h-1 w-3 rounded bg-white/25" />
-                                <div className="h-1 w-3 rounded bg-white/15" />
-                              </div>
-                              <div className="flex flex-1 flex-col gap-2 p-2.5">
-                                <div className="h-2.5 w-2/5 rounded bg-[#334155]" />
-                                <div className="grid flex-1 grid-cols-3 gap-1.5">
-                                  <div className="rounded-md border border-[#1E293B] bg-[#162032]" />
-                                  <div className="col-span-2 rounded-md border border-[#1E293B] bg-[#162032] p-1.5">
-                                    <div className="h-1.5 w-1/2 rounded bg-[#14B8A6]/80" />
-                                    <div className="mt-1.5 h-1 w-4/5 rounded bg-[#1E293B]" />
-                                  </div>
-                                </div>
-                              </div>
-                            </div>
-                          )}
-                          {opt.id === "system" && (
-                            <div className="relative h-full w-full">
-                              <div className="absolute inset-0 flex bg-[#F5F7FA]">
-                                <div className="w-7 shrink-0 border-r border-[#E2E8F0] bg-[#EEF2F6]" />
-                                <div className="flex flex-1 flex-col gap-2 p-2.5">
-                                  <div className="h-2.5 w-2/5 rounded bg-[#CBD5E1]" />
-                                  <div className="flex-1 rounded-md border border-[#E5E9F0] bg-white" />
-                                </div>
-                              </div>
-                              <div
-                                className="absolute inset-0 flex bg-[#0B101B]"
-                                style={{ clipPath: "polygon(58% 0, 100% 0, 100% 100%, 40% 100%)" }}
-                              >
-                                <div className="flex flex-1 flex-col gap-2 p-2.5 pl-14">
-                                  <div className="h-2.5 w-1/2 rounded bg-[#334155]" />
-                                  <div className="flex-1 rounded-md border border-[#1E293B] bg-[#162032]" />
-                                </div>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                        <div className="flex items-center justify-between px-3 py-2.5 text-sm font-medium text-slate-100">
-                          <span className="inline-flex items-center gap-2">
-                            <ModeIcon className="h-4 w-4 text-slate-400" />
-                            <span>{opt.label}</span>
-                          </span>
-                          {active && (
-                            <span className="flex h-4.5 w-4.5 items-center justify-center rounded-full bg-accent text-accent-fg">
-                              <Check className="h-3 w-3" />
-                            </span>
-                          )}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* 12 种强调色芯片网格（带中文色名） */}
-              <div className="space-y-3 border-t border-slate-800/80 pt-5">
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-bold text-slate-100">配色主题</span>
-                  <span className="text-xs text-slate-500">{getAccentDisplayName(accentSpec)}</span>
-                </div>
-                <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-6">
-                  {ACCENT_PRESETS.map((preset) => {
-                    const selected = accentSpec.id === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        aria-label={preset.name}
-                        title={preset.name}
-                        aria-pressed={selected}
-                        onClick={() => onChangeAccent?.({ id: preset.id })}
-                        className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition ${
-                          selected
-                            ? "border-accent bg-accent-soft font-semibold text-accent"
-                            : "border-slate-800 bg-panel text-slate-300 hover:border-slate-700 hover:text-slate-100"
-                        }`}
-                      >
-                        <span
-                          aria-hidden="true"
-                          className="h-3.5 w-3.5 shrink-0 rounded-full ring-1 ring-black/10"
-                          style={{ backgroundColor: preset.hex }}
-                        />
-                        <span className="truncate">{preset.name}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="flex items-center justify-between rounded-xl border border-slate-800/80 bg-panel px-3.5 py-2 text-xs text-slate-500">
-                  <span>用于按钮、导航高亮条与焦点边框的主强调色</span>
-                  <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-slate-300 hover:text-slate-100">
-                    <span
-                      className="h-4 w-4 rounded-full border border-slate-600"
-                      style={{
-                        background:
-                          "conic-gradient(#ef4444, #eab308, #22c55e, #06b6d4, #3b82f6, #a855f7, #ef4444)",
-                      }}
-                    />
-                    <span>自定义色值</span>
-                    <input
-                      type="color"
-                      aria-label="自定义配色"
-                      value={accentSpec.customHex ?? "#0D9488"}
-                      onChange={(e) =>
-                        onChangeAccent?.({ id: "custom", customHex: e.target.value })
-                      }
-                      className="sr-only"
-                    />
-                  </label>
-                </div>
-              </div>
-
-              {/* 界面布局：侧边导航（默认深曜石导航坞） / 顶部导航（悬浮药丸栏） */}
-              <div className="space-y-3 border-t border-slate-800/80 pt-5">
-                <div className="text-sm font-bold text-slate-100">界面布局</div>
-                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-                  <button
-                    type="button"
-                    aria-pressed={navLayout === "sidebar"}
-                    onClick={() => onChangeNavLayout?.("sidebar")}
-                    className={`flex items-center justify-between gap-3 rounded-xl border-2 p-4 text-left transition ${
-                      navLayout === "sidebar"
-                        ? "border-accent bg-elevated/35"
-                        : "border-slate-800 bg-panel hover:border-slate-700"
-                    }`}
-                  >
-                    <div className="flex items-center gap-3.5">
-                      <div className="flex h-12 w-16 shrink-0 overflow-hidden rounded-lg border border-slate-700 bg-elevated">
-                        <div className="flex w-4 flex-col items-center gap-1 border-r border-slate-700/80 bg-[#EEF2F6] py-1.5">
-                          <span className="h-1.5 w-2 rounded-xs bg-[#0D9488]" />
-                          <span className="h-1 w-2 rounded-xs bg-[#94A3B8]/50" />
-                        </div>
-                        <div className="flex flex-1 flex-col gap-1 p-1.5">
-                          <div className="h-1.5 w-2/3 rounded bg-slate-500/35" />
-                          <div className="flex-1 rounded-sm bg-panel" />
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-sm font-semibold text-slate-100">侧边导航</div>
-                        <div className="mt-0.5 text-xs text-slate-500">
-                          自适应冷雾精工导航坞（默认推荐）
-                        </div>
-                      </div>
-                    </div>
-                    {navLayout === "sidebar" && (
-                      <span className="flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg">
-                        <Check className="h-3 w-3" />
-                      </span>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    aria-pressed={navLayout === "top"}
-                    onClick={() => onChangeNavLayout?.("top")}
-                    className={`flex items-center justify-between gap-3 rounded-xl border-2 p-4 text-left transition ${
-                      navLayout === "top"
-                        ? "border-accent bg-elevated/35"
-                        : "border-slate-800 bg-panel hover:border-slate-700"
-                    }`}
-                  >
-                    <div className="flex items-center gap-3.5">
-                      <div className="flex h-12 w-16 shrink-0 flex-col overflow-hidden rounded-lg border border-slate-700 bg-elevated">
-                        <div className="flex h-3.5 items-center justify-center bg-panel px-1">
-                          <div className="h-1.5 w-8 rounded-full bg-accent/60" />
-                        </div>
-                        <div className="flex-1 p-1.5">
-                          <div className="h-full rounded-sm bg-panel" />
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-sm font-semibold text-slate-100">顶部导航</div>
-                        <div className="mt-0.5 text-xs text-slate-500">
-                          居中悬浮药丸栏，释放横向宽度
-                        </div>
-                      </div>
-                    </div>
-                    {navLayout === "top" && (
-                      <span className="flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg">
-                        <Check className="h-3 w-3" />
-                      </span>
-                    )}
-                  </button>
-                </div>
-              </div>
-            </div>
+            <AppearanceSection
+              appearanceMode={appearanceMode}
+              accentSpec={accentSpec}
+              navLayout={navLayout}
+              onChangeAppearanceMode={onChangeAppearanceMode}
+              onChangeAccent={onChangeAccent}
+              onChangeNavLayout={onChangeNavLayout}
+            />
           )}
 
           {/* 1.2 常规与托盘 */}
@@ -963,7 +730,7 @@ export function SettingsWorkbench({
                 <div className="flex items-center justify-between gap-4 rounded-xl border border-slate-800 bg-panel px-4 py-3.5">
                   <div>
                     <div className="text-sm font-semibold text-slate-100">启用系统托盘</div>
-                    <p className="mt-0.5 text-[13px] text-slate-400">
+                    <p className="mt-0.5 text-ui-sm text-slate-400">
                       在菜单栏 / 任务栏显示图标，关闭窗口后可随时唤回。
                     </p>
                   </div>
@@ -983,7 +750,7 @@ export function SettingsWorkbench({
                 <div className="flex items-center justify-between gap-4 rounded-xl border border-slate-800 bg-panel px-4 py-3.5">
                   <div>
                     <div className="text-sm font-semibold text-slate-100">关闭时最小化到托盘</div>
-                    <p className="mt-0.5 text-[13px] text-slate-400">
+                    <p className="mt-0.5 text-ui-sm text-slate-400">
                       点击窗口关闭按钮时隐藏到托盘而非退出应用。
                     </p>
                   </div>
@@ -1005,7 +772,7 @@ export function SettingsWorkbench({
                 <div className="flex items-center justify-between gap-4 rounded-xl border border-slate-800 bg-panel px-4 py-3.5">
                   <div>
                     <div className="text-sm font-semibold text-slate-100">开机自启动</div>
-                    <p className="mt-0.5 text-[13px] text-slate-400">
+                    <p className="mt-0.5 text-ui-sm text-slate-400">
                       登录操作系统后自动启动 OxiHelm。
                     </p>
                   </div>
@@ -1025,7 +792,7 @@ export function SettingsWorkbench({
                 <div className="flex items-center justify-between gap-4 rounded-xl border border-slate-800 bg-panel px-4 py-3.5">
                   <div>
                     <div className="text-sm font-semibold text-slate-100">新手引导</div>
-                    <p className="mt-0.5 text-[13px] text-slate-400">
+                    <p className="mt-0.5 text-ui-sm text-slate-400">
                       分步演示如何新建连接、切换工作区与使用 AI 助手。
                     </p>
                   </div>
@@ -1082,7 +849,7 @@ export function SettingsWorkbench({
                   <div className="flex items-center justify-between gap-4 px-5 py-4">
                     <div>
                       <div className="text-sm font-semibold text-slate-100">显示表注释</div>
-                      <p className="mt-0.5 text-[13px] text-slate-400">
+                      <p className="mt-0.5 text-ui-sm text-slate-400">
                         在左侧表名旁显示注释，支持按注释搜索，悬停可查看完整内容。
                       </p>
                     </div>
@@ -1097,7 +864,7 @@ export function SettingsWorkbench({
                   <div className="flex items-center justify-between gap-4 px-5 py-4">
                     <div>
                       <div className="text-sm font-semibold text-slate-100">显示字段类型</div>
-                      <p className="mt-0.5 text-[13px] text-slate-400">
+                      <p className="mt-0.5 text-ui-sm text-slate-400">
                         在结果表头显示字段类型，关闭后仍可悬停查看。
                       </p>
                     </div>
@@ -1122,7 +889,7 @@ export function SettingsWorkbench({
                   <div className="flex items-center justify-between gap-4 px-5 py-4">
                     <div>
                       <div className="text-sm font-semibold text-slate-100">查询</div>
-                      <p className="mt-0.5 text-[13px] text-slate-400">
+                      <p className="mt-0.5 text-ui-sm text-slate-400">
                         SELECT、SHOW、DESC 等只读语句
                       </p>
                     </div>
@@ -1137,7 +904,7 @@ export function SettingsWorkbench({
                   <div className="flex items-center justify-between gap-4 px-5 py-4">
                     <div>
                       <div className="text-sm font-semibold text-slate-100">新增</div>
-                      <p className="mt-0.5 text-[13px] text-slate-400">INSERT INTO 插入新记录</p>
+                      <p className="mt-0.5 text-ui-sm text-slate-400">INSERT INTO 插入新记录</p>
                     </div>
                     <SettingsToggle
                       ariaLabel="新增前确认"
@@ -1150,7 +917,7 @@ export function SettingsWorkbench({
                   <div className="flex items-center justify-between gap-4 px-5 py-4">
                     <div>
                       <div className="text-sm font-semibold text-slate-100">修改</div>
-                      <p className="mt-0.5 text-[13px] text-slate-400">UPDATE 更新已有记录</p>
+                      <p className="mt-0.5 text-ui-sm text-slate-400">UPDATE 更新已有记录</p>
                     </div>
                     <SettingsToggle
                       ariaLabel="修改前确认"
@@ -1163,7 +930,7 @@ export function SettingsWorkbench({
                   <div className="flex items-center justify-between gap-4 px-5 py-4">
                     <div>
                       <div className="text-sm font-semibold text-slate-100">删除</div>
-                      <p className="mt-0.5 text-[13px] text-slate-400">DELETE FROM 删除记录</p>
+                      <p className="mt-0.5 text-ui-sm text-slate-400">DELETE FROM 删除记录</p>
                     </div>
                     <SettingsToggle
                       ariaLabel="删除前确认"
@@ -1186,7 +953,7 @@ export function SettingsWorkbench({
                   <div className="flex items-center justify-between gap-4 px-5 py-4">
                     <div>
                       <div className="text-sm font-semibold text-slate-100">Redis 只读命令</div>
-                      <p className="mt-0.5 text-[13px] text-slate-400">
+                      <p className="mt-0.5 text-ui-sm text-slate-400">
                         允许助手直接执行 GET、TTL 等读取命令，结果可能发送给 AI 服务。
                       </p>
                     </div>
@@ -1208,7 +975,7 @@ export function SettingsWorkbench({
                   <div className="flex items-center justify-between gap-4 px-5 py-4">
                     <div>
                       <div className="text-sm font-semibold text-slate-100">编辑器字号</div>
-                      <p className="mt-0.5 text-[13px] text-slate-400">
+                      <p className="mt-0.5 text-ui-sm text-slate-400">
                         与编辑器内的缩放同步，默认 13 px。
                       </p>
                     </div>
@@ -1228,7 +995,7 @@ export function SettingsWorkbench({
                   <div className="flex items-center justify-between gap-4 px-5 py-4">
                     <div>
                       <div className="text-sm font-semibold text-slate-100">显示行号</div>
-                      <p className="mt-0.5 text-[13px] text-slate-400">
+                      <p className="mt-0.5 text-ui-sm text-slate-400">
                         在编辑器左侧显示行号，方便定位报错。
                       </p>
                     </div>
@@ -1243,7 +1010,7 @@ export function SettingsWorkbench({
                   <div className="flex items-center justify-between gap-4 px-5 py-4">
                     <div>
                       <div className="text-sm font-semibold text-slate-100">高亮当前行</div>
-                      <p className="mt-0.5 text-[13px] text-slate-400">
+                      <p className="mt-0.5 text-ui-sm text-slate-400">
                         用浅色背景标记光标所在行。
                       </p>
                     </div>
@@ -1258,7 +1025,7 @@ export function SettingsWorkbench({
                   <div className="flex items-center justify-between gap-4 px-5 py-4">
                     <div>
                       <div className="text-sm font-semibold text-slate-100">自动换行</div>
-                      <p className="mt-0.5 text-[13px] text-slate-400">
+                      <p className="mt-0.5 text-ui-sm text-slate-400">
                         长语句随编辑区宽度折行，不改变 SQL 内容。
                       </p>
                     </div>
@@ -1271,7 +1038,7 @@ export function SettingsWorkbench({
                   <div className="flex items-center justify-between gap-4 px-5 py-4">
                     <div>
                       <div className="text-sm font-semibold text-slate-100">自动补全</div>
-                      <p className="mt-0.5 text-[13px] text-slate-400">
+                      <p className="mt-0.5 text-ui-sm text-slate-400">
                         输入时提示表名、字段和关键字。关闭后仍可手动触发。
                       </p>
                     </div>
@@ -1291,7 +1058,7 @@ export function SettingsWorkbench({
                   <div className="flex items-center justify-between gap-4 px-5 py-4">
                     <div>
                       <div className="text-sm font-semibold text-slate-100">关键字大小写</div>
-                      <p className="mt-0.5 text-[13px] text-slate-400">
+                      <p className="mt-0.5 text-ui-sm text-slate-400">
                         点击「格式化」时应用，保留表名和字段名的大小写。
                       </p>
                     </div>
@@ -1311,7 +1078,7 @@ export function SettingsWorkbench({
                   <div className="flex items-center justify-between gap-4 px-5 py-4">
                     <div>
                       <div className="text-sm font-semibold text-slate-100">缩进宽度</div>
-                      <p className="mt-0.5 text-[13px] text-slate-400">
+                      <p className="mt-0.5 text-ui-sm text-slate-400">
                         用于编辑器缩进和 SQL 格式化。
                       </p>
                     </div>
@@ -1420,7 +1187,7 @@ export function SettingsWorkbench({
                       API Key（{provider === "ollama" ? "本地免填" : "加密存储"}）
                     </span>
                     {hasKey && maskedKey && (
-                      <span className="font-mono text-[10px] text-accent">
+                      <span className="font-mono text-2xs text-accent">
                         已加密：{maskedKey}
                       </span>
                     )}
@@ -1485,7 +1252,7 @@ export function SettingsWorkbench({
                   </button>
                 </div>
 
-                <p className="text-[11px] text-slate-500">
+                <p className="text-2xs text-slate-500">
                   安全提示：所有 AI 生成的 SQL、SSH 命令与变更请求仍须经本地风控弹窗人工确认后执行。
                 </p>
               </form>
@@ -1590,7 +1357,7 @@ export function SettingsWorkbench({
                   </div>
                 ) : (
                   <div className="max-h-72 overflow-auto rounded-xl border border-slate-800">
-                    <table className="w-full text-left text-[11px]">
+                    <table className="w-full text-left text-2xs">
                       <thead className="sticky top-0 bg-elevated/80 text-slate-500">
                         <tr>
                           <th className="px-3 py-2 font-medium">时间</th>
@@ -1607,7 +1374,7 @@ export function SettingsWorkbench({
                             </td>
                             <td className="whitespace-nowrap px-3 py-2">
                               <span
-                                className={`mr-1.5 rounded border px-1.5 py-0.5 text-[10px] font-medium ${
+                                className={`mr-1.5 rounded border px-1.5 py-0.5 text-2xs font-medium ${
                                   log.riskLevel === "l2_destructive"
                                     ? "border-red-500/35 bg-red-500/10 text-red-400"
                                     : "border-amber-500/35 bg-amber-500/10 text-amber-400"
@@ -1677,7 +1444,7 @@ export function SettingsWorkbench({
                     <button
                       type="button"
                       onClick={() => setImportMode("merge")}
-                      className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                      className={`rounded-lg border px-2.5 py-1 text-2xs font-medium transition ${
                         importMode === "merge"
                           ? "border-amber-500/45 bg-amber-500/15 text-amber-400"
                           : "border-slate-700 bg-panel text-slate-400"
@@ -1688,7 +1455,7 @@ export function SettingsWorkbench({
                     <button
                       type="button"
                       onClick={() => setImportMode("replace")}
-                      className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                      className={`rounded-lg border px-2.5 py-1 text-2xs font-medium transition ${
                         importMode === "replace"
                           ? "border-red-500/45 bg-red-500/15 text-red-400"
                           : "border-slate-700 bg-panel text-slate-400"
@@ -1714,7 +1481,7 @@ export function SettingsWorkbench({
                   >
                     选择 .oxhvault 文件
                   </button>
-                  <span className="text-[11px] text-slate-500">或直接粘贴密文信封 JSON 到下方</span>
+                  <span className="text-2xs text-slate-500">或直接粘贴密文信封 JSON 到下方</span>
                 </div>
 
                 <textarea
@@ -1722,7 +1489,7 @@ export function SettingsWorkbench({
                   value={importBundle}
                   onChange={(e) => setImportBundle(e.target.value)}
                   placeholder='{"format":"oxihelm-vault-backup","version":1,...}'
-                  className="w-full rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-[11px] text-slate-100 outline-none focus:border-accent"
+                  className="w-full rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-2xs text-slate-100 outline-none focus:border-accent"
                 />
 
                 <div className="flex flex-col gap-2 sm:flex-row">
@@ -1790,7 +1557,7 @@ export function SettingsWorkbench({
 
               {mcpInfo ? (
                 <>
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                  <div className="flex flex-wrap items-center gap-2 text-2xs text-slate-500">
                     <span className="rounded border border-slate-800 bg-elevated px-2 py-0.5 font-mono text-slate-200">
                       二进制：{mcpInfo.binaryName}
                     </span>
@@ -1800,7 +1567,7 @@ export function SettingsWorkbench({
                     <span>已注册 {mcpInfo.tools.length} 个工具 · 3 个只读资源</span>
                   </div>
 
-                  <pre className="overflow-auto rounded-xl border border-slate-800 bg-code p-4 font-mono text-[11px] leading-relaxed text-slate-100">
+                  <pre className="overflow-auto rounded-xl border border-slate-800 bg-code p-4 font-mono text-2xs leading-relaxed text-slate-100">
                     {mcpInfo.configJson}
                   </pre>
 
@@ -1809,7 +1576,7 @@ export function SettingsWorkbench({
                       <span
                         key={tool.name}
                         title={tool.description}
-                        className={`rounded-md border px-2 py-0.5 font-mono text-[10px] ${
+                        className={`rounded-md border px-2 py-0.5 font-mono text-2xs ${
                           tool.readOnly
                             ? "border-accent-border bg-accent-soft text-accent"
                             : "border-amber-500/30 bg-amber-500/10 text-amber-400"
@@ -1896,7 +1663,7 @@ export function SettingsWorkbench({
                               <Sparkles className="h-3 w-3" />
                               发现新版本 v{updateResult.latestVersion}
                             </span>
-                            <span className="rounded-md border border-slate-800 bg-panel px-2 py-0.5 font-mono text-[11px] text-slate-400">
+                            <span className="rounded-md border border-slate-800 bg-panel px-2 py-0.5 font-mono text-2xs text-slate-400">
                               v{normalizedAppVersion} → v{updateResult.latestVersion}
                             </span>
                             {showReleaseName && (
@@ -1912,7 +1679,7 @@ export function SettingsWorkbench({
                           )}
                         </div>
                         {parsedNotes.tagline && (
-                          <p className="mt-2.5 text-[13px] font-medium leading-relaxed text-slate-200">
+                          <p className="mt-2.5 text-ui-sm font-medium leading-relaxed text-slate-200">
                             {parsedNotes.tagline}
                           </p>
                         )}
@@ -1922,7 +1689,7 @@ export function SettingsWorkbench({
                       {parsedNotes.bodyMarkdown && (
                         <div className="px-5 py-4">
                           <div
-                            className={`text-[13px] leading-relaxed text-slate-300 ${
+                            className={`text-ui-sm leading-relaxed text-slate-300 ${
                               releaseNotesExpanded ? "" : "max-h-60 overflow-y-auto pr-1"
                             }`}
                           >
@@ -1962,7 +1729,7 @@ export function SettingsWorkbench({
                             <div className="space-y-2 rounded-lg border border-slate-800 bg-panel p-3.5">
                               <div className="h-2 w-full overflow-hidden rounded-full bg-elevated">
                                 <div
-                                  className={`h-full rounded-full bg-sky-500 transition-all duration-150 ${
+                                  className={`h-full rounded-full bg-sky-500 transition-[width] duration-150 ${
                                     updateProgress?.phase !== "verifying" &&
                                     updateProgress?.percent == null
                                       ? "animate-pulse"
@@ -2148,76 +1915,21 @@ export function SettingsWorkbench({
             </div>
           )}
 
-          {/* 7. 关于我们（OxiHelm 开源工程宣言） */}
+          {/* 7. 关于我们 */}
           {shouldShow("about") && (
-            <div className="space-y-5 rounded-2xl border border-slate-800 bg-surface p-6">
-              <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-gradient-to-br from-[#0F2329] via-[#111C27] to-[#0E1520] p-6 text-white">
-                <div className="flex items-center gap-4">
-                  <OxiHelmLogo className="h-14 w-14 shrink-0" />
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-xl font-bold tracking-tight text-white">OxiHelm（锈舵）</h2>
-                      <span className="rounded-full bg-white/12 px-2.5 py-0.5 font-mono text-xs text-white/85">
-                        v{normalizedAppVersion}
-                      </span>
-                    </div>
-                    <div className="text-sm text-white/75">
-                      开源、本地优先、零知识加密的 Rust 开发 · 运维 · 测试精工工作台
-                    </div>
-                  </div>
-                </div>
-                <span className="rounded-lg border border-white/15 bg-white/8 px-3 py-1.5 font-mono text-xs text-white/85">
-                  Apache-2.0
-                </span>
-              </div>
-
-              <p className="text-sm leading-relaxed text-slate-400">
-                以单一原生客户端集成 MySQL / PostgreSQL / SQLite / Redis、SSH / SFTP / Docker / 网站部署 / SSL / 监控 / 内网穿透、
-                MITM 抓包 / API 调试 / 并发压测 / 自动化套件、本地软件中心、离线工具箱与 BYOK AI 安全风控，无连接数限制、无需云端订阅。
-              </p>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="space-y-2 rounded-xl border border-slate-800 bg-panel p-4 text-xs">
-                  <div className="text-sm font-bold text-slate-100">开源与隐私边界</div>
-                  <ul className="list-disc space-y-1 pl-4 text-slate-400">
-                    <li>开源协议：Apache-2.0（完全本地优先，零遥测）</li>
-                    <li>向大模型提问时仅传递连接元信息，绝不上传密码或私钥</li>
-                    <li>所有非只读建议强制经 Rust AST 与规则引擎复核确认</li>
-                  </ul>
-                </div>
-                <div className="space-y-2 rounded-xl border border-slate-800 bg-panel p-4 text-xs">
-                  <div className="text-sm font-bold text-slate-100">本地数据目录与便携模式</div>
-                  <div className="break-all rounded-lg border border-slate-800 bg-canvas/70 p-2.5 font-mono text-[11px] text-slate-300">
-                    {vault.dataDir}
-                  </div>
-                  <p className="text-slate-400">
-                    在程序同级目录新建 <code className="font-mono">oxihelm-data</code> 即可启用便携模式，数据随身携带。
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap gap-2">
-                {["Rust Workspace", "Tauri 2", "React 19", "SQLite", "零知识加密", "本地离线优先"].map(
-                  (tag) => (
-                    <span
-                      key={tag}
-                      className="inline-flex items-center gap-1 rounded-full border border-slate-800 bg-panel px-3 py-1 text-xs font-medium text-slate-400"
-                    >
-                      <ShieldCheck className="h-3 w-3 text-accent" />
-                      {tag}
-                    </span>
-                  ),
-                )}
-              </div>
-            </div>
+            <AboutSection normalizedAppVersion={normalizedAppVersion} vault={vault} />
           )}
 
           {isSearching &&
             !SECTION_ITEMS.some((s) => shouldShow(s.id)) && (
-              <div className="rounded-2xl border border-dashed border-slate-800 bg-surface py-12 text-center text-xs text-slate-500">
-                未找到匹配「{searchQuery}」的设置项
-              </div>
+              <EmptyState
+                compact
+                title={`未找到匹配「${searchQuery}」的设置项`}
+                description="尝试更换关键词，或点击左侧分组直接浏览。"
+                className="rounded-2xl border border-slate-800 bg-surface"
+              />
             )}
+          </div>
         </div>
       </div>
 

@@ -1,0 +1,328 @@
+import type { SqlKeywordCase } from "../../lib/theme";
+import type {
+  ConnectionKind,
+  ConnectionSummary,
+  DbQueryResult,
+  DbTableStructure,
+} from "../../types/oxihelm";
+import { quoteTableIdent } from "../devSqlMutation";
+
+export interface SqlQueryTab {
+  id: string;
+  kind: "query";
+  title: string;
+  sql: string;
+}
+
+export interface TableViewerTab {
+  id: string;
+  kind: "table";
+  title: string;
+  database: string;
+  tableName: string;
+  isView?: boolean;
+  whereClause: string;
+  orderByClause: string;
+  page: number;
+  pageSize: number;
+  viewMode: "data" | "structure" | "ddl";
+  result: DbQueryResult | null;
+  structure: DbTableStructure | null;
+  loading: boolean;
+  loadingStructure: boolean;
+  lastSql: string;
+}
+
+export type DevTab = SqlQueryTab | TableViewerTab;
+
+export const DB_KINDS: ConnectionKind[] = [
+  "mysql",
+  "mariadb",
+  "sqlite",
+  "redis",
+  "postgres",
+  "mongodb",
+  "sqlserver",
+  "oracle",
+];
+
+export const DB_KIND_STYLE: Record<string, { badge: string; bg: string }> = {
+  mysql: { badge: "MySQL", bg: "#00618A" },
+  mariadb: { badge: "MariaDB", bg: "#003545" },
+  postgres: { badge: "PG", bg: "#336791" },
+  sqlite: { badge: "SQLite", bg: "#0284C7" },
+  redis: { badge: "Redis", bg: "#DC382D" },
+  mongodb: { badge: "MongoDB", bg: "#13AA52" },
+  sqlserver: { badge: "SQL Server", bg: "#CC2927" },
+  oracle: { badge: "Oracle", bg: "#F80000" },
+};
+
+export const REDIS_TYPE_BADGE: Record<string, string> = {
+  string: "bg-accent-soft text-accent",
+  hash: "bg-blue-500/15 text-blue-400",
+  list: "bg-amber-500/15 text-amber-400",
+  set: "bg-purple-500/15 text-purple-400",
+  zset: "bg-pink-500/15 text-pink-400",
+};
+
+export const SQL_KEYWORDS = [
+  "SELECT",
+  "FROM",
+  "WHERE",
+  "INSERT",
+  "INTO",
+  "VALUES",
+  "UPDATE",
+  "SET",
+  "DELETE",
+  "JOIN",
+  "LEFT JOIN",
+  "RIGHT JOIN",
+  "INNER JOIN",
+  "ON",
+  "GROUP BY",
+  "ORDER BY",
+  "HAVING",
+  "LIMIT",
+  "OFFSET",
+  "DISTINCT",
+  "COUNT",
+  "SUM",
+  "AVG",
+  "MAX",
+  "MIN",
+  "AND",
+  "OR",
+  "NOT",
+  "NULL",
+  "IS",
+  "IN",
+  "LIKE",
+  "BETWEEN",
+  "SHOW",
+  "DESC",
+  "EXPLAIN",
+  "CREATE",
+  "ALTER",
+  "DROP",
+];
+
+export const REDIS_DB_INDICES = Array.from({ length: 16 }, (_, idx) => idx);
+
+export function formatCellValue(val: unknown): string {
+  if (val === null || val === undefined) return "NULL";
+  if (typeof val === "object") return JSON.stringify(val);
+  return String(val);
+}
+
+export function escapeCsvField(raw: string): string {
+  if (raw.includes(",") || raw.includes('"') || raw.includes("\n") || raw.includes("\r")) {
+    return `"${raw.replace(/"/g, '""')}"`;
+  }
+  return raw;
+}
+
+export function triggerDownload(filename: string, content: string, mime: string): void {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export function exportResultCsv(res: DbQueryResult, prefix: string): void {
+  if (res.columns.length === 0) return;
+  const header = res.columns.map(escapeCsvField).join(",");
+  const lines = res.rows.map((row) =>
+    row
+      .map((cell) => escapeCsvField(cell === null || cell === undefined ? "" : formatCellValue(cell)))
+      .join(","),
+  );
+  triggerDownload(
+    `${prefix}_${Date.now()}.csv`,
+    [header, ...lines].join("\n"),
+    "text/csv;charset=utf-8",
+  );
+}
+
+export function exportResultJson(res: DbQueryResult, prefix: string): void {
+  if (res.columns.length === 0) return;
+  const objects = res.rows.map((row) => {
+    const obj: Record<string, unknown> = {};
+    res.columns.forEach((col, i) => {
+      obj[col] = row[i];
+    });
+    return obj;
+  });
+  triggerDownload(
+    `${prefix}_${Date.now()}.json`,
+    JSON.stringify(objects, null, 2),
+    "application/json;charset=utf-8",
+  );
+}
+
+export function defaultSqlForKind(kind: ConnectionKind): string {
+  if (kind === "sqlite") {
+    return "SELECT name, type FROM sqlite_master WHERE type IN ('table','view');";
+  }
+  if (kind === "mysql" || kind === "mariadb") {
+    return "SELECT VERSION() AS version, DATABASE() AS current_db;";
+  }
+  if (kind === "postgres") {
+    return "SELECT version() AS version, current_database() AS current_db;";
+  }
+  return "SELECT 1 AS ping;";
+}
+
+export function defaultSqlTabs(kind: ConnectionKind): DevTab[] {
+  return [{ id: "q-1", kind: "query", title: "查询 1", sql: defaultSqlForKind(kind) }];
+}
+
+/** 提取现有查询标签的最大递增序号，避免关闭前序标签后出现重复编号。 */
+export function nextQueryTabNumber(tabs: DevTab[]): number {
+  let maxNum = 0;
+  for (const t of tabs) {
+    if (t.kind !== "query") continue;
+    const m = t.title.match(/^查询\s*(\d+)$/);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > maxNum) {
+        maxNum = n;
+      }
+    }
+  }
+  return maxNum + 1;
+}
+
+export function isSystemDb(kind: ConnectionKind, dbName: string): boolean {
+  const lower = dbName.toLowerCase();
+  if (kind === "mysql" || kind === "mariadb") {
+    return ["information_schema", "performance_schema", "mysql", "sys"].includes(lower);
+  }
+  if (kind === "postgres") {
+    return ["template0", "template1"].includes(lower);
+  }
+  return false;
+}
+
+/** 构造表查看器分页查询 SQL；无附加条件且首屏时保持简洁 SELECT ... LIMIT 形式。 */
+export function buildTableSelectSql(
+  kind: ConnectionKind,
+  database: string,
+  tableName: string,
+  whereClause: string,
+  orderByClause: string,
+  page: number,
+  pageSize: number,
+): string {
+  const ident = quoteTableIdent(kind, database, tableName);
+  const cleanWhere = whereClause.trim();
+  const cleanOrder = orderByClause.trim();
+  const safePage = Math.max(1, page);
+  const safeSize = Math.min(500, Math.max(1, pageSize));
+  const offset = (safePage - 1) * safeSize;
+
+  let sql = `SELECT * FROM ${ident}`;
+  if (cleanWhere) {
+    sql += ` WHERE ${cleanWhere}`;
+  }
+  if (cleanOrder) {
+    sql += ` ORDER BY ${cleanOrder}`;
+  }
+  sql += ` LIMIT ${safeSize}`;
+  if (offset > 0) {
+    sql += ` OFFSET ${offset}`;
+  }
+  return `${sql};`;
+}
+
+/**
+ * 将各数据库引擎原始版本字符串提炼为紧凑徽标文案（如 PostgreSQL 18.6 完整编译横幅 → v18.6），
+ * 防止超长版本横幅挤压左侧 SQL 多标签栏，完整信息保留在 title 悬浮提示中。
+ */
+export function formatCompactServerVersion(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const pgMatch = trimmed.match(/^PostgreSQL\s+(\d+(?:\.\d+)*)/i);
+  if (pgMatch) return `v${pgMatch[1]}`;
+  const leadingVer = trimmed.match(/^v?(\d+(?:\.\d+)*)/i);
+  if (leadingVer) return `v${leadingVer[1]}`;
+  return trimmed.length > 20 ? `${trimmed.slice(0, 20)}…` : trimmed;
+}
+
+/** 解析 Redis `INFO keyspace` 输出中的各逻辑库键数量（如 `db0:keys=12,expires=1`）。 */
+export function parseRedisKeyspace(output: unknown): Record<number, number> {
+  if (typeof output !== "string" || !output.trim()) return {};
+  const counts: Record<number, number> = {};
+  for (const line of output.split(/\r?\n/)) {
+    const m = line.trim().match(/^db(\d+):keys=(\d+)/i);
+    if (m) {
+      counts[Number(m[1])] = Number(m[2]);
+    }
+  }
+  return counts;
+}
+
+/** 读取 Redis 连接配置的默认逻辑库索引（0–15，非法或空值回退 db0）。 */
+export function getDefaultRedisDb(conn: ConnectionSummary): number {
+  const parsed = conn.database ? Number.parseInt(conn.database.trim(), 10) : 0;
+  return Number.isInteger(parsed) && parsed >= 0 && parsed <= 15 ? parsed : 0;
+}
+
+/** 依据结果集样本推断列类型徽标（用于表结构未返回前的兜底显示）。 */
+export function inferColumnType(rows: unknown[][], colIdx: number): string {
+  const limit = Math.min(rows.length, 20);
+  for (let i = 0; i < limit; i++) {
+    const val = rows[i]?.[colIdx];
+    if (val === null || val === undefined) continue;
+    if (typeof val === "boolean") return "BOOL";
+    if (typeof val === "number") return Number.isInteger(val) ? "INT" : "FLOAT";
+    if (typeof val === "object") return "JSON";
+    if (typeof val === "string") {
+      if (/^-?\d+$/.test(val.trim())) return "INT";
+      if (/^-?\d+\.\d+$/.test(val.trim())) return "FLOAT";
+      return "TEXT";
+    }
+    return "TEXT";
+  }
+  return "NULL";
+}
+
+/** 提取光标位置前的最后一个标识符前缀，供自动补全匹配。 */
+export function extractPrefixAtCursor(text: string, cursor: number): { start: number; prefix: string } {
+  const before = text.slice(0, cursor);
+  const m = before.match(/([a-zA-Z_][a-zA-Z0-9_]*)$/);
+  if (!m) return { start: cursor, prefix: "" };
+  return { start: cursor - m[1].length, prefix: m[1] };
+}
+
+/** 轻量 SQL 关键字分行格式化，遵循数据库偏好设置。 */
+export function simpleFormatSql(
+  raw: string,
+  keywordCase: SqlKeywordCase = "upper",
+  indentSpaces = 2,
+): string {
+  const pad = " ".repeat(indentSpaces);
+  const applyCase = (kw: string) =>
+    keywordCase === "upper"
+      ? kw.toUpperCase()
+      : keywordCase === "lower"
+        ? kw.toLowerCase()
+        : kw;
+  let formatted = raw
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(
+      /\s+(FROM|WHERE|GROUP BY|ORDER BY|HAVING|LIMIT|LEFT JOIN|RIGHT JOIN|INNER JOIN|JOIN|VALUES|SET)\s+/gi,
+      (_, kw: string) => `\n${applyCase(kw)}\n${pad}`,
+    )
+    .replace(/^(SELECT)\s+/i, (_, kw: string) => `${applyCase(kw)}\n${pad}`);
+  if (keywordCase !== "preserve") {
+    formatted = formatted.replace(/\b(select|as|and|or|on|in|desc|asc)\b/gi, (m) =>
+      applyCase(m),
+    );
+  }
+  return formatted.replace(/,\s*/g, `,\n${pad}`);
+}

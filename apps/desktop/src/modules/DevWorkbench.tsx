@@ -42,6 +42,7 @@ import { RiskConfirmModal } from "../components/RiskConfirmModal";
 import { ConnectionBrandIcon } from "../components/SoftwareBrandIcon";
 import { SqlIoModal } from "../components/SqlIoModal";
 import { TableRowEditorModal } from "../components/TableRowEditorModal";
+import { Button, EmptyState, SearchInput } from "../components/ui";
 import { oxiBridge } from "../lib/bridge";
 import { createImeGate } from "../lib/ime";
 import { startPanelResizeDrag } from "../lib/resizeDrag";
@@ -67,7 +68,6 @@ import {
   isBooleanSqlType,
   isCellDraftEqual,
   quoteColumnIdent,
-  quoteTableIdent,
   rowCellToInlineDraft,
   type CellEditorDraft,
   type PendingInsertFieldDraft,
@@ -75,10 +75,32 @@ import {
   type PendingRowEditsMap,
 } from "./devSqlMutation";
 import {
+  DB_KINDS,
+  DB_KIND_STYLE,
+  REDIS_DB_INDICES,
+  REDIS_TYPE_BADGE,
+  SQL_KEYWORDS,
+  buildTableSelectSql,
+  defaultSqlTabs,
+  exportResultCsv,
+  exportResultJson,
+  extractPrefixAtCursor,
+  formatCellValue,
+  formatCompactServerVersion,
+  getDefaultRedisDb,
+  inferColumnType,
+  isSystemDb,
+  nextQueryTabNumber,
+  parseRedisKeyspace,
+  simpleFormatSql,
+  type DevTab,
+  type SqlQueryTab,
+  type TableViewerTab,
+} from "./dev/helpers";
+import {
   DB_PREFS_CHANGE_EVENT,
   loadDbPreferences,
   type DbPreferences,
-  type SqlKeywordCase,
 } from "../lib/theme";
 import type {
   ConnectionKind,
@@ -95,6 +117,8 @@ import type {
   RiskAssessment,
 } from "../types/oxihelm";
 
+export { formatCompactServerVersion, parseRedisKeyspace };
+
 interface DevWorkbenchProps {
   connections: ConnectionSummary[];
   selectedConnId: string | null;
@@ -104,326 +128,6 @@ interface DevWorkbenchProps {
   onEditConnection: (conn: ConnectionSummary) => void;
   onDeleteConnection: (conn: ConnectionSummary) => void;
   onNotify: (msg: string) => void;
-}
-
-interface SqlQueryTab {
-  id: string;
-  kind: "query";
-  title: string;
-  sql: string;
-}
-
-interface TableViewerTab {
-  id: string;
-  kind: "table";
-  title: string;
-  database: string;
-  tableName: string;
-  isView?: boolean;
-  whereClause: string;
-  orderByClause: string;
-  page: number;
-  pageSize: number;
-  viewMode: "data" | "structure" | "ddl";
-  result: DbQueryResult | null;
-  structure: DbTableStructure | null;
-  loading: boolean;
-  loadingStructure: boolean;
-  lastSql: string;
-}
-
-type DevTab = SqlQueryTab | TableViewerTab;
-
-const DB_KINDS: ConnectionKind[] = [
-  "mysql",
-  "mariadb",
-  "sqlite",
-  "redis",
-  "postgres",
-  "mongodb",
-  "sqlserver",
-  "oracle",
-];
-
-const DB_KIND_STYLE: Record<string, { badge: string; bg: string }> = {
-  mysql: { badge: "MySQL", bg: "#00618A" },
-  mariadb: { badge: "MariaDB", bg: "#003545" },
-  postgres: { badge: "PG", bg: "#336791" },
-  sqlite: { badge: "SQLite", bg: "#0284C7" },
-  redis: { badge: "Redis", bg: "#DC382D" },
-  mongodb: { badge: "MongoDB", bg: "#13AA52" },
-  sqlserver: { badge: "SQL Server", bg: "#CC2927" },
-  oracle: { badge: "Oracle", bg: "#F80000" },
-};
-
-const REDIS_TYPE_BADGE: Record<string, string> = {
-  string: "bg-accent-soft text-accent",
-  hash: "bg-blue-500/15 text-blue-400",
-  list: "bg-amber-500/15 text-amber-400",
-  set: "bg-purple-500/15 text-purple-400",
-  zset: "bg-pink-500/15 text-pink-400",
-};
-
-function formatCellValue(val: unknown): string {
-  if (val === null || val === undefined) return "NULL";
-  if (typeof val === "object") return JSON.stringify(val);
-  return String(val);
-}
-
-function escapeCsvField(raw: string): string {
-  if (raw.includes(",") || raw.includes('"') || raw.includes("\n") || raw.includes("\r")) {
-    return `"${raw.replace(/"/g, '""')}"`;
-  }
-  return raw;
-}
-
-function triggerDownload(filename: string, content: string, mime: string): void {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
-}
-
-function exportResultCsv(res: DbQueryResult, prefix: string): void {
-  if (res.columns.length === 0) return;
-  const header = res.columns.map(escapeCsvField).join(",");
-  const lines = res.rows.map((row) =>
-    row
-      .map((cell) => escapeCsvField(cell === null || cell === undefined ? "" : formatCellValue(cell)))
-      .join(","),
-  );
-  triggerDownload(
-    `${prefix}_${Date.now()}.csv`,
-    [header, ...lines].join("\n"),
-    "text/csv;charset=utf-8",
-  );
-}
-
-function exportResultJson(res: DbQueryResult, prefix: string): void {
-  if (res.columns.length === 0) return;
-  const objects = res.rows.map((row) => {
-    const obj: Record<string, unknown> = {};
-    res.columns.forEach((col, i) => {
-      obj[col] = row[i];
-    });
-    return obj;
-  });
-  triggerDownload(
-    `${prefix}_${Date.now()}.json`,
-    JSON.stringify(objects, null, 2),
-    "application/json;charset=utf-8",
-  );
-}
-
-function defaultSqlForKind(kind: ConnectionKind): string {
-  if (kind === "sqlite") {
-    return "SELECT name, type FROM sqlite_master WHERE type IN ('table','view');";
-  }
-  if (kind === "mysql" || kind === "mariadb") {
-    return "SELECT VERSION() AS version, DATABASE() AS current_db;";
-  }
-  if (kind === "postgres") {
-    return "SELECT version() AS version, current_database() AS current_db;";
-  }
-  return "SELECT 1 AS ping;";
-}
-
-function defaultSqlTabs(kind: ConnectionKind): DevTab[] {
-  return [{ id: "q-1", kind: "query", title: "查询 1", sql: defaultSqlForKind(kind) }];
-}
-
-/** 提取现有查询标签的最大递增序号，避免关闭前序标签后出现重复编号。 */
-function nextQueryTabNumber(tabs: DevTab[]): number {
-  let maxNum = 0;
-  for (const t of tabs) {
-    if (t.kind !== "query") continue;
-    const m = t.title.match(/^查询\s*(\d+)$/);
-    if (m) {
-      const n = Number(m[1]);
-      if (Number.isFinite(n) && n > maxNum) {
-        maxNum = n;
-      }
-    }
-  }
-  return maxNum + 1;
-}
-
-function isSystemDb(kind: ConnectionKind, dbName: string): boolean {
-  const lower = dbName.toLowerCase();
-  if (kind === "mysql" || kind === "mariadb") {
-    return ["information_schema", "performance_schema", "mysql", "sys"].includes(lower);
-  }
-  if (kind === "postgres") {
-    return ["template0", "template1"].includes(lower);
-  }
-  return false;
-}
-
-/** 构造表查看器分页查询 SQL；无附加条件且首屏时保持简洁 SELECT ... LIMIT 形式。 */
-function buildTableSelectSql(
-  kind: ConnectionKind,
-  database: string,
-  tableName: string,
-  whereClause: string,
-  orderByClause: string,
-  page: number,
-  pageSize: number,
-): string {
-  const ident = quoteTableIdent(kind, database, tableName);
-  const cleanWhere = whereClause.trim();
-  const cleanOrder = orderByClause.trim();
-  const safePage = Math.max(1, page);
-  const safeSize = Math.min(500, Math.max(1, pageSize));
-  const offset = (safePage - 1) * safeSize;
-
-  let sql = `SELECT * FROM ${ident}`;
-  if (cleanWhere) {
-    sql += ` WHERE ${cleanWhere}`;
-  }
-  if (cleanOrder) {
-    sql += ` ORDER BY ${cleanOrder}`;
-  }
-  sql += ` LIMIT ${safeSize}`;
-  if (offset > 0) {
-    sql += ` OFFSET ${offset}`;
-  }
-  return `${sql};`;
-}
-
-const SQL_KEYWORDS = [
-  "SELECT",
-  "FROM",
-  "WHERE",
-  "INSERT",
-  "INTO",
-  "VALUES",
-  "UPDATE",
-  "SET",
-  "DELETE",
-  "JOIN",
-  "LEFT JOIN",
-  "RIGHT JOIN",
-  "INNER JOIN",
-  "ON",
-  "GROUP BY",
-  "ORDER BY",
-  "HAVING",
-  "LIMIT",
-  "OFFSET",
-  "DISTINCT",
-  "COUNT",
-  "SUM",
-  "AVG",
-  "MAX",
-  "MIN",
-  "AND",
-  "OR",
-  "NOT",
-  "NULL",
-  "IS",
-  "IN",
-  "LIKE",
-  "BETWEEN",
-  "SHOW",
-  "DESC",
-  "EXPLAIN",
-  "CREATE",
-  "ALTER",
-  "DROP",
-];
-
-const REDIS_DB_INDICES = Array.from({ length: 16 }, (_, idx) => idx);
-
-/**
- * 将各数据库引擎原始版本字符串提炼为紧凑徽标文案（如 PostgreSQL 18.6 完整编译横幅 → v18.6），
- * 防止超长版本横幅挤压左侧 SQL 多标签栏，完整信息保留在 title 悬浮提示中。
- */
-export function formatCompactServerVersion(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return "";
-  const pgMatch = trimmed.match(/^PostgreSQL\s+(\d+(?:\.\d+)*)/i);
-  if (pgMatch) return `v${pgMatch[1]}`;
-  const leadingVer = trimmed.match(/^v?(\d+(?:\.\d+)*)/i);
-  if (leadingVer) return `v${leadingVer[1]}`;
-  return trimmed.length > 20 ? `${trimmed.slice(0, 20)}…` : trimmed;
-}
-
-/** 解析 Redis `INFO keyspace` 输出中的各逻辑库键数量（如 `db0:keys=12,expires=1`）。 */
-export function parseRedisKeyspace(output: unknown): Record<number, number> {
-  if (typeof output !== "string" || !output.trim()) return {};
-  const counts: Record<number, number> = {};
-  for (const line of output.split(/\r?\n/)) {
-    const m = line.trim().match(/^db(\d+):keys=(\d+)/i);
-    if (m) {
-      counts[Number(m[1])] = Number(m[2]);
-    }
-  }
-  return counts;
-}
-
-/** 读取 Redis 连接配置的默认逻辑库索引（0–15，非法或空值回退 db0）。 */
-function getDefaultRedisDb(conn: ConnectionSummary): number {
-  const parsed = conn.database ? Number.parseInt(conn.database.trim(), 10) : 0;
-  return Number.isInteger(parsed) && parsed >= 0 && parsed <= 15 ? parsed : 0;
-}
-
-/** 依据结果集样本推断列类型徽标（用于表结构未返回前的兜底显示）。 */
-function inferColumnType(rows: unknown[][], colIdx: number): string {
-  const limit = Math.min(rows.length, 20);
-  for (let i = 0; i < limit; i++) {
-    const val = rows[i]?.[colIdx];
-    if (val === null || val === undefined) continue;
-    if (typeof val === "boolean") return "BOOL";
-    if (typeof val === "number") return Number.isInteger(val) ? "INT" : "FLOAT";
-    if (typeof val === "object") return "JSON";
-    if (typeof val === "string") {
-      if (/^-?\d+$/.test(val.trim())) return "INT";
-      if (/^-?\d+\.\d+$/.test(val.trim())) return "FLOAT";
-      return "TEXT";
-    }
-    return "TEXT";
-  }
-  return "NULL";
-}
-
-/** 提取光标位置前的最后一个标识符前缀，供自动补全匹配。 */
-function extractPrefixAtCursor(text: string, cursor: number): { start: number; prefix: string } {
-  const before = text.slice(0, cursor);
-  const m = before.match(/([a-zA-Z_][a-zA-Z0-9_]*)$/);
-  if (!m) return { start: cursor, prefix: "" };
-  return { start: cursor - m[1].length, prefix: m[1] };
-}
-
-/** 轻量 SQL 关键字分行格式化，遵循数据库偏好设置。 */
-function simpleFormatSql(
-  raw: string,
-  keywordCase: SqlKeywordCase = "upper",
-  indentSpaces = 2,
-): string {
-  const pad = " ".repeat(indentSpaces);
-  const applyCase = (kw: string) =>
-    keywordCase === "upper"
-      ? kw.toUpperCase()
-      : keywordCase === "lower"
-        ? kw.toLowerCase()
-        : kw;
-  let formatted = raw
-    .trim()
-    .replace(/\s+/g, " ")
-    .replace(
-      /\s+(FROM|WHERE|GROUP BY|ORDER BY|HAVING|LIMIT|LEFT JOIN|RIGHT JOIN|INNER JOIN|JOIN|VALUES|SET)\s+/gi,
-      (_, kw: string) => `\n${applyCase(kw)}\n${pad}`,
-    )
-    .replace(/^(SELECT)\s+/i, (_, kw: string) => `${applyCase(kw)}\n${pad}`);
-  if (keywordCase !== "preserve") {
-    formatted = formatted.replace(/\b(select|as|and|or|on|in|desc|asc)\b/gi, (m) =>
-      applyCase(m),
-    );
-  }
-  return formatted.replace(/,\s*/g, `,\n${pad}`);
 }
 
 /**
@@ -2554,7 +2258,7 @@ export function DevWorkbench({
                 <Database className="h-3.5 w-3.5 shrink-0 text-amber-400" />
                 <span className="truncate font-mono font-medium">{db.name}</span>
                 {isDbLoaded && (
-                  <span className="ml-auto shrink-0 pr-1 text-[10px] text-slate-500">
+                  <span className="ml-auto shrink-0 pr-1 text-2xs text-slate-500">
                     {db.tables.length}
                   </span>
                 )}
@@ -2563,7 +2267,7 @@ export function DevWorkbench({
               {isDbOpen && (
                 <div className="ml-4 mt-0.5 space-y-0.5 border-l border-slate-800 pl-1.5">
                   {isDbLoading ? (
-                    <div className="px-2 py-1 text-[10px] text-slate-500">加载表列表中...</div>
+                    <div className="px-2 py-1 text-2xs text-slate-500">加载表列表中...</div>
                   ) : (
                     <>
                       {/* 表分组 */}
@@ -2571,7 +2275,7 @@ export function DevWorkbench({
                         <button
                           type="button"
                           onClick={() => toggleGroup(tablesGroupKey)}
-                          className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[11px] font-medium text-slate-300 hover:bg-elevated"
+                          className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-2xs font-medium text-slate-300 hover:bg-elevated"
                         >
                           {tablesOpen ? (
                             <ChevronDown className="h-3 w-3 shrink-0 text-slate-500" />
@@ -2584,7 +2288,7 @@ export function DevWorkbench({
                         {tablesOpen && (
                           <div className="ml-4 mt-0.5 space-y-0.5 border-l border-slate-800 pl-1.5">
                             {baseTables.length === 0 ? (
-                              <div className="px-1.5 py-0.5 text-[10px] text-slate-500">暂无表</div>
+                              <div className="px-1.5 py-0.5 text-2xs text-slate-500">暂无表</div>
                             ) : (
                               baseTables.map((tbl) => {
                                 const isTabActive =
@@ -2598,7 +2302,7 @@ export function DevWorkbench({
                                     type="button"
                                     onClick={() => openTableViewer(conn, db.name, tbl.name, tbl.tableType)}
                                     title={tbl.comment || tbl.tableType}
-                                    className={`flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[11px] transition ${
+                                    className={`flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-2xs transition ${
                                       isTabActive
                                         ? "bg-accent-soft font-semibold text-accent"
                                         : "text-slate-300 hover:bg-elevated hover:text-slate-100"
@@ -2607,7 +2311,7 @@ export function DevWorkbench({
                                     <Table2 className="h-3 w-3 shrink-0 text-accent" />
                                     <span className="truncate font-mono">{tbl.name}</span>
                                     {dbPrefs.showTableComments && tbl.comment && (
-                                      <span className="truncate text-[10px] text-slate-500">
+                                      <span className="truncate text-2xs text-slate-500">
                                         {tbl.comment}
                                       </span>
                                     )}
@@ -2624,7 +2328,7 @@ export function DevWorkbench({
                         <button
                           type="button"
                           onClick={() => toggleGroup(viewsGroupKey)}
-                          className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[11px] font-medium text-slate-300 hover:bg-elevated"
+                          className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-2xs font-medium text-slate-300 hover:bg-elevated"
                         >
                           {viewsOpen ? (
                             <ChevronDown className="h-3 w-3 shrink-0 text-slate-500" />
@@ -2637,7 +2341,7 @@ export function DevWorkbench({
                         {viewsOpen && (
                           <div className="ml-4 mt-0.5 space-y-0.5 border-l border-slate-800 pl-1.5">
                             {views.length === 0 ? (
-                              <div className="px-1.5 py-0.5 text-[10px] text-slate-500">
+                              <div className="px-1.5 py-0.5 text-2xs text-slate-500">
                                 暂无视图
                               </div>
                             ) : (
@@ -2653,7 +2357,7 @@ export function DevWorkbench({
                                     type="button"
                                     onClick={() => openTableViewer(conn, db.name, tbl.name, tbl.tableType)}
                                     title={tbl.comment || tbl.tableType}
-                                    className={`flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[11px] transition ${
+                                    className={`flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-2xs transition ${
                                       isTabActive
                                         ? "bg-accent-soft font-semibold text-accent"
                                         : "text-slate-300 hover:bg-elevated hover:text-slate-100"
@@ -2662,7 +2366,7 @@ export function DevWorkbench({
                                     <Eye className="h-3 w-3 shrink-0 text-purple-400" />
                                     <span className="truncate font-mono">{tbl.name}</span>
                                     {dbPrefs.showTableComments && tbl.comment && (
-                                      <span className="truncate text-[10px] text-slate-500">
+                                      <span className="truncate text-2xs text-slate-500">
                                         {tbl.comment}
                                       </span>
                                     )}
@@ -2796,12 +2500,12 @@ export function DevWorkbench({
             <span className="text-slate-500">&gt;</span>
             <span className="truncate font-mono font-bold text-slate-100">{tab.tableName}</span>
             {colCount > 0 && (
-              <span className="ml-1 shrink-0 rounded-full bg-elevated px-2 py-0.5 text-[10px] font-medium text-slate-400">
+              <span className="ml-1 shrink-0 rounded-full bg-elevated px-2 py-0.5 text-2xs font-medium text-slate-400">
                 {colCount} 字段
               </span>
             )}
             {tab.isView && (
-              <span className="shrink-0 rounded-full bg-purple-500/15 px-2 py-0.5 text-[10px] font-medium text-purple-300">
+              <span className="shrink-0 rounded-full bg-purple-500/15 px-2 py-0.5 text-2xs font-medium text-purple-300">
                 只读视图
               </span>
             )}
@@ -2896,7 +2600,7 @@ export function DevWorkbench({
               </button>
 
               <div className="flex min-w-[200px] flex-1 items-center gap-1.5">
-                <span className="shrink-0 font-mono text-[11px] font-semibold text-slate-500">
+                <span className="shrink-0 font-mono text-2xs font-semibold text-slate-500">
                   WHERE
                 </span>
                 <input
@@ -2920,7 +2624,7 @@ export function DevWorkbench({
               </div>
 
               <div className="flex items-center gap-1.5">
-                <span className="shrink-0 font-mono text-[11px] font-semibold text-slate-500">
+                <span className="shrink-0 font-mono text-2xs font-semibold text-slate-500">
                   ORDER BY
                 </span>
                 <input
@@ -2990,7 +2694,7 @@ export function DevWorkbench({
                   type="button"
                   disabled={!tab.result || tab.result.columns.length === 0}
                   onClick={() => tab.result && exportResultCsv(tab.result, tab.tableName)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-[11px] font-medium text-slate-300 hover:bg-elevated disabled:opacity-40"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-2xs font-medium text-slate-300 hover:bg-elevated disabled:opacity-40"
                 >
                   <Download className="h-3 w-3" />
                   CSV
@@ -2999,7 +2703,7 @@ export function DevWorkbench({
                   type="button"
                   disabled={!tab.result || tab.result.columns.length === 0}
                   onClick={() => tab.result && exportResultJson(tab.result, tab.tableName)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-[11px] font-medium text-slate-300 hover:bg-elevated disabled:opacity-40"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-2xs font-medium text-slate-300 hover:bg-elevated disabled:opacity-40"
                 >
                   <Download className="h-3 w-3" />
                   JSON
@@ -3016,7 +2720,7 @@ export function DevWorkbench({
                         initialTables: [tab.tableName],
                       })
                     }
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-[11px] font-medium text-slate-300 hover:bg-elevated"
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-2xs font-medium text-slate-300 hover:bg-elevated"
                   >
                     <Download className="h-3 w-3" />
                     SQL
@@ -3045,12 +2749,12 @@ export function DevWorkbench({
                             ? "部分行未匹配到可用主键，将按全列等值条件并附加 LIMIT 1 更新"
                             : "部分行未匹配到可用主键（或主键为二进制列），将按全列等值条件定位更新"
                         }
-                        className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-400"
+                        className="rounded bg-amber-500/15 px-1.5 py-0.5 text-2xs font-medium text-amber-400"
                       >
                         无可用主键·全列匹配
                       </span>
                     )}
-                    <span className="hidden text-[11px] text-slate-400 sm:inline">
+                    <span className="hidden text-2xs text-slate-400 sm:inline">
                       Tab 切列，Enter 暂存，Esc 取消，Ctrl+S 提交
                     </span>
                   </div>
@@ -3066,7 +2770,7 @@ export function DevWorkbench({
                             [tab.id]: !prev[tab.id],
                           }))
                         }
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:bg-elevated hover:text-slate-100"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-2xs font-medium text-slate-300 hover:bg-elevated hover:text-slate-100"
                       >
                         <Code2 className="h-3 w-3" />
                         <span>{sqlPreviewOpen ? "收起 SQL" : "预览 SQL"}</span>
@@ -3102,20 +2806,20 @@ export function DevWorkbench({
                 {sqlPreviewOpen && previewSqlText && (
                   <div className="mt-2 rounded-lg border border-slate-800 bg-panel px-3 py-2">
                     <div className="mb-1 flex items-center justify-between gap-2">
-                      <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+                      <span className="text-2xs font-semibold uppercase tracking-wide text-slate-500">
                         待执行 SQL（共 {previewSqlStatements.length} 条）
                       </span>
                       <button
                         type="button"
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() => void handleCopyText(previewSqlText, "待提交 SQL")}
-                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-elevated hover:text-slate-100"
+                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs text-slate-400 hover:bg-elevated hover:text-slate-100"
                       >
                         <Copy className="h-3 w-3" />
                         <span>复制 SQL</span>
                       </button>
                     </div>
-                    <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed text-slate-200">
+                    <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-all font-mono text-2xs leading-relaxed text-slate-200">
                       {previewSqlText}
                     </pre>
                   </div>
@@ -3129,13 +2833,13 @@ export function DevWorkbench({
               <div className="shrink-0 space-y-2 border-b border-slate-800 bg-elevated/30 px-4 py-2 text-xs">
                 {activeColFilterEntries.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] text-slate-500">
+                    <span className="text-2xs text-slate-500">
                       当前页列筛选（命中 {indexedRows.length} / {tab.result?.rows.length ?? 0} 行）：
                     </span>
                     {activeColFilterEntries.map(([colName, vals]) => (
                       <span
                         key={colName}
-                        className="inline-flex items-center gap-1 rounded-full border border-accent-border bg-accent-soft px-2 py-0.5 font-mono text-[10px] text-accent"
+                        className="inline-flex items-center gap-1 rounded-full border border-accent-border bg-accent-soft px-2 py-0.5 font-mono text-2xs text-accent"
                       >
                         <span>
                           {colName}: {vals.length} 项
@@ -3166,7 +2870,7 @@ export function DevWorkbench({
                         });
                         setActiveColFilter(null);
                       }}
-                      className="ml-1 text-[11px] text-slate-400 underline-offset-2 hover:text-slate-100 hover:underline"
+                      className="ml-1 text-2xs text-slate-400 underline-offset-2 hover:text-slate-100 hover:underline"
                     >
                       清除全部
                     </button>
@@ -3207,7 +2911,7 @@ export function DevWorkbench({
                   return (
                     <div className="rounded-xl border border-slate-700 bg-surface p-2.5 shadow-md">
                       <div className="mb-2 flex items-center justify-between gap-2">
-                        <span className="font-mono text-[11px] font-semibold text-slate-200">
+                        <span className="font-mono text-2xs font-semibold text-slate-200">
                           筛选列：{activeColFilter.colName}
                         </span>
                         <div className="flex items-center gap-1.5">
@@ -3220,7 +2924,7 @@ export function DevWorkbench({
                               )
                             }
                             placeholder="搜索候选值..."
-                            className="w-40 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-[11px] text-slate-100 outline-none focus:border-accent"
+                            className="w-40 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs text-slate-100 outline-none focus:border-accent"
                           />
                           <button
                             type="button"
@@ -3239,7 +2943,7 @@ export function DevWorkbench({
                               key={tok}
                               type="button"
                               onClick={() => toggleVal(tok)}
-                              className={`inline-flex max-w-[220px] items-center gap-1.5 rounded-lg border px-2 py-0.5 font-mono text-[11px] transition ${
+                              className={`inline-flex max-w-[220px] items-center gap-1.5 rounded-lg border px-2 py-0.5 font-mono text-2xs transition ${
                                 checked
                                   ? "border-accent bg-accent-soft font-semibold text-accent"
                                   : "border-slate-700 bg-panel text-slate-300 hover:bg-elevated"
@@ -3248,7 +2952,7 @@ export function DevWorkbench({
                               <span className="truncate">
                                 {tok === "__NULL__" ? "NULL" : tok || '""'}
                               </span>
-                              <span className="shrink-0 text-[10px] opacity-65">({cnt})</span>
+                              <span className="shrink-0 text-2xs opacity-65">({cnt})</span>
                             </button>
                           );
                         })}
@@ -3268,7 +2972,7 @@ export function DevWorkbench({
                 </div>
               ) : gridColumns.length > 0 ? (
                 <table className="w-full border-separate border-spacing-0 text-left font-mono text-xs">
-                  <thead className="sticky top-0 z-20 bg-elevated text-[11px] text-slate-200">
+                  <thead className="sticky top-0 z-20 bg-elevated text-2xs text-slate-200">
                     <tr>
                       <th className="sticky left-0 z-30 w-[44px] min-w-[44px] max-w-[44px] border-b border-r border-slate-800 bg-elevated px-2 py-2 text-center text-slate-500">
                         #
@@ -3294,7 +2998,7 @@ export function DevWorkbench({
                                   <span>{col}</span>
                                 </span>
                                 {dbPrefs.showColumnTypes && (
-                                  <span className="mt-0.5 text-[10px] font-normal text-slate-500">
+                                  <span className="mt-0.5 text-2xs font-normal text-slate-500">
                                     {typeLabel}
                                   </span>
                                 )}
@@ -3583,7 +3287,7 @@ export function DevWorkbench({
                                             : cur,
                                         )
                                       }
-                                      className={`shrink-0 rounded border px-1 py-0.5 font-mono text-[10px] font-medium ${
+                                      className={`shrink-0 rounded border px-1 py-0.5 font-mono text-2xs font-medium ${
                                         activeCellInTab.useDefault
                                           ? "border-accent/50 bg-accent-soft text-accent"
                                           : "border-slate-700 bg-elevated text-slate-400 hover:text-slate-100"
@@ -3604,7 +3308,7 @@ export function DevWorkbench({
                                             : cur,
                                         )
                                       }
-                                      className={`shrink-0 rounded border px-1 py-0.5 font-mono text-[10px] font-medium ${
+                                      className={`shrink-0 rounded border px-1 py-0.5 font-mono text-2xs font-medium ${
                                         activeCellInTab.isNull && !activeCellInTab.useDefault
                                           ? "border-amber-500/50 bg-amber-500/20 text-amber-400"
                                           : "border-slate-700 bg-elevated text-slate-400 hover:text-slate-100"
@@ -3633,20 +3337,20 @@ export function DevWorkbench({
                               className="max-w-xs cursor-text truncate whitespace-nowrap border-b border-r border-emerald-500/25 px-3 py-1.5"
                             >
                               {field.useDefault ? (
-                                <span className="rounded bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-accent">
+                                <span className="rounded bg-accent-soft px-1.5 py-0.5 text-2xs font-medium text-accent">
                                   DEFAULT
                                 </span>
                               ) : field.isNull ? (
-                                <span className="rounded bg-elevated px-1.5 py-0.5 text-[10px] italic text-slate-500">
+                                <span className="rounded bg-elevated px-1.5 py-0.5 text-2xs italic text-slate-500">
                                   NULL
                                 </span>
                               ) : field.value === "" ? (
                                 meta?.nullable === false ? (
-                                  <span className="text-[11px] italic text-red-400/80">
+                                  <span className="text-2xs italic text-red-400/80">
                                     必填，点击输入
                                   </span>
                                 ) : (
-                                  <span className="text-[11px] italic text-slate-500">
+                                  <span className="text-2xs italic text-slate-500">
                                     &quot;&quot;
                                   </span>
                                 )
@@ -3737,7 +3441,7 @@ export function DevWorkbench({
                                 });
                               }}
                               title="单击选中此行（Ctrl/Shift 可多选，右键打开行菜单）"
-                              className={`sticky left-0 z-10 w-[44px] min-w-[44px] max-w-[44px] cursor-pointer select-none border-b border-r border-slate-800/70 px-2 py-1.5 text-center text-[10px] ${
+                              className={`sticky left-0 z-10 w-[44px] min-w-[44px] max-w-[44px] cursor-pointer select-none border-b border-r border-slate-800/70 px-2 py-1.5 text-center text-2xs ${
                                 isRowSelected
                                   ? "bg-accent-soft font-semibold text-accent"
                                   : "bg-panel text-slate-500 group-hover:bg-elevated/90"
@@ -3932,7 +3636,7 @@ export function DevWorkbench({
                                               cur ? { ...cur, isNull: !cur.isNull } : cur,
                                             )
                                           }
-                                          className={`shrink-0 rounded border px-1 py-0.5 font-mono text-[10px] font-medium ${
+                                          className={`shrink-0 rounded border px-1 py-0.5 font-mono text-2xs font-medium ${
                                             activeCellInTab.isNull
                                               ? "border-amber-500/50 bg-amber-500/20 text-amber-400"
                                               : "border-slate-700 bg-elevated text-slate-400 hover:text-slate-100"
@@ -3999,7 +3703,7 @@ export function DevWorkbench({
                                     <span className="pointer-events-none absolute left-0 top-0 h-0 w-0 border-r-[6px] border-t-[6px] border-r-transparent border-t-amber-400" />
                                   )}
                                   {displayNull ? (
-                                    <span className="rounded bg-elevated px-1.5 py-0.5 text-[10px] italic text-slate-500">
+                                    <span className="rounded bg-elevated px-1.5 py-0.5 text-2xs italic text-slate-500">
                                       NULL
                                     </span>
                                   ) : (
@@ -4030,14 +3734,14 @@ export function DevWorkbench({
             </div>
 
             {/* 底部状态与分页栏 */}
-            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-800 bg-elevated/30 px-4 py-1.5 text-[11px] text-slate-500">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-800 bg-elevated/30 px-4 py-1.5 text-2xs text-slate-500">
               <div className="flex min-w-0 flex-1 items-center gap-2">
                 <span className="shrink-0">
                   {tab.result
                     ? `共 ${tab.result.rows.length} 行 · ${rowStart}-${rowEnd} · ${tab.result.elapsedMs} ms`
                     : "准备就绪"}
                 </span>
-                <span className="truncate font-mono text-[10px] text-slate-400" title={tab.lastSql}>
+                <span className="truncate font-mono text-2xs text-slate-400" title={tab.lastSql}>
                   {tab.lastSql}
                 </span>
                 <button
@@ -4064,7 +3768,7 @@ export function DevWorkbench({
                 >
                   <ChevronLeft className="h-3.5 w-3.5" />
                 </button>
-                <span className="min-w-6 rounded border border-slate-700 bg-panel px-2 py-0.5 text-center font-mono text-[11px] font-semibold text-slate-100">
+                <span className="min-w-6 rounded border border-slate-700 bg-panel px-2 py-0.5 text-center font-mono text-2xs font-semibold text-slate-100">
                   {tab.page}
                 </span>
                 <button
@@ -4089,7 +3793,7 @@ export function DevWorkbench({
                     updateTableTab(conn, tab.id, () => next);
                     void runTableQuery(conn, next);
                   }}
-                  className="rounded border border-slate-700 bg-panel px-1.5 py-0.5 text-[11px] text-slate-200 outline-none focus:border-accent"
+                  className="rounded border border-slate-700 bg-panel px-1.5 py-0.5 text-2xs text-slate-200 outline-none focus:border-accent"
                 >
                   {[50, 100, 200, 500].map((size) => (
                     <option key={size} value={size}>
@@ -4114,7 +3818,7 @@ export function DevWorkbench({
                       void runTableQuery(conn, next);
                     }
                   }}
-                  className="w-12 rounded border border-slate-700 bg-panel px-1.5 py-0.5 text-center font-mono text-[11px] text-slate-100 outline-none focus:border-accent"
+                  className="w-12 rounded border border-slate-700 bg-panel px-1.5 py-0.5 text-center font-mono text-2xs text-slate-100 outline-none focus:border-accent"
                 />
               </div>
             </div>
@@ -4131,7 +3835,7 @@ export function DevWorkbench({
             ) : tab.structure && tab.structure.columns.length > 0 ? (
               <div className="overflow-hidden rounded-xl border border-slate-800">
                 <table className="w-full border-collapse text-left text-xs">
-                  <thead className="bg-elevated/80 text-[11px] text-slate-300">
+                  <thead className="bg-elevated/80 text-2xs text-slate-300">
                     <tr>
                       <th className="w-10 border-b border-r border-slate-800 px-2.5 py-2 text-center">
                         #
@@ -4152,7 +3856,7 @@ export function DevWorkbench({
                   <tbody className="font-mono">
                     {tab.structure.columns.map((col, idx) => (
                       <tr key={col.name} className="border-b border-slate-800/70 hover:bg-elevated/35">
-                        <td className="border-r border-slate-800/70 px-2.5 py-2 text-center text-[10px] text-slate-500">
+                        <td className="border-r border-slate-800/70 px-2.5 py-2 text-center text-2xs text-slate-500">
                           {idx + 1}
                         </td>
                         <td className="border-r border-slate-800/70 px-3 py-2 font-semibold text-slate-100">
@@ -4163,14 +3867,14 @@ export function DevWorkbench({
                         </td>
                         <td className="border-r border-slate-800/70 px-3 py-2 text-center">
                           {col.isPrimaryKey ? (
-                            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-amber-400">
+                            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-sans text-2xs font-semibold text-amber-400">
                               PK
                             </span>
                           ) : (
                             <span className="text-slate-600">-</span>
                           )}
                         </td>
-                        <td className="border-r border-slate-800/70 px-3 py-2 text-center font-sans text-[11px] text-slate-300">
+                        <td className="border-r border-slate-800/70 px-3 py-2 text-center font-sans text-2xs text-slate-300">
                           {col.nullable ? "是" : "否"}
                         </td>
                         <td className="border-r border-slate-800/70 px-3 py-2 text-slate-300">
@@ -4211,7 +3915,7 @@ export function DevWorkbench({
                   <button
                     type="button"
                     onClick={() => void handleCopyText(tab.structure!.ddl!, "建表 DDL")}
-                    className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-[11px] text-slate-200 hover:bg-elevated"
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs text-slate-200 hover:bg-elevated"
                   >
                     <Copy className="h-3 w-3" />
                     <span>复制 DDL</span>
@@ -4234,35 +3938,31 @@ export function DevWorkbench({
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden bg-panel">
-      {/* 左侧冷瓷底融合连接与对象树侧栏 */}
+      {/* 左侧中性冷瓷融合连接与对象树侧栏 */}
       <aside
         ref={sidebarAsideRef}
         style={{ width: sidebarWidth }}
-        className="flex shrink-0 flex-col bg-canvas/55"
+        className="flex shrink-0 flex-col bg-canvas/35"
       >
         <div className="flex shrink-0 items-center gap-1.5 border-b border-slate-800 p-2.5">
-          <div className="relative min-w-0 flex-1">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
-            <input
-              type="text"
-              value={connQuery}
-              onChange={(e) => setConnQuery(e.target.value)}
-              placeholder="搜索连接、表名或注释"
-              className="w-full rounded-lg border border-slate-800 bg-panel py-1.5 pl-8 pr-2 text-xs text-slate-100 outline-none focus:border-accent"
-            />
-          </div>
-          <button
-            type="button"
+          <SearchInput
+            value={connQuery}
+            onChange={setConnQuery}
+            placeholder="搜索连接、表名或注释"
+            containerClassName="min-w-0 flex-1"
+          />
+          <Button
+            variant="primary"
+            size="sm"
+            icon={<Plus className="h-3.5 w-3.5" />}
             onClick={() => onOpenNewConnection("mysql")}
-            className="inline-flex h-7.5 shrink-0 items-center gap-1 rounded-lg bg-accent px-2.5 text-xs font-semibold text-accent-fg transition hover:bg-accent-hover"
           >
-            <Plus className="h-3.5 w-3.5" />
-            <span>新建</span>
-          </button>
+            新建
+          </Button>
         </div>
 
-        <div className="flex items-center justify-between px-3 py-1.5 text-[11px] text-slate-500">
-          <span>
+        <div className="flex items-center justify-between px-3 py-1.5 text-2xs font-medium text-slate-400">
+          <span className="tabular-nums">
             连接 · {dbConnections.length} · 已连接 {connectedCount}
           </span>
           {connection && connection.kind !== "redis" && openConns[connection.id] && (
@@ -4271,7 +3971,7 @@ export function DevWorkbench({
               title="刷新对象树"
               disabled={testing}
               onClick={() => void loadSchemaForConn(connection, false)}
-              className="rounded p-1 text-slate-400 hover:bg-elevated hover:text-slate-100"
+              className="cursor-pointer rounded p-1 text-slate-400 transition-colors hover:bg-elevated hover:text-slate-100"
             >
               <RefreshCw className={`h-3 w-3 ${testing ? "animate-spin" : ""}`} />
             </button>
@@ -4280,7 +3980,7 @@ export function DevWorkbench({
 
         <div className="flex-1 space-y-1 overflow-y-auto px-2 pb-3 text-xs">
           {dbConnections.length === 0 ? (
-            <div className="mt-4 rounded-xl border border-dashed border-slate-800 bg-elevated/30 px-3 py-6 text-center text-[11px] text-slate-500">
+            <div className="mt-4 rounded-xl border border-slate-800/80 bg-panel/60 px-3 py-6 text-center text-xs text-slate-400">
               点击新建添加连接
             </div>
           ) : (
@@ -4345,7 +4045,7 @@ export function DevWorkbench({
                             </span>
                           )}
                         </div>
-                        <div className="mt-0.5 truncate font-mono text-[10px] text-slate-500">
+                        <div className="mt-0.5 truncate font-mono text-2xs text-slate-500">
                           {conn.host}
                           {conn.port > 0 ? `:${conn.port}` : ""}
                         </div>
@@ -4439,7 +4139,7 @@ export function DevWorkbench({
                                   <Database className="h-3.5 w-3.5 shrink-0 text-amber-500" />
                                   <span>db{dbIdx}</span>
                                 </span>
-                                <span className="text-[11px] tabular-nums text-slate-500">
+                                <span className="text-2xs tabular-nums text-slate-500">
                                   {count ?? (selected ? (redisKeysByConn[conn.id]?.length ?? 0) : 0)}
                                 </span>
                               </button>
@@ -4480,49 +4180,73 @@ export function DevWorkbench({
 
       {/* 右侧主工作区 */}
       {!connection ? (
-        <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-          <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-accent-border bg-accent-soft text-accent">
-            <Database className="h-7 w-7" />
-          </div>
-          <h3 className="text-lg font-bold text-slate-100">数据库工作台</h3>
-          <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-slate-400">
-            {firstDbConn
-              ? "双击左侧连接打开数据库，浏览库表结构与编写查询"
-              : "新建连接，支持 MySQL、PostgreSQL、SQLite 与 Redis"}
-          </p>
-
-          {firstDbConn ? (
-            <div className="mt-5 flex w-full max-w-sm items-center justify-between gap-3 rounded-xl border border-slate-800 bg-surface p-3.5 text-left shadow-sm">
-              <div className="flex min-w-0 items-center gap-3">
-                <ConnectionBrandIcon kind={firstDbConn.kind} size="md" accentColor={firstDbConn.color} />
-                <div className="min-w-0">
-                  <div className="truncate text-sm font-semibold text-slate-100">
-                    {firstDbConn.name}
-                  </div>
-                  <div className="truncate font-mono text-xs text-slate-500">
-                    {firstDbConn.host}
-                    {firstDbConn.port > 0 ? `:${firstDbConn.port}` : ""}
+        <div className="oxi-velvet-stage flex flex-1 flex-col items-center justify-center overflow-y-auto p-8">
+          <EmptyState
+            icon={<Database className="h-6 w-6 text-accent" />}
+            title="数据库工作台"
+            description={
+              firstDbConn
+                ? "双击左侧连接打开数据库，浏览库表结构、行内编辑与执行 SQL 查询"
+                : "支持 MySQL、PostgreSQL、SQLite、Redis 与 MongoDB，写操作均经本地风控复核"
+            }
+            action={
+              !firstDbConn ? (
+                <Button
+                  variant="primary"
+                  size="md"
+                  icon={<Plus className="h-4 w-4" />}
+                  onClick={() => onOpenNewConnection("mysql")}
+                >
+                  新建连接
+                </Button>
+              ) : undefined
+            }
+          >
+            {firstDbConn ? (
+              <div className="oxi-shadow-sm mx-auto flex w-full max-w-sm items-center justify-between gap-3 rounded-xl border border-slate-800 bg-surface p-3.5 text-left">
+                <div className="flex min-w-0 items-center gap-3">
+                  <ConnectionBrandIcon
+                    kind={firstDbConn.kind}
+                    size="md"
+                    accentColor={firstDbConn.color}
+                  />
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-semibold text-slate-100">
+                      {firstDbConn.name}
+                    </div>
+                    <div className="truncate font-mono text-xs text-slate-500">
+                      {firstDbConn.host}
+                      {firstDbConn.port > 0 ? `:${firstDbConn.port}` : ""}
+                    </div>
                   </div>
                 </div>
+                <Button variant="primary" size="sm" onClick={() => void openConnection(firstDbConn)}>
+                  打开 →
+                </Button>
               </div>
-              <button
-                type="button"
-                onClick={() => void openConnection(firstDbConn)}
-                className="shrink-0 rounded-lg bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-fg hover:bg-accent-hover"
-              >
-                打开 →
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => onOpenNewConnection("mysql")}
-              className="mt-5 inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:bg-accent-hover"
-            >
-              <Plus className="h-4 w-4" />
-              <span>新建连接</span>
-            </button>
-          )}
+            ) : (
+              <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+                {(
+                  [
+                    { kind: "mysql", title: "连接 MySQL" },
+                    { kind: "postgres", title: "连接 PostgreSQL" },
+                    { kind: "sqlite", title: "连接 SQLite" },
+                    { kind: "redis", title: "连接 Redis" },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.kind}
+                    type="button"
+                    onClick={() => onOpenNewConnection(item.kind)}
+                    className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-slate-800/90 bg-panel/85 px-3.5 py-1.5 text-xs font-medium text-slate-300 transition-colors duration-150 hover:border-accent-border hover:bg-accent-soft/45 hover:text-slate-100"
+                  >
+                    <ConnectionBrandIcon kind={item.kind} size="sm" />
+                    <span>{item.title}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </EmptyState>
         </div>
       ) : (
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -4541,13 +4265,13 @@ export function DevWorkbench({
                   <span className="truncate text-xs font-bold text-slate-100">
                     {connection.name}
                   </span>
-                  <span className="rounded bg-elevated px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase text-slate-400">
+                  <span className="rounded bg-elevated px-1.5 py-0.5 font-mono text-2xs font-medium uppercase text-slate-400">
                     REDIS
                   </span>
                   {testInfo?.ok && (
                     <span
                       title={testInfo.serverVersion}
-                      className="max-w-36 shrink-0 truncate rounded-full border border-accent-border bg-accent-soft px-2 py-0.5 font-mono text-[10px] font-semibold text-accent"
+                      className="max-w-36 shrink-0 truncate rounded-full border border-accent-border bg-accent-soft px-2 py-0.5 font-mono text-2xs font-semibold text-accent"
                     >
                       {formatCompactServerVersion(testInfo.serverVersion)} · {testInfo.elapsedMs} ms
                     </span>
@@ -4556,7 +4280,7 @@ export function DevWorkbench({
                     aria-label="选择 Redis 逻辑库"
                     value={activeRedisDb}
                     onChange={(e) => void handleSwitchRedisDb(connection, Number(e.target.value))}
-                    className="rounded-md border border-slate-700 bg-panel px-2 py-0.5 font-mono text-[11px] text-slate-200 outline-none focus:border-accent"
+                    className="rounded-md border border-slate-700 bg-panel px-2 py-0.5 font-mono text-2xs text-slate-200 outline-none focus:border-accent"
                   >
                     {REDIS_DB_INDICES.map((idx) => {
                       const cnt = redisKeyspace[idx];
@@ -4643,7 +4367,7 @@ export function DevWorkbench({
                         扫描
                       </button>
                     </div>
-                    <div className="flex items-center justify-between text-[11px] text-slate-500">
+                    <div className="flex items-center justify-between text-2xs text-slate-500">
                       <span>共 {redisKeys.length} 个键</span>
                       <div
                         role="group"
@@ -4654,7 +4378,7 @@ export function DevWorkbench({
                           type="button"
                           title="按冒号命名空间分组展示"
                           onClick={() => setRedisDisplayMode("tree")}
-                          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+                          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs font-medium transition ${
                             redisDisplayMode === "tree"
                               ? "bg-panel text-accent shadow-2xs"
                               : "text-slate-400 hover:text-slate-100"
@@ -4667,7 +4391,7 @@ export function DevWorkbench({
                           type="button"
                           title="平铺列表展示"
                           onClick={() => setRedisDisplayMode("flat")}
-                          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+                          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs font-medium transition ${
                             redisDisplayMode === "flat"
                               ? "bg-panel text-accent shadow-2xs"
                               : "text-slate-400 hover:text-slate-100"
@@ -4699,7 +4423,7 @@ export function DevWorkbench({
                                 .sort((a, b) => a.idx - b.idx);
                               if (others.length === 0) {
                                 return (
-                                  <div className="text-[11px] leading-relaxed text-slate-500">
+                                  <div className="text-2xs leading-relaxed text-slate-500">
                                     整个 Redis 实例当前无数据，可在下方输入{" "}
                                     <code className="rounded bg-elevated px-1 py-0.5 font-mono text-slate-300">
                                       SET demo hello
@@ -4710,7 +4434,7 @@ export function DevWorkbench({
                               }
                               return (
                                 <div className="space-y-1.5">
-                                  <div className="text-[11px] text-slate-400">
+                                  <div className="text-2xs text-slate-400">
                                     检测到其他逻辑库有数据，点击切换：
                                   </div>
                                   <div className="flex flex-wrap justify-center gap-1.5">
@@ -4721,7 +4445,7 @@ export function DevWorkbench({
                                         onClick={() =>
                                           void handleSwitchRedisDb(connection, it.idx)
                                         }
-                                        className="rounded-md border border-accent-border bg-accent-soft px-2 py-0.5 font-mono text-[11px] font-medium text-accent hover:brightness-95"
+                                        className="rounded-md border border-accent-border bg-accent-soft px-2 py-0.5 font-mono text-2xs font-medium text-accent hover:brightness-95"
                                       >
                                         db{it.idx} ({it.cnt})
                                       </button>
@@ -4771,7 +4495,7 @@ export function DevWorkbench({
                                         {node.label}
                                       </span>
                                     </span>
-                                    <span className="shrink-0 rounded-full bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-slate-500">
+                                    <span className="shrink-0 rounded-full bg-elevated px-1.5 py-0.5 font-mono text-2xs text-slate-500">
                                       {node.keyCount}
                                     </span>
                                   </button>
@@ -4897,7 +4621,7 @@ export function DevWorkbench({
                                 {selectedRedisKey.key}
                               </span>
                               <span
-                                className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase ${
+                                className={`rounded px-1.5 py-0.5 font-mono text-2xs font-semibold uppercase ${
                                   REDIS_TYPE_BADGE[selectedRedisKey.keyType] ??
                                   "bg-elevated text-slate-400"
                                 }`}
@@ -4906,7 +4630,7 @@ export function DevWorkbench({
                               </span>
                               {formatBadge && (
                                 <span
-                                  className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${formatBadge.cls}`}
+                                  className={`rounded px-1.5 py-0.5 text-2xs font-semibold ${formatBadge.cls}`}
                                 >
                                   {formatBadge.label}
                                 </span>
@@ -4917,7 +4641,7 @@ export function DevWorkbench({
                                   <div
                                     role="group"
                                     aria-label="Redis 键值视图切换"
-                                    className="inline-flex rounded-lg border border-slate-800 bg-elevated/70 p-0.5 text-[11px]"
+                                    className="inline-flex rounded-lg border border-slate-800 bg-elevated/70 p-0.5 text-2xs"
                                   >
                                     {hasDecoded && (
                                       <button
@@ -4963,7 +4687,7 @@ export function DevWorkbench({
                                 <button
                                   type="button"
                                   onClick={() => void handleCopyText(displayText, "键值内容")}
-                                  className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-[11px] text-slate-300 hover:bg-elevated hover:text-slate-100"
+                                  className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs text-slate-300 hover:bg-elevated hover:text-slate-100"
                                 >
                                   <Copy className="h-3 w-3" />
                                   <span>复制</span>
@@ -4982,7 +4706,7 @@ export function DevWorkbench({
                                         detail: selectedRedisKey,
                                       });
                                     }}
-                                    className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-[11px] text-slate-300 hover:bg-elevated hover:text-slate-100"
+                                    className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs text-slate-300 hover:bg-elevated hover:text-slate-100"
                                   >
                                     <Pencil className="h-3 w-3" />
                                     <span>编辑</span>
@@ -4997,12 +4721,12 @@ export function DevWorkbench({
                                       selectedRedisKey.key,
                                     )
                                   }
-                                  className="inline-flex items-center gap-1 rounded-md border border-red-500/35 bg-red-500/10 px-2 py-0.5 text-[11px] text-red-400 hover:bg-red-500/20"
+                                  className="inline-flex items-center gap-1 rounded-md border border-red-500/35 bg-red-500/10 px-2 py-0.5 text-2xs text-red-400 hover:bg-red-500/20"
                                 >
                                   <Trash2 className="h-3 w-3" />
                                   <span>删除</span>
                                 </button>
-                                <span className="font-mono text-[11px] text-slate-500">
+                                <span className="font-mono text-2xs text-slate-500">
                                   TTL：
                                   {selectedRedisKey.ttlSecs === -1
                                     ? "永不过期"
@@ -5032,7 +4756,7 @@ export function DevWorkbench({
                               type="button"
                               disabled={runningRedisCmd}
                               onClick={() => void handleRunRedisCmd(cmd)}
-                              className="rounded-lg border border-slate-800 bg-panel px-2.5 py-1 font-mono text-[11px] text-slate-300 transition hover:border-accent-border hover:text-accent disabled:opacity-50"
+                              className="rounded-lg border border-slate-800 bg-panel px-2.5 py-1 font-mono text-2xs text-slate-300 transition hover:border-accent-border hover:text-accent disabled:opacity-50"
                             >
                               {cmd}
                             </button>
@@ -5066,7 +4790,7 @@ export function DevWorkbench({
                       </button>
                     </div>
                     {redisCmdResult && (
-                      <pre className="mt-2 max-h-36 overflow-auto rounded-xl border border-slate-800 bg-code p-2.5 font-mono text-[11px] text-accent">
+                      <pre className="mt-2 max-h-36 overflow-auto rounded-xl border border-slate-800 bg-code p-2.5 font-mono text-2xs text-accent">
                         {`[${redisCmdResult.elapsedMs} ms]\n${
                           typeof redisCmdResult.output === "string"
                             ? redisCmdResult.output
@@ -5130,7 +4854,7 @@ export function DevWorkbench({
                   </button>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-1.5 py-1 pr-1 text-[11px]">
+                <div className="flex shrink-0 items-center gap-1.5 py-1 pr-1 text-2xs">
                   <span
                     className="h-2 w-2 shrink-0 rounded-full"
                     title={testInfo?.ok ? "已连接" : "未连接"}
@@ -5144,7 +4868,7 @@ export function DevWorkbench({
                   {testInfo?.ok && (
                     <span
                       title={testInfo.serverVersion}
-                      className="max-w-28 shrink-0 truncate rounded bg-accent-soft px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent"
+                      className="max-w-28 shrink-0 truncate rounded bg-accent-soft px-1.5 py-0.5 font-mono text-2xs font-semibold text-accent"
                     >
                       {formatCompactServerVersion(testInfo.serverVersion)}
                     </span>
@@ -5162,7 +4886,7 @@ export function DevWorkbench({
                           }))
                         }
                         aria-label="选择当前数据库"
-                        className="max-w-36 truncate rounded-md border border-slate-700 bg-panel px-2 py-0.5 font-mono text-[11px] text-slate-200 outline-none focus:border-accent"
+                        className="max-w-36 truncate rounded-md border border-slate-700 bg-panel px-2 py-0.5 font-mono text-2xs text-slate-200 outline-none focus:border-accent"
                       >
                         <option value="">默认库</option>
                         {currentSchema.databases.map((d) => (
@@ -5182,14 +4906,14 @@ export function DevWorkbench({
                           }))
                         }
                         placeholder="当前库名"
-                        className="w-24 rounded-md border border-slate-700 bg-panel px-2 py-0.5 font-mono text-[11px] text-slate-200 outline-none focus:border-accent"
+                        className="w-24 rounded-md border border-slate-700 bg-panel px-2 py-0.5 font-mono text-2xs text-slate-200 outline-none focus:border-accent"
                       />
                     ))}
                   <button
                     type="button"
                     disabled={testing}
                     onClick={() => void openConnection(connection)}
-                    className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-[11px] font-medium text-slate-300 transition hover:bg-elevated hover:text-slate-100 disabled:opacity-50"
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs font-medium text-slate-300 transition hover:bg-elevated hover:text-slate-100 disabled:opacity-50"
                   >
                     <PlugZap className="h-3 w-3" />
                     {testing ? "探测中..." : "测试连接"}
@@ -5310,15 +5034,15 @@ export function DevWorkbench({
                         <History className="h-3.5 w-3.5 text-slate-400" />
                         <span>历史</span>
                         {sqlHistoryList.length > 0 && (
-                          <span className="rounded-full bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                          <span className="rounded-full bg-elevated px-1.5 py-0.5 font-mono text-2xs text-slate-400">
                             {sqlHistoryList.length}
                           </span>
                         )}
                       </button>
                     </div>
 
-                    <span className="hidden items-center gap-1 text-[11px] text-slate-500 sm:inline-flex">
-                      <kbd className="rounded bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-slate-500">
+                    <span className="hidden items-center gap-1 text-2xs text-slate-500 sm:inline-flex">
+                      <kbd className="rounded bg-elevated px-1.5 py-0.5 font-mono text-2xs text-slate-500">
                         Ctrl+Enter
                       </kbd>
                       <span>执行选中或全文</span>
@@ -5423,7 +5147,7 @@ export function DevWorkbench({
                           aria-label="SQL 自动补全建议"
                           className="absolute bottom-2 left-3 z-20 flex flex-wrap items-center gap-1 rounded-lg border border-slate-700 bg-surface px-2 py-1 shadow-lg"
                         >
-                          <span className="mr-1 text-[10px] text-slate-500">Tab 补全：</span>
+                          <span className="mr-1 text-2xs text-slate-500">Tab 补全：</span>
                           {completionInfo.items.map((item) => (
                             <button
                               key={item}
@@ -5432,7 +5156,7 @@ export function DevWorkbench({
                                 e.preventDefault();
                                 applyCompletion(item);
                               }}
-                              className="rounded bg-elevated px-1.5 py-0.5 font-mono text-[11px] text-slate-200 hover:bg-accent-soft hover:text-accent"
+                              className="rounded bg-elevated px-1.5 py-0.5 font-mono text-2xs text-slate-200 hover:bg-accent-soft hover:text-accent"
                             >
                               {item}
                             </button>
@@ -5467,7 +5191,7 @@ export function DevWorkbench({
                   <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-panel">
                     {queryResult ? (
                       <>
-                        <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-elevated/40 px-4 py-1.5 text-[11px] text-slate-400">
+                        <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-elevated/40 px-4 py-1.5 text-2xs text-slate-400">
                           <span className="inline-flex items-center gap-2">
                             <Table2 className="h-3.5 w-3.5 text-accent" />
                             <span>
@@ -5482,7 +5206,7 @@ export function DevWorkbench({
                               <button
                                 type="button"
                                 onClick={() => exportResultCsv(queryResult, "oxihelm_query")}
-                                className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-[10px] font-medium text-slate-300 hover:bg-elevated"
+                                className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs font-medium text-slate-300 hover:bg-elevated"
                               >
                                 <Download className="h-3 w-3" />
                                 CSV
@@ -5490,7 +5214,7 @@ export function DevWorkbench({
                               <button
                                 type="button"
                                 onClick={() => exportResultJson(queryResult, "oxihelm_query")}
-                                className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-[10px] font-medium text-slate-300 hover:bg-elevated"
+                                className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs font-medium text-slate-300 hover:bg-elevated"
                               >
                                 <Download className="h-3 w-3" />
                                 JSON
@@ -5514,7 +5238,7 @@ export function DevWorkbench({
                                 <tbody>
                                   <tr className="bg-panel">
                                     <td className="px-4 py-3">
-                                      <span className="rounded-full border border-accent-border bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent">
+                                      <span className="rounded-full border border-accent-border bg-accent-soft px-2.5 py-0.5 text-2xs font-semibold text-accent">
                                         执行成功
                                       </span>
                                     </td>
@@ -5535,7 +5259,7 @@ export function DevWorkbench({
                         ) : (
                           <div className="flex-1 overflow-auto">
                             <table className="w-full border-collapse text-left font-mono text-xs">
-                              <thead className="sticky top-0 bg-elevated/85 text-[11px] text-slate-200">
+                              <thead className="sticky top-0 bg-elevated/85 text-2xs text-slate-200">
                                 <tr>
                                   <th className="w-10 border-b border-r border-slate-800 px-2.5 py-2 text-center text-slate-500">
                                     #
@@ -5567,7 +5291,7 @@ export function DevWorkbench({
                                     key={rIdx}
                                     className="border-b border-slate-800/70 transition hover:bg-accent-soft/35"
                                   >
-                                    <td className="border-r border-slate-800/70 bg-elevated/30 px-2 py-1.5 text-center text-[10px] text-slate-500">
+                                    <td className="border-r border-slate-800/70 bg-elevated/30 px-2 py-1.5 text-center text-2xs text-slate-500">
                                       {rIdx + 1}
                                     </td>
                                     {row.map((cell, cIdx) => {
@@ -5579,7 +5303,7 @@ export function DevWorkbench({
                                           title={isNull ? "NULL" : formatCellValue(cell)}
                                         >
                                           {isNull ? (
-                                            <span className="rounded bg-elevated px-1.5 py-0.5 text-[10px] italic text-slate-500">
+                                            <span className="rounded bg-elevated px-1.5 py-0.5 text-2xs italic text-slate-500">
                                               NULL
                                             </span>
                                           ) : (
@@ -5753,7 +5477,7 @@ export function DevWorkbench({
                 <h3 className="text-sm font-bold text-slate-100">
                   SQL 查询历史 · {connection.name}
                 </h3>
-                <span className="rounded-full bg-elevated px-2 py-0.5 font-mono text-[10px] text-slate-400">
+                <span className="rounded-full bg-elevated px-2 py-0.5 font-mono text-2xs text-slate-400">
                   {sqlHistoryList.length} 条
                 </span>
               </div>
@@ -5762,7 +5486,7 @@ export function DevWorkbench({
                   <button
                     type="button"
                     onClick={() => setSqlHistoryList(clearSqlHistory(connection.id))}
-                    className="rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-[11px] font-medium text-red-400 hover:bg-red-500/20"
+                    className="rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-2xs font-medium text-red-400 hover:bg-red-500/20"
                   >
                     清空历史
                   </button>
@@ -5813,10 +5537,10 @@ export function DevWorkbench({
                     key={item.id}
                     className="rounded-xl border border-slate-800 bg-panel p-3 text-xs"
                   >
-                    <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-2xs">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span
-                          className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                          className={`rounded px-1.5 py-0.5 text-2xs font-semibold ${
                             item.ok
                               ? "bg-emerald-500/15 text-emerald-400"
                               : "bg-red-500/15 text-red-400"
@@ -5825,7 +5549,7 @@ export function DevWorkbench({
                           {item.ok ? "成功" : "失败"}
                         </span>
                         {item.database && (
-                          <span className="rounded bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                          <span className="rounded bg-elevated px-1.5 py-0.5 font-mono text-2xs text-slate-400">
                             {item.database}
                           </span>
                         )}
@@ -5853,7 +5577,7 @@ export function DevWorkbench({
                             }
                             setSqlHistoryOpen(false);
                           }}
-                          className="rounded-md border border-accent-border bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent hover:brightness-95"
+                          className="rounded-md border border-accent-border bg-accent-soft px-2 py-0.5 text-2xs font-medium text-accent hover:brightness-95"
                         >
                           填入编辑器
                         </button>
@@ -5863,7 +5587,7 @@ export function DevWorkbench({
                             handleNewQueryTab(item.sql);
                             setSqlHistoryOpen(false);
                           }}
-                          className="rounded-md border border-slate-700 bg-surface px-2 py-0.5 text-[11px] text-slate-300 hover:bg-elevated"
+                          className="rounded-md border border-slate-700 bg-surface px-2 py-0.5 text-2xs text-slate-300 hover:bg-elevated"
                         >
                           新标签
                         </button>
@@ -5879,11 +5603,11 @@ export function DevWorkbench({
                         </button>
                       </div>
                     </div>
-                    <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-elevated/40 p-2 font-mono text-[11px] text-slate-200">
+                    <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-elevated/40 p-2 font-mono text-2xs text-slate-200">
                       {item.sql}
                     </pre>
                     {item.errorMsg && (
-                      <div className="mt-1 text-[11px] text-red-400">{item.errorMsg}</div>
+                      <div className="mt-1 text-2xs text-red-400">{item.errorMsg}</div>
                     )}
                   </div>
                 ));

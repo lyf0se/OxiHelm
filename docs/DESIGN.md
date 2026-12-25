@@ -17,43 +17,64 @@
 ### 3. 轻量与响应速度优先
 - 基于 Tauri 2 复用系统原生 WebView，Windows 安装包仅约 5–8 MB。
 - 所有耗时 I/O（网络流式下载、大目录卸载、原生文件/目录对话框、SSH/数据库异步查询）均运行于异步任务或独立线程，绝不阻塞 UI 主线程。
-- 图标资源全部离线内置（42 款官方开源品牌图标），零外部 CDN 依赖。
-
-### 4. 清晰克制的交互细节
-- 采用 **OxiHelm Studio** 语义色令牌设计（`canvas` / `panel` / `surface` / `elevated` / `code` / `accent` / `accent-fg`），在浅色、暖白、深海与极夜多套主题下均保持充足对比度。
-- 全局弹窗统一使用 `ModalBackdrop`，避免鼠标拖拽选字划出边框导致弹窗误关。
-- 后台任务（如下载与解压）非阻塞运行，在卡片与表格行内提供实时字节进度、瞬时速率（`tabular-nums`）与一键取消。
-- 全局操作反馈 Toast 固定在窗口正上方居中位置，避免遮挡主要操作区。
+- 图标与字体全部本地离线优先（42 款内置开源品牌图标 + 系统字体栈），零外部 CDN 依赖。
 
 ---
 
-## 二、视觉与导航架构
+## 二、设计系统：Graphite & Signal v2
+
+### 1. 配色与中性色体系（`apps/desktop/src/index.css` & `lib/theme.ts`）
+- **中性色先行**：
+  - `clean-light`（默认浅色）：干净的中性冷灰画布（`#f3f4f6`）+ 纯白工作面（`#ffffff`）+ 柔和冷雾侧栏，彻底去除过蓝底色。
+  - `warm-paper`（暖白护眼）：温润暖石中性色阶（`#f5f3ee` / `#fcfbf8`），适合长时间阅读。
+  - `charcoal-emerald`（默认暗色）：建筑感石墨黑（`#0c0d10` / `#13151a` / `#181b22`），校准 400–600 灰阶满足 WCAG AA 对比度。
+  - `midnight-blue`（极夜科技蓝）：深邃冷炭蓝（`#0a0e18` / `#101624`）。
+- **语义令牌**：
+  - 表面层级：`canvas` → `panel` → `surface` → `elevated` → `code`，层次优先由明度差承担而非满屏 1px 嵌套边框。
+  - 前景与细线：`fg` / `fg-muted` / `fg-subtle` / `line` / `line-strong`。
+  - 信号强调色：`accent` / `accent-hover` / `accent-soft` / `accent-border` / `accent-fg` / `accent-ring`，支持 12 种预设与自定义色值，仅用于主操作、左侧 3px 激活指示条与键盘焦点环。
+  - 语义状态：`success` / `warning` / `danger` / `info` 及对应 `-soft` 背景。
+
+### 2. 字阶与动效规范
+- **字阶收敛**：消除 10px 超小字与魔法像素字号，收敛为标准字阶 `text-2xs`（11px）/ `text-xs`（12px）/ `text-ui-sm`（13px）/ `text-sm`（14px）/ `text-ui-base`（15px）与 `text-ui-title`（18px）。所有统计计数、端口与速率统一使用 `tabular-nums`。
+- **克制动效**：统一缓动 `--oxi-ease: cubic-bezier(0.22, 1, 0.36, 1)`，过渡显式声明属性（禁止 `transition-all`），完整响应 `prefers-reduced-motion: reduce`。
+- **全局键盘焦点环**：仅在 `:focus-visible` 时呈现 2px 强调色焦点环，确保键盘导航清晰可见且不干扰鼠标点击。
+
+### 3. 基础组件库与模块架构
+- **UI 基础组件库（`apps/desktop/src/components/ui/`）**：
+  - `Button` / `IconButton`、`Input` / `SearchInput`、`SegmentedControl`、`Switch`、`Badge` / `Kbd`、`EmptyState`、`PanelHeader`、`ResizeHandle`、`ToastStack`。
+- **应用外壳（`apps/desktop/src/app/` & `hooks/`）**：
+  - `AppShell`、`NavRail`（220px 展开式分组工作空间侧边栏，支持一键折叠为 66px，内置搜索条、连接计数与保险库状态卡，锁定态自动禁用导航）、`TopNav`（48px 单行顶栏）、`CommandPalette`（三分组键盘优先 `Ctrl+K` 面板，支持 `↑↓`/`Enter`/`Esc`）、`useThemePrefs`、`useAutoLock`、`useToast`（支持四语义堆叠通知）。
+- **弹窗防误关**：全局弹窗统一基于 `ModalBackdrop`，防止拖选文字划出边框误关弹窗。
+
+---
+
+## 三、视觉与导航架构
 
 ```mermaid
 flowchart LR
-    Top["顶栏：6 大一级工作台 + 全局命令面板 (Ctrl+K) + 保险库锁"]
-    Top --> Home["首页总览"]
-    Top --> Dev["开发工作台\n(DB / Redis / SQL)"]
-    Top --> Ops["运维中枢\n(SSH / SFTP / Docker / 网站 / SSL / 监控 / 穿透)"]
-    Top --> Test["测试实验室\n(抓包 / API / 压测 / 用例)"]
-    Top --> Svc["软件服务\n(39 款目录 / 4 标签管理 / 托管进程)"]
-    Top --> Tool["离线工具箱\n(端口 / 2FA / 编码 / 网络 / 微信多开)"]
-    Top --> Set["设置\n(主题 / 备份 / 轮换 / 审计 / MCP / 更新)"]
+    Shell["精工外壳：220px 可折叠分组侧栏 / 48px 无盒下划线顶栏 + Ctrl+K 三分组命令面板"]
+    Shell --> Home["首页工作台\n(极简无框连接池 + 单一焦点居中沉浸式 AI 主画布)"]
+    Shell --> Dev["开发工作台\n(DB / Redis / SQL / 表行内编辑)"]
+    Shell --> Ops["运维中枢\n(SSH / SFTP / Docker / 网站 / SSL / 监控 / 穿透)"]
+    Shell --> Test["测试实验室\n(API / MITM 抓包 / 并发压测 / 自动化用例)"]
+    Shell --> Svc["软件服务\n(39 款目录 / 并发探测 / 托管进程)"]
+    Shell --> Tool["离线工具箱\n(2×3 分类目录 / 端口 / 2FA / 编码 / 网络)"]
+    Shell --> Set["设置\n(左侧 224px 纵向分组导航 / 外观 / 备份 / 审计 / MCP / 更新)"]
 ```
 
-- **导航坞**：支持顶部/侧边布局切换，与明暗主题无缝融合。
-- **快捷键**：`Ctrl+K` 快速打开全局搜索与连接跳转面板。
+- **导航布局**：支持「侧边导航」与「顶部导航」一键切换，无缝适配全部明暗主题。
+- **键盘优先**：`Ctrl+K` 随时唤起命令面板，支持在「工作台模块 / 已加密连接 / 快捷操作」三组间使用 `↑↓` 与 `Enter` 快速跳转或切换主题与布局。
 - **AI 助手抽屉**：全局按需呼出，支持对接 DeepSeek / OpenAI / 通义千问 / Ollama / 任意 OpenAI 兼容端点，执行建议命令前强制弹出 L0/L1/L2 风控复核。
 
 ---
 
-## 三、版本演进路线
+## 四、版本演进路线
 
-### 已发布 — `v0.1.0`
+### 已发布 — `v0.1.0` – `v0.1.5`
 - 零知识加密保险库（`Argon2id + AES-256-GCM + AAD`）、主密码原子轮换、闲置自动锁定、`.oxhvault` E2EE 备份恢复与脱敏审计日志。
 - 14 种连接类型、开发工作台、运维六大子模块、测试实验室四步闭环、39 款本地软件服务与 30 款 Windows 便携包流式直装、离线工具箱。
-- 统一 CLI `oxh` 与默认只读 `oxihelm-mcp` Server。
-- Windows / macOS / Linux 三端 GitHub Actions CI 与 Release 流水线。
+- 统一 CLI `oxh` 与默认只读 `oxihelm-mcp` Server；Graphite & Signal v2 设计系统与基础 UI 组件库。
 
 ### 规划中（后续版本）
 - **macOS 与 Linux 官方签名安装包**：在对应 CI Runner 完成原生签名与公证发布。
@@ -63,7 +84,7 @@ flowchart LR
 
 ---
 
-## 四、相关文档
+## 五、相关文档
 
 - [产品总览（README.md）](../README.md)
 - [系统架构与密码学规格（ARCHITECTURE.md）](ARCHITECTURE.md)

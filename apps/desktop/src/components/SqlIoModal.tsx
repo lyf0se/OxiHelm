@@ -221,7 +221,7 @@ export function SqlIoModal({
               <h3 className="text-sm font-bold text-slate-100">
                 {mode === "dump" ? "导出 SQL 转储文件" : "流式导入 SQL 脚本"}
               </h3>
-              <p className="font-mono text-[11px] text-slate-500">
+              <p className="font-mono text-2xs text-slate-500">
                 {connection.name} · {database || "main"}
               </p>
             </div>
@@ -275,7 +275,7 @@ export function SqlIoModal({
                     导出范围（未勾选时默认导出当前库全部基础表）
                   </span>
                   {availableTables.length > 0 && (
-                    <div className="flex items-center gap-2 text-[11px]">
+                    <div className="flex items-center gap-2 text-2xs">
                       <button
                         type="button"
                         onClick={() => setSelectedTables([...availableTables])}
@@ -309,7 +309,7 @@ export function SqlIoModal({
                                 : [...prev, tbl],
                             )
                           }
-                          className={`rounded-md border px-2 py-0.5 font-mono text-[11px] transition ${
+                          className={`rounded-md border px-2 py-0.5 font-mono text-2xs transition ${
                             active
                               ? "border-accent bg-accent-soft font-semibold text-accent"
                               : "border-slate-700 bg-surface text-slate-300 hover:bg-elevated"
@@ -369,7 +369,7 @@ export function SqlIoModal({
                 />
                 <span>遇到单条 SQL 报错时继续执行后续语句（记录前 20 条错误）</span>
               </label>
-              <p className="text-[11px] text-slate-500">
+              <p className="text-2xs text-slate-500">
                 采用常数内存流式切分（支持注释、MySQL `DELIMITER` 与 PostgreSQL `$$`），执行前强制经服务端安全风控复核。
               </p>
             </div>
@@ -377,7 +377,7 @@ export function SqlIoModal({
 
           {running && (
             <div className="space-y-1.5 rounded-xl border border-accent-border bg-accent-soft/35 p-3">
-              <div className="flex items-center justify-between text-[11px] text-slate-200">
+              <div className="flex items-center justify-between text-2xs text-slate-200">
                 <span className="inline-flex items-center gap-1.5">
                   <RefreshCw className="h-3.5 w-3.5 animate-spin text-accent" />
                   <span>{progress?.message ?? "正在处理中..."}</span>
@@ -386,7 +386,7 @@ export function SqlIoModal({
               </div>
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-elevated">
                 <div
-                  className="h-full rounded-full bg-accent transition-all duration-200"
+                  className="h-full rounded-full bg-accent transition-[width] duration-200"
                   style={{ width: `${Math.max(4, percent)}%` }}
                 />
               </div>
@@ -400,9 +400,9 @@ export function SqlIoModal({
           )}
 
           {errorDetails.length > 0 && (
-            <div className="space-y-1 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-[11px] text-amber-300">
+            <div className="space-y-1 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-2xs text-amber-300">
               <div className="font-semibold">导入完成，以下语句执行失败：</div>
-              <div className="max-h-32 space-y-1 overflow-y-auto font-mono text-[10px]">
+              <div className="max-h-32 space-y-1 overflow-y-auto font-mono text-2xs">
                 {errorDetails.map((d, i) => (
                   <div key={i}>{d}</div>
                 ))}

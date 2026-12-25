@@ -34,6 +34,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { RiskConfirmModal } from "../components/RiskConfirmModal";
+import { PanelHeader, SearchInput } from "../components/ui";
 import { oxiBridge } from "../lib/bridge";
 import { AddressGenPanel } from "./toolbox/AddressGenPanel";
 import {
@@ -319,35 +320,26 @@ export function ToolboxWorkbench({ isActive = true, onNotify }: ToolboxWorkbench
 
   return (
     <div className="relative flex min-h-0 flex-1 overflow-hidden bg-panel">
-      {/* 左侧冷瓷底分类矩阵 + 扁平工具清单 */}
+      {/* 左侧中性冷瓷分类矩阵 + 扁平工具清单 */}
       {sidebarOpen && (
         <aside
           aria-label="工具箱目录"
-          className="flex w-64 shrink-0 flex-col border-r border-slate-800 bg-canvas/55"
+          className="flex w-[268px] shrink-0 flex-col border-r border-slate-800 bg-canvas/35"
         >
-          <div className="flex items-center justify-between px-4 pt-4 pb-2.5">
-            <div className="flex items-center gap-2">
-              <Wrench className="h-4.5 w-4.5 text-accent" />
-              <span className="text-base font-bold text-slate-100">工具箱</span>
-            </div>
-            <span className="rounded-md bg-panel px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-slate-500 ring-1 ring-slate-800/80">
-              {TOOL_GROUPS.reduce((acc, g) => acc + g.items.length, 0)}
-            </span>
-          </div>
+          <PanelHeader
+            title="工具箱"
+            icon={<Wrench className="h-4 w-4" />}
+            count={TOOL_GROUPS.reduce((acc, g) => acc + g.items.length, 0)}
+          />
 
-          <div className="space-y-3 border-b border-slate-800 px-3 pb-3">
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
-              <input
-                type="text"
-                value={treeQuery}
-                onChange={(e) => setTreeQuery(e.target.value)}
-                placeholder="搜索工具名称"
-                className="w-full rounded-lg border border-slate-800 bg-panel py-1.5 pl-9 pr-3 text-sm text-slate-100 outline-none focus:border-accent"
-              />
-            </div>
+          <div className="space-y-2.5 border-b border-slate-800 px-3 pb-3">
+            <SearchInput
+              value={treeQuery}
+              onChange={setTreeQuery}
+              placeholder="搜索工具名称"
+            />
 
-            {/* 2×3 紧凑分类药丸矩阵 */}
+            {/* 2×3 舒展分类矩阵（文字与计数留足呼吸间距） */}
             <div className="grid grid-cols-2 gap-1.5">
               {TOOL_GROUPS.map((group) => {
                 const active = !hasQuery && activeGroupId === group.id;
@@ -361,7 +353,7 @@ export function ToolboxWorkbench({ isActive = true, onNotify }: ToolboxWorkbench
                       setTreeQuery("");
                       setActiveGroupId(group.id);
                     }}
-                    className={`flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                    className={`flex cursor-pointer items-center justify-between gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors duration-150 ${
                       active
                         ? "bg-accent font-semibold text-accent-fg shadow-2xs"
                         : "bg-panel text-slate-400 ring-1 ring-slate-800/80 hover:text-slate-100"
@@ -370,7 +362,7 @@ export function ToolboxWorkbench({ isActive = true, onNotify }: ToolboxWorkbench
                     <span className="truncate">{group.label}</span>
                     <span
                       aria-hidden="true"
-                      className={`font-mono text-[10px] tabular-nums ${
+                      className={`shrink-0 font-mono text-2xs tabular-nums ${
                         active ? "text-white/80" : "text-slate-500"
                       }`}
                     >

@@ -1,16 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FitAddon } from "@xterm/addon-fit";
-import { Terminal } from "@xterm/xterm";
-import "@xterm/xterm/css/xterm.css";
 import {
   Activity,
   ArrowUp,
   Box,
-  CheckSquare,
-  ClipboardPaste,
   Copy,
   Download,
-  Eraser,
   FileText,
   Folder,
   FolderOpen,
@@ -19,7 +13,6 @@ import {
   Globe2,
   HardDrive,
   Link2,
-  Maximize2,
   Pause,
   Pencil,
   Play,
@@ -27,7 +20,6 @@ import {
   Plus,
   RefreshCw,
   Save,
-  Search,
   Server,
   ShieldCheck,
   Terminal as TerminalIcon,
@@ -38,18 +30,22 @@ import {
 import { ModalBackdrop } from "../components/ModalBackdrop";
 import { RiskConfirmModal } from "../components/RiskConfirmModal";
 import { ConnectionBrandIcon } from "../components/SoftwareBrandIcon";
+import { Button, EmptyState, SearchInput } from "../components/ui";
 import { oxiBridge } from "../lib/bridge";
-import { LAYOUT_RESIZE_END_EVENT, startPanelResizeDrag } from "../lib/resizeDrag";
-import { extractTerminalCwd, inferDefaultHomeDir } from "../lib/termCwd";
-import {
-  THEME_CHANGE_EVENT,
-  getTerminalTheme,
-  loadSavedTheme,
-  type ThemeDefinition,
-} from "../lib/theme";
+import { startPanelResizeDrag } from "../lib/resizeDrag";
+import { inferDefaultHomeDir } from "../lib/termCwd";
 import { DockerPanel } from "./DockerPanel";
+import {
+  formatBytes,
+  formatUptimeZh,
+  isSshCompatible,
+  parentPath,
+  type OpsMode,
+  type TerminalTab,
+} from "./ops/helpers";
 import { IntranetTunnelPanel } from "./ops/IntranetTunnelPanel";
 import { SiteDeployPanel } from "./ops/SiteDeployPanel";
+import { SshTerminalPane, TERM_SHORTCUTS } from "./ops/SshTerminalPane";
 import { SslCertPanel } from "./ops/SslCertPanel";
 import { WebMonitorPanel } from "./ops/WebMonitorPanel";
 import type {
@@ -71,23 +67,6 @@ const OPS_KIND_BADGE: Record<string, string> = {
   serial: "串口",
 };
 
-function isSshCompatible(kind: ConnectionKind): boolean {
-  return kind === "ssh" || kind === "ssh_tunnel";
-}
-
-type OpsMode = "ssh" | "docker" | "sites" | "ssl" | "monitor" | "tunnel";
-
-const IS_MAC_PLATFORM =
-  typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent);
-
-const TERM_SHORTCUTS = {
-  copy: IS_MAC_PLATFORM ? "⌘⇧C" : "Ctrl+Shift+C",
-  paste: IS_MAC_PLATFORM ? "⌘⇧V" : "Ctrl+Shift+V",
-  selectAll: IS_MAC_PLATFORM ? "⌘⇧A" : "Ctrl+Shift+A",
-  clear: IS_MAC_PLATFORM ? "⌘K / Ctrl+L" : "Ctrl+L",
-  newTab: IS_MAC_PLATFORM ? "⌘⇧T" : "Ctrl+Shift+T",
-};
-
 interface OpsWorkbenchProps {
   isActive?: boolean;
   connections: ConnectionSummary[];
@@ -98,478 +77,6 @@ interface OpsWorkbenchProps {
   onEditConnection: (conn: ConnectionSummary) => void;
   onDeleteConnection: (conn: ConnectionSummary) => void;
   onNotify: (msg: string) => void;
-}
-
-interface TerminalTab {
-  sessionId: string;
-  connectionId: string;
-  label: string;
-  closedReason?: string;
-}
-
-interface TerminalContextMenuState {
-  x: number;
-  y: number;
-  hasSelection: boolean;
-}
-
-/**
- * 单个 xterm.js 终端渲染窗格：订阅 Rust russh 输出事件、拦截网页默认右键菜单并绑定常用终端快捷键。
- */
-function SshTerminalPane({
-  sessionId,
-  active,
-  homeDir,
-  onCwdDetected,
-  onClosed,
-  onNotify,
-  onNewTerminal,
-}: {
-  sessionId: string;
-  active: boolean;
-  homeDir?: string;
-  onCwdDetected?: (cwd: string) => void;
-  onClosed: (reason: string) => void;
-  onNotify: (msg: string) => void;
-  onNewTerminal: () => void;
-}) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const fitRef = useRef<FitAddon | null>(null);
-  const termRef = useRef<Terminal | null>(null);
-  const menuRef = useRef<HTMLDivElement | null>(null);
-  const resizeTimerRef = useRef<number | null>(null);
-  const activeRef = useRef(active);
-  activeRef.current = active;
-  const homeDirRef = useRef(homeDir);
-  homeDirRef.current = homeDir;
-  const onCwdDetectedRef = useRef(onCwdDetected);
-  onCwdDetectedRef.current = onCwdDetected;
-  const lastCwdRef = useRef<string | null>(null);
-  // 记录最近一次实际下发的终端尺寸，避免切换可见性时无意义重复发送 SIGWINCH 导致 bash 重绘提示符
-  const lastSentSizeRef = useRef<{ cols: number; rows: number } | null>({ cols: 100, rows: 28 });
-  const [contextMenu, setContextMenu] = useState<TerminalContextMenuState | null>(null);
-
-  // 用 ref 持有最新回调，防止父组件重渲染（如 Toast 自动消失或切页）触发终端销毁重建而清空内容
-  const onClosedRef = useRef(onClosed);
-  onClosedRef.current = onClosed;
-  const onNotifyRef = useRef(onNotify);
-  onNotifyRef.current = onNotify;
-  const onNewTerminalRef = useRef(onNewTerminal);
-  onNewTerminalRef.current = onNewTerminal;
-
-  const copySelection = useCallback(async () => {
-    const term = termRef.current;
-    if (!term) return;
-    const selected = typeof term.getSelection === "function" ? term.getSelection() : "";
-    if (!selected) {
-      onNotifyRef.current("当前未选中任何文本");
-      return;
-    }
-    try {
-      await navigator.clipboard.writeText(selected);
-      term.clearSelection?.();
-      onNotifyRef.current("已复制选中文本");
-    } catch {
-      onNotifyRef.current("复制失败，请检查系统剪贴板权限");
-    }
-  }, []);
-
-  const pasteClipboard = useCallback(async () => {
-    try {
-      const text = await navigator.clipboard.readText();
-      if (!text) {
-        onNotifyRef.current("剪贴板为空");
-        return;
-      }
-      await oxiBridge.sshWriteTerminal(sessionId, text);
-      termRef.current?.focus();
-    } catch {
-      onNotifyRef.current("读取剪贴板失败，请检查系统权限");
-    }
-  }, [sessionId]);
-
-  const syncTerminalSize = useCallback(
-    (opts?: { focus?: boolean; force?: boolean }) => {
-      const el = containerRef.current;
-      const fitAddon = fitRef.current;
-      const term = termRef.current;
-      if (!el || !fitAddon || !term) return;
-      // 容器隐藏或过小时严禁 fit/resize，防止缩成极窄列宽触发 bash 折行并残留 prompt 碎片行
-      if (!activeRef.current || el.clientWidth < 40 || el.clientHeight < 24) return;
-      try {
-        if (typeof fitAddon.proposeDimensions === "function") {
-          const proposed = fitAddon.proposeDimensions();
-          if (!proposed || proposed.cols < 20 || proposed.rows < 4) return;
-          if (opts?.force || proposed.cols !== term.cols || proposed.rows !== term.rows) {
-            fitAddon.fit();
-          }
-        } else {
-          fitAddon.fit();
-        }
-        const cols = term.cols;
-        const rows = term.rows;
-        if (cols < 20 || rows < 4) return;
-        const last = lastSentSizeRef.current;
-        if (opts?.force || !last || last.cols !== cols || last.rows !== rows) {
-          lastSentSizeRef.current = { cols, rows };
-          void oxiBridge.sshResizeTerminal(sessionId, cols, rows);
-        }
-        if (opts?.focus) {
-          term.focus();
-        }
-      } catch {
-        // 容器暂不可见时忽略测量异常
-      }
-    },
-    [sessionId],
-  );
-  const syncTerminalSizeRef = useRef(syncTerminalSize);
-  syncTerminalSizeRef.current = syncTerminalSize;
-
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-
-    const term = new Terminal({
-      cursorBlink: true,
-      fontFamily: "Cascadia Mono, JetBrains Mono, Consolas, monospace",
-      fontSize: 14,
-      fontWeight: "400",
-      fontWeightBold: "600",
-      lineHeight: 1.35,
-      theme: getTerminalTheme(loadSavedTheme()),
-    });
-    const onThemeChange = (ev: Event) => {
-      const detail = (ev as CustomEvent<ThemeDefinition>).detail;
-      if (detail?.xtermTheme) {
-        term.options.theme = detail.xtermTheme;
-      }
-    };
-    window.addEventListener(THEME_CHANGE_EVENT, onThemeChange);
-    const fitAddon = new FitAddon();
-    term.loadAddon(fitAddon);
-    term.open(el);
-    fitRef.current = fitAddon;
-    termRef.current = term;
-
-    // 绑定常用复制、粘贴、全选与新建终端快捷键（无选区时 Ctrl+C 仍正常透传 SIGINT）
-    if (typeof term.attachCustomKeyEventHandler === "function") {
-      term.attachCustomKeyEventHandler((ev: KeyboardEvent) => {
-        if (ev.type !== "keydown") return true;
-        const key = ev.key.toLowerCase();
-        const mod = IS_MAC_PLATFORM ? ev.metaKey : ev.ctrlKey;
-        if (!mod) return true;
-
-        const hasSel = typeof term.hasSelection === "function" ? term.hasSelection() : false;
-        if ((ev.shiftKey && key === "c") || (!ev.shiftKey && key === "c" && hasSel)) {
-          ev.preventDefault();
-          void copySelection();
-          return false;
-        }
-        if (key === "v" && (ev.shiftKey || !IS_MAC_PLATFORM || ev.metaKey)) {
-          ev.preventDefault();
-          void pasteClipboard();
-          return false;
-        }
-        if (ev.shiftKey && key === "a") {
-          ev.preventDefault();
-          term.selectAll?.();
-          return false;
-        }
-        if (ev.shiftKey && key === "t") {
-          ev.preventDefault();
-          onNewTerminalRef.current();
-          return false;
-        }
-        return true;
-      });
-    }
-
-    const doFit = () => {
-      syncTerminalSizeRef.current();
-    };
-
-    const dataDisposable = term.onData((data) => {
-      void oxiBridge.sshWriteTerminal(sessionId, data);
-    });
-
-    let unlisten: (() => void) | null = null;
-    let disposed = false;
-    let fitTimer20: number | null = null;
-    const clearResizeTimer = () => {
-      if (resizeTimerRef.current !== null) {
-        window.clearTimeout(resizeTimerRef.current);
-        resizeTimerRef.current = null;
-      }
-    };
-    const cwdDecoder = new TextDecoder("utf-8", { fatal: false });
-    void oxiBridge
-      .subscribeSshOutput(
-        sessionId,
-        (chunk) => {
-          term.write(chunk);
-          const text =
-            typeof chunk === "string" ? chunk : cwdDecoder.decode(chunk, { stream: true });
-          const detected = extractTerminalCwd(text, homeDirRef.current);
-          if (detected && detected !== lastCwdRef.current) {
-            lastCwdRef.current = detected;
-            onCwdDetectedRef.current?.(detected);
-          }
-        },
-        (reason) => {
-          term.writeln(`\r\n\x1b[33m[OxiHelm] ${reason}\x1b[0m`);
-          onClosedRef.current(reason);
-        },
-      )
-      .then((fn) => {
-        if (disposed) {
-          fn();
-        } else {
-          unlisten = fn;
-          fitTimer20 = window.setTimeout(doFit, 20);
-        }
-      });
-
-    // 拖拽分割线期间跳过高频 ResizeObserver，普通窗口缩放做 80ms 尾缘防抖，松手后单次精准贴合
-    const observer = new ResizeObserver(() => {
-      if (document.documentElement.dataset.resizing === "1") return;
-      clearResizeTimer();
-      resizeTimerRef.current = window.setTimeout(() => {
-        resizeTimerRef.current = null;
-        doFit();
-      }, 80);
-    });
-    observer.observe(el);
-    const onLayoutResizeEnd = () => {
-      clearResizeTimer();
-      doFit();
-    };
-    window.addEventListener(LAYOUT_RESIZE_END_EVENT, onLayoutResizeEnd);
-    const fitTimer60 = window.setTimeout(doFit, 60);
-
-    return () => {
-      disposed = true;
-      if (fitTimer20 !== null) window.clearTimeout(fitTimer20);
-      window.clearTimeout(fitTimer60);
-      clearResizeTimer();
-      window.removeEventListener(LAYOUT_RESIZE_END_EVENT, onLayoutResizeEnd);
-      window.removeEventListener(THEME_CHANGE_EVENT, onThemeChange);
-      observer.disconnect();
-      dataDisposable.dispose();
-      if (unlisten) unlisten();
-      term.dispose();
-      fitRef.current = null;
-      termRef.current = null;
-    };
-  }, [sessionId, copySelection, pasteClipboard]);
-
-  useEffect(() => {
-    if (!active) {
-      setContextMenu(null);
-      return;
-    }
-    if (fitRef.current && termRef.current) {
-      const raf = window.requestAnimationFrame(() => {
-        syncTerminalSizeRef.current({ focus: true });
-      });
-      return () => window.cancelAnimationFrame(raf);
-    }
-  }, [active]);
-
-  // 右键菜单打开时，监听外部点击、Escape、失焦与窗口尺寸变化自动收起
-  useEffect(() => {
-    if (!contextMenu) return;
-    const closeMenu = () => setContextMenu(null);
-    const onMouseDown = (ev: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(ev.target as Node)) {
-        closeMenu();
-      }
-    };
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") closeMenu();
-    };
-    window.addEventListener("mousedown", onMouseDown);
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("resize", closeMenu);
-    window.addEventListener("blur", closeMenu);
-    return () => {
-      window.removeEventListener("mousedown", onMouseDown);
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("resize", closeMenu);
-      window.removeEventListener("blur", closeMenu);
-    };
-  }, [contextMenu]);
-
-  const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const term = termRef.current;
-    const hasSelection = term && typeof term.hasSelection === "function" ? term.hasSelection() : false;
-    const menuWidth = 224;
-    const menuHeight = 236;
-    const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuWidth - 8));
-    const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menuHeight - 8));
-    setContextMenu({ x, y, hasSelection });
-  };
-
-  return (
-    <div
-      data-testid="ssh-terminal-pane"
-      onContextMenu={handleContextMenu}
-      className={`relative h-full w-full ${active ? "block" : "hidden"}`}
-    >
-      <div ref={containerRef} className="h-full w-full" />
-      {contextMenu && (
-        <div
-          ref={menuRef}
-          role="menu"
-          aria-label="终端右键菜单"
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          className="fixed z-50 w-56 rounded-xl border border-slate-700/90 bg-panel p-1.5 text-xs text-slate-200 shadow-2xl"
-        >
-          <button
-            type="button"
-            role="menuitem"
-            disabled={!contextMenu.hasSelection}
-            onClick={() => {
-              setContextMenu(null);
-              void copySelection();
-            }}
-            className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            <span className="inline-flex items-center gap-2">
-              <Copy className="h-3.5 w-3.5 text-slate-400" />
-              复制
-            </span>
-            <kbd className="font-mono text-[10px] text-slate-500">{TERM_SHORTCUTS.copy}</kbd>
-          </button>
-
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setContextMenu(null);
-              void pasteClipboard();
-            }}
-            className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition hover:bg-elevated"
-          >
-            <span className="inline-flex items-center gap-2">
-              <ClipboardPaste className="h-3.5 w-3.5 text-slate-400" />
-              粘贴
-            </span>
-            <kbd className="font-mono text-[10px] text-slate-500">{TERM_SHORTCUTS.paste}</kbd>
-          </button>
-
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setContextMenu(null);
-              termRef.current?.selectAll?.();
-              termRef.current?.focus();
-            }}
-            className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition hover:bg-elevated"
-          >
-            <span className="inline-flex items-center gap-2">
-              <CheckSquare className="h-3.5 w-3.5 text-slate-400" />
-              全选
-            </span>
-            <kbd className="font-mono text-[10px] text-slate-500">{TERM_SHORTCUTS.selectAll}</kbd>
-          </button>
-
-          <div className="my-1 border-t border-slate-800" />
-
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setContextMenu(null);
-              termRef.current?.clear?.();
-              void oxiBridge.sshWriteTerminal(sessionId, "\x0c");
-              termRef.current?.focus();
-            }}
-            className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition hover:bg-elevated"
-          >
-            <span className="inline-flex items-center gap-2">
-              <Eraser className="h-3.5 w-3.5 text-slate-400" />
-              清屏
-            </span>
-            <kbd className="font-mono text-[10px] text-slate-500">{TERM_SHORTCUTS.clear}</kbd>
-          </button>
-
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setContextMenu(null);
-              onNewTerminalRef.current();
-            }}
-            className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition hover:bg-elevated"
-          >
-            <span className="inline-flex items-center gap-2">
-              <Plus className="h-3.5 w-3.5 text-slate-400" />
-              新建终端
-            </span>
-            <kbd className="font-mono text-[10px] text-slate-500">{TERM_SHORTCUTS.newTab}</kbd>
-          </button>
-
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setContextMenu(null);
-              syncTerminalSize({ focus: true, force: true });
-            }}
-            className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition hover:bg-elevated"
-          >
-            <span className="inline-flex items-center gap-2">
-              <Maximize2 className="h-3.5 w-3.5 text-slate-400" />
-              重置终端尺寸
-            </span>
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
-}
-
-/** 将 `uptime -p` 输出格式化为简洁中文连续运行时间（取最大两个非零单位）。 */
-function formatUptimeZh(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed || !/\b(?:year|week|day|hour|minute)s?\b/i.test(trimmed)) {
-    return trimmed;
-  }
-  const pick = (unit: string) => {
-    const m = trimmed.match(new RegExp(`(\\d+)\\s+${unit}s?`, "i"));
-    return m ? Number(m[1]) : 0;
-  };
-  const years = pick("year");
-  const weeks = pick("week");
-  const days = pick("day");
-  const hours = pick("hour");
-  const minutes = pick("minute");
-  const totalDays = weeks * 7 + days;
-  const parts: string[] = [];
-  if (years > 0) parts.push(`${years}年`);
-  if (totalDays > 0) parts.push(`${totalDays}天`);
-  if (hours > 0) parts.push(`${hours}小时`);
-  if (minutes > 0) parts.push(`${minutes}分钟`);
-  if (parts.length === 0) return trimmed;
-  return `已运行 ${parts.slice(0, 2).join(" ")}`;
-}
-
-function parentPath(path: string): string {
-  const clean = path.replace(/\/+$/, "");
-  if (!clean || clean === "/") return "/";
-  const idx = clean.lastIndexOf("/");
-  return idx <= 0 ? "/" : clean.slice(0, idx);
 }
 
 /**
@@ -1184,8 +691,8 @@ export function OpsWorkbench({
   };
 
   const modeSwitchBar = (
-    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-canvas/55 px-4 py-2">
-      <div className="inline-flex items-center gap-1 overflow-x-auto rounded-xl border border-slate-800/80 bg-elevated/75 p-1 text-sm">
+    <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-slate-800 bg-panel px-4">
+      <div className="flex h-full items-center gap-1 overflow-x-auto">
         {(
           [
             ["ssh", "服务器", TerminalIcon],
@@ -1195,21 +702,30 @@ export function OpsWorkbench({
             ["monitor", "网页监控", Activity],
             ["tunnel", "内网穿透", GitFork],
           ] as const
-        ).map(([id, label, Icon]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setOpsMode(id)}
-            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 font-medium transition ${
-              opsMode === id
-                ? "bg-panel font-semibold text-accent shadow-2xs ring-1 ring-slate-800/80"
-                : "text-slate-500 hover:text-slate-100"
-            }`}
-          >
-            <Icon className="h-4 w-4" />
-            {label}
-          </button>
-        ))}
+        ).map(([id, label, Icon]) => {
+          const active = opsMode === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setOpsMode(id)}
+              className={`relative inline-flex h-full shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap px-3 text-ui-sm transition-colors duration-150 ${
+                active
+                  ? "font-semibold text-accent"
+                  : "font-medium text-slate-400 hover:text-slate-100"
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              <span>{label}</span>
+              {active && (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-2 bottom-0 h-[2px] rounded-t-full bg-accent"
+                />
+              )}
+            </button>
+          );
+        })}
       </div>
 
       {opsMode === "ssh" && connection && (
@@ -1250,41 +766,37 @@ export function OpsWorkbench({
         hidden={opsMode !== "ssh"}
         className={opsMode === "ssh" ? "flex min-h-0 flex-1 overflow-hidden" : "hidden"}
       >
-        {/* 左侧冷瓷底 SSH 服务器列表栏 */}
+        {/* 左侧中性冷瓷 SSH 服务器列表栏 */}
         <aside
           ref={sidebarAsideRef}
           style={{ width: sidebarWidth }}
-          className="flex shrink-0 flex-col bg-canvas/55"
+          className="flex shrink-0 flex-col bg-canvas/35"
         >
           <div className="flex shrink-0 items-center gap-1.5 border-b border-slate-800 p-2.5">
-            <div className="relative min-w-0 flex-1">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
-              <input
-                type="text"
-                value={connQuery}
-                onChange={(e) => setConnQuery(e.target.value)}
-                placeholder="搜索连接"
-                className="w-full rounded-lg border border-slate-800 bg-panel py-1.5 pl-8 pr-2 text-xs text-slate-100 outline-none focus:border-accent"
-              />
-            </div>
-            <button
-              type="button"
+            <SearchInput
+              value={connQuery}
+              onChange={setConnQuery}
+              placeholder="搜索连接"
+              containerClassName="min-w-0 flex-1"
+            />
+            <Button
+              variant="primary"
+              size="sm"
+              icon={<Plus className="h-3.5 w-3.5" />}
               onClick={() => onOpenNewConnection("ssh")}
-              className="inline-flex h-7.5 shrink-0 items-center gap-1 rounded-lg bg-accent px-2.5 text-xs font-semibold text-accent-fg transition hover:bg-accent-hover"
             >
-              <Plus className="h-3.5 w-3.5" />
-              <span>新建</span>
-            </button>
+              新建
+            </Button>
           </div>
 
-          <div className="flex items-center justify-between px-3 py-2 text-xs text-slate-500">
-            <span>连接列表 · {sshConnections.length}</span>
-            <span>{connectedCount} 已连接</span>
+          <div className="flex items-center justify-between px-3 py-1.5 text-2xs font-medium text-slate-400">
+            <span className="tabular-nums">连接列表 · {sshConnections.length}</span>
+            <span className="tabular-nums">{connectedCount} 已连接</span>
           </div>
 
           <div className="flex-1 space-y-1 overflow-y-auto px-2 pb-3 text-xs">
             {sshConnections.length === 0 ? (
-              <div className="mt-4 rounded-xl border border-dashed border-slate-800 bg-elevated/30 px-3 py-6 text-center text-xs text-slate-500">
+              <div className="mt-4 rounded-xl border border-slate-800/80 bg-panel/60 px-3 py-6 text-center text-xs text-slate-400">
                 点击「新建」添加 SSH 主机
               </div>
             ) : (
@@ -1332,14 +844,14 @@ export function OpsWorkbench({
                             {conn.name}
                           </span>
                           {conn.env === "prod" && (
-                            <span className="shrink-0 rounded bg-red-500/15 px-1.5 py-0.5 text-[10px] font-bold text-red-400">
+                            <span className="shrink-0 rounded bg-red-500/15 px-1.5 py-0.5 text-2xs font-bold text-red-400">
                               PROD
                             </span>
                           )}
                         </div>
                         <div className="mt-0.5 flex items-center gap-1 truncate text-xs text-slate-500">
                           <span
-                            className={`rounded px-1 py-0.2 font-mono text-[10px] font-semibold ${
+                            className={`rounded px-1 py-0.2 font-mono text-2xs font-semibold ${
                               isConn
                                 ? "bg-blue-500/15 text-blue-400"
                                 : "bg-elevated text-slate-500"
@@ -1409,22 +921,42 @@ export function OpsWorkbench({
 
         {/* 右侧工作区：远程终端 & SFTP / 非 SSH 摘要卡 / 空态 */}
         {!connection ? (
-          <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-            <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-accent-border bg-accent-soft text-accent">
-              <Server className="h-7 w-7" />
-            </div>
-            <h3 className="text-lg font-bold text-slate-100">远程终端</h3>
-            <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-slate-400">
-              选择或新建 SSH 主机，开启多标签终端与并排 SFTP 文件管理
-            </p>
-            <button
-              type="button"
-              onClick={() => onOpenNewConnection("ssh")}
-              className="mt-5 inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-accent-fg hover:bg-accent-hover"
+          <div className="oxi-velvet-stage flex flex-1 flex-col items-center justify-center overflow-y-auto p-8">
+            <EmptyState
+              icon={<Server className="h-6 w-6 text-accent" />}
+              title="远程终端"
+              description="选择或新建 SSH 主机，开启多标签终端、实时系统监控与并排 SFTP 文件管理"
+              action={
+                <Button
+                  variant="primary"
+                  size="md"
+                  icon={<Plus className="h-4 w-4" />}
+                  onClick={() => onOpenNewConnection("ssh")}
+                >
+                  新建 SSH 主机
+                </Button>
+              }
             >
-              <Plus className="h-4 w-4" />
-              <span>新建 SSH 主机</span>
-            </button>
+              <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+                {(
+                  [
+                    { mode: "docker", title: "Docker 容器", icon: Box },
+                    { mode: "sites", title: "网站与反代", icon: Globe2 },
+                    { mode: "monitor", title: "网页监控", icon: Activity },
+                  ] as const
+                ).map(({ mode, title, icon: SubIcon }) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setOpsMode(mode)}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-slate-800/90 bg-panel/85 px-3.5 py-1.5 text-xs font-medium text-slate-300 transition-colors duration-150 hover:border-accent-border hover:bg-accent-soft/45 hover:text-slate-100"
+                  >
+                    <SubIcon className="h-3.5 w-3.5 text-accent" />
+                    <span>{title}</span>
+                  </button>
+                ))}
+              </div>
+            </EmptyState>
           </div>
         ) : !isSshCompatible(connection.kind) ? (
           <div className="flex flex-1 flex-col items-center justify-center p-8">
@@ -1436,7 +968,7 @@ export function OpsWorkbench({
                     <h3 className="truncate text-base font-bold text-slate-100">
                       {connection.name}
                     </h3>
-                    <span className="rounded bg-elevated px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-300">
+                    <span className="rounded bg-elevated px-2 py-0.5 font-mono text-2xs font-semibold text-slate-300">
                       {OPS_KIND_BADGE[connection.kind] ?? connection.kind.toUpperCase()}
                     </span>
                   </div>
@@ -1571,7 +1103,7 @@ export function OpsWorkbench({
                   <button
                     type="button"
                     onClick={() => void handleLoadMetrics()}
-                    className="shrink-0 rounded border border-amber-500/40 bg-panel px-1.5 py-0.5 text-[10px] font-medium hover:bg-elevated"
+                    className="shrink-0 rounded border border-amber-500/40 bg-panel px-1.5 py-0.5 text-2xs font-medium hover:bg-elevated"
                   >
                     重试
                   </button>
@@ -1608,7 +1140,7 @@ export function OpsWorkbench({
                       return next;
                     });
                   }}
-                  className="inline-flex items-center gap-1 rounded-md border border-slate-700/80 bg-panel px-2 py-0.5 text-[10px] font-medium text-slate-300 transition hover:bg-elevated hover:text-slate-100"
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-700/80 bg-panel px-2 py-0.5 text-2xs font-medium text-slate-300 transition hover:bg-elevated hover:text-slate-100"
                 >
                   {autoMetrics ? (
                     <>
@@ -2018,7 +1550,7 @@ export function OpsWorkbench({
               className="min-h-0 flex-1 resize-none bg-code p-4 font-mono text-xs leading-relaxed text-slate-100 outline-none"
             />
             <div className="flex items-center justify-between border-t border-slate-800 px-4 py-3">
-              <span className="text-[11px] text-slate-500">
+              <span className="text-2xs text-slate-500">
                 保存远程文件将经过 Rust 本地风控弹窗二次确认
               </span>
               <div className="flex gap-2">
@@ -2059,7 +1591,7 @@ export function OpsWorkbench({
             </h3>
             {transferModal.mode !== "mkdir" && (
               <div>
-                <label className="mb-1 block text-[11px] text-slate-400">本地文件路径</label>
+                <label className="mb-1 block text-2xs text-slate-400">本地文件路径</label>
                 <div className="flex items-center gap-1.5">
                   <input
                     type="text"
@@ -2082,7 +1614,7 @@ export function OpsWorkbench({
               </div>
             )}
             <div>
-              <label className="mb-1 block text-[11px] text-slate-400">远程路径</label>
+              <label className="mb-1 block text-2xs text-slate-400">远程路径</label>
               <input
                 type="text"
                 value={transferModal.remotePath}
@@ -2127,7 +1659,7 @@ export function OpsWorkbench({
             </h3>
             {entryActionModal.mode === "rename" ? (
               <div>
-                <label className="mb-1 block text-[11px] text-slate-400">新远程路径</label>
+                <label className="mb-1 block text-2xs text-slate-400">新远程路径</label>
                 <input
                   type="text"
                   value={entryActionModal.nextPath}
@@ -2144,7 +1676,7 @@ export function OpsWorkbench({
                   当前权限：<code className="font-mono text-slate-200">{entryActionModal.entry.permissions}</code>
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] text-slate-400">八进制权限值</label>
+                  <label className="mb-1 block text-2xs text-slate-400">八进制权限值</label>
                   <input
                     type="text"
                     value={entryActionModal.octalMode}
@@ -2171,7 +1703,7 @@ export function OpsWorkbench({
                       onClick={() =>
                         setEntryActionModal({ ...entryActionModal, octalMode: code })
                       }
-                      className={`rounded-lg border px-2 py-1 text-[11px] transition ${
+                      className={`rounded-lg border px-2 py-1 text-2xs transition ${
                         entryActionModal.octalMode === code
                           ? "border-accent-border bg-accent-soft font-medium text-accent"
                           : "border-slate-700 bg-panel text-slate-300 hover:bg-elevated"

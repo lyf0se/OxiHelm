@@ -123,17 +123,17 @@ export function MarkdownChartBlock({
       data-testid="markdown-chart-block"
       className="my-2 overflow-hidden rounded-xl border border-slate-800 bg-panel"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-elevated/65 px-3 py-1.5 text-[11px]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-elevated/65 px-3 py-1.5 text-2xs">
         <div className="flex items-center gap-1.5 font-semibold text-slate-100">
           <BarChart3 className="h-3.5 w-3.5 text-accent" />
           <span>{spec.title || "AI 数据图表"}</span>
-          <span className="rounded bg-panel px-1.5 py-0.5 font-mono text-[10px] font-normal uppercase text-slate-400">
+          <span className="rounded bg-panel px-1.5 py-0.5 font-mono text-2xs font-normal uppercase text-slate-400">
             {spec.type}
           </span>
         </div>
         <div className="flex items-center gap-1.5">
           {hoveredItem && (
-            <span className="rounded-md bg-accent-soft px-2 py-0.5 font-mono text-[10px] font-medium text-accent">
+            <span className="rounded-md bg-accent-soft px-2 py-0.5 font-mono text-2xs font-medium text-accent">
               {hoveredItem.label}: {formatNum(hoveredItem.value, spec.unit)}
             </span>
           )}
@@ -167,7 +167,7 @@ export function MarkdownChartBlock({
       </div>
 
       {showSource ? (
-        <pre className="overflow-x-auto bg-code p-3 font-mono text-[11px] leading-relaxed text-slate-200">
+        <pre className="overflow-x-auto bg-code p-3 font-mono text-2xs leading-relaxed text-slate-200">
           {rawJson}
         </pre>
       ) : spec.type === "pie" ? (
@@ -212,7 +212,7 @@ export function MarkdownChartBlock({
               });
             })()}
           </svg>
-          <div className="min-w-[140px] space-y-1.5 text-[11px]">
+          <div className="min-w-[140px] space-y-1.5 text-2xs">
             {spec.items.map((item, idx) => {
               const pct = ((Math.max(0, item.value) / totalVal) * 100).toFixed(1);
               return (

@@ -20,7 +20,6 @@ import {
   RefreshCw,
   RotateCw,
   Save,
-  Search,
   Server,
   Settings,
   Square,
@@ -30,7 +29,20 @@ import {
 import { ModalBackdrop } from "../components/ModalBackdrop";
 import { RiskConfirmModal } from "../components/RiskConfirmModal";
 import { SoftwareBrandIcon } from "../components/SoftwareBrandIcon";
+import { Button, EmptyState, SearchInput, SegmentedControl } from "../components/ui";
 import { oxiBridge } from "../lib/bridge";
+import {
+  CATEGORIES,
+  cleanVersionLabel,
+  formatTaskSummary,
+  getEnvValue,
+  getInstallMode,
+  getTaskPercent,
+  isTaskActive,
+  joinWinPath,
+  setEnvValue,
+  type StatusFilter,
+} from "./services/helpers";
 import type {
   ConnectionKind,
   ConnectionSummary,
@@ -46,93 +58,10 @@ import type {
   SoftwareLogsResult,
 } from "../types/oxihelm";
 
-function isTaskActive(task?: SoftwareInstallTaskState): boolean {
-  return Boolean(
-    task &&
-      (task.phase === "downloading" ||
-        task.phase === "extracting" ||
-        task.phase === "installing"),
-  );
-}
-
-function formatBytesMb(bytes: number): string {
-  return (bytes / 1024 / 1024).toFixed(1);
-}
-
-function formatTaskSummary(task: SoftwareInstallTaskState): string {
-  if (task.phase === "downloading") {
-    const speedPart = task.speedBps > 0 ? ` · ${formatBytesMb(task.speedBps)} MB/s` : "";
-    if (task.totalBytes > 0) {
-      return `正在下载 ${formatBytesMb(task.downloadedBytes)} / ${formatBytesMb(task.totalBytes)} MB${speedPart}`;
-    }
-    if (task.downloadedBytes > 0) {
-      return `正在下载 ${formatBytesMb(task.downloadedBytes)} MB${speedPart}`;
-    }
-    return task.message || "正在连接官方源...";
-  }
-  return task.message || "正在后台处理...";
-}
-
-function getInstallMode(item: SoftwareCatalogItem): "portable" | "package_manager" | "manual" {
-  if (
-    item.installMode === "package_manager" ||
-    item.installMode === "manual" ||
-    item.installMode === "portable"
-  ) {
-    return item.installMode;
-  }
-  return "portable";
-}
-
-function getTaskPercent(task: SoftwareInstallTaskState): number | null {
-  if (task.totalBytes > 0) {
-    return Math.min(100, Math.round((task.downloadedBytes / task.totalBytes) * 100));
-  }
-  return null;
-}
-
-function cleanVersionLabel(ver: string): string {
-  return ver.trim().replace(/^[vV]/, "") || "latest";
-}
-
-function joinWinPath(base: string, ...parts: string[]): string {
-  const sep = base.includes("/") && !base.includes("\\") ? "/" : "\\";
-  const trimmedBase = base.replace(/[\\/]+$/, "");
-  return [trimmedBase, ...parts].join(sep);
-}
-
-function getEnvValue(content: string, key: string): string {
-  const re = new RegExp(`^\\s*${key}\\s*=\\s*(.*)$`, "m");
-  const m = content.match(re);
-  return m ? m[1].trim() : "";
-}
-
-function setEnvValue(content: string, key: string, value: string): string {
-  const re = new RegExp(`^(\\s*${key}\\s*=).*$`, "m");
-  if (re.test(content)) {
-    return content.replace(re, `$1${value}`);
-  }
-  const sep = content.endsWith("\n") || !content ? "" : "\n";
-  return `${content}${sep}${key}=${value}\n`;
-}
-
 interface ServicesWorkbenchProps {
   onNotify: (msg: string) => void;
   onConnectionRegistered: (conn: ConnectionSummary) => void;
 }
-
-/** 7 项纵向分类导航。 */
-const CATEGORIES = [
-  "全部分类",
-  "Web 服务器",
-  "数据库服务器",
-  "缓存 & 消息队列",
-  "语言 & 运行时",
-  "AI 编码",
-  "对象存储",
-] as const;
-
-type StatusFilter = "all" | "installed" | "running";
 
 function BrandIcon({ item, size = "md" }: { item: SoftwareCatalogItem; size?: "sm" | "md" }) {
   return <SoftwareBrandIcon id={item.id} category={item.category} size={size} />;
@@ -864,7 +793,7 @@ export function ServicesWorkbench({
                   <span className="truncate">{cat}</span>
                   <span
                     aria-hidden="true"
-                    className={`ml-2 shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[11px] tabular-nums ${
+                    className={`ml-2 shrink-0 rounded-md px-1.5 py-0.5 font-mono text-2xs tabular-nums ${
                       active ? "bg-panel/80 text-accent" : "bg-elevated/80 text-slate-500"
                     }`}
                   >
@@ -906,7 +835,7 @@ export function ServicesWorkbench({
               <Server className="h-3.5 w-3.5 shrink-0 text-accent" />
               <span>托管进程</span>
             </span>
-            <span className="rounded bg-elevated px-1.5 font-mono text-[10px] tabular-nums text-slate-500">
+            <span className="rounded bg-elevated px-1.5 font-mono text-2xs tabular-nums text-slate-500">
               {services.length}
             </span>
           </button>
@@ -918,62 +847,33 @@ export function ServicesWorkbench({
         {/* 顶栏：搜索 + 状态分段切换 + 网格/列表切换 + 刷新 */}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-slate-800 bg-panel px-4 py-2.5">
           <div className="flex flex-wrap items-center gap-2.5">
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="搜索软件名称或描述"
-                className="w-60 rounded-lg border border-slate-800 bg-canvas/60 py-1.5 pl-8 pr-2.5 text-xs text-slate-100 outline-none focus:border-accent focus:bg-panel"
-              />
-            </div>
+            <SearchInput
+              value={query}
+              onChange={setQuery}
+              placeholder="搜索软件名称或描述"
+              containerClassName="w-60"
+            />
 
-            <div className="inline-flex items-center gap-0.5 rounded-lg border border-slate-800 bg-elevated/60 p-0.5 text-xs">
-              <button
-                type="button"
-                onClick={() => setStatusFilter("all")}
-                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
-                  statusFilter === "all"
-                    ? "bg-panel font-semibold text-accent shadow-2xs"
-                    : "text-slate-500 hover:text-slate-100"
-                }`}
-              >
-                <span>全部</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setStatusFilter("installed")}
-                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
-                  statusFilter === "installed"
-                    ? "bg-panel font-semibold text-accent shadow-2xs"
-                    : "text-slate-500 hover:text-slate-100"
-                }`}
-              >
-                <span>已安装</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setStatusFilter("running")}
-                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
-                  statusFilter === "running"
-                    ? "bg-panel font-semibold text-accent shadow-2xs"
-                    : "text-slate-500 hover:text-slate-100"
-                }`}
-              >
-                <span>运行中</span>
-              </button>
-            </div>
+            <SegmentedControl
+              value={statusFilter}
+              onChange={setStatusFilter}
+              ariaLabel="按状态筛选软件"
+              options={[
+                { value: "all", label: "全部" },
+                { value: "installed", label: "已安装" },
+                { value: "running", label: "运行中" },
+              ]}
+            />
           </div>
 
           <div className="flex items-center gap-2">
-            <div className="inline-flex items-center gap-0.5 rounded-lg border border-slate-800 bg-elevated/60 p-0.5">
+            <div className="inline-flex items-center gap-0.5 rounded-lg bg-elevated/80 p-0.5">
               <button
                 type="button"
                 aria-label="网格视图"
                 title="网格视图"
                 onClick={() => setViewMode("grid")}
-                className={`rounded-md p-1.5 transition ${
+                className={`cursor-pointer rounded-md p-1.5 transition-colors ${
                   viewMode === "grid"
                     ? "bg-panel text-accent shadow-2xs"
                     : "text-slate-500 hover:text-slate-100"
@@ -986,7 +886,7 @@ export function ServicesWorkbench({
                 aria-label="列表视图"
                 title="列表视图"
                 onClick={() => setViewMode("list")}
-                className={`rounded-md p-1.5 transition ${
+                className={`cursor-pointer rounded-md p-1.5 transition-colors ${
                   viewMode === "list"
                     ? "bg-panel text-accent shadow-2xs"
                     : "text-slate-500 hover:text-slate-100"
@@ -996,36 +896,38 @@ export function ServicesWorkbench({
               </button>
             </div>
 
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               disabled={loadingCatalog}
+              icon={<RefreshCw className={`h-3.5 w-3.5 ${loadingCatalog ? "animate-spin" : ""}`} />}
               onClick={() => void loadAll()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-panel px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-elevated hover:text-slate-100 disabled:opacity-50"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${loadingCatalog ? "animate-spin" : ""}`} />
-              <span>刷新</span>
-            </button>
+              刷新
+            </Button>
           </div>
         </div>
 
         {error && (
-          <div className="shrink-0 border-b border-red-500/30 bg-red-500/10 px-4 py-2 text-xs text-red-500">
+          <div className="shrink-0 border-b border-red-500/30 bg-red-500/10 px-4 py-2 text-xs text-red-400">
             {error}
           </div>
         )}
 
         {/* 目录内容：网格 / 紧凑列表双视图 */}
-        <div className="flex-1 overflow-y-auto bg-canvas/45 p-4">
+        <div className="flex-1 overflow-y-auto bg-canvas/35 p-4">
           {loadingCatalog && catalog.length === 0 ? (
-            <div className="flex h-64 items-center justify-center gap-2 text-xs text-slate-500">
+            <div className="flex h-64 items-center justify-center gap-2 text-xs text-slate-400">
               <RefreshCw className="h-4 w-4 animate-spin text-accent" />
               <span>正在并发探测本机 39 款软件与服务...</span>
             </div>
           ) : filteredCatalog.length === 0 ? (
-            <div className="flex h-64 flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-slate-700 bg-surface text-xs text-slate-500">
-              <Boxes className="h-8 w-8 text-slate-400" />
-              <span>当前筛选条件下暂无匹配的软件条目</span>
-            </div>
+            <EmptyState
+              className="h-64 rounded-2xl border border-slate-800/80 bg-surface"
+              icon={<Boxes className="h-6 w-6 text-slate-400" />}
+              title="暂无匹配的软件条目"
+              description="当前筛选条件下未命中结果，可尝试重置关键词或切换分类。"
+            />
           ) : viewMode === "grid" ? (
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
               {filteredCatalog.map((item) => {
@@ -1036,7 +938,7 @@ export function ServicesWorkbench({
                 return (
                 <div
                   key={item.id}
-                  className={`flex flex-col justify-between rounded-2xl border bg-surface p-4 transition-all duration-150 hover:-translate-y-0.5 hover:shadow-md ${
+                  className={`flex flex-col justify-between rounded-2xl border bg-surface p-4 transition-[transform,box-shadow,border-color] duration-150 hover:-translate-y-0.5 hover:shadow-md ${
                     item.running
                       ? "border-accent/55 ring-1 ring-accent/20"
                       : "border-slate-800/90 hover:border-slate-700"
@@ -1050,7 +952,7 @@ export function ServicesWorkbench({
                             <div className="truncate text-sm font-bold text-slate-100">
                               {item.name}
                             </div>
-                            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-2xs">
                               {item.installed ? (
                                 <>
                                   <span
@@ -1096,7 +998,7 @@ export function ServicesWorkbench({
                         <div className="mt-2.5 space-y-1.5">
                           <div className="h-1.5 w-full overflow-hidden rounded-full bg-elevated">
                               <div
-                                className={`h-full rounded-full transition-all duration-150 ${
+                                className={`h-full rounded-full transition-[width] duration-150 ${
                                   taskPct === null
                                     ? "w-2/5 animate-pulse bg-sky-500/80"
                                     : "bg-sky-500"
@@ -1104,7 +1006,7 @@ export function ServicesWorkbench({
                                 style={taskPct !== null ? { width: `${Math.max(taskPct, 2)}%` } : undefined}
                               />
                             </div>
-                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <div className="flex items-center justify-between gap-2 text-2xs">
                             <span className="min-w-0 truncate tabular-nums text-slate-400">
                               {formatTaskSummary(task)}
                             </span>
@@ -1120,7 +1022,7 @@ export function ServicesWorkbench({
                       )}
 
                       {task && !taskActive && task.phase === "failed" && (
-                        <div className="mt-2.5 space-y-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-500">
+                        <div className="mt-2.5 space-y-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-2xs text-amber-500">
                           <div className="flex items-center justify-between gap-2">
                             <span className="min-w-0 truncate font-medium">{task.message}</span>
                             <div className="flex shrink-0 items-center gap-2">
@@ -1148,7 +1050,7 @@ export function ServicesWorkbench({
                             </div>
                           </div>
                           {showErrDetail && task.output && (
-                            <pre className="max-h-24 overflow-auto whitespace-pre-wrap rounded-lg bg-panel/85 p-2 font-mono text-[10px] text-slate-200">
+                            <pre className="max-h-24 overflow-auto whitespace-pre-wrap rounded-lg bg-panel/85 p-2 font-mono text-2xs text-slate-200">
                               {task.output}
                             </pre>
                           )}
@@ -1271,7 +1173,7 @@ export function ServicesWorkbench({
                       </td>
                       <td className="whitespace-nowrap px-4 py-2.5">
                         {task && taskActive ? (
-                          <div className="flex items-center gap-2 text-[11px]">
+                          <div className="flex items-center gap-2 text-2xs">
                             <span className="max-w-[200px] truncate text-accent">
                               {formatTaskSummary(task)}
                             </span>
@@ -1393,7 +1295,7 @@ export function ServicesWorkbench({
                 </button>
               </div>
               {installDirInfo && (
-                <p className="text-[11px] text-slate-500">
+                <p className="text-2xs text-slate-500">
                   内置默认：{installDirInfo.defaultInstallDir}
                 </p>
               )}
@@ -1459,7 +1361,7 @@ export function ServicesWorkbench({
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="text-sm font-bold text-slate-100">{drawerItem.name}</h3>
                     <span
-                      className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
+                      className={`rounded-md px-1.5 py-0.5 text-2xs font-medium ${
                         drawerItem.running
                           ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
                           : drawerItem.installed
@@ -1474,7 +1376,7 @@ export function ServicesWorkbench({
                           : "未安装"}
                     </span>
                     {drawerItem.defaultPort && (
-                      <span className="rounded-md bg-elevated px-1.5 py-0.5 font-mono text-[11px] text-slate-400">
+                      <span className="rounded-md bg-elevated px-1.5 py-0.5 font-mono text-2xs text-slate-400">
                         端口 {drawerItem.defaultPort}
                       </span>
                     )}
@@ -1604,7 +1506,7 @@ export function ServicesWorkbench({
                               复制
                             </button>
                           </div>
-                          <div className="break-all rounded-lg border border-slate-800 bg-panel p-2 font-mono text-[11px] text-slate-200">
+                          <div className="break-all rounded-lg border border-slate-800 bg-panel p-2 font-mono text-2xs text-slate-200">
                             {drawerItem.executablePath}
                           </div>
                         </div>
@@ -1618,7 +1520,7 @@ export function ServicesWorkbench({
                             <div className="font-semibold text-slate-100">
                               一键自动初始化并启动 {drawerItem.name}
                             </div>
-                            <div className="mt-0.5 text-[11px] text-slate-400">
+                            <div className="mt-0.5 text-2xs text-slate-400">
                               自动创建版本隔离数据目录、冷初始化配置并检测端口冲突，退出 OxiHelm 时自动清理进程树。
                             </div>
                           </div>
@@ -1694,7 +1596,7 @@ export function ServicesWorkbench({
                           <span className="font-semibold text-slate-100">
                             已关联托管进程：{drawerManagedSvc.config.name}
                           </span>
-                          <span className="font-mono text-[11px] text-slate-400">
+                          <span className="font-mono text-2xs text-slate-400">
                             {drawerManagedSvc.running ? `PID ${drawerManagedSvc.pid}` : "已停止"}
                           </span>
                         </div>
@@ -1747,7 +1649,7 @@ export function ServicesWorkbench({
                           <span className="font-medium text-emerald-600 dark:text-emerald-400">
                             检测到本机已安装：
                           </span>
-                          <span className="break-all font-mono text-[11px] text-slate-300">
+                          <span className="break-all font-mono text-2xs text-slate-300">
                             {drawerItem.executablePath}
                           </span>
                         </div>
@@ -1804,10 +1706,10 @@ export function ServicesWorkbench({
                               </td>
                               <td className="whitespace-nowrap px-4 py-3 text-right">
                                 {rowInstalling && drawerTask ? (
-                                  <div className="inline-flex flex-col items-end gap-1 text-[11px]">
+                                  <div className="inline-flex flex-col items-end gap-1 text-2xs">
                                     <div className="h-1.5 w-32 overflow-hidden rounded-full bg-elevated">
                                       <div
-                                        className={`h-full rounded-full transition-all duration-150 ${
+                                        className={`h-full rounded-full transition-[width] duration-150 ${
                                           getTaskPercent(drawerTask) === null
                                             ? "w-2/5 animate-pulse bg-sky-500/80"
                                             : "bg-sky-500"
@@ -1836,7 +1738,7 @@ export function ServicesWorkbench({
                                   <div className="inline-flex items-center gap-2">
                                     {PATH_ACTIVATABLE_IDS.has(drawerItem.id) &&
                                       (drawerItem.activeVersion === cleanVer ? (
-                                        <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                                        <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-2xs font-semibold text-emerald-600 dark:text-emerald-400">
                                           默认 PATH
                                         </span>
                                       ) : (
@@ -1935,7 +1837,7 @@ export function ServicesWorkbench({
                     {showCmdRef && (
                       <div className="space-y-3 border-t border-slate-800/70 p-4">
                         <div className="space-y-1.5">
-                          <div className="flex items-center justify-between text-[11px] text-slate-400">
+                          <div className="flex items-center justify-between text-2xs text-slate-400">
                             <span>包管理器命令</span>
                             <button
                               type="button"
@@ -1951,13 +1853,13 @@ export function ServicesWorkbench({
                               复制
                             </button>
                           </div>
-                          <pre className="overflow-x-auto rounded-lg border border-slate-800 bg-code p-2.5 font-mono text-[11px] text-slate-200">
+                          <pre className="overflow-x-auto rounded-lg border border-slate-800 bg-code p-2.5 font-mono text-2xs text-slate-200">
                             {drawerItem.installCommandPreview}
                           </pre>
                         </div>
                         {drawerItem.dockerCommand && (
                           <div className="space-y-1.5">
-                            <div className="flex items-center justify-between text-[11px] text-slate-400">
+                            <div className="flex items-center justify-between text-2xs text-slate-400">
                               <span>Docker 快捷部署</span>
                               <button
                                 type="button"
@@ -1973,7 +1875,7 @@ export function ServicesWorkbench({
                                 复制
                               </button>
                             </div>
-                            <pre className="overflow-x-auto rounded-lg border border-slate-800 bg-code p-2.5 font-mono text-[11px] text-slate-300">
+                            <pre className="overflow-x-auto rounded-lg border border-slate-800 bg-code p-2.5 font-mono text-2xs text-slate-300">
                               {drawerItem.dockerCommand}
                             </pre>
                           </div>
@@ -2002,13 +1904,13 @@ export function ServicesWorkbench({
                       <div className="space-y-3 rounded-xl border border-slate-800 bg-surface p-4">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-xs font-bold text-slate-100">登录账号与密码</span>
-                          <span className="font-mono text-[11px] text-slate-500">
+                          <span className="font-mono text-2xs text-slate-500">
                             控制台：http://127.0.0.1:{drawerItem.defaultPort || 9000}
                           </span>
                         </div>
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                           <div>
-                            <label className="mb-1 block text-[11px] text-slate-400">账号</label>
+                            <label className="mb-1 block text-2xs text-slate-400">账号</label>
                             <input
                               type="text"
                               value={credUser}
@@ -2017,7 +1919,7 @@ export function ServicesWorkbench({
                             />
                           </div>
                           <div>
-                            <label className="mb-1 block text-[11px] text-slate-400">密码</label>
+                            <label className="mb-1 block text-2xs text-slate-400">密码</label>
                             <div className="relative">
                               <input
                                 type={showCredPass ? "text" : "password"}
@@ -2077,7 +1979,7 @@ export function ServicesWorkbench({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span
                         title={configFile?.filePath || drawerItem.configPathHint || ""}
-                        className="min-w-0 flex-1 truncate font-mono text-[11px] text-slate-500"
+                        className="min-w-0 flex-1 truncate font-mono text-2xs text-slate-500"
                       >
                         {configFile?.filePath || drawerItem.configPathHint}
                         {configFile && !configFile.exists && (
@@ -2258,7 +2160,7 @@ export function ServicesWorkbench({
                 <div className="rounded-xl border border-slate-700 bg-code px-3 py-2.5 font-mono text-xs text-slate-100">
                   {installModal.item.installCommandPreview}
                 </div>
-                <p className="text-[11px] leading-relaxed text-slate-500">
+                <p className="text-2xs leading-relaxed text-slate-500">
                   该工具将由本机包管理器（npm / uv）全局安装，无需指定解压目录；安装完成后会自动识别并刷新状态。
                 </p>
               </div>
@@ -2293,7 +2195,7 @@ export function ServicesWorkbench({
                     <span>选择目录</span>
                   </button>
                 </div>
-                <p className="text-[11px] leading-relaxed text-slate-500">
+                <p className="text-2xs leading-relaxed text-slate-500">
                   点击开始后将在后台流式下载并解压至此目录，可在卡片上实时查看速度与随时取消。
                 </p>
                 <label className="flex cursor-pointer items-center gap-2 pt-1 text-xs text-slate-300">
@@ -2354,7 +2256,7 @@ export function ServicesWorkbench({
             <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-5 py-3.5">
               <div>
                 <h3 className="text-sm font-bold text-slate-100">托管本地进程</h3>
-                <p className="mt-0.5 text-[11px] text-slate-500">
+                <p className="mt-0.5 text-2xs text-slate-500">
                   静默守护自定义本地服务并采集实时日志（Windows 全程无闪窗）
                 </p>
               </div>
@@ -2394,12 +2296,12 @@ export function ServicesWorkbench({
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="font-bold text-slate-100">{svc.config.name}</div>
-                        <div className="mt-0.5 font-mono text-[11px] text-slate-500">
+                        <div className="mt-0.5 font-mono text-2xs text-slate-500">
                           {svc.config.command} {svc.config.args.join(" ")}
                         </div>
                       </div>
                       <span
-                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-2xs font-semibold ${
                           svc.running
                             ? "bg-accent-soft text-accent"
                             : "bg-elevated text-slate-500"
@@ -2415,7 +2317,7 @@ export function ServicesWorkbench({
                           <button
                             type="button"
                             onClick={() => void handleServiceAction(svc, "restart")}
-                            className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-elevated"
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2.5 py-1 text-2xs text-slate-200 hover:bg-elevated"
                           >
                             <RotateCw className="h-3 w-3" />
                             重启
@@ -2423,7 +2325,7 @@ export function ServicesWorkbench({
                           <button
                             type="button"
                             onClick={() => void handleServiceAction(svc, "stop")}
-                            className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-400"
+                            className="inline-flex items-center gap-1 rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-2xs text-amber-400"
                           >
                             <Square className="h-3 w-3 fill-current" />
                             停止
@@ -2433,7 +2335,7 @@ export function ServicesWorkbench({
                         <button
                           type="button"
                           onClick={() => void handleServiceAction(svc, "start")}
-                          className="inline-flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-[11px] font-semibold text-accent-fg"
+                          className="inline-flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-2xs font-semibold text-accent-fg"
                         >
                           <Play className="h-3 w-3 fill-current" />
                           启动
@@ -2442,7 +2344,7 @@ export function ServicesWorkbench({
                       <button
                         type="button"
                         onClick={() => void fetchServiceLogs(svc.config.id)}
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-elevated"
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2.5 py-1 text-2xs text-slate-300 hover:bg-elevated"
                       >
                         <FileText className="h-3 w-3" />
                         <span>日志 ({svc.logLinesCount})</span>
@@ -2450,7 +2352,7 @@ export function ServicesWorkbench({
                       <button
                         type="button"
                         onClick={() => void handleDeleteService(svc)}
-                        className="ml-auto inline-flex items-center gap-1 rounded-md border border-red-500/30 px-2.5 py-1 text-[11px] text-red-400 hover:bg-red-500/10"
+                        className="ml-auto inline-flex items-center gap-1 rounded-md border border-red-500/30 px-2.5 py-1 text-2xs text-red-400 hover:bg-red-500/10"
                       >
                         <Trash2 className="h-3 w-3" />
                         删除
@@ -2458,7 +2360,7 @@ export function ServicesWorkbench({
                     </div>
 
                     {activeLogSvcId === svc.config.id && selectedSvcLogs && (
-                      <pre className="max-h-48 overflow-auto rounded-lg border border-slate-800 bg-code p-3 font-mono text-[11px] leading-relaxed text-slate-200">
+                      <pre className="max-h-48 overflow-auto rounded-lg border border-slate-800 bg-code p-3 font-mono text-2xs leading-relaxed text-slate-200">
                         {selectedSvcLogs.lines.length > 0
                           ? selectedSvcLogs.lines.join("\n")
                           : "暂无日志输出"}

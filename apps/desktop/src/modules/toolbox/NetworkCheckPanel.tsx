@@ -388,7 +388,7 @@ export function NetworkCheckPanel(_props: NetworkCheckPanelProps) {
                       </div>
                       <div className="h-2 flex-1 overflow-hidden rounded-full bg-elevated">
                         <div
-                          className={`h-full rounded-full transition-all duration-300 ${latencyBarColor(
+                          className={`h-full rounded-full transition-[width] duration-300 ${latencyBarColor(
                             node.latencyMs,
                             node.reachable,
                           )}`}

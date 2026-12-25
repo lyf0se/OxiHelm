@@ -620,7 +620,7 @@ export function ConnectionModal({
             {/* 最近使用（仅在无搜索关键字时展示） */}
             {!kindQuery.trim() && recentKinds.length > 0 && (
               <div>
-                <div className="mb-2 flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
+                <div className="mb-2 flex items-center gap-1.5 text-2xs font-medium text-slate-500">
                   <Clock className="h-3.5 w-3.5" />
                   <span>最近使用</span>
                 </div>
@@ -657,7 +657,7 @@ export function ConnectionModal({
             {/* 分组：数据库与缓存（8 种） */}
             {filteredDbKinds.length > 0 && (
               <div>
-                <div className="mb-2 flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
+                <div className="mb-2 flex items-center gap-1.5 text-2xs font-medium text-slate-500">
                   <Database className="h-3.5 w-3.5" />
                   <span>数据库与缓存</span>
                 </div>
@@ -684,7 +684,7 @@ export function ConnectionModal({
                         <ConnectionBrandIcon kind={meta.value} size="md" />
                         <div className="leading-tight">
                           <div className="text-xs font-semibold text-slate-100">{meta.shortLabel}</div>
-                          <div className="mt-0.5 text-[10px] text-slate-500">{meta.desc}</div>
+                          <div className="mt-0.5 text-2xs text-slate-500">{meta.desc}</div>
                         </div>
                       </button>
                     );
@@ -696,7 +696,7 @@ export function ConnectionModal({
             {/* 分组：服务器与网络（6 种） */}
             {filteredServerKinds.length > 0 && (
               <div>
-                <div className="mb-2 flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
+                <div className="mb-2 flex items-center gap-1.5 text-2xs font-medium text-slate-500">
                   <Server className="h-3.5 w-3.5" />
                   <span>服务器与网络</span>
                 </div>
@@ -725,7 +725,7 @@ export function ConnectionModal({
                           <div className="truncate text-xs font-semibold text-slate-100">
                             {meta.shortLabel}
                           </div>
-                          <div className="mt-0.5 truncate text-[10px] text-slate-500">
+                          <div className="mt-0.5 truncate text-2xs text-slate-500">
                             {meta.desc}
                           </div>
                         </div>
@@ -754,9 +754,9 @@ export function ConnectionModal({
                   className="w-full rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
                   autoFocus
                 />
-                {uriError && <div className="text-[11px] text-red-400">{uriError}</div>}
+                {uriError && <div className="text-2xs text-red-400">{uriError}</div>}
                 <div className="flex items-center justify-between pt-1">
-                  <span className="text-[10px] text-slate-500">
+                  <span className="text-2xs text-slate-500">
                     支持 mysql://、mariadb://、postgres://、mongodb://、mssql://、oracle://、redis://、sqlite://、ssh://、rdp://、telnet://、serial://、https://
                   </span>
                   <div className="flex gap-1.5">
@@ -766,14 +766,14 @@ export function ConnectionModal({
                         setUriMode(false);
                         setUriError(null);
                       }}
-                      className="rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-[11px] text-slate-300 hover:bg-elevated"
+                      className="rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-2xs text-slate-300 hover:bg-elevated"
                     >
                       收起
                     </button>
                     <button
                       type="button"
                       onClick={applyUriString}
-                      className="rounded-lg bg-accent px-3 py-1 text-[11px] font-semibold text-accent-fg hover:bg-accent-hover"
+                      className="rounded-lg bg-accent px-3 py-1 text-2xs font-semibold text-accent-fg hover:bg-accent-hover"
                     >
                       解析并继续
                     </button>
@@ -830,7 +830,7 @@ export function ConnectionModal({
                   <div className="truncate text-xs font-semibold text-slate-100">
                     {name.trim() || activeMeta.label}
                   </div>
-                  <div className="truncate font-mono text-[11px] text-slate-500">
+                  <div className="truncate font-mono text-2xs text-slate-500">
                     {host}
                     {kind !== "sqlite" && kind !== "serial" && port > 0 ? `:${port}` : ""}
                     {kind === "serial" && database.trim() ? ` · ${database.trim()} bps` : ""}
@@ -838,7 +838,7 @@ export function ConnectionModal({
                 </div>
               </div>
               <span
-                className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${activeEnv.activeClass}`}
+                className={`shrink-0 rounded-full border px-2 py-0.5 text-2xs font-semibold ${activeEnv.activeClass}`}
               >
                 {activeEnv.short}
               </span>
@@ -857,7 +857,7 @@ export function ConnectionModal({
                       key={opt.value}
                       type="button"
                       onClick={() => setEnv(opt.value)}
-                      className={`rounded-lg border px-2 py-1.5 text-[11px] font-medium transition ${
+                      className={`rounded-lg border px-2 py-1.5 text-2xs font-medium transition ${
                         active
                           ? opt.activeClass
                           : "border-slate-800 bg-panel text-slate-400 hover:border-slate-700 hover:text-slate-200"
@@ -1027,7 +1027,7 @@ export function ConnectionModal({
                       : "密码 / API Token（AES-256-GCM 加密）"}
                   </label>
                   {isSshLike && (
-                    <div className="flex rounded-lg border border-slate-800 bg-elevated p-0.5 text-[10px]">
+                    <div className="flex rounded-lg border border-slate-800 bg-elevated p-0.5 text-2xs">
                       <button
                         type="button"
                         onClick={() => {
@@ -1081,7 +1081,7 @@ export function ConnectionModal({
                       <button
                         type="button"
                         onClick={() => keyFileInputRef.current?.click()}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-panel px-2.5 py-1.5 text-[11px] font-medium text-slate-200 transition hover:bg-elevated"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-panel px-2.5 py-1.5 text-2xs font-medium text-slate-200 transition hover:bg-elevated"
                       >
                         <FolderOpen className="h-3.5 w-3.5 text-accent" />
                         <span>选择本地文件</span>
@@ -1090,13 +1090,13 @@ export function ConnectionModal({
                         type="button"
                         disabled={scanningKeys}
                         onClick={() => void handleScanSshDir()}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-panel px-2.5 py-1.5 text-[11px] font-medium text-slate-200 transition hover:bg-elevated disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-panel px-2.5 py-1.5 text-2xs font-medium text-slate-200 transition hover:bg-elevated disabled:opacity-50"
                       >
                         <KeyRound className="h-3.5 w-3.5 text-accent" />
                         <span>{scanningKeys ? "扫描中..." : "从 ~/.ssh 读取"}</span>
                       </button>
                       {loadedKeyName && (
-                        <span className="inline-flex items-center gap-1.5 rounded-md border border-accent-border bg-accent-soft px-2 py-1 font-mono text-[11px] text-accent">
+                        <span className="inline-flex items-center gap-1.5 rounded-md border border-accent-border bg-accent-soft px-2 py-1 font-mono text-2xs text-accent">
                           <span className="max-w-40 truncate">已载入：{loadedKeyName}</span>
                           <button
                             type="button"
@@ -1115,7 +1115,7 @@ export function ConnectionModal({
 
                     {localKeys && localKeys.length > 0 && (
                       <div className="rounded-lg border border-slate-800 bg-elevated/45 p-2">
-                        <div className="mb-1.5 flex items-center justify-between text-[10px] text-slate-500">
+                        <div className="mb-1.5 flex items-center justify-between text-2xs text-slate-500">
                           <span>点击下列私钥自动载入：</span>
                           <button
                             type="button"
@@ -1132,7 +1132,7 @@ export function ConnectionModal({
                               type="button"
                               title={item.path}
                               onClick={() => void handleSelectScannedKey(item)}
-                              className="rounded-md border border-slate-700 bg-panel px-2 py-1 font-mono text-[11px] text-slate-200 transition hover:border-accent hover:text-accent"
+                              className="rounded-md border border-slate-700 bg-panel px-2 py-1 font-mono text-2xs text-slate-200 transition hover:border-accent hover:text-accent"
                             >
                               {item.name}
                             </button>
@@ -1142,7 +1142,7 @@ export function ConnectionModal({
                     )}
 
                     {keyError && (
-                      <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-500">
+                      <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-2xs text-amber-500">
                         {keyError}
                       </div>
                     )}
@@ -1209,7 +1209,7 @@ export function ConnectionModal({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-medium">{testResult.message}</span>
-                  <span className="shrink-0 font-mono text-[11px] opacity-80">
+                  <span className="shrink-0 font-mono text-2xs opacity-80">
                     {testResult.serverVersion} · {testResult.elapsedMs} ms
                   </span>
                 </div>

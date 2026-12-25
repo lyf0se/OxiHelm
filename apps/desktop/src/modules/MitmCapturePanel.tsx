@@ -355,7 +355,7 @@ export function MitmCapturePanel({
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-3">
           <span
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-2xs font-semibold ${
               status?.running
                 ? "border-accent-border bg-accent-soft text-accent"
                 : "border-slate-800 bg-elevated text-slate-400"
@@ -382,7 +382,7 @@ export function MitmCapturePanel({
             />
           </label>
 
-          <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-400">
+          <label className="flex cursor-pointer items-center gap-1.5 text-2xs text-slate-400">
             <input
               type="checkbox"
               disabled={status?.running}
@@ -393,7 +393,7 @@ export function MitmCapturePanel({
             允许上游自签名证书
           </label>
 
-          <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-400">
+          <label className="flex cursor-pointer items-center gap-1.5 text-2xs text-slate-400">
             <input
               type="checkbox"
               disabled={status?.running}
@@ -405,7 +405,7 @@ export function MitmCapturePanel({
           </label>
 
           {status?.systemProxyActive && (
-            <span className="rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+            <span className="rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-2xs font-semibold text-emerald-600 dark:text-emerald-400">
               系统代理已接管
             </span>
           )}
@@ -470,10 +470,10 @@ export function MitmCapturePanel({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="font-semibold text-slate-100">{status.ca.subjectCn}</div>
-              <div className="mt-0.5 font-mono text-[11px] text-slate-400">
+              <div className="mt-0.5 font-mono text-2xs text-slate-400">
                 SHA-256：{status.ca.fingerprintSha256 || "尚未生成"}
               </div>
-              <div className="mt-0.5 text-[10px] text-slate-500">
+              <div className="mt-0.5 text-2xs text-slate-500">
                 路径：{status.ca.certPath || "仅桌面端可用"} · 有效期：{status.ca.notBefore} ~{" "}
                 {status.ca.notAfter}
               </div>
@@ -482,7 +482,7 @@ export function MitmCapturePanel({
               <button
                 type="button"
                 onClick={() => void handleCopyText(status.ca.certPem, "已复制根 CA PEM 证书")}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-[11px] text-slate-200 hover:bg-elevated"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-2xs text-slate-200 hover:bg-elevated"
               >
                 <ClipboardCopy className="h-3 w-3" />
                 复制 PEM
@@ -491,7 +491,7 @@ export function MitmCapturePanel({
                 type="button"
                 disabled={installingCa}
                 onClick={() => void handleRequestInstallCa()}
-                className="inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-[11px] font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-50"
+                className="inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-2xs font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-50"
               >
                 <ShieldCheck className="h-3 w-3" />
                 {installingCa ? "导入中..." : "一键信任根 CA"}
@@ -499,7 +499,7 @@ export function MitmCapturePanel({
               <button
                 type="button"
                 onClick={handleDownloadCa}
-                className="inline-flex items-center gap-1 rounded-lg border border-accent-border bg-accent-soft px-2.5 py-1 text-[11px] font-medium text-accent hover:brightness-95"
+                className="inline-flex items-center gap-1 rounded-lg border border-accent-border bg-accent-soft px-2.5 py-1 text-2xs font-medium text-accent hover:brightness-95"
               >
                 <Download className="h-3 w-3" />
                 下载 .crt 证书
@@ -508,7 +508,7 @@ export function MitmCapturePanel({
                 type="button"
                 disabled={status.running}
                 onClick={() => void handleRegenerateCa()}
-                className="rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-[11px] text-slate-300 hover:bg-elevated disabled:opacity-40"
+                className="rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-2xs text-slate-300 hover:bg-elevated disabled:opacity-40"
               >
                 重新生成 CA
               </button>
@@ -516,7 +516,7 @@ export function MitmCapturePanel({
           </div>
 
           <div className="grid gap-2 md:grid-cols-2">
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-panel px-2.5 py-1.5 font-mono text-[10px] text-slate-300">
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-panel px-2.5 py-1.5 font-mono text-2xs text-slate-300">
               <span className="truncate">{curlGuide}</span>
               <button
                 type="button"
@@ -526,7 +526,7 @@ export function MitmCapturePanel({
                 复制
               </button>
             </div>
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-panel px-2.5 py-1.5 font-mono text-[10px] text-slate-300">
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-panel px-2.5 py-1.5 font-mono text-2xs text-slate-300">
               <span className="truncate">{psGuide}</span>
               <button
                 type="button"
@@ -537,7 +537,7 @@ export function MitmCapturePanel({
               </button>
             </div>
           </div>
-          <div className="text-[10px] text-slate-500">
+          <div className="text-2xs text-slate-500">
             安全原则：固定只监听本机 127.0.0.1；默认不改系统代理，若勾选「接管系统代理」则会先落盘备份原配置，在停止代理、退出应用或异常重启后自动还原。
           </div>
         </div>
@@ -547,10 +547,10 @@ export function MitmCapturePanel({
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-elevated/35 px-4 py-2 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-semibold text-slate-200">请求列表</span>
-          <span className="rounded-full bg-accent-soft px-2 py-0.5 font-mono text-[10px] font-semibold text-accent">
+          <span className="rounded-full bg-accent-soft px-2 py-0.5 font-mono text-2xs font-semibold text-accent">
             {entries.length}
           </span>
-          <div className="flex items-center gap-1 rounded-lg bg-panel p-0.5 ring-1 ring-slate-800 text-[11px]">
+          <div className="flex items-center gap-1 rounded-lg bg-panel p-0.5 ring-1 ring-slate-800 text-2xs">
             {STATUS_GROUPS.map((g) => (
               <button
                 key={g.id}
@@ -566,7 +566,7 @@ export function MitmCapturePanel({
               </button>
             ))}
           </div>
-          <div className="flex items-center gap-1 rounded-lg bg-panel p-0.5 ring-1 ring-slate-800 text-[11px]">
+          <div className="flex items-center gap-1 rounded-lg bg-panel p-0.5 ring-1 ring-slate-800 text-2xs">
             {(
               [
                 ["all", "全部格式"],
@@ -610,7 +610,7 @@ export function MitmCapturePanel({
             placeholder="过滤 URL / Host / Path..."
             className="w-56 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-xs text-slate-100 outline-none focus:border-accent"
           />
-          <span className="hidden font-mono text-[11px] text-slate-500 sm:inline">
+          <span className="hidden font-mono text-2xs text-slate-500 sm:inline">
             累计 {status?.totalSeen ?? 0}
           </span>
         </div>
@@ -647,7 +647,7 @@ export function MitmCapturePanel({
           </div>
         ) : (
           <table className="w-full text-left text-xs">
-            <thead className="sticky top-0 border-b border-slate-800 bg-elevated/70 text-[11px] text-slate-500">
+            <thead className="sticky top-0 border-b border-slate-800 bg-elevated/70 text-2xs text-slate-500">
               <tr>
                 <th className="w-12 px-3 py-2 font-medium">#</th>
                 <th className="w-16 px-2 py-2 font-medium">协议</th>
@@ -680,13 +680,13 @@ export function MitmCapturePanel({
                       selected ? "bg-accent-soft" : "hover:bg-elevated/50"
                     }`}
                   >
-                    <td className="px-3 py-2 font-mono tabular-nums text-[11px] text-slate-500">
+                    <td className="px-3 py-2 font-mono tabular-nums text-2xs text-slate-500">
                       <span className="inline-flex items-center gap-1.5">
                         <span className="h-1.5 w-1.5 rounded-full bg-accent" />
                         {item.seq}
                       </span>
                     </td>
-                    <td className="px-2 py-2 font-mono text-[10px]">
+                    <td className="px-2 py-2 font-mono text-2xs">
                       {item.scheme === "https" ? (
                         <span className="inline-flex items-center gap-0.5 rounded bg-accent-soft px-1.5 py-0.5 font-semibold text-accent">
                           <Lock className="h-2.5 w-2.5" />
@@ -700,29 +700,29 @@ export function MitmCapturePanel({
                     </td>
                     <td className="px-2 py-2">
                       <span
-                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                        className={`rounded px-1.5 py-0.5 font-mono text-2xs font-bold ${
                           METHOD_BADGE[item.method] ?? "bg-elevated text-slate-400"
                         }`}
                       >
                         {item.method}
                       </span>
                     </td>
-                    <td className="max-w-md truncate px-3 py-2 font-mono text-[11px] text-slate-100">
+                    <td className="max-w-md truncate px-3 py-2 font-mono text-2xs text-slate-100">
                       {item.path}
                     </td>
-                    <td className="max-w-[180px] truncate px-3 py-2 font-mono text-[11px] text-slate-500">
+                    <td className="max-w-[180px] truncate px-3 py-2 font-mono text-2xs text-slate-500">
                       {item.host}
                     </td>
                     <td className="px-2 py-2">
                       <span
-                        className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold ${statusBadgeClass(
+                        className={`rounded-full border px-2 py-0.5 font-mono text-2xs font-semibold ${statusBadgeClass(
                           item.status,
                         )}`}
                       >
                         {item.status === 0 ? "ERR" : item.status}
                       </span>
                     </td>
-                    <td className="px-3 py-2 text-right font-mono text-[10px] text-slate-500">
+                    <td className="px-3 py-2 text-right font-mono text-2xs text-slate-500">
                       {item.elapsedMs} ms · {formatBytes(item.respSizeBytes)}
                     </td>
                   </tr>
@@ -739,7 +739,7 @@ export function MitmCapturePanel({
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-elevated/40 px-4 py-2">
             <div className="flex min-w-0 flex-1 items-center gap-2 font-mono text-xs">
               <span
-                className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                className={`shrink-0 rounded px-1.5 py-0.5 text-2xs font-bold ${
                   METHOD_BADGE[detail.summary.method] ?? "bg-elevated text-slate-400"
                 }`}
               >
@@ -801,7 +801,7 @@ export function MitmCapturePanel({
 
           <div className="flex-1 overflow-auto p-3">
             {detail.summary.error && (
-              <div className="mb-2 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-[11px] text-red-400">
+              <div className="mb-2 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1 text-2xs text-red-400">
                 转发错误：{detail.summary.error}
               </div>
             )}
@@ -819,8 +819,8 @@ export function MitmCapturePanel({
             )}
             {detailTab === "headers" && (
               <div className="grid gap-3 lg:grid-cols-2">
-                <div className="rounded-xl border border-slate-800 bg-code p-2.5 font-mono text-[11px]">
-                  <div className="mb-1.5 font-sans text-[11px] font-semibold text-slate-300">
+                <div className="rounded-xl border border-slate-800 bg-code p-2.5 font-mono text-2xs">
+                  <div className="mb-1.5 font-sans text-2xs font-semibold text-slate-300">
                     请求头 ({detail.reqHeaders.length})
                   </div>
                   {detail.reqHeaders.map((h, i) => (
@@ -830,8 +830,8 @@ export function MitmCapturePanel({
                     </div>
                   ))}
                 </div>
-                <div className="rounded-xl border border-slate-800 bg-code p-2.5 font-mono text-[11px]">
-                  <div className="mb-1.5 font-sans text-[11px] font-semibold text-slate-300">
+                <div className="rounded-xl border border-slate-800 bg-code p-2.5 font-mono text-2xs">
+                  <div className="mb-1.5 font-sans text-2xs font-semibold text-slate-300">
                     响应头 ({detail.respHeaders.length})
                   </div>
                   {detail.respHeaders.map((h, i) => (

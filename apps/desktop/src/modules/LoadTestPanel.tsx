@@ -79,7 +79,7 @@ function statusTextClass(status: number): string {
 function TimelineChart({ points }: { points: LoadTestResult["timeline"] }) {
   if (points.length === 0) {
     return (
-      <div className="flex h-32 items-center justify-center text-[11px] text-slate-500">
+      <div className="flex h-32 items-center justify-center text-2xs text-slate-500">
         暂无趋势数据
       </div>
     );
@@ -169,7 +169,7 @@ function TimelineChart({ points }: { points: LoadTestResult["timeline"] }) {
           );
         })}
       </svg>
-      <div className="flex items-center justify-between text-[10px] text-slate-500">
+      <div className="flex items-center justify-between text-2xs text-slate-500">
         <span className="inline-flex items-center gap-3">
           <span className="inline-flex items-center gap-1">
             <span className="inline-block h-2 w-2 rounded-xs bg-accent/70" />
@@ -357,7 +357,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
               <option value="prod">PROD 红线</option>
             </select>
             <span
-              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-2xs font-medium ${
                 willTriggerL2
                   ? "border-red-500/40 bg-red-500/10 text-red-300"
                   : "border-amber-500/40 bg-amber-500/10 text-amber-300"
@@ -371,7 +371,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
           <button
             type="button"
             onClick={() => setShowAdvanced((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+            className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2.5 py-1 text-2xs text-slate-300 hover:bg-slate-800"
           >
             {showAdvanced ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
             请求头 / 请求体 ({headers.filter((h) => h.enabled && h.key.trim()).length})
@@ -379,7 +379,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
         </div>
 
         {/* 快捷测试场景预设胶囊 */}
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+        <div className="flex flex-wrap items-center gap-1.5 text-2xs">
           <span className="text-slate-500">测试场景：</span>
           {[
             { label: "冒烟 1×10", vu: 1, total: 10 },
@@ -456,7 +456,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
 
         {/* 压测参数行 */}
         <div className="flex flex-wrap items-center gap-4 text-xs text-slate-300">
-          <div className="flex items-center gap-1 rounded-md border border-slate-700 bg-code p-0.5 text-[11px]">
+          <div className="flex items-center gap-1 rounded-md border border-slate-700 bg-code p-0.5 text-2xs">
             <button
               type="button"
               onClick={() => setMode("total_requests")}
@@ -497,7 +497,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
                   key={vu}
                   type="button"
                   onClick={() => setConcurrency(vu)}
-                  className={`rounded border px-1.5 py-0.5 font-mono text-[10px] transition ${
+                  className={`rounded border px-1.5 py-0.5 font-mono text-2xs transition ${
                     concurrency === vu
                       ? "border-accent bg-accent/15 text-accent"
                       : "border-slate-700 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
@@ -574,7 +574,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
         {showAdvanced && (
           <div className="grid gap-3 rounded-lg border border-slate-800 bg-canvas p-3 md:grid-cols-2">
             <div className="space-y-1.5">
-              <div className="text-[11px] font-medium text-slate-300">请求头 (Headers)</div>
+              <div className="text-2xs font-medium text-slate-300">请求头 (Headers)</div>
               {headers.map((h, idx) => (
                 <div key={idx} className="flex items-center gap-1.5">
                   <input
@@ -600,7 +600,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
                       )
                     }
                     placeholder="Key"
-                    className="w-32 rounded border border-slate-800 bg-surface px-2 py-1 font-mono text-[11px] text-slate-100 outline-none"
+                    className="w-32 rounded border border-slate-800 bg-surface px-2 py-1 font-mono text-2xs text-slate-100 outline-none"
                   />
                   <input
                     type="text"
@@ -613,7 +613,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
                       )
                     }
                     placeholder="Value"
-                    className="flex-1 rounded border border-slate-800 bg-surface px-2 py-1 font-mono text-[11px] text-slate-100 outline-none"
+                    className="flex-1 rounded border border-slate-800 bg-surface px-2 py-1 font-mono text-2xs text-slate-100 outline-none"
                   />
                   <button
                     type="button"
@@ -627,19 +627,19 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
               <button
                 type="button"
                 onClick={() => setHeaders((prev) => [...prev, { key: "", value: "", enabled: true }])}
-                className="rounded border border-dashed border-slate-700 px-2 py-0.5 text-[10px] text-slate-400 hover:border-accent hover:text-slate-200"
+                className="rounded border border-dashed border-slate-700 px-2 py-0.5 text-2xs text-slate-400 hover:border-accent hover:text-slate-200"
               >
                 + 添加请求头
               </button>
             </div>
             <div className="space-y-1.5">
-              <div className="text-[11px] font-medium text-slate-300">请求体 (Body)</div>
+              <div className="text-2xs font-medium text-slate-300">请求体 (Body)</div>
               <textarea
                 rows={4}
                 value={body}
                 onChange={(e) => setBody(e.target.value)}
                 placeholder='{"hello":"oxihelm"}'
-                className="w-full resize-none rounded border border-slate-800 bg-code p-2 font-mono text-[11px] text-slate-100 outline-none focus:border-accent"
+                className="w-full resize-none rounded border border-slate-800 bg-code p-2 font-mono text-2xs text-slate-100 outline-none focus:border-accent"
               />
             </div>
           </div>
@@ -669,11 +669,11 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-sm font-semibold text-slate-100">{result.name}</h3>
-              <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+              <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-2xs text-slate-300">
                 {result.method} · {result.concurrency} VUs
               </span>
               {result.aborted && (
-                <span className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-300">
+                <span className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-2xs text-amber-300">
                   已手动提前停止
                 </span>
               )}
@@ -701,14 +701,14 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
           {/* 5 张核心 KPI 卡片 */}
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <div className="rounded-xl border border-slate-800 bg-panel p-3">
-              <div className="text-[11px] text-slate-400">QPS 吞吐</div>
+              <div className="text-2xs text-slate-400">QPS 吞吐</div>
               <div className="mt-1 font-mono text-xl font-bold text-accent">
                 {result.qps.toFixed(2)}
               </div>
-              <div className="mt-0.5 text-[10px] text-slate-500">req/s 平均每秒请求</div>
+              <div className="mt-0.5 text-2xs text-slate-500">req/s 平均每秒请求</div>
             </div>
             <div className="rounded-xl border border-slate-800 bg-panel p-3">
-              <div className="text-[11px] text-slate-400">成功率</div>
+              <div className="text-2xs text-slate-400">成功率</div>
               <div
                 className={`mt-1 font-mono text-xl font-bold ${
                   result.successRatePct >= 99
@@ -720,32 +720,32 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
               >
                 {result.successRatePct.toFixed(2)}%
               </div>
-              <div className="mt-0.5 text-[10px] text-slate-500">
+              <div className="mt-0.5 text-2xs text-slate-500">
                 成功 {result.successCount} / 失败 {result.errorCount}
               </div>
             </div>
             <div className="rounded-xl border border-slate-800 bg-panel p-3">
-              <div className="text-[11px] text-slate-400">P50 / P95 / P99</div>
+              <div className="text-2xs text-slate-400">P50 / P95 / P99</div>
               <div className="mt-1 font-mono text-sm font-bold text-sky-300">
                 {result.p50Ms} / {result.p95Ms} / {result.p99Ms} ms
               </div>
-              <div className="mt-0.5 text-[10px] text-slate-500">P90：{result.p90Ms} ms</div>
+              <div className="mt-0.5 text-2xs text-slate-500">P90：{result.p90Ms} ms</div>
             </div>
             <div className="rounded-xl border border-slate-800 bg-panel p-3">
-              <div className="text-[11px] text-slate-400">平均 / 极值延迟</div>
+              <div className="text-2xs text-slate-400">平均 / 极值延迟</div>
               <div className="mt-1 font-mono text-sm font-bold text-slate-100">
                 {result.avgMs} ms
               </div>
-              <div className="mt-0.5 font-mono text-[10px] text-slate-500">
+              <div className="mt-0.5 font-mono text-2xs text-slate-500">
                 {result.minMs} ~ {result.maxMs} ms
               </div>
             </div>
             <div className="rounded-xl border border-slate-800 bg-panel p-3">
-              <div className="text-[11px] text-slate-400">总耗时与流量</div>
+              <div className="text-2xs text-slate-400">总耗时与流量</div>
               <div className="mt-1 font-mono text-sm font-bold text-slate-100">
                 {result.elapsedMs} ms
               </div>
-              <div className="mt-0.5 font-mono text-[10px] text-slate-500">
+              <div className="mt-0.5 font-mono text-2xs text-slate-500">
                 {result.totalRequests} 次 · {formatBytes(result.totalBytes)}
               </div>
             </div>
@@ -760,17 +760,17 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
                   <Gauge className="h-3.5 w-3.5 text-accent" />
                   延迟分布直方图
                 </div>
-                <span className="font-mono text-[10px] text-slate-500">
+                <span className="font-mono text-2xs text-slate-500">
                   {result.latencyBuckets.length} 个自适应区间
                 </span>
               </div>
               <div className="space-y-2">
                 {result.latencyBuckets.map((bucket) => (
-                  <div key={bucket.label} className="flex items-center gap-2 text-[11px]">
+                  <div key={bucket.label} className="flex items-center gap-2 text-2xs">
                     <span className="w-28 shrink-0 font-mono text-slate-400">{bucket.label}</span>
                     <div className="h-4 flex-1 overflow-hidden rounded bg-code">
                       <div
-                        className="h-full rounded bg-linear-to-r from-accent to-emerald-400 transition-all"
+                        className="h-full rounded bg-linear-to-r from-accent to-emerald-400 transition-[width]"
                         style={{
                           width: `${Math.max(bucket.count > 0 ? 3 : 0, (bucket.count / maxBucketCount) * 100)}%`,
                         }}
@@ -782,7 +782,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
                   </div>
                 ))}
               </div>
-              <div className="mt-4 grid grid-cols-6 gap-1.5 border-t border-slate-800 pt-3 text-center font-mono text-[10px]">
+              <div className="mt-4 grid grid-cols-6 gap-1.5 border-t border-slate-800 pt-3 text-center font-mono text-2xs">
                 {[
                   ["Min", result.minMs],
                   ["P50", result.p50Ms],
@@ -815,7 +815,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
                   {result.statusCounts.map((s) => {
                     const pct = result.totalRequests > 0 ? (s.count * 100) / result.totalRequests : 0;
                     return (
-                      <div key={s.status} className="flex items-center gap-2 text-[11px]">
+                      <div key={s.status} className="flex items-center gap-2 text-2xs">
                         <span className={`w-16 font-mono font-semibold ${statusTextClass(s.status)}`}>
                           HTTP {s.status}
                         </span>
@@ -832,7 +832,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
                     );
                   })}
                   {result.networkErrorCount > 0 && (
-                    <div className="flex items-center gap-2 text-[11px]">
+                    <div className="flex items-center gap-2 text-2xs">
                       <span className="w-16 font-mono font-semibold text-red-400">网络异常</span>
                       <div className="h-3 flex-1 overflow-hidden rounded bg-code">
                         <div
@@ -864,7 +864,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
                 <AlertTriangle className="h-3.5 w-3.5" />
                 代表性错误样本（Top {result.sampleErrors.length}）
               </div>
-              <ul className="space-y-1 font-mono text-[11px] text-red-200/90">
+              <ul className="space-y-1 font-mono text-2xs text-red-200/90">
                 {result.sampleErrors.map((errItem, idx) => (
                   <li key={idx}>• {errItem}</li>
                 ))}
@@ -883,7 +883,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
               {showMarkdown ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
             </button>
             {showMarkdown && (
-              <pre className="max-h-72 overflow-auto border-t border-slate-800 bg-code p-3 font-mono text-[11px] leading-relaxed text-slate-200">
+              <pre className="max-h-72 overflow-auto border-t border-slate-800 bg-code p-3 font-mono text-2xs leading-relaxed text-slate-200">
                 {result.markdownReport}
               </pre>
             )}
@@ -893,7 +893,7 @@ export function LoadTestPanel({ draft, onNotify }: LoadTestPanelProps) {
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-10 text-center text-xs text-slate-500">
           <Gauge className="h-9 w-9 text-slate-700" />
           <p>支持 1~200 并发虚拟用户、按总请求数（上限 20,000）或持续秒数（上限 60s）发压</p>
-          <p className="text-[11px] text-slate-600">
+          <p className="text-2xs text-slate-600">
             内置 Rust 强制风控守卫：所有压测至少需 L1 确认；PROD 环境、VU ≥ 50 或中高并发写请求必须输入口令解锁
           </p>
         </div>

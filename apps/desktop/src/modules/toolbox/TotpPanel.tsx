@@ -714,7 +714,7 @@ export function TotpPanel({ isActive = true, onNotify }: TotpPanelProps) {
                         {badges.map((badge) => (
                           <span
                             key={badge}
-                            className="rounded border border-slate-800 bg-elevated px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-400"
+                            className="rounded border border-slate-800 bg-elevated px-1.5 py-0.5 font-mono text-2xs font-medium text-slate-400"
                           >
                             {badge}
                           </span>
@@ -780,7 +780,7 @@ export function TotpPanel({ isActive = true, onNotify }: TotpPanelProps) {
 
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-elevated">
                     <div
-                      className={`h-full rounded-full transition-all duration-300 ${
+                      className={`h-full rounded-full transition-[width] duration-300 ${
                         isExpiring ? "bg-red-500" : "bg-sky-500"
                       }`}
                       style={{ width: `${pct}%` }}
@@ -885,7 +885,7 @@ export function TotpPanel({ isActive = true, onNotify }: TotpPanelProps) {
                   className="w-full rounded-xl border border-slate-700 bg-panel px-3 py-2 font-mono text-sm text-slate-100 outline-none placeholder:font-sans placeholder:text-slate-500 focus:border-accent"
                 />
                 {formState.id && (
-                  <p className="mt-1 text-[11px] text-slate-500">
+                  <p className="mt-1 text-2xs text-slate-500">
                     留空则保持当前已加密密钥不变；如需更换密钥请重新输入或粘贴 otpauth:// 链接。
                   </p>
                 )}

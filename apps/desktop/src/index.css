@@ -1,120 +1,311 @@
 @import "tailwindcss";
 
-/* 将语义色令牌映射至运行时 CSS 变量，支持无刷新切换浅色与多套深色主题 */
+/* ============================================================================
+ * OxiHelm Studio v3 — Architectural Graphite & Signal 设计体系
+ * - 浅色：建筑感冷瓷外框 (#e7ebf2) + 纯白浮雕主舞台 (#ffffff) + 顶部微光点阵
+ * - 暗色：深曜石炭黑外框 (#08090d) + 精工石墨主舞台 (#111319) + 1px 顶部玻璃高光
+ * - 触感控件：主操作按钮带细腻顶高光与物理微投影；导航栏带左侧 3px 信号光柱
+ * ============================================================================ */
+
 @theme inline {
+  /* 表面层令牌 */
   --color-canvas: var(--oxi-canvas);
   --color-panel: var(--oxi-panel);
   --color-surface: var(--oxi-surface);
   --color-elevated: var(--oxi-elevated);
   --color-code: var(--oxi-code);
+
+  /* 语义前景与分隔线令牌 */
+  --color-fg: var(--oxi-fg);
+  --color-fg-muted: var(--oxi-fg-muted);
+  --color-fg-subtle: var(--oxi-fg-subtle);
+  --color-line: var(--oxi-line);
+  --color-line-strong: var(--oxi-line-strong);
+
+  /* 动态强调色令牌（由 theme.ts 运行时注入，支持 12 种预设与自定义色） */
   --color-accent: var(--oxi-accent);
   --color-accent-hover: var(--oxi-accent-hover);
   --color-accent-soft: var(--oxi-accent-soft);
   --color-accent-border: var(--oxi-accent-border);
   --color-accent-fg: var(--oxi-accent-fg);
+
+  /* 语义状态令牌 */
+  --color-success: var(--oxi-success);
+  --color-success-soft: var(--oxi-success-soft);
+  --color-warning: var(--oxi-warning);
+  --color-warning-soft: var(--oxi-warning-soft);
+  --color-danger: var(--oxi-danger);
+  --color-danger-soft: var(--oxi-danger-soft);
+  --color-info: var(--oxi-info);
+  --color-info-soft: var(--oxi-info-soft);
+
+  /* 字阶体系 */
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1.4;
+  --text-ui-sm: 0.8125rem;
+  --text-ui-sm--line-height: 1.45;
+  --text-ui-base: 0.9375rem;
+  --text-ui-base--line-height: 1.5;
+  --text-ui-title: 1.125rem;
+  --text-ui-title--line-height: 1.35;
+
+  /* 字体族：本地系统优先，零外部 CDN 依赖 */
   --font-sans: "Microsoft YaHei UI", "Segoe UI", "PingFang SC",
     "Hiragino Sans GB", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "Consolas",
     "Microsoft YaHei UI", monospace;
 }
 
-/* 默认：冷瓷浅白 + 海洋青黛主色 + 柔和冷雾侧边栏 */
-:root,
-:root[data-theme="clean-light"] {
-  --oxi-canvas: #f5f7fa;
-  --oxi-panel: #ffffff;
-  --oxi-surface: #ffffff;
-  --oxi-elevated: #edf1f6;
-  --oxi-code: #f8fafc;
-  --oxi-accent: #0d9488;
-  --oxi-accent-hover: #0f766e;
-  --oxi-accent-soft: rgba(13, 148, 136, 0.1);
-  --oxi-accent-border: rgba(13, 148, 136, 0.28);
-  --oxi-accent-fg: #ffffff;
-  --oxi-rail-bg: linear-gradient(180deg, #f3f6f9 0%, #eaeff5 100%);
-  --oxi-rail-border: #e2e8f0;
-  --oxi-rail-text: #475569;
-  --oxi-rail-text-strong: #0f172a;
-  --oxi-rail-hover: rgba(15, 23, 42, 0.05);
-  --oxi-scrollbar: rgba(15, 23, 42, 0.16);
+:root {
+  --oxi-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --oxi-dur-fast: 140ms;
+  --oxi-dur-base: 220ms;
+  --oxi-accent-ring: rgba(13, 148, 136, 0.34);
 }
 
-/* 暖白护眼（柔和米白底 + 沉稳森绿主色） */
+/* ----------------------------------------------------------------------------
+ * 主题 1（默认）：冷瓷浅色（建筑冷灰外框 + 纯白浮雕主舞台 + 青黛信号光）
+ * ---------------------------------------------------------------------------- */
+:root,
+:root[data-theme="clean-light"] {
+  --oxi-canvas: #f5f6f8;
+  --oxi-panel: #ffffff;
+  --oxi-surface: #ffffff;
+  --oxi-elevated: #eceef2;
+  --oxi-code: #f7f8fa;
+
+  --oxi-fg: #111318;
+  --oxi-fg-muted: #4b5262;
+  --oxi-fg-subtle: #6b7280;
+  --oxi-line: #e6e8ee;
+  --oxi-line-strong: #d1d5df;
+
+  --oxi-accent: #0d9488;
+  --oxi-accent-hover: #0f766e;
+  --oxi-accent-soft: rgba(13, 148, 136, 0.09);
+  --oxi-accent-border: rgba(13, 148, 136, 0.26);
+  --oxi-accent-fg: #ffffff;
+  --oxi-accent-ring: rgba(13, 148, 136, 0.28);
+
+  --oxi-success: #15803d;
+  --oxi-success-soft: rgba(21, 128, 61, 0.1);
+  --oxi-warning: #b45309;
+  --oxi-warning-soft: rgba(217, 119, 6, 0.12);
+  --oxi-danger: #dc2626;
+  --oxi-danger-soft: rgba(220, 38, 38, 0.1);
+  --oxi-info: #0284c7;
+  --oxi-info-soft: rgba(2, 132, 199, 0.1);
+
+  --oxi-rail-bg: #f4f5f7;
+  --oxi-rail-border: #e5e7ec;
+  --oxi-rail-text: #525866;
+  --oxi-rail-text-strong: #111318;
+  --oxi-rail-hover: rgba(17, 19, 24, 0.05);
+  --oxi-scrollbar: rgba(17, 19, 24, 0.14);
+
+  --oxi-ambient-glow: rgba(13, 148, 136, 0.055);
+  --oxi-ambient-glow-2: rgba(56, 189, 248, 0.035);
+  --oxi-composer-shadow: 0 2px 6px rgba(15, 23, 42, 0.04), 0 12px 32px -8px rgba(15, 23, 42, 0.08);
+  --oxi-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --oxi-shadow-md: 0 6px 18px -4px rgba(15, 23, 42, 0.09), 0 2px 4px rgba(15, 23, 42, 0.04);
+  --oxi-shadow-popover: 0 20px 44px -10px rgba(15, 23, 42, 0.18), 0 4px 12px -2px rgba(15, 23, 42, 0.06);
+
+  --color-slate-50: #090b0f;
+  --color-slate-100: #111318;
+  --color-slate-200: #1f232c;
+  --color-slate-300: #333946;
+  --color-slate-400: #525969;
+  --color-slate-500: #6d7485;
+  --color-slate-600: #878e9e;
+  --color-slate-700: #d1d5df;
+  --color-slate-800: #e7e9ef;
+  --color-slate-900: #f1f2f6;
+  --color-slate-950: #f7f8fa;
+}
+
+/* ----------------------------------------------------------------------------
+ * 主题 2：暖白护眼（温润纸感暖石 + 森绿信号）
+ * ---------------------------------------------------------------------------- */
 :root[data-theme="warm-paper"] {
-  --oxi-canvas: #f6f4ef;
+  --oxi-canvas: #ede8df;
   --oxi-panel: #fcfbf8;
   --oxi-surface: #ffffff;
-  --oxi-elevated: #efebe2;
-  --oxi-code: #f5f2eb;
+  --oxi-elevated: #ece7dd;
+  --oxi-code: #f5f1e9;
+
+  --oxi-fg: #1c1917;
+  --oxi-fg-muted: #524c45;
+  --oxi-fg-subtle: #6e675e;
+  --oxi-line: #e2dcd0;
+  --oxi-line-strong: #cbc3b4;
+
   --oxi-accent: #15803d;
   --oxi-accent-hover: #166534;
   --oxi-accent-soft: #ebf7ef;
   --oxi-accent-border: #bbf7d0;
-  --oxi-rail-bg: linear-gradient(180deg, #f2efe8 0%, #ebe6dc 100%);
-  --oxi-rail-border: #e4ded3;
-  --oxi-rail-text: #57534e;
+  --oxi-accent-fg: #ffffff;
+  --oxi-accent-ring: rgba(21, 128, 61, 0.32);
+
+  --oxi-success: #15803d;
+  --oxi-success-soft: rgba(21, 128, 61, 0.1);
+  --oxi-warning: #b45309;
+  --oxi-warning-soft: rgba(217, 119, 6, 0.12);
+  --oxi-danger: #dc2626;
+  --oxi-danger-soft: rgba(220, 38, 38, 0.1);
+  --oxi-info: #0369a1;
+  --oxi-info-soft: rgba(3, 105, 161, 0.1);
+
+  --oxi-rail-bg: linear-gradient(180deg, #f2eee6 0%, #eae4d8 100%);
+  --oxi-rail-border: #dcd4c5;
+  --oxi-rail-text: #57524b;
   --oxi-rail-text-strong: #1c1917;
-  --oxi-rail-hover: rgba(28, 25, 23, 0.05);
-  --oxi-hero-glow-inner: rgba(21, 128, 61, 0.1);
-  --oxi-hero-glow-mid: rgba(21, 128, 61, 0.03);
-  --oxi-scrollbar: rgba(28, 25, 23, 0.2);
+  --oxi-rail-hover: rgba(28, 25, 23, 0.055);
+  --oxi-scrollbar: rgba(28, 25, 23, 0.18);
+
+  --oxi-dot-color: rgba(28, 25, 23, 0.075);
+  --oxi-ambient-glow: rgba(21, 128, 61, 0.1);
+  --oxi-ambient-glow-2: rgba(217, 119, 6, 0.06);
+  --oxi-stage-shadow: 0 1px 2px rgba(28, 25, 23, 0.05), 0 8px 24px -6px rgba(28, 25, 23, 0.08);
+  --oxi-stage-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --oxi-shadow-sm: 0 1px 2px rgba(28, 25, 23, 0.05);
+  --oxi-shadow-md: 0 6px 18px -4px rgba(28, 25, 23, 0.09), 0 2px 4px rgba(28, 25, 23, 0.04);
+  --oxi-shadow-popover: 0 22px 48px -10px rgba(28, 25, 23, 0.22), 0 4px 12px -2px rgba(28, 25, 23, 0.08);
+
+  --color-slate-50: #141210;
+  --color-slate-100: #1c1917;
+  --color-slate-200: #292524;
+  --color-slate-300: #3d3834;
+  --color-slate-400: #57524c;
+  --color-slate-500: #6e675f;
+  --color-slate-600: #877f76;
+  --color-slate-700: #cbc3b4;
+  --color-slate-800: #e2dcd0;
+  --color-slate-900: #efebe3;
+  --color-slate-950: #f7f4ee;
 }
 
-/* 极夜科技蓝（深邃灰蓝底 + 亮科技蓝主色） */
-:root[data-theme="midnight-blue"] {
-  --oxi-canvas: #0b1120;
-  --oxi-panel: #0f172a;
-  --oxi-surface: #162033;
-  --oxi-elevated: #1e293b;
-  --oxi-code: #080d1a;
-  --oxi-accent: #3b82f6;
-  --oxi-accent-hover: #2563eb;
-  --oxi-accent-soft: rgba(59, 130, 246, 0.16);
-  --oxi-accent-border: rgba(59, 130, 246, 0.35);
-  --oxi-rail-bg: linear-gradient(180deg, #0d1526 0%, #090f1d 100%);
-  --oxi-rail-border: rgba(255, 255, 255, 0.08);
-  --oxi-rail-text: #94a3b8;
-  --oxi-rail-text-strong: #f8fafc;
-  --oxi-rail-hover: rgba(255, 255, 255, 0.07);
-  --oxi-hero-glow-inner: rgba(59, 130, 246, 0.14);
-  --oxi-hero-glow-mid: rgba(59, 130, 246, 0.04);
-  --oxi-scrollbar: rgba(148, 163, 184, 0.28);
-}
-
-/* 深海夜幕（中性深靛炭灰 + 高对比度海洋青主色） */
+/* ----------------------------------------------------------------------------
+ * 主题 3（默认暗色）：Obsidian & Signal 曜石玻璃控制台
+ * ---------------------------------------------------------------------------- */
 :root[data-theme="charcoal-emerald"] {
-  --oxi-canvas: #0b101b;
-  --oxi-panel: #111827;
-  --oxi-surface: #162032;
-  --oxi-elevated: #1f2b40;
-  --oxi-code: #080c15;
+  --oxi-canvas: #08090d;
+  --oxi-panel: #111319;
+  --oxi-surface: #171a23;
+  --oxi-elevated: #212532;
+  --oxi-code: #090b0f;
+
+  --oxi-fg: #f2f4f8;
+  --oxi-fg-muted: #9da5b5;
+  --oxi-fg-subtle: #828b9e;
+  --oxi-line: #232735;
+  --oxi-line-strong: #33394a;
+
   --oxi-accent: #14b8a6;
   --oxi-accent-hover: #0d9488;
   --oxi-accent-soft: rgba(20, 184, 166, 0.16);
-  --oxi-accent-border: rgba(20, 184, 166, 0.36);
-  --oxi-rail-bg: linear-gradient(180deg, #0f1724 0%, #0c121e 100%);
-  --oxi-rail-border: rgba(255, 255, 255, 0.08);
-  --oxi-rail-text: #94a3b8;
-  --oxi-rail-text-strong: #f8fafc;
-  --oxi-rail-hover: rgba(255, 255, 255, 0.08);
-  --oxi-hero-glow-inner: rgba(20, 184, 166, 0.14);
-  --oxi-hero-glow-mid: rgba(20, 184, 166, 0.04);
-  --oxi-scrollbar: rgba(148, 163, 184, 0.26);
+  --oxi-accent-border: rgba(20, 184, 166, 0.4);
+  --oxi-accent-fg: #ffffff;
+  --oxi-accent-ring: rgba(20, 184, 166, 0.4);
+
+  --oxi-success: #34d399;
+  --oxi-success-soft: rgba(52, 211, 153, 0.15);
+  --oxi-warning: #fbbf24;
+  --oxi-warning-soft: rgba(251, 191, 36, 0.15);
+  --oxi-danger: #f87171;
+  --oxi-danger-soft: rgba(248, 113, 113, 0.16);
+  --oxi-info: #38bdf8;
+  --oxi-info-soft: rgba(56, 189, 248, 0.15);
+
+  --oxi-rail-bg: linear-gradient(180deg, #0d0f15 0%, #090b0f 100%);
+  --oxi-rail-border: rgba(255, 255, 255, 0.07);
+  --oxi-rail-text: #959dad;
+  --oxi-rail-text-strong: #f5f7fb;
+  --oxi-rail-hover: rgba(255, 255, 255, 0.065);
+  --oxi-scrollbar: rgba(161, 168, 184, 0.24);
+
+  --oxi-ambient-glow: rgba(20, 184, 166, 0.1);
+  --oxi-ambient-glow-2: rgba(56, 189, 248, 0.055);
+  --oxi-composer-shadow: 0 2px 8px rgba(0, 0, 0, 0.35), 0 16px 40px -10px rgba(0, 0, 0, 0.55);
+  --oxi-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
+  --oxi-shadow-md: 0 8px 22px -4px rgba(0, 0, 0, 0.52), 0 1px 3px rgba(0, 0, 0, 0.35);
+  --oxi-shadow-popover: 0 26px 56px -10px rgba(0, 0, 0, 0.78), 0 4px 16px -2px rgba(0, 0, 0, 0.45);
+
+  --color-slate-50: #fafbfc;
+  --color-slate-100: #f2f4f8;
+  --color-slate-200: #dfe3ec;
+  --color-slate-300: #c3c9d6;
+  --color-slate-400: #9da5b5;
+  --color-slate-500: #858ea0;
+  --color-slate-600: #697285;
+  --color-slate-700: #33394a;
+  --color-slate-800: #232735;
+  --color-slate-900: #171a23;
+  --color-slate-950: #0c0e14;
 }
 
-/* 浅色模式下反转 slate 灰阶并校准线条与状态文字色阶，保证高对比与轻盈质感 */
-:root[data-color-mode="light"] {
-  --color-slate-100: #0f172a;
-  --color-slate-200: #1e293b;
-  --color-slate-300: #1e293b;
-  --color-slate-400: #334155;
-  --color-slate-500: #475569;
-  --color-slate-600: #64748b;
-  --color-slate-700: #cbd5e1;
-  --color-slate-800: #e5e9f0;
-  --color-slate-900: #f1f5f9;
-  --color-slate-950: #f8fafc;
+/* ----------------------------------------------------------------------------
+ * 主题 4：极夜科技蓝
+ * ---------------------------------------------------------------------------- */
+:root[data-theme="midnight-blue"] {
+  --oxi-canvas: #070b14;
+  --oxi-panel: #0f1523;
+  --oxi-surface: #151d30;
+  --oxi-elevated: #1e2942;
+  --oxi-code: #060910;
 
+  --oxi-fg: #f0f4fa;
+  --oxi-fg-muted: #9aa7bd;
+  --oxi-fg-subtle: #808ea6;
+  --oxi-line: #1e283e;
+  --oxi-line-strong: #2d3c59;
+
+  --oxi-accent: #3b82f6;
+  --oxi-accent-hover: #2563eb;
+  --oxi-accent-soft: rgba(59, 130, 246, 0.17);
+  --oxi-accent-border: rgba(59, 130, 246, 0.4);
+  --oxi-accent-fg: #ffffff;
+  --oxi-accent-ring: rgba(59, 130, 246, 0.4);
+
+  --oxi-success: #34d399;
+  --oxi-success-soft: rgba(52, 211, 153, 0.14);
+  --oxi-warning: #fbbf24;
+  --oxi-warning-soft: rgba(251, 191, 36, 0.14);
+  --oxi-danger: #f87171;
+  --oxi-danger-soft: rgba(248, 113, 113, 0.15);
+  --oxi-info: #60a5fa;
+  --oxi-info-soft: rgba(96, 165, 250, 0.14);
+
+  --oxi-rail-bg: linear-gradient(180deg, #0b1120 0%, #070b14 100%);
+  --oxi-rail-border: rgba(255, 255, 255, 0.075);
+  --oxi-rail-text: #94a2b8;
+  --oxi-rail-text-strong: #f0f4fa;
+  --oxi-rail-hover: rgba(255, 255, 255, 0.07);
+  --oxi-scrollbar: rgba(148, 163, 184, 0.26);
+
+  --oxi-dot-color: rgba(148, 163, 184, 0.07);
+  --oxi-ambient-glow: rgba(59, 130, 246, 0.18);
+  --oxi-ambient-glow-2: rgba(99, 102, 241, 0.1);
+  --oxi-stage-shadow: 0 1px 0 rgba(255, 255, 255, 0.04), 0 14px 36px -10px rgba(0, 0, 0, 0.7);
+  --oxi-stage-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --oxi-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
+  --oxi-shadow-md: 0 8px 22px -4px rgba(0, 0, 0, 0.55), 0 1px 3px rgba(0, 0, 0, 0.35);
+  --oxi-shadow-popover: 0 26px 56px -10px rgba(0, 0, 0, 0.8), 0 4px 16px -2px rgba(0, 0, 0, 0.45);
+
+  --color-slate-50: #f8fafc;
+  --color-slate-100: #f0f4fa;
+  --color-slate-200: #dce4f0;
+  --color-slate-300: #bfcadd;
+  --color-slate-400: #9aa7bd;
+  --color-slate-500: #8290a8;
+  --color-slate-600: #66758f;
+  --color-slate-700: #2d3c59;
+  --color-slate-800: #1e283e;
+  --color-slate-900: #151d30;
+  --color-slate-950: #0a101d;
+}
+
+/* 浅色模式语义状态色深阶校准 */
+:root[data-color-mode="light"] {
   --color-emerald-200: #166534;
   --color-emerald-300: #15803d;
   --color-emerald-400: #16a34a;
@@ -146,14 +337,14 @@
 
 @layer base {
   html {
-    /* 保持标准 16px 根字号，避免所有 rem/Tailwind 字阶被整体等比缩小 */
     font-size: 16px;
   }
 
   body {
     font-family: var(--font-sans);
     font-size: 14px;
-    /* 保留 Windows ClearType 亚像素抗锯齿锐化，关闭 optimizeLegibility 以免 96 DPI 中文发虚 */
+    background-color: var(--oxi-canvas);
+    color: var(--oxi-fg);
     -webkit-font-smoothing: auto;
     text-rendering: auto;
   }
@@ -163,18 +354,41 @@
     scrollbar-color: var(--oxi-scrollbar) transparent;
   }
 
-  /* 浅色模式下为卡片赋予极轻投影以增强层次 */
+  :where(button, a, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid var(--oxi-accent-ring);
+    outline-offset: 1px;
+  }
+
   :root[data-color-mode="light"] .bg-surface.border {
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+    box-shadow: var(--oxi-shadow-sm);
   }
 }
 
-/* 统一采用干净纯色工作台画布，避免大面积径向光晕干扰视线 */
-.oxi-hero-glow {
-  background: transparent;
+/* 纯净丝绒顶部微光画布（彻底去除杂乱圆点，保持高级静谧呼吸感） */
+.oxi-velvet-stage {
+  background-image:
+    radial-gradient(58% 42% at 50% 0%, var(--oxi-ambient-glow), transparent 74%),
+    radial-gradient(36% 30% at 80% 6%, var(--oxi-ambient-glow-2), transparent 70%);
 }
 
-/* 自适应柔和精工左侧导航坞（随亮/暗主题平滑切换，告别生硬黑边割裂感） */
+/* 居中旗舰 AI 输入框物理层次投影 */
+.oxi-composer {
+  box-shadow: var(--oxi-composer-shadow, var(--oxi-shadow-md));
+}
+
+/* 触感主按钮微光泽 */
+.oxi-btn-signal {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.12) 0%, rgba(0, 0, 0, 0.05) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.oxi-btn-signal:hover {
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(0, 0, 0, 0.08) 100%);
+}
+
+/* 现代展开式工作空间侧边栏 */
 .oxi-rail {
   background: var(--oxi-rail-bg);
   border-right: 1px solid var(--oxi-rail-border);
@@ -183,6 +397,8 @@
 
 .oxi-rail-btn {
   color: var(--oxi-rail-text);
+  transition: background-color var(--oxi-dur-fast) var(--oxi-ease),
+    color var(--oxi-dur-fast) var(--oxi-ease);
 }
 
 .oxi-rail-btn:hover {
@@ -190,12 +406,26 @@
   color: var(--oxi-rail-text-strong);
 }
 
-/* 暗色模式下为深黑/深藏青官方品牌图标提供柔和浅白底板，保持高清晰度 */
+.oxi-hero-glow {
+  background: transparent;
+}
+
+.oxi-shadow-sm {
+  box-shadow: var(--oxi-shadow-sm);
+}
+
+.oxi-shadow-md {
+  box-shadow: var(--oxi-shadow-md);
+}
+
+.oxi-shadow-popover {
+  box-shadow: var(--oxi-shadow-popover);
+}
+
 [data-color-mode="dark"] .oxi-brand-tile-dark-ink {
   background-color: rgba(248, 250, 252, 0.92) !important;
 }
 
-/* 面板分割线拖拽期间禁止全页文字选区与终端画布指针命中检测，保证 60-120fps 跟手顺滑 */
 html[data-resizing="1"],
 html[data-resizing="1"] * {
   user-select: none !important;

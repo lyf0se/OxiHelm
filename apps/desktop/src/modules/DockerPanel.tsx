@@ -334,7 +334,7 @@ export function DockerPanel({ sshConnections = [], onNotify }: DockerPanelProps)
                 ))}
               </select>
               {targetServer?.env === "prod" && (
-                <span className="rounded bg-red-500/15 px-1.5 py-0.5 text-[10px] font-bold text-red-400">
+                <span className="rounded bg-red-500/15 px-1.5 py-0.5 text-2xs font-bold text-red-400">
                   PROD
                 </span>
               )}
@@ -669,7 +669,7 @@ export function DockerPanel({ sshConnections = [], onNotify }: DockerPanelProps)
                                     {c.name}
                                   </span>
                                   {c.composeProject && (
-                                    <span className="shrink-0 rounded bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-accent">
+                                    <span className="shrink-0 rounded bg-accent-soft px-1.5 py-0.5 text-2xs font-medium text-accent">
                                       {c.composeProject}
                                     </span>
                                   )}
@@ -851,7 +851,7 @@ export function DockerPanel({ sshConnections = [], onNotify }: DockerPanelProps)
             <div className="flex items-center gap-3">
               <span className="font-semibold text-white">日志：{logTarget.name}</span>
               {logData && (
-                <span className="text-[11px] text-white/50">
+                <span className="text-2xs text-white/50">
                   {logData.lines.length} 行 · {logData.elapsedMs} ms
                   {logData.truncated ? "（已达 512KB 安全上限截断）" : ""}
                 </span>
@@ -865,13 +865,13 @@ export function DockerPanel({ sshConnections = [], onNotify }: DockerPanelProps)
                   setLogTail(next);
                   void loadLogs(logTarget, next, logTimestamps);
                 }}
-                className="rounded border border-white/15 bg-black/40 px-2 py-0.5 text-[11px] text-white"
+                className="rounded border border-white/15 bg-black/40 px-2 py-0.5 text-2xs text-white"
               >
                 <option value={100}>末尾 100 行</option>
                 <option value={200}>末尾 200 行</option>
                 <option value={500}>末尾 500 行</option>
               </select>
-              <label className="flex items-center gap-1 text-[11px] text-white/70">
+              <label className="flex items-center gap-1 text-2xs text-white/70">
                 <input
                   type="checkbox"
                   checked={logTimestamps}
@@ -912,7 +912,7 @@ export function DockerPanel({ sshConnections = [], onNotify }: DockerPanelProps)
               </button>
             </div>
           </div>
-          <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-[11px] leading-relaxed text-emerald-100/90">
+          <pre className="min-h-0 flex-1 overflow-auto p-3 font-mono text-2xs leading-relaxed text-emerald-100/90">
             {logLoading
               ? "正在拉取容器日志..."
               : logData && logData.lines.length > 0

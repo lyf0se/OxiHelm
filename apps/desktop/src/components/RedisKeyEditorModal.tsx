@@ -238,7 +238,7 @@ export function RedisKeyEditorModal({
               <h3 className="text-sm font-bold text-slate-100">
                 {mode === "create" ? "新增 Redis 键" : "编辑 Redis 键"}
               </h3>
-              <p className="font-mono text-[11px] text-slate-500">目标逻辑库：db{dbIndex}</p>
+              <p className="font-mono text-2xs text-slate-500">目标逻辑库：db{dbIndex}</p>
             </div>
           </div>
           <button
@@ -290,7 +290,7 @@ export function RedisKeyEditorModal({
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <span className="font-medium text-slate-300">过期时间（TTL）</span>
               {mode === "edit" && initialDetail && (
-                <span className="font-mono text-[11px] text-slate-500">
+                <span className="font-mono text-2xs text-slate-500">
                   当前：{initialDetail.ttlSecs < 0 ? "永不过期" : `${initialDetail.ttlSecs} 秒`}
                 </span>
               )}
@@ -300,7 +300,7 @@ export function RedisKeyEditorModal({
                 <button
                   type="button"
                   onClick={() => setTtlMode("keep")}
-                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                  className={`rounded-lg border px-2.5 py-1 text-2xs font-medium transition ${
                     ttlMode === "keep"
                       ? "border-accent bg-accent-soft text-accent"
                       : "border-slate-700 bg-surface text-slate-400 hover:text-slate-100"
@@ -312,7 +312,7 @@ export function RedisKeyEditorModal({
               <button
                 type="button"
                 onClick={() => setTtlMode("persist")}
-                className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                className={`rounded-lg border px-2.5 py-1 text-2xs font-medium transition ${
                   ttlMode === "persist"
                     ? "border-accent bg-accent-soft text-accent"
                     : "border-slate-700 bg-surface text-slate-400 hover:text-slate-100"
@@ -323,7 +323,7 @@ export function RedisKeyEditorModal({
               <button
                 type="button"
                 onClick={() => setTtlMode("custom")}
-                className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                className={`rounded-lg border px-2.5 py-1 text-2xs font-medium transition ${
                   ttlMode === "custom"
                     ? "border-accent bg-accent-soft text-accent"
                     : "border-slate-700 bg-surface text-slate-400 hover:text-slate-100"
@@ -355,7 +355,7 @@ export function RedisKeyEditorModal({
                 <button
                   type="button"
                   onClick={handleFormatStringJson}
-                  className="inline-flex items-center gap-1 rounded border border-slate-700 bg-panel px-2 py-0.5 text-[11px] text-slate-300 hover:bg-elevated"
+                  className="inline-flex items-center gap-1 rounded border border-slate-700 bg-panel px-2 py-0.5 text-2xs text-slate-300 hover:bg-elevated"
                 >
                   <Braces className="h-3 w-3" />
                   <span>格式化 JSON</span>
@@ -379,7 +379,7 @@ export function RedisKeyEditorModal({
                 <button
                   type="button"
                   onClick={() => setHashRows((prev) => [...prev, { field: "", value: "" }])}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-[11px] text-slate-300 hover:bg-elevated"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-2xs text-slate-300 hover:bg-elevated"
                 >
                   <Plus className="h-3 w-3" />
                   <span>添加字段</span>
@@ -435,7 +435,7 @@ export function RedisKeyEditorModal({
                 <button
                   type="button"
                   onClick={() => setListItems((prev) => [...prev, ""])}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-[11px] text-slate-300 hover:bg-elevated"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-2xs text-slate-300 hover:bg-elevated"
                 >
                   <Plus className="h-3 w-3" />
                   <span>添加项</span>
@@ -443,7 +443,7 @@ export function RedisKeyEditorModal({
               </div>
               {listItems.map((item, idx) => (
                 <div key={idx} className="flex items-center gap-2">
-                  <span className="w-6 text-center font-mono text-[10px] text-slate-500">
+                  <span className="w-6 text-center font-mono text-2xs text-slate-500">
                     {idx}
                   </span>
                   <input
@@ -481,7 +481,7 @@ export function RedisKeyEditorModal({
                 <button
                   type="button"
                   onClick={() => setZsetRows((prev) => [...prev, { member: "", score: "0" }])}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-[11px] text-slate-300 hover:bg-elevated"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-2xs text-slate-300 hover:bg-elevated"
                 >
                   <Plus className="h-3 w-3" />
                   <span>添加成员</span>
@@ -537,7 +537,7 @@ export function RedisKeyEditorModal({
         </div>
 
         <div className="flex shrink-0 items-center justify-between border-t border-slate-800 bg-elevated/30 px-5 py-3">
-          <span className="text-[11px] text-slate-500">写入操作将经 Rust 服务端安全风控复核</span>
+          <span className="text-2xs text-slate-500">写入操作将经 Rust 服务端安全风控复核</span>
           <div className="flex items-center gap-2">
             <button
               type="button"
