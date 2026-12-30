@@ -301,7 +301,7 @@ export const oxiBridge = {
     }
     return {
       appName: "OxiHelm（锈舵）",
-      version: "0.1.6",
+      version: "0.1.7",
       vault: getMockVaultStatus(),
       modules: [
         {
@@ -1500,8 +1500,8 @@ export const oxiBridge = {
   async checkAppUpdate(): Promise<AppUpdateCheckResult> {
     if (!isTauriRuntime()) {
       return {
-        currentVersion: "0.1.6",
-        latestVersion: "0.1.6",
+        currentVersion: "0.1.7",
+        latestVersion: "0.1.7",
         hasUpdate: false,
         releaseName: "",
         releaseNotes: "",
@@ -1510,7 +1510,7 @@ export const oxiBridge = {
         installerUrl: null,
         installerName: null,
         checksumsUrl: null,
-        message: "浏览器预览模式：当前已是最新版本（v0.1.6）",
+        message: "浏览器预览模式：当前已是最新版本（v0.1.7）",
       };
     }
     return invoke<AppUpdateCheckResult>("check_app_update");
