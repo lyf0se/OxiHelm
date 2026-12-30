@@ -1,5 +1,6 @@
 //! 桌面端自更新检查、下载、取消与安装 IPC 命令。
 
+#[cfg(target_os = "windows")]
 use std::sync::atomic::Ordering;
 
 use tauri::{AppHandle, Emitter, State};
