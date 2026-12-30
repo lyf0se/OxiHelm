@@ -92,6 +92,34 @@ export function App() {
     void refreshState();
   }, [refreshState]);
 
+  // 启动时静默检查更新（24 小时节流；仅当用户在设置中开启后才联网，遵循零遥测原则）
+  useEffect(() => {
+    if (!overview?.vault.unlocked) return;
+    const mode = (import.meta as unknown as { env?: { MODE?: string } }).env?.MODE;
+    if (mode === "test") return;
+    let cancelled = false;
+    const LAST_CHECK_KEY = "oxihelm.lastAutoUpdateCheckAt";
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    void (async () => {
+      try {
+        const settings = await oxiBridge.getDesktopSettings();
+        if (!settings.autoCheckUpdate) return;
+        const last = Number(window.localStorage.getItem(LAST_CHECK_KEY) ?? "0");
+        if (Number.isFinite(last) && Date.now() - last < DAY_MS) return;
+        window.localStorage.setItem(LAST_CHECK_KEY, String(Date.now()));
+        const res = await oxiBridge.checkAppUpdate();
+        if (!cancelled && res.hasUpdate) {
+          showToast(`发现新版本 v${res.latestVersion}，可在「设置 → 更新管理」中升级`);
+        }
+      } catch {
+        // 静默检查失败不打扰用户
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [overview?.vault.unlocked, showToast]);
+
   // 等待原生窗口主题与字体就绪并完成双帧渲染后再显示主窗口，消除启动闪白与字体跳动
   useEffect(() => {
     if (!overview || windowShownRef.current) return;

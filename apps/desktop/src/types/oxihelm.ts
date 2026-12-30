@@ -99,6 +99,8 @@ export interface DesktopSettings {
   autoStart: boolean;
   /** 自定义更新源清单 URL（国内镜像，留空/为空则使用官方 GitHub Releases）。 */
   updateSourceUrl?: string | null;
+  /** 是否在启动后静默检查更新（24 小时节流，默认关闭）。 */
+  autoCheckUpdate?: boolean;
 }
 
 export interface RiskAssessInput {

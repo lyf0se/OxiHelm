@@ -18,6 +18,8 @@ struct RunningTunnel {
     pid: u32,
     public_url: Arc<Mutex<Option<String>>>,
     logs: Arc<Mutex<Vec<String>>>,
+    /// 从进程日志识别出的可读错误提示（如 Cloudflare 429 限流），地址分配成功后自动忽略。
+    error_hint: Arc<Mutex<Option<String>>>,
 }
 
 /// 内网穿透管理器（内核销毁时自动停止全部托管子进程）。
@@ -104,12 +106,17 @@ impl TunnelManager {
                     } else {
                         "starting"
                     };
+                    let error_hint = if public_url.is_none() {
+                        rt.error_hint.lock().ok().and_then(|h| h.clone())
+                    } else {
+                        None
+                    };
                     tunnels.push(IntranetTunnelStatus {
                         config: cfg,
                         status: status.to_string(),
                         pid: Some(rt.pid),
                         public_url,
-                        last_error: None,
+                        last_error: error_hint,
                         logs_tail,
                     });
                 }
@@ -357,12 +364,13 @@ impl TunnelManager {
         let pid = child.id();
         let public_url = Arc::new(Mutex::new(initial_url));
         let logs = Arc::new(Mutex::new(Vec::<String>::new()));
+        let error_hint = Arc::new(Mutex::new(None));
 
         if let Some(stdout) = child.stdout.take() {
-            spawn_log_reader(stdout, logs.clone(), public_url.clone());
+            spawn_log_reader(stdout, logs.clone(), public_url.clone(), error_hint.clone());
         }
         if let Some(stderr) = child.stderr.take() {
-            spawn_log_reader(stderr, logs.clone(), public_url.clone());
+            spawn_log_reader(stderr, logs.clone(), public_url.clone(), error_hint.clone());
         }
 
         {
@@ -377,6 +385,7 @@ impl TunnelManager {
                     pid,
                     public_url,
                     logs,
+                    error_hint,
                 },
             );
         }
@@ -411,6 +420,7 @@ fn spawn_log_reader<R: std::io::Read + Send + 'static>(
     reader: R,
     logs: Arc<Mutex<Vec<String>>>,
     public_url: Arc<Mutex<Option<String>>>,
+    error_hint: Arc<Mutex<Option<String>>>,
 ) {
     use std::io::{BufRead, BufReader};
     std::thread::spawn(move || {
@@ -428,6 +438,11 @@ fn spawn_log_reader<R: std::io::Read + Send + 'static>(
                     }
                 }
             }
+            if let Some(hint) = detect_tunnel_error_hint(&line) {
+                if let Ok(mut h) = error_hint.lock() {
+                    *h = Some(hint);
+                }
+            }
             if let Ok(mut list) = logs.lock() {
                 list.push(line);
                 if list.len() > 80 {
@@ -437,6 +452,22 @@ fn spawn_log_reader<R: std::io::Read + Send + 'static>(
             }
         }
     });
+}
+
+/// 从穿透进程日志行中识别常见失败原因并返回可读中文提示（例如 Cloudflare Quick Tunnel 429 限流）。
+pub fn detect_tunnel_error_hint(line: &str) -> Option<String> {
+    let lower = line.to_ascii_lowercase();
+    if lower.contains("429")
+        && (lower.contains("provisioning failed")
+            || lower.contains("too many requests")
+            || lower.contains("quick tunnel"))
+    {
+        return Some(
+            "Cloudflare 临时隧道创建被限流（HTTP 429），请等待几分钟后重试，或改用 cpolar / SSH 反向隧道"
+                .to_string(),
+        );
+    }
+    None
 }
 
 /// 从穿透进程日志行中提取公网访问地址（支持 `cloudflared` 与国内 `cpolar`）。
@@ -718,5 +749,17 @@ mod tests {
         assert_eq!(mgr.overview().unwrap().tunnels.len(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_detect_tunnel_error_hint_rate_limit() {
+        assert!(detect_tunnel_error_hint(
+            "2026-12-30T08:27:18Z ERR quick tunnel provisioning failed with status 429"
+        )
+        .is_some());
+        assert!(
+            detect_tunnel_error_hint("2026-12-30T08:27:18Z INF Registered tunnel connection")
+                .is_none()
+        );
     }
 }

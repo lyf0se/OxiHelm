@@ -17,6 +17,9 @@ pub struct DesktopSettings {
     /// 自定义更新源清单 URL（例如 `https://example.com/oxihelm/latest.json`；留空则使用官方 GitHub Releases）。
     #[serde(default)]
     pub update_source_url: Option<String>,
+    /// 是否在应用启动后静默检查更新（24 小时节流，默认关闭）。
+    #[serde(default)]
+    pub auto_check_update: bool,
 }
 
 impl Default for DesktopSettings {
@@ -26,6 +29,7 @@ impl Default for DesktopSettings {
             close_to_tray: true,
             auto_start: false,
             update_source_url: None,
+            auto_check_update: false,
         }
     }
 }
@@ -250,6 +254,7 @@ mod tests {
             close_to_tray: false,
             auto_start: true,
             update_source_url: Some("https://mirror.example.com/oxihelm/latest.json".to_string()),
+            auto_check_update: true,
         };
         save_desktop_settings_file(&dir, &custom).expect("写入失败");
         let loaded = load_desktop_settings(&dir);

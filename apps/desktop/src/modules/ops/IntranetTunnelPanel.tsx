@@ -528,7 +528,18 @@ export function IntranetTunnelPanel({ active = true, onNotify }: IntranetTunnelP
                     </label>
                   </div>
                   <label className="block space-y-1">
-                    <span className="text-xs text-slate-400">Authtoken（可选）</span>
+                    <span className="flex items-center justify-between text-xs text-slate-400">
+                      <span>Authtoken（可选）</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void oxiBridge.openExternalUrl("https://dashboard.cpolar.com/auth")
+                        }
+                        className="cursor-pointer text-accent hover:underline"
+                      >
+                        去 cpolar 控制台获取
+                      </button>
+                    </span>
                     <input
                       type="password"
                       value={cpolarToken}

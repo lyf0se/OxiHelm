@@ -1661,6 +1661,28 @@ export function SettingsWorkbench({
                 </button>
               </div>
 
+              <div className="flex items-center justify-between gap-4 rounded-xl border border-slate-800 bg-panel px-4 py-3.5">
+                <div>
+                  <div className="text-sm font-semibold text-slate-100">启动时静默检查更新</div>
+                  <p className="mt-0.5 text-ui-sm text-slate-400">
+                    开启后每次启动最多检查一次（24 小时节流）；发现新版本会给出提示，不会自动下载或安装。
+                  </p>
+                </div>
+                <SettingsToggle
+                  ariaLabel="启动时静默检查更新"
+                  checked={Boolean(desktopSettings.autoCheckUpdate)}
+                  disabled={desktopSaving}
+                  onToggle={() =>
+                    void updateDesktopSetting(
+                      { autoCheckUpdate: !desktopSettings.autoCheckUpdate },
+                      !desktopSettings.autoCheckUpdate
+                        ? "已开启启动时静默检查更新"
+                        : "已关闭启动时静默检查更新",
+                    )
+                  }
+                />
+              </div>
+
               {updateError && (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-xs text-red-400">
                   <span>{updateError}</span>

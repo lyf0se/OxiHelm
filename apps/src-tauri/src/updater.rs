@@ -548,7 +548,11 @@ where
 
     let final_path = updates_dir.join(&file_name);
     let part_path = updates_dir.join(format!("{file_name}.part"));
-    cleanup_part_file(&part_path).await;
+    // 断点续传：若上次下载中断留下了 .part，则尝试从已有字节处继续
+    let existing_part_len = tokio::fs::metadata(&part_path)
+        .await
+        .map(|m| m.len())
+        .unwrap_or(0);
 
     let current_version = normalize_version(env!("CARGO_PKG_VERSION"));
     let client = reqwest::Client::builder()
@@ -568,8 +572,15 @@ where
         sha256_verified: false,
     });
 
+    let mut request = client.get(installer_url);
+    if existing_part_len > 0 {
+        request = request.header(
+            reqwest::header::RANGE,
+            format!("bytes={existing_part_len}-"),
+        );
+    }
     let mut resp = tokio::select! {
-        res = client.get(installer_url).send() => {
+        res = request.send() => {
             res.map_err(|e| format!("连接安装包下载地址失败：{e}"))?
         }
         _ = cancel_rx.changed() => {
@@ -588,6 +599,38 @@ where
         }
     };
 
+    // 处理断点续传响应：206 追加下载；416 说明旧分段失效，清空后整包重下；其余按整包处理
+    let mut resumed_from: u64 = 0;
+    if existing_part_len > 0 {
+        match resp.status().as_u16() {
+            206 => resumed_from = existing_part_len,
+            416 => {
+                cleanup_part_file(&part_path).await;
+                let mut fresh_resp = tokio::select! {
+                    res = client.get(installer_url).send() => {
+                        res.map_err(|e| format!("连接安装包下载地址失败：{e}"))?
+                    }
+                    _ = cancel_rx.changed() => {
+                        let msg = "已取消下载更新".to_string();
+                        on_progress(AppUpdateProgress {
+                            phase: "cancelled".to_string(),
+                            downloaded_bytes: 0,
+                            total_bytes: None,
+                            speed_bytes_per_sec: 0,
+                            percent: None,
+                            message: msg.clone(),
+                            saved_path: None,
+                            sha256_verified: false,
+                        });
+                        return Err(msg);
+                    }
+                };
+                std::mem::swap(&mut resp, &mut fresh_resp);
+            }
+            _ => {}
+        }
+    }
+
     if !resp.status().is_success() {
         let msg = format!("下载安装包失败（HTTP {}）", resp.status().as_u16());
         on_progress(AppUpdateProgress {
@@ -603,23 +646,55 @@ where
         return Err(msg);
     }
 
-    let total_bytes = resp.content_length();
-    let mut file = tokio::fs::File::create(&part_path)
-        .await
-        .map_err(|e| format!("创建临时下载文件失败：{e}"))?;
+    let total_bytes = if resumed_from > 0 {
+        resp.content_length().map(|len| len + resumed_from)
+    } else {
+        resp.content_length()
+    };
+    let mut file = if resumed_from > 0 {
+        tokio::fs::OpenOptions::new()
+            .append(true)
+            .open(&part_path)
+            .await
+            .map_err(|e| format!("打开临时下载文件失败：{e}"))?
+    } else {
+        tokio::fs::File::create(&part_path)
+            .await
+            .map_err(|e| format!("创建临时下载文件失败：{e}"))?
+    };
 
     let mut hasher = Sha256::new();
-    let mut downloaded_bytes: u64 = 0;
+    if resumed_from > 0 {
+        // 已下载分段需要参与最终 SHA-256 校验
+        if let Ok(mut existing) = tokio::fs::File::open(&part_path).await {
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                match tokio::io::AsyncReadExt::read(&mut existing, &mut buf).await {
+                    Ok(0) => break,
+                    Ok(n) => hasher.update(&buf[..n]),
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+    let mut downloaded_bytes: u64 = resumed_from;
     let started_at = Instant::now();
     let mut last_emit = Instant::now();
 
     on_progress(AppUpdateProgress {
         phase: "downloading".to_string(),
-        downloaded_bytes: 0,
+        downloaded_bytes,
         total_bytes,
         speed_bytes_per_sec: 0,
-        percent: calc_percent(0, total_bytes),
-        message: format_download_message(0, total_bytes, 0),
+        percent: calc_percent(downloaded_bytes, total_bytes),
+        message: if resumed_from > 0 {
+            format!(
+                "已恢复上次下载进度（{}）",
+                format_download_message(downloaded_bytes, total_bytes, 0)
+            )
+        } else {
+            format_download_message(0, total_bytes, 0)
+        },
         saved_path: None,
         sha256_verified: false,
     });
@@ -630,8 +705,9 @@ where
                 match chunk_res {
                     Ok(Ok(opt)) => opt,
                     Ok(Err(e)) => {
-                        cleanup_part_file(&part_path).await;
-                        let msg = format!("下载数据流中断：{e}");
+                        // 保留已下载的 .part 分段，便于重试时断点续传
+                        drop(file);
+                        let msg = format!("下载数据流中断：{e}（已保留进度，重试可继续）");
                         on_progress(AppUpdateProgress {
                             phase: "failed".to_string(),
                             downloaded_bytes,
@@ -645,8 +721,9 @@ where
                         return Err(msg);
                     }
                     Err(_) => {
-                        cleanup_part_file(&part_path).await;
-                        let msg = "下载数据块超时，请检查网络或代理设置后重试".to_string();
+                        drop(file);
+                        let msg = "下载数据块超时，请检查网络或代理设置后重试（已保留进度，重试可继续）"
+                            .to_string();
                         on_progress(AppUpdateProgress {
                             phase: "failed".to_string(),
                             downloaded_bytes,
@@ -663,8 +740,8 @@ where
             }
             _ = cancel_rx.changed() => {
                 if *cancel_rx.borrow() {
+                    // 取消时保留 .part 分段，下次下载可断点续传
                     drop(file);
-                    cleanup_part_file(&part_path).await;
                     let msg = "已取消下载更新".to_string();
                     on_progress(AppUpdateProgress {
                         phase: "cancelled".to_string(),
@@ -1534,6 +1611,89 @@ mod tests {
         assert_eq!(bad_phases.last().map(String::as_str), Some("failed"));
         assert!(!updates.join(format!("{file_name}.part")).exists());
         assert!(!updates.join(file_name).exists());
+
+        let _ = server.await;
+        let _ = std::fs::remove_dir_all(&updates);
+    }
+
+    #[tokio::test]
+    async fn test_download_update_resume_from_existing_part() {
+        let payload = b"OxiHelm-installer-payload-resume-test-0123456789".repeat(64);
+        let expected_hash = to_hex_lower(&Sha256::digest(&payload));
+        let file_name = "OxiHelm_0.2.0_x64-setup.exe";
+        let half = payload.len() / 2;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload_srv = payload.clone();
+        let good_cs = format!("{expected_hash}  {file_name}\n");
+
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut sock, _) = match listener.accept().await {
+                    Ok(pair) => pair,
+                    Err(_) => break,
+                };
+                let mut buf = [0u8; 4096];
+                let n = tokio::io::AsyncReadExt::read(&mut sock, &mut buf)
+                    .await
+                    .unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                if req.contains("/sums.txt") {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        good_cs.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(good_cs.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                    continue;
+                }
+                // 解析 Range: bytes=<start>- 并返回 206 剩余分段
+                let start: usize = req
+                    .to_ascii_lowercase()
+                    .split("bytes=")
+                    .nth(1)
+                    .and_then(|rest| rest.split('-').next())
+                    .and_then(|digits| digits.trim().parse().ok())
+                    .unwrap_or(0);
+                let body = &payload_srv[start.min(payload_srv.len())..];
+                let hdr = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nConnection: close\r\n\r\n",
+                    body.len(),
+                    start,
+                    payload_srv.len() - 1,
+                    payload_srv.len()
+                );
+                let _ = sock.write_all(hdr.as_bytes()).await;
+                let _ = sock.write_all(body).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let updates =
+            std::env::temp_dir().join(format!("oxihelm-upd-resume-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&updates).unwrap();
+        // 预置上次中断留下的半截 .part
+        std::fs::write(updates.join(format!("{file_name}.part")), &payload[..half]).unwrap();
+
+        let installer_url = format!("http://{addr}/{file_name}");
+        let sums_url = format!("http://{addr}/sums.txt");
+        let (_tx, rx) = watch::channel(false);
+        let res = download_update_installer_inner(
+            &updates,
+            &installer_url,
+            Some(file_name),
+            Some(&sums_url),
+            rx,
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert!(res.sha256_verified, "续传后的完整文件应通过 SHA-256 校验");
+        assert_eq!(res.size_bytes, payload.len() as u64);
+        assert_eq!(res.sha256, expected_hash);
+        assert!(!updates.join(format!("{file_name}.part")).exists());
 
         let _ = server.await;
         let _ = std::fs::remove_dir_all(&updates);
