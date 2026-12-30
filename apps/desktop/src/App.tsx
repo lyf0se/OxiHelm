@@ -452,6 +452,8 @@ export function App() {
               variant="drawer"
               connections={connections}
               activeConnection={selectedConn}
+              onSelectConnection={setSelectedConnId}
+              onOpenNewConnection={() => handleOpenNewConnection()}
               aiConfigTick={aiConfigTick}
               activeModuleLabel={activeModuleLabel}
               onOpenSettings={() => handleOpenSettingsSection("ai")}

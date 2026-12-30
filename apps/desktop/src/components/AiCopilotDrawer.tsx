@@ -3,17 +3,22 @@ import {
   Activity,
   ArrowUp,
   ArrowUpRight,
+  Check,
   ChevronDown,
   ChevronRight,
   Code2,
   Copy,
   Database,
+  Globe,
   History,
   Loader2,
   Maximize2,
   MessageSquare,
   Minimize2,
   Play,
+  Plus,
+  Search,
+  Server,
   Settings,
   ShieldCheck,
   Sparkles,
@@ -54,6 +59,10 @@ import { RiskConfirmModal } from "./RiskConfirmModal";
 interface AiCopilotDrawerProps {
   connections: ConnectionSummary[];
   activeConnection: ConnectionSummary | null;
+  /** 在 AI 助手底部直接切换或取消绑定当前数据源。 */
+  onSelectConnection?: (id: string | null) => void;
+  /** 空连接池时支持直接唤起新建连接弹窗。 */
+  onOpenNewConnection?: () => void;
   aiConfigTick?: number;
   /** 渲染形态：page 为首页右栏主画布，drawer 为右侧停靠可拖拽调宽抽屉。 */
   variant?: "drawer" | "page";
@@ -205,6 +214,33 @@ function domainDisplayName(domain: ActionDomain): string {
   return "HTTP";
 }
 
+function connectionEnvLabel(env: EnvironmentTag): { text: string; cls: string } {
+  if (env === "prod") return { text: "生产", cls: "bg-red-500/12 text-red-500 border-red-500/25" };
+  if (env === "staging") {
+    return { text: "预发", cls: "bg-amber-500/12 text-amber-500 border-amber-500/25" };
+  }
+  if (env === "test") {
+    return { text: "测试", cls: "bg-sky-500/12 text-sky-500 border-sky-500/25" };
+  }
+  return { text: "开发", cls: "bg-elevated text-slate-400 border-slate-700/70" };
+}
+
+function renderConnectionKindIcon(kind: ConnectionSummary["kind"]) {
+  if (
+    kind === "ssh" ||
+    kind === "ssh_tunnel" ||
+    kind === "rdp" ||
+    kind === "telnet" ||
+    kind === "serial"
+  ) {
+    return <Server className="h-3.5 w-3.5 shrink-0" />;
+  }
+  if (kind === "http_env") {
+    return <Globe className="h-3.5 w-3.5 shrink-0" />;
+  }
+  return <Database className="h-3.5 w-3.5 shrink-0" />;
+}
+
 interface ActionInlineResult {
   ok: boolean;
   targetName: string;
@@ -219,6 +255,8 @@ interface ActionInlineResult {
 export function AiCopilotDrawer({
   connections,
   activeConnection,
+  onSelectConnection,
+  onOpenNewConnection,
   aiConfigTick = 0,
   variant = "drawer",
   activeModuleLabel = "首页",
@@ -236,12 +274,61 @@ export function AiCopilotDrawer({
   const [schemaTreeByConn, setSchemaTreeByConn] = useState<Record<string, DbSchemaTree>>({});
   const schemaStructCacheRef = useRef<Record<string, DbTableStructure>>({});
 
+  // 数据源快速选择弹层状态（优先联动外部 onSelectConnection；未传回调时本地兜底）
+  const [connPickerOpen, setConnPickerOpen] = useState(false);
+  const [connPickerQuery, setConnPickerQuery] = useState("");
+  const [localConnOverride, setLocalConnOverride] = useState<{
+    active: boolean;
+    id: string | null;
+  }>({ active: false, id: null });
+  const connPickerContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const effectiveConnection =
+    onSelectConnection || !localConnOverride.active
+      ? activeConnection
+      : connections.find((c) => c.id === localConnOverride.id) ?? null;
+
+  const handlePickConnection = (id: string | null) => {
+    if (onSelectConnection) {
+      onSelectConnection(id);
+    } else {
+      setLocalConnOverride({ active: true, id });
+    }
+    setConnPickerOpen(false);
+    setConnPickerQuery("");
+  };
+
+  useEffect(() => {
+    if (!connPickerOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (
+        connPickerContainerRef.current &&
+        !connPickerContainerRef.current.contains(e.target as Node)
+      ) {
+        setConnPickerOpen(false);
+        setConnPickerQuery("");
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setConnPickerOpen(false);
+        setConnPickerQuery("");
+      }
+    };
+    window.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [connPickerOpen]);
+
   const isActiveSqlConn = Boolean(
-    activeConnection &&
-      (activeConnection.kind === "mysql" ||
-        activeConnection.kind === "mariadb" ||
-        activeConnection.kind === "postgres" ||
-        activeConnection.kind === "sqlite"),
+    effectiveConnection &&
+      (effectiveConnection.kind === "mysql" ||
+        effectiveConnection.kind === "mariadb" ||
+        effectiveConnection.kind === "postgres" ||
+        effectiveConnection.kind === "sqlite"),
   );
 
   /** 按需懒加载当前关系型数据库的对象树（仅在用户输入 `@` 或发起 AI 对话时触发，绝不静默建连）。 */
@@ -449,12 +536,12 @@ export function AiCopilotDrawer({
 
     try {
       let mergedExtraContext = extraContext ?? null;
-      if (activeConnection && isActiveSqlConn) {
-        const tree = await ensureSchemaTree(activeConnection);
+      if (effectiveConnection && isActiveSqlConn) {
+        const tree = await ensureSchemaTree(effectiveConnection);
         if (tree) {
           const mentions = extractAtTableMentions(text);
           if (mentions.length > 0) {
-            const allCands = flattenSchemaTables(tree, activeConnection.database);
+            const allCands = flattenSchemaTables(tree, effectiveConnection.database);
             const matchedCands = allCands
               .filter((cand) =>
                 mentions.some(
@@ -471,7 +558,7 @@ export function AiCopilotDrawer({
                 if (schemaStructCacheRef.current[key]) return;
                 try {
                   const st = await oxiBridge.dbTableStructure(
-                    activeConnection.id,
+                    effectiveConnection.id,
                     cand.database || null,
                     cand.table.name,
                   );
@@ -487,9 +574,9 @@ export function AiCopilotDrawer({
 
           const { contextText } = buildRelevantSchemaPrompt({
             prompt: text,
-            connectionName: activeConnection.name,
-            dialect: activeConnection.kind,
-            preferredDb: activeConnection.database,
+            connectionName: effectiveConnection.name,
+            dialect: effectiveConnection.kind,
+            preferredDb: effectiveConnection.database,
             schemaTree: tree,
             structuresByKey: schemaStructCacheRef.current,
           });
@@ -504,7 +591,7 @@ export function AiCopilotDrawer({
       const reply = await oxiBridge.aiChatStream(
         {
           messages: nextHistory.map((m) => ({ role: m.role, content: m.content })),
-          connectionId: activeConnection?.id ?? null,
+          connectionId: effectiveConnection?.id ?? null,
           extraContext: mergedExtraContext,
         },
         {
@@ -582,8 +669,8 @@ export function AiCopilotDrawer({
       const matched = compatible.find((c) => c.id === overrideId);
       if (matched) return matched;
     }
-    if (activeConnection && compatible.some((c) => c.id === activeConnection.id)) {
-      return activeConnection;
+    if (effectiveConnection && compatible.some((c) => c.id === effectiveConnection.id)) {
+      return effectiveConnection;
     }
     return compatible[0];
   };
@@ -856,22 +943,143 @@ export function AiCopilotDrawer({
         : "AI 助手";
 
   /** 复用同一套输入容器（支持 @表名 补全、IME 防误发与流式中止），在首页空态居中呈现、对话态贴底呈现。 */
+  const filteredPickerConnections = (() => {
+    const q = connPickerQuery.trim().toLowerCase();
+    if (!q) return connections;
+    return connections.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.kind.toLowerCase().includes(q) ||
+        c.host.toLowerCase().includes(q) ||
+        (c.database ?? "").toLowerCase().includes(q),
+    );
+  })();
+
   const renderComposer = (centered: boolean) => (
     <div
+      ref={connPickerContainerRef}
       className={
         centered
           ? "relative w-full max-w-[680px]"
           : `relative shrink-0 px-4 pb-4 pt-2 ${isPage ? "mx-auto w-full max-w-[740px]" : ""}`
       }
     >
+      {/* 数据源快速选择浮层（挂载在 overflow-hidden 输入卡片外，避免被裁切） */}
+      {connPickerOpen && (
+        <div
+          role="listbox"
+          aria-label="数据源列表"
+          className={`oxi-shadow-popover absolute bottom-full z-40 mb-1.5 w-72 overflow-hidden rounded-xl border border-slate-700 bg-surface ${
+            centered ? "left-0" : "left-4"
+          }`}
+        >
+          <div className="flex items-center justify-between border-b border-slate-800 px-3 py-2">
+            <span className="text-2xs font-semibold text-slate-300">选择上下文数据源</span>
+            {effectiveConnection && (
+              <button
+                type="button"
+                onClick={() => handlePickConnection(null)}
+                className="cursor-pointer rounded px-1.5 py-0.5 text-2xs text-slate-400 transition-colors hover:bg-elevated hover:text-slate-100"
+              >
+                取消选择
+              </button>
+            )}
+          </div>
+
+          {connections.length > 5 && (
+            <div className="border-b border-slate-800 p-2">
+              <div className="flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-panel px-2 py-1">
+                <Search className="h-3 w-3 shrink-0 text-slate-500" />
+                <input
+                  type="text"
+                  autoFocus
+                  value={connPickerQuery}
+                  onChange={(e) => setConnPickerQuery(e.target.value)}
+                  placeholder="搜索数据源名称、类型或地址..."
+                  className="w-full bg-transparent text-xs text-slate-100 outline-none placeholder:text-slate-500"
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="max-h-60 overflow-y-auto p-1">
+            {connections.length === 0 ? (
+              <div className="flex flex-col items-center gap-2 px-3 py-5 text-center">
+                <span className="text-xs text-slate-500">暂无已保存的数据源连接</span>
+                {onOpenNewConnection && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConnPickerOpen(false);
+                      onOpenNewConnection();
+                    }}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-xs font-medium text-accent-fg hover:bg-accent-hover"
+                  >
+                    <Plus className="h-3 w-3" />
+                    新建连接
+                  </button>
+                )}
+              </div>
+            ) : filteredPickerConnections.length === 0 ? (
+              <div className="px-3 py-4 text-center text-xs text-slate-500">未找到匹配的数据源</div>
+            ) : (
+              filteredPickerConnections.map((conn) => {
+                const selected = effectiveConnection?.id === conn.id;
+                const envBadge = connectionEnvLabel(conn.env);
+                const subText = [conn.host, conn.database].filter(Boolean).join(" / ");
+                return (
+                  <button
+                    key={conn.id}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    onClick={() => handlePickConnection(conn.id)}
+                    className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors ${
+                      selected
+                        ? "bg-accent-soft text-accent"
+                        : "text-slate-200 hover:bg-elevated"
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className={selected ? "text-accent" : "text-slate-400"}>
+                        {renderConnectionKindIcon(conn.kind)}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-xs font-medium">{conn.name}</span>
+                          <span className="shrink-0 rounded bg-panel px-1 py-0.5 font-mono text-[10px] uppercase text-slate-400">
+                            {conn.kind}
+                          </span>
+                          <span
+                            className={`shrink-0 rounded border px-1 py-0.5 text-[10px] ${envBadge.cls}`}
+                          >
+                            {envBadge.text}
+                          </span>
+                        </div>
+                        {subText && (
+                          <div className="truncate font-mono text-[10px] text-slate-500">
+                            {subText}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    {selected && <Check className="h-3.5 w-3.5 shrink-0 text-accent" />}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
       {(() => {
-        if (!activeConnection || !isActiveSqlConn) return null;
+        if (!effectiveConnection || !isActiveSqlConn) return null;
         const atMatch = prompt.match(/(?:^|[\s\u4e00-\u9fa5，。：；（）()])@([a-zA-Z0-9_.-]*)$/);
         if (!atMatch) return null;
         const prefix = atMatch[1].toLowerCase();
         const allTables = flattenSchemaTables(
-          schemaTreeByConn[activeConnection.id],
-          activeConnection.database,
+          schemaTreeByConn[effectiveConnection.id],
+          effectiveConnection.database,
         );
         const suggestions = allTables
           .filter(
@@ -926,11 +1134,11 @@ export function AiCopilotDrawer({
             const val = e.target.value;
             setPrompt(val);
             if (
-              activeConnection &&
+              effectiveConnection &&
               isActiveSqlConn &&
               /(?:^|[\s\u4e00-\u9fa5，。：；（）()])@[a-zA-Z0-9_.-]*$/.test(val)
             ) {
-              void ensureSchemaTree(activeConnection);
+              void ensureSchemaTree(effectiveConnection);
             }
           }}
           onCompositionStart={() => imeGateRef.current.onCompositionStart()}
@@ -957,17 +1165,38 @@ export function AiCopilotDrawer({
 
         <div className="flex items-center justify-between px-3.5 py-2.5">
           <div className="flex min-w-0 items-center gap-2 text-2xs text-slate-500">
-            <span className="inline-flex min-w-0 items-center gap-1.5 rounded-lg bg-elevated/75 px-2 py-1 text-slate-400">
-              <Database className="h-3 w-3 shrink-0" />
+            <button
+              type="button"
+              aria-label="选择数据源"
+              aria-haspopup="listbox"
+              aria-expanded={connPickerOpen}
+              onClick={() => setConnPickerOpen((prev) => !prev)}
+              title="点击选择或切换当前对话绑定的数据源"
+              className={`inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1 transition-colors ${
+                effectiveConnection
+                  ? "border-accent/30 bg-accent-soft/75 text-accent hover:bg-accent-soft"
+                  : "border-transparent bg-elevated/75 text-slate-400 hover:border-slate-700 hover:bg-elevated hover:text-slate-200"
+              }`}
+            >
+              {effectiveConnection ? (
+                renderConnectionKindIcon(effectiveConnection.kind)
+              ) : (
+                <Database className="h-3 w-3 shrink-0" />
+              )}
               <span className="max-w-[160px] truncate">
-                {activeConnection ? activeConnection.name : "未选连接"}
+                {effectiveConnection ? effectiveConnection.name : "未选连接"}
               </span>
-            </span>
-            {activeConnection &&
+              <ChevronDown
+                className={`h-3 w-3 shrink-0 opacity-75 transition-transform ${
+                  connPickerOpen ? "rotate-180" : ""
+                }`}
+              />
+            </button>
+            {effectiveConnection &&
               isActiveSqlConn &&
               flattenSchemaTables(
-                schemaTreeByConn[activeConnection.id],
-                activeConnection.database,
+                schemaTreeByConn[effectiveConnection.id],
+                effectiveConnection.database,
               ).length > 0 && (
                 <span
                   title="已自动加载当前库表结构，支持输入 @表名 精准注入列定义"
@@ -976,8 +1205,8 @@ export function AiCopilotDrawer({
                   Schema{" "}
                   {
                     flattenSchemaTables(
-                      schemaTreeByConn[activeConnection.id],
-                      activeConnection.database,
+                      schemaTreeByConn[effectiveConnection.id],
+                      effectiveConnection.database,
                     ).length
                   }{" "}
                   表

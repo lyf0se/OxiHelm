@@ -28,7 +28,7 @@ interface HomeWorkbenchProps {
   connections: ConnectionSummary[];
   selectedConnId: string | null;
   aiConfigTick: number;
-  onSelectConnection: (id: string) => void;
+  onSelectConnection: (id: string | null) => void;
   onOpenConnection: (conn: ConnectionSummary) => void;
   onOpenNewConnection: (defaultKind?: ConnectionKind) => void;
   onEditConnection: (conn: ConnectionSummary) => void;
@@ -373,6 +373,8 @@ export function HomeWorkbench({
           variant="page"
           connections={connections}
           activeConnection={activeConnection}
+          onSelectConnection={onSelectConnection}
+          onOpenNewConnection={() => onOpenNewConnection()}
           aiConfigTick={aiConfigTick}
           activeModuleLabel="首页"
           onOpenSettings={onOpenAiSettings}
