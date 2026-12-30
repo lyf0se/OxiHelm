@@ -50,8 +50,8 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use updater::{
-    check_github_update, download_update_installer, launch_update_installer,
-    open_external_url_safe, AppUpdateCheckResult, AppUpdateDownloadResult,
+    check_update, download_update_installer, launch_update_installer, open_external_url_safe,
+    AppUpdateCheckResult, AppUpdateDownloadResult,
 };
 
 /// 更新下载任务取消槽位自动清理守卫，确保异常退出或提前返回时释放占用。
@@ -311,8 +311,13 @@ fn save_desktop_settings(
 }
 
 #[tauri::command]
-async fn check_app_update() -> Result<AppUpdateCheckResult, String> {
-    check_github_update(env!("CARGO_PKG_VERSION")).await
+async fn check_app_update(state: State<'_, AppState>) -> Result<AppUpdateCheckResult, String> {
+    let custom_source = state
+        .desktop_settings
+        .lock()
+        .ok()
+        .and_then(|s| s.update_source_url.clone());
+    check_update(env!("CARGO_PKG_VERSION"), custom_source.as_deref()).await
 }
 
 #[tauri::command]
@@ -323,6 +328,12 @@ async fn download_app_update(
     file_name: Option<String>,
     checksums_url: Option<String>,
 ) -> Result<AppUpdateDownloadResult, String> {
+    let allowed_source = state
+        .desktop_settings
+        .lock()
+        .ok()
+        .and_then(|s| s.update_source_url.clone())
+        .unwrap_or_else(|| updater::DEFAULT_MIRROR_MANIFEST_URL.to_string());
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
     {
         let mut slot = state
@@ -342,6 +353,7 @@ async fn download_app_update(
         &installer_url,
         file_name.as_deref(),
         checksums_url.as_deref(),
+        Some(allowed_source.as_str()),
         cancel_rx,
         move |progress| {
             let _ = app_for_emit.emit("app-update-progress", &progress);

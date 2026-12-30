@@ -206,7 +206,9 @@ export function SettingsWorkbench({
     trayEnabled: true,
     closeToTray: true,
     autoStart: false,
+    updateSourceUrl: null,
   });
+  const [updateSourceInput, setUpdateSourceInput] = useState("");
   const [desktopSaving, setDesktopSaving] = useState(false);
   const [desktopError, setDesktopError] = useState<string | null>(null);
 
@@ -333,9 +335,24 @@ export function SettingsWorkbench({
   useEffect(() => {
     void oxiBridge
       .getDesktopSettings()
-      .then((cfg) => setDesktopSettings(cfg))
+      .then((cfg) => {
+        setDesktopSettings(cfg);
+        setUpdateSourceInput(cfg.updateSourceUrl ?? "");
+      })
       .catch(() => {});
   }, []);
+
+  const handleSaveUpdateSource = async () => {
+    const url = updateSourceInput.trim();
+    if (url && !/^https?:\/\//i.test(url)) {
+      onNotify("自定义更新源需以 http:// 或 https:// 开头");
+      return;
+    }
+    await updateDesktopSetting(
+      { updateSourceUrl: url || null },
+      url ? "已保存自定义更新源" : "已恢复使用官方 GitHub 更新源",
+    );
+  };
 
   const updateDesktopSetting = async (patch: Partial<DesktopSettings>, successMsg: string) => {
     const prev = desktopSettings;
@@ -1619,8 +1636,30 @@ export function SettingsWorkbench({
               </div>
 
               <p className="text-xs text-slate-500">
-                点击「检查更新」将检测 GitHub Releases 最新桌面端发布版本，支持应用内流式下载、SHA-256 完整性校验并一键启动安装。
+                点击「检查更新」将检测 GitHub Releases 最新桌面端发布版本，支持应用内流式下载、SHA-256 完整性校验并一键启动安装。如已配置自定义更新源（国内镜像），将优先从该源检查并下载，失败时自动回退 GitHub。
               </p>
+
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-panel px-4 py-3">
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-medium text-slate-300">自定义更新源（可选）</div>
+                  <input
+                    type="text"
+                    aria-label="自定义更新源地址"
+                    value={updateSourceInput}
+                    onChange={(e) => setUpdateSourceInput(e.target.value)}
+                    placeholder="https://example.com/oxihelm/latest.json（留空则使用官方 GitHub Releases）"
+                    className="mt-1.5 w-full rounded-lg border border-slate-700 bg-surface px-3 py-1.5 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={desktopSaving}
+                  onClick={() => void handleSaveUpdateSource()}
+                  className="shrink-0 rounded-lg border border-slate-700 bg-surface px-3.5 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-elevated disabled:opacity-55"
+                >
+                  保存更新源
+                </button>
+              </div>
 
               {updateError && (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-xs text-red-400">

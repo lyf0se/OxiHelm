@@ -28,6 +28,8 @@ const GITHUB_LATEST_API: &str = "https://api.github.com/repos/lyf0se/OxiHelm/rel
 /// 无正式版时回退查询最近发布列表（含预发布版本）。
 const GITHUB_RELEASES_LIST_API: &str =
     "https://api.github.com/repos/lyf0se/OxiHelm/releases?per_page=10";
+/// 内置国内更新镜像清单地址（优先于 GitHub 尝试，失败时自动回退 GitHub Releases）。
+pub const DEFAULT_MIRROR_MANIFEST_URL: &str = "https://oxihelm.lyf0se.cn/updates/latest.json";
 
 /// 返回给前端的更新检查结果（字段与前端 `AppUpdateCheckResult` 1:1 对齐）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -210,11 +212,53 @@ pub fn is_allowed_external_url(url: &str) -> bool {
     })
 }
 
+/// 允许的更新资产下载地址校验：优先官方 GitHub 仓库，其次允许与自定义更新源同源的地址。
+pub fn is_allowed_update_asset_url(url: &str, custom_source: Option<&str>) -> bool {
+    if is_allowed_external_url(url) {
+        return true;
+    }
+    let Some(source) = custom_source.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let trimmed = url.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(|ch| {
+            ch.is_whitespace()
+                || ch.is_control()
+                || matches!(
+                    ch,
+                    '"' | '\'' | '<' | '>' | '|' | '&' | '^' | '`' | ';' | '$' | '(' | ')'
+                )
+        })
+    {
+        return false;
+    }
+    let (Ok(src_url), Ok(asset_url)) = (reqwest::Url::parse(source), reqwest::Url::parse(trimmed))
+    else {
+        return false;
+    };
+    if !matches!(asset_url.scheme(), "http" | "https")
+        || !matches!(src_url.scheme(), "http" | "https")
+    {
+        return false;
+    }
+    asset_url.host_str() == src_url.host_str()
+        && asset_url.port_or_known_default() == src_url.port_or_known_default()
+}
+
 /// 从 Release 资产列表 `(文件名, 下载链接)` 中挑选当前平台最优安装包 `(文件名, 下载链接)`。
 pub fn pick_platform_installer(assets: &[(String, String)]) -> Option<(String, String)> {
+    pick_platform_installer_with_source(assets, None)
+}
+
+/// 允许额外自定义更新源同源地址的安装包挑选实现。
+pub fn pick_platform_installer_with_source(
+    assets: &[(String, String)],
+    custom_source: Option<&str>,
+) -> Option<(String, String)> {
     let candidates: Vec<(String, &str, &str)> = assets
         .iter()
-        .filter(|(_, url)| is_allowed_external_url(url))
+        .filter(|(_, url)| is_allowed_update_asset_url(url, custom_source))
         .map(|(name, url)| (name.to_ascii_lowercase(), name.as_str(), url.as_str()))
         .collect();
 
@@ -244,10 +288,19 @@ pub fn pick_platform_installer_url(assets: &[(String, String)]) -> Option<String
 
 /// 从 Release 资产列表中查找受信任的 `SHA256SUMS.txt` 校验和文件地址。
 pub fn pick_checksums_url(assets: &[(String, String)]) -> Option<String> {
+    pick_checksums_url_with_source(assets, None)
+}
+
+/// 允许额外自定义更新源同源地址的校验和文件查找实现。
+pub fn pick_checksums_url_with_source(
+    assets: &[(String, String)],
+    custom_source: Option<&str>,
+) -> Option<String> {
     assets
         .iter()
         .find(|(name, url)| {
-            name.eq_ignore_ascii_case("SHA256SUMS.txt") && is_allowed_external_url(url)
+            name.eq_ignore_ascii_case("SHA256SUMS.txt")
+                && is_allowed_update_asset_url(url, custom_source)
         })
         .map(|(_, url)| url.clone())
 }
@@ -420,12 +473,13 @@ async fn cleanup_part_file(path: &Path) {
     let _ = tokio::fs::remove_file(path).await;
 }
 
-/// 流式下载安装包、实时计算 SHA-256 并可选校验 `SHA256SUMS.txt`（公开入口强校验官方域名）。
+/// 流式下载安装包、实时计算 SHA-256 并可选校验 `SHA256SUMS.txt`（公开入口强校验官方域名或已配置的自定义更新源）。
 pub async fn download_update_installer<F>(
     updates_dir: &Path,
     installer_url: &str,
     expected_file_name: Option<&str>,
     checksums_url: Option<&str>,
+    allowed_source: Option<&str>,
     cancel_rx: watch::Receiver<bool>,
     on_progress: F,
 ) -> Result<AppUpdateDownloadResult, String>
@@ -433,13 +487,13 @@ where
     F: FnMut(AppUpdateProgress),
 {
     let trimmed_url = installer_url.trim();
-    if !is_allowed_external_url(trimmed_url) {
-        return Err("拒绝下载非官方仓库来源的安装包".to_string());
+    if !is_allowed_update_asset_url(trimmed_url, allowed_source) {
+        return Err("拒绝下载非官方仓库或自定义更新源之外的安装包".to_string());
     }
     let trimmed_checksums = checksums_url.map(str::trim).filter(|s| !s.is_empty());
     if let Some(cs_url) = trimmed_checksums {
-        if !is_allowed_external_url(cs_url) {
-            return Err("拒绝读取非官方仓库来源的校验和文件".to_string());
+        if !is_allowed_update_asset_url(cs_url, allowed_source) {
+            return Err("拒绝读取非官方仓库或自定义更新源之外的校验和文件".to_string());
         }
     }
     download_update_installer_inner(
@@ -1036,6 +1090,159 @@ pub async fn check_github_update(current_version: &str) -> Result<AppUpdateCheck
     })
 }
 
+/// 自定义更新源清单中的单个资产条目（`{ "name": "...", "url": "..." }`）。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CustomUpdateAsset {
+    name: String,
+    url: String,
+}
+
+/// 自定义更新源静态清单（`latest.json`）结构。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CustomUpdateManifest {
+    version: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    published_at: Option<String>,
+    #[serde(default)]
+    download_url: Option<String>,
+    #[serde(default)]
+    installer_url: Option<String>,
+    #[serde(default)]
+    installer_name: Option<String>,
+    #[serde(default)]
+    checksums_url: Option<String>,
+    #[serde(default)]
+    assets: Vec<CustomUpdateAsset>,
+}
+
+/// 把自定义更新源清单转换为统一的更新检查结果（纯函数，便于单元测试）。
+fn build_custom_update_result(
+    current_version: &str,
+    manifest_url: &str,
+    manifest: CustomUpdateManifest,
+) -> AppUpdateCheckResult {
+    let normalized_current = normalize_version(current_version).to_string();
+    let latest_version = normalize_version(&manifest.version).to_string();
+    let has_update = compare_versions(&latest_version, &normalized_current) == Ordering::Greater;
+    let release_name = manifest
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&latest_version)
+        .to_string();
+    let release_notes = manifest.notes.unwrap_or_default().trim().to_string();
+    let download_url = manifest
+        .download_url
+        .filter(|u| is_allowed_update_asset_url(u, Some(manifest_url)))
+        .unwrap_or_else(|| manifest_url.to_string());
+
+    let mut assets: Vec<(String, String)> = manifest
+        .assets
+        .into_iter()
+        .map(|a| (a.name, a.url))
+        .collect();
+    if let Some(flat_url) = manifest.installer_url {
+        let flat_name = manifest
+            .installer_name
+            .filter(|n| !n.trim().is_empty())
+            .or_else(|| extract_filename_from_url(&flat_url))
+            .unwrap_or_default();
+        assets.insert(0, (flat_name, flat_url));
+    }
+    let (installer_name, installer_url) =
+        match pick_platform_installer_with_source(&assets, Some(manifest_url)) {
+            Some((name, url)) => (Some(name), Some(url)),
+            None => (None, None),
+        };
+    let checksums_url = manifest
+        .checksums_url
+        .filter(|u| is_allowed_update_asset_url(u, Some(manifest_url)))
+        .or_else(|| pick_checksums_url_with_source(&assets, Some(manifest_url)));
+
+    let message = if has_update {
+        format!("发现新版本 v{latest_version}（当前版本 v{normalized_current}）")
+    } else {
+        format!("当前已是最新版本（v{normalized_current}）")
+    };
+
+    AppUpdateCheckResult {
+        current_version: normalized_current,
+        latest_version,
+        has_update,
+        release_name,
+        release_notes,
+        published_at: manifest.published_at,
+        download_url,
+        installer_url,
+        installer_name,
+        checksums_url,
+        message,
+    }
+}
+
+/// 从用户配置的自定义更新源清单（JSON）检查是否存在新版本。
+pub async fn check_custom_update(
+    current_version: &str,
+    manifest_url: &str,
+) -> Result<AppUpdateCheckResult, String> {
+    let normalized_current = normalize_version(current_version).to_string();
+    let url = manifest_url.trim();
+    if url.is_empty() {
+        return Err("自定义更新源地址为空".to_string());
+    }
+    let parsed = reqwest::Url::parse(url).map_err(|e| format!("自定义更新源地址无效：{e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("自定义更新源仅支持 http/https 地址".to_string());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .user_agent(format!("OxiHelm/{normalized_current}"))
+        .build()
+        .map_err(|e| format!("初始化更新检查客户端失败：{e}"))?;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("连接自定义更新源失败：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("自定义更新源返回 HTTP {}", resp.status().as_u16()));
+    }
+    let manifest: CustomUpdateManifest = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析自定义更新源清单失败：{e}"))?;
+    if normalize_version(&manifest.version).is_empty() {
+        return Err("自定义更新源清单缺少 version 字段".to_string());
+    }
+    Ok(build_custom_update_result(current_version, url, manifest))
+}
+
+/// 检查更新：优先用户配置的自定义更新源，其次内置国内镜像，全部失败时回退官方 GitHub Releases。
+pub async fn check_update(
+    current_version: &str,
+    custom_source: Option<&str>,
+) -> Result<AppUpdateCheckResult, String> {
+    let custom = custom_source.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(url) = custom {
+        if let Ok(res) = check_custom_update(current_version, url).await {
+            return Ok(res);
+        }
+    }
+    if custom != Some(DEFAULT_MIRROR_MANIFEST_URL) {
+        if let Ok(res) = check_custom_update(current_version, DEFAULT_MIRROR_MANIFEST_URL).await {
+            return Ok(res);
+        }
+    }
+    check_github_update(current_version).await
+}
+
 /// 在系统默认浏览器中安全打开受信任的外部链接。
 pub fn open_external_url_safe(url: &str) -> Result<(), String> {
     let trimmed = url.trim();
@@ -1343,5 +1550,94 @@ mod tests {
             &["/passive", "/norestart"]
         );
         assert!(windows_installer_launch_args("OxiHelm_0.1.3_aarch64.dmg").is_empty());
+    }
+
+    #[test]
+    fn test_custom_update_manifest_result_and_url_allowlist() {
+        // 自定义源同源地址允许，跨源地址拒绝
+        assert!(is_allowed_update_asset_url(
+            "https://mirror.example.com/oxihelm/OxiHelm_0.1.8_x64-setup.exe",
+            Some("https://mirror.example.com/oxihelm/latest.json")
+        ));
+        assert!(!is_allowed_update_asset_url(
+            "https://evil.example.com/OxiHelm_0.1.8_x64-setup.exe",
+            Some("https://mirror.example.com/oxihelm/latest.json")
+        ));
+        assert!(!is_allowed_update_asset_url(
+            "https://mirror.example.com/oxihelm/OxiHelm_0.1.8_x64-setup.exe",
+            None
+        ));
+        // 官方 GitHub 地址始终允许
+        assert!(is_allowed_update_asset_url(
+            "https://github.com/lyf0se/OxiHelm/releases/download/v0.1.8/OxiHelm_0.1.8_x64-setup.exe",
+            None
+        ));
+
+        let manifest: CustomUpdateManifest = serde_json::from_str(
+            r#"{
+                "version": "v0.1.8",
+                "name": "OxiHelm v0.1.8",
+                "notes": "国内镜像更新测试",
+                "publishedAt": "2026-12-30T00:00:00Z",
+                "assets": [
+                    { "name": "OxiHelm_0.1.8_x64-setup.exe", "url": "https://mirror.example.com/oxihelm/OxiHelm_0.1.8_x64-setup.exe" },
+                    { "name": "OxiHelm_0.1.8_x64_zh-CN.msi", "url": "https://mirror.example.com/oxihelm/OxiHelm_0.1.8_x64_zh-CN.msi" },
+                    { "name": "OxiHelm_0.1.8_aarch64.dmg", "url": "https://mirror.example.com/oxihelm/OxiHelm_0.1.8_aarch64.dmg" },
+                    { "name": "OxiHelm_0.1.8_amd64.deb", "url": "https://mirror.example.com/oxihelm/OxiHelm_0.1.8_amd64.deb" },
+                    { "name": "OxiHelm_0.1.8_amd64.AppImage", "url": "https://mirror.example.com/oxihelm/OxiHelm_0.1.8_amd64.AppImage" },
+                    { "name": "OxiHelm-0.1.8-1.x86_64.rpm", "url": "https://mirror.example.com/oxihelm/OxiHelm-0.1.8-1.x86_64.rpm" },
+                    { "name": "SHA256SUMS.txt", "url": "https://mirror.example.com/oxihelm/SHA256SUMS.txt" }
+                ]
+            }"#,
+        )
+        .unwrap();
+        let result = build_custom_update_result(
+            "0.1.7",
+            "https://mirror.example.com/oxihelm/latest.json",
+            manifest,
+        );
+        assert!(result.has_update);
+        assert_eq!(result.latest_version, "0.1.8");
+        assert_eq!(result.release_name, "OxiHelm v0.1.8");
+        assert_eq!(result.release_notes, "国内镜像更新测试");
+        assert!(result.installer_url.is_some());
+        assert!(result.installer_name.is_some());
+        assert!(result.checksums_url.unwrap().ends_with("SHA256SUMS.txt"));
+    }
+
+    #[tokio::test]
+    #[ignore = "需要访问外网（国内更新镜像），仅本地手动运行"]
+    async fn test_check_custom_update_live_mirror() {
+        let res = check_custom_update("0.1.6", DEFAULT_MIRROR_MANIFEST_URL)
+            .await
+            .expect("自定义更新源检查失败");
+        assert!(res.has_update, "镜像应包含比 0.1.6 更新的版本");
+        assert!(res.installer_url.is_some());
+        assert!(res.checksums_url.is_some());
+    }
+
+    #[tokio::test]
+    #[ignore = "需要访问外网（国内更新镜像），仅本地手动运行"]
+    async fn test_download_update_installer_from_live_mirror() {
+        let res = check_custom_update("0.1.6", DEFAULT_MIRROR_MANIFEST_URL)
+            .await
+            .expect("自定义更新源检查失败");
+        let url = res.installer_url.expect("镜像清单应包含安装包地址");
+        let updates =
+            std::env::temp_dir().join(format!("oxihelm-upd-live-{}", uuid::Uuid::new_v4()));
+        let (_tx, rx) = watch::channel(false);
+        let out = download_update_installer(
+            &updates,
+            &url,
+            res.installer_name.as_deref(),
+            res.checksums_url.as_deref(),
+            Some(DEFAULT_MIRROR_MANIFEST_URL),
+            rx,
+            |_| {},
+        )
+        .await
+        .expect("从国内镜像下载安装包失败");
+        assert!(out.sha256_verified, "安装包应通过 SHA256SUMS.txt 校验");
+        let _ = std::fs::remove_dir_all(&updates);
     }
 }

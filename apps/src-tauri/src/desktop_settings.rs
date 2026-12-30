@@ -14,6 +14,9 @@ pub struct DesktopSettings {
     pub close_to_tray: bool,
     /// 登录操作系统后是否自动启动 OxiHelm。
     pub auto_start: bool,
+    /// 自定义更新源清单 URL（例如 `https://example.com/oxihelm/latest.json`；留空则使用官方 GitHub Releases）。
+    #[serde(default)]
+    pub update_source_url: Option<String>,
 }
 
 impl Default for DesktopSettings {
@@ -22,6 +25,7 @@ impl Default for DesktopSettings {
             tray_enabled: true,
             close_to_tray: true,
             auto_start: false,
+            update_source_url: None,
         }
     }
 }
@@ -245,6 +249,7 @@ mod tests {
             tray_enabled: false,
             close_to_tray: false,
             auto_start: true,
+            update_source_url: Some("https://mirror.example.com/oxihelm/latest.json".to_string()),
         };
         save_desktop_settings_file(&dir, &custom).expect("写入失败");
         let loaded = load_desktop_settings(&dir);
