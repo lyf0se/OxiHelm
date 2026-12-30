@@ -1,5 +1,11 @@
-import { Copy, Pencil, RotateCcw, Table2, Trash2 } from "lucide-react";
+import { Braces, Code2, Copy, FileSpreadsheet, FileText, Pencil, RotateCcw, Table2, Trash2 } from "lucide-react";
 import { isBinaryPlaceholder, isBinarySqlType } from "../devSqlMutation";
+import {
+  formatRowsAsInsertSql,
+  formatRowsAsJson,
+  formatRowsAsMarkdown,
+  formatRowsAsTsv,
+} from "./gridFormatters";
 import type { TableViewerTab } from "./helpers";
 import type { ConnectionSummary, DbColumnMeta } from "../../types/oxihelm";
 import type { TableContextMenuState } from "./types";
@@ -36,6 +42,14 @@ export interface TableContextMenuProps {
   handleRemovePendingInsertRow: (tabId: string, tempId: string) => void;
   handleDiscardPendingEdits: (tabId: string, rowIndex?: number) => void;
   handleCopyText: (text: string, label: string) => Promise<void>;
+  handleOpenCellInspector: (
+    tab: TableViewerTab,
+    rowIndex: number,
+    colIndex: number,
+    colName: string,
+    originalRaw: unknown,
+    meta?: DbColumnMeta,
+  ) => void;
 }
 
 export function TableContextMenu({
@@ -48,6 +62,7 @@ export function TableContextMenu({
   handleRemovePendingInsertRow,
   handleDiscardPendingEdits,
   handleCopyText,
+  handleOpenCellInspector,
 }: TableContextMenuProps) {
   return (
     <div
@@ -83,8 +98,48 @@ export function TableContextMenu({
               : [targetKey];
           const isBin =
             isBinaryPlaceholder(target.cellRaw) || isBinarySqlType(target.meta?.dataType);
+          const gridColumns =
+            tab.result && tab.result.columns.length > 0
+              ? tab.result.columns
+              : (tab.structure?.columns.map((c) => c.name) ?? []);
+          const colMetaMap = new Map<string, DbColumnMeta>();
+          for (const col of tab.structure?.columns ?? []) {
+            colMetaMap.set(col.name, col);
+          }
+          const copyRows: unknown[][] = (() => {
+            const allRows = tab.result?.rows ?? [];
+            const selectedIndices = deleteKeys
+              .filter((k) => k.startsWith("row:"))
+              .map((k) => Number(k.slice(4)))
+              .filter((idx) => Number.isInteger(idx) && idx >= 0 && idx < allRows.length)
+              .sort((a, b) => a - b);
+            if (selectedIndices.length > 0) {
+              return selectedIndices.map((idx) => allRows[idx]);
+            }
+            return [target.row];
+          })();
+          const copySuffix = copyRows.length > 1 ? `（${copyRows.length} 行）` : "";
           return (
             <>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setTableContextMenu(null);
+                  handleOpenCellInspector(
+                    tab,
+                    target.rowIndex,
+                    target.colIndex,
+                    target.colName,
+                    target.cellRaw,
+                    target.meta,
+                  );
+                }}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+              >
+                <Braces className="h-3.5 w-3.5 shrink-0 text-accent" />
+                <span>查看 / 编辑详情</span>
+              </button>
               <button
                 type="button"
                 role="menuitem"
@@ -97,6 +152,73 @@ export function TableContextMenu({
                 <Copy className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                 <span>复制单元格内容</span>
               </button>
+              <div className="my-1 border-t border-slate-800" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setTableContextMenu(null);
+                  const sql = formatRowsAsInsertSql(
+                    conn.kind,
+                    tab.database,
+                    tab.tableName,
+                    gridColumns,
+                    copyRows,
+                    colMetaMap,
+                  );
+                  void handleCopyText(sql, `INSERT SQL${copySuffix}`);
+                }}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+              >
+                <Code2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <span>复制为 INSERT SQL{copySuffix}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setTableContextMenu(null);
+                  void handleCopyText(
+                    formatRowsAsJson(gridColumns, copyRows),
+                    `JSON${copySuffix}`,
+                  );
+                }}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+              >
+                <Braces className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <span>复制为 JSON{copySuffix}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setTableContextMenu(null);
+                  void handleCopyText(
+                    formatRowsAsMarkdown(gridColumns, copyRows),
+                    `Markdown 表格${copySuffix}`,
+                  );
+                }}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+              >
+                <FileText className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <span>复制为 Markdown{copySuffix}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setTableContextMenu(null);
+                  void handleCopyText(
+                    formatRowsAsTsv(gridColumns, copyRows),
+                    `TSV${copySuffix}`,
+                  );
+                }}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <span>复制为 TSV{copySuffix}</span>
+              </button>
+              <div className="my-1 border-t border-slate-800" />
               {!tab.isView && !isBin && target.colName && (
                 <button
                   type="button"

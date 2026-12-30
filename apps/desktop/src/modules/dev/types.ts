@@ -128,3 +128,15 @@ export interface SqlCompletionInfo {
   prefix: string;
   items: string[];
 }
+
+/** 表查看器右侧单元格详情抽屉状态。 */
+export interface InspectedCellState {
+  tabId: string;
+  rowIndex: number;
+  colIndex: number;
+  colName: string;
+  originalRaw: unknown;
+  currentValue: string;
+  currentIsNull: boolean;
+  meta?: DbColumnMeta;
+}

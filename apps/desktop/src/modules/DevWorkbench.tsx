@@ -65,6 +65,7 @@ import type {
 import type {
   ActiveInlineCell,
   ColumnFilterState,
+  InspectedCellState,
   PendingRiskState,
   RedisEditorState,
   RowEditorState,
@@ -227,6 +228,7 @@ export function DevWorkbench({
   const [tableContextMenu, setTableContextMenu] = useState<TableContextMenuState | null>(
     null,
   );
+  const [inspectedCell, setInspectedCell] = useState<InspectedCellState | null>(null);
 
   useEffect(() => {
     if (!tableContextMenu) return;
@@ -1352,6 +1354,76 @@ export function DevWorkbench({
     [mergeActiveInlineIntoPending, mergeActiveInlineIntoInserts],
   );
 
+  /** 打开右侧单元格详情与 JSON / 时间戳查看器。 */
+  const handleOpenCellInspector = useCallback(
+    (
+      tab: TableViewerTab,
+      rowIndex: number,
+      colIndex: number,
+      colName: string,
+      originalRaw: unknown,
+      meta?: DbColumnMeta,
+    ) => {
+      const originalDraft = rowCellToInlineDraft(originalRaw);
+      const pendingDraft = pendingEditsByTab[tab.id]?.[rowIndex]?.[colName];
+      const current = pendingDraft ?? originalDraft;
+      setInspectedCell({
+        tabId: tab.id,
+        rowIndex,
+        colIndex,
+        colName,
+        originalRaw,
+        currentValue: current.value,
+        currentIsNull: current.isNull,
+        meta,
+      });
+    },
+    [pendingEditsByTab],
+  );
+
+  /** 将单元格详情抽屉中的编辑暂存至本行待提交变更，保持与行内编辑一致的事务提交与风控。 */
+  const handleStageInspectorEdit = useCallback(
+    (
+      tabId: string,
+      rowIndex: number,
+      colName: string,
+      originalRaw: unknown,
+      nextValue: string,
+      nextIsNull: boolean,
+    ) => {
+      const originalDraft = rowCellToInlineDraft(originalRaw);
+      const nextDraft: CellEditorDraft = { value: nextValue, isNull: nextIsNull };
+      setPendingEditsByTab((prev) => {
+        const tabMap = { ...(prev[tabId] ?? {}) };
+        const rowMap = { ...(tabMap[rowIndex] ?? {}) };
+        if (isCellDraftEqual(originalDraft, nextDraft)) {
+          delete rowMap[colName];
+        } else {
+          rowMap[colName] = nextDraft;
+        }
+        if (Object.keys(rowMap).length === 0) {
+          delete tabMap[rowIndex];
+        } else {
+          tabMap[rowIndex] = rowMap;
+        }
+        const nextAll = { ...prev };
+        if (Object.keys(tabMap).length === 0) {
+          delete nextAll[tabId];
+        } else {
+          nextAll[tabId] = tabMap;
+        }
+        return nextAll;
+      });
+      setInspectedCell((cur) =>
+        cur && cur.tabId === tabId && cur.rowIndex === rowIndex && cur.colName === colName
+          ? { ...cur, currentValue: nextValue, currentIsNull: nextIsNull }
+          : cur,
+      );
+      onNotify(`已暂存第 ${rowIndex + 1} 行「${colName}」修改，点击上方「提交变更」落库`);
+    },
+    [onNotify],
+  );
+
   /** 双击既有行单元格进入行内编辑态（跳过只读视图与二进制占位列）。 */
   const handleStartInlineEdit = useCallback(
     (
@@ -2250,6 +2322,9 @@ export function DevWorkbench({
                   handleNewQueryTab={handleNewQueryTab}
                   handleCopyText={handleCopyText}
                   handleSortByColumn={handleSortByColumn}
+                  inspectedCell={inspectedCell}
+                  setInspectedCell={setInspectedCell}
+                  handleStageInspectorEdit={handleStageInspectorEdit}
                 />
               ) : (
                 <>
@@ -2325,6 +2400,7 @@ export function DevWorkbench({
           handleRemovePendingInsertRow={handleRemovePendingInsertRow}
           handleDiscardPendingEdits={handleDiscardPendingEdits}
           handleCopyText={handleCopyText}
+          handleOpenCellInspector={handleOpenCellInspector}
         />
       )}
 

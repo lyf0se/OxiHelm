@@ -1,11 +1,15 @@
-import { Code2, Download, Plus, RefreshCw, RotateCcw, Table2, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { Code2, Download, Filter, Plus, RefreshCw, RotateCcw, Table2, Trash2 } from "lucide-react";
 import { buildBatchRowInsertStatements, buildBatchRowUpdateStatements } from "../devSqlMutation";
 import { buildTableSelectSql, exportResultCsv, exportResultJson, formatCellValue } from "./helpers";
+import { CellInspectorDrawer } from "./CellInspectorDrawer";
+import { TableVisualFilterBar } from "./TableVisualFilterBar";
 import { TablePendingBar } from "./TablePendingBar";
 import { TableColumnFilter } from "./TableColumnFilter";
 import { TableDataGrid } from "./TableDataGrid";
 import { TablePaginationBar } from "./TablePaginationBar";
 import { TableStructureView } from "./TableStructureView";
+import type { VisualFilterCombinator, VisualFilterRule } from "./gridFormatters";
 import type { PendingInsertRowSpec, PendingRowEditsMap } from "../devSqlMutation";
 import type { TableViewerTab } from "./helpers";
 import type { DbPreferences } from "../../lib/theme";
@@ -14,6 +18,7 @@ import type { ImeGate } from "../../lib/ime";
 import type {
   ActiveInlineCell,
   ColumnFilterState,
+  InspectedCellState,
   SqlIoModalState,
   TableContextMenuState,
 } from "./types";
@@ -100,6 +105,16 @@ export interface TableViewerProps {
   handleNewQueryTab: (prefillSql?: string) => void;
   handleCopyText: (text: string, label: string) => Promise<void>;
   handleSortByColumn: (tab: TableViewerTab, colName: string) => void;
+  inspectedCell: InspectedCellState | null;
+  setInspectedCell: Dispatch<SetStateAction<InspectedCellState | null>>;
+  handleStageInspectorEdit: (
+    tabId: string,
+    rowIndex: number,
+    colName: string,
+    originalRaw: unknown,
+    nextValue: string,
+    nextIsNull: boolean,
+  ) => void;
 }
 
 export function TableViewer({
@@ -139,7 +154,23 @@ export function TableViewer({
   handleNewQueryTab,
   handleCopyText,
   handleSortByColumn,
+  inspectedCell,
+  setInspectedCell,
+  handleStageInspectorEdit,
 }: TableViewerProps) {
+  const [visualFilterOpenByTab, setVisualFilterOpenByTab] = useState<Record<string, boolean>>({});
+  const [visualFilterRulesByTab, setVisualFilterRulesByTab] = useState<
+    Record<string, VisualFilterRule[]>
+  >({});
+  const [visualFilterCombByTab, setVisualFilterCombByTab] = useState<
+    Record<string, VisualFilterCombinator>
+  >({});
+
+  const visualFilterOpen = Boolean(visualFilterOpenByTab[tab.id]);
+  const visualFilterRules = visualFilterRulesByTab[tab.id] ?? [];
+  const visualFilterCombinator = visualFilterCombByTab[tab.id] ?? "AND";
+  const activeVisualRuleCount = visualFilterRules.filter((r) => r.enabled).length;
+
   const colMetaMap = new Map<string, DbColumnMeta>();
   for (const col of tab.structure?.columns ?? []) {
     colMetaMap.set(col.name, col);
@@ -399,6 +430,41 @@ export function TableViewer({
 
             <button
               type="button"
+              onClick={() => {
+                const nextOpen = !visualFilterOpen;
+                setVisualFilterOpenByTab((prev) => ({ ...prev, [tab.id]: nextOpen }));
+                if (nextOpen && visualFilterRules.length === 0 && gridColumns.length > 0) {
+                  setVisualFilterRulesByTab((prev) => ({
+                    ...prev,
+                    [tab.id]: [
+                      {
+                        id: `vf-${Date.now()}`,
+                        column: gridColumns[0],
+                        operator: "eq",
+                        value: "",
+                        enabled: true,
+                      },
+                    ],
+                  }));
+                }
+              }}
+              className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                visualFilterOpen || activeVisualRuleCount > 0
+                  ? "border-accent/50 bg-accent-soft text-accent"
+                  : "border-slate-700 bg-panel text-slate-300 hover:bg-elevated hover:text-slate-100"
+              }`}
+            >
+              <Filter className="h-3 w-3" />
+              <span>条件构建器</span>
+              {activeVisualRuleCount > 0 && (
+                <span className="rounded-full bg-accent px-1.5 text-2xs font-semibold text-accent-fg">
+                  {activeVisualRuleCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
               disabled={tab.loading}
               onClick={() => {
                 const next = { ...tab, page: 1 };
@@ -479,6 +545,32 @@ export function TableViewer({
             </div>
           </div>
 
+          {/* 可视化条件筛选构建器（按需展开，自动编译为服务端 WHERE） */}
+          {visualFilterOpen && (
+            <TableVisualFilterBar
+              kind={conn.kind}
+              columns={gridColumns}
+              colMetaMap={colMetaMap}
+              rules={visualFilterRules}
+              combinator={visualFilterCombinator}
+              loading={tab.loading}
+              onChangeRules={(nextRules) =>
+                setVisualFilterRulesByTab((prev) => ({ ...prev, [tab.id]: nextRules }))
+              }
+              onChangeCombinator={(nextComb) =>
+                setVisualFilterCombByTab((prev) => ({ ...prev, [tab.id]: nextComb }))
+              }
+              onApplyWhere={(whereClause) => {
+                const next: TableViewerTab = { ...tab, whereClause, page: 1 };
+                updateTableTab(conn, tab.id, () => next);
+                void runTableQuery(conn, next);
+              }}
+              onClose={() =>
+                setVisualFilterOpenByTab((prev) => ({ ...prev, [tab.id]: false }))
+              }
+            />
+          )}
+
           {/* 待提交行内新增/修改操作条（有未提交变更时自动展示） */}
           {totalPendingOps > 0 && !tab.isView && (
             <TablePendingBar
@@ -515,31 +607,42 @@ export function TableViewer({
             />
           )}
 
-          {/* 数据网格 */}
-          <TableDataGrid
-            dbPrefs={dbPrefs}
-            setActiveInlineCell={setActiveInlineCell}
-            setActiveColFilter={setActiveColFilter}
-            setTableContextMenu={setTableContextMenu}
-            handleOpenInsertRow={handleOpenInsertRow}
-            handleSelectTableRow={handleSelectTableRow}
-            commitActiveInlineCell={commitActiveInlineCell}
-            handleStartInlineEdit={handleStartInlineEdit}
-            handleStartInsertCellEdit={handleStartInsertCellEdit}
-            handleSortByColumn={handleSortByColumn}
-            conn={conn}
-            tab={tab}
-            colMetaMap={colMetaMap}
-            hasFilter={hasFilter}
-            gridColumns={gridColumns}
-            activeCellInTab={activeCellInTab}
-            effectiveInserts={effectiveInserts}
-            effectivePending={effectivePending}
-            selectedKeySet={selectedKeySet}
-            tabColFilters={tabColFilters}
-            activeColFilterEntries={activeColFilterEntries}
-            indexedRows={indexedRows}
-          />
+          {/* 数据网格与右侧单元格详情抽屉 */}
+          <div className="flex min-h-0 flex-1 overflow-hidden">
+            <TableDataGrid
+              dbPrefs={dbPrefs}
+              setActiveInlineCell={setActiveInlineCell}
+              setActiveColFilter={setActiveColFilter}
+              setTableContextMenu={setTableContextMenu}
+              handleOpenInsertRow={handleOpenInsertRow}
+              handleSelectTableRow={handleSelectTableRow}
+              commitActiveInlineCell={commitActiveInlineCell}
+              handleStartInlineEdit={handleStartInlineEdit}
+              handleStartInsertCellEdit={handleStartInsertCellEdit}
+              handleSortByColumn={handleSortByColumn}
+              conn={conn}
+              tab={tab}
+              colMetaMap={colMetaMap}
+              hasFilter={hasFilter}
+              gridColumns={gridColumns}
+              activeCellInTab={activeCellInTab}
+              effectiveInserts={effectiveInserts}
+              effectivePending={effectivePending}
+              selectedKeySet={selectedKeySet}
+              tabColFilters={tabColFilters}
+              activeColFilterEntries={activeColFilterEntries}
+              indexedRows={indexedRows}
+            />
+            {inspectedCell && inspectedCell.tabId === tab.id && (
+              <CellInspectorDrawer
+                cell={inspectedCell}
+                isView={Boolean(tab.isView)}
+                onClose={() => setInspectedCell(null)}
+                onCopyText={handleCopyText}
+                onStageEdit={handleStageInspectorEdit}
+              />
+            )}
+          </div>
 
           {/* 底部状态与分页栏 */}
           <TablePaginationBar
