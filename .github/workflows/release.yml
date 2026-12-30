@@ -229,7 +229,7 @@ jobs:
           fi
           SITE_DIR="${MIRROR_SITE_DIR:-/opt/oxihelm-website/site/updates}"
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
-          printf '%s\n' "$MIRROR_SSH_KEY" > ~/.ssh/mirror_key && chmod 600 ~/.ssh/mirror_key
+          printf '%s\n' "$MIRROR_SSH_KEY" | tr -d '\r' > ~/.ssh/mirror_key && chmod 600 ~/.ssh/mirror_key
           ssh-keyscan -H "${MIRROR_HOST#*@}" >> ~/.ssh/known_hosts 2>/dev/null || true
 
           python3 - <<'PY'
@@ -250,7 +250,7 @@ jobs:
               "version": version,
               "name": f"OxiHelm {tag}",
               "notes": notes,
-              "publishedAt": datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "downloadUrl": f"{base}/",
               "assets": [{"name": n, "url": f"{base}/{tag}/{n}"} for n in names],
           }
