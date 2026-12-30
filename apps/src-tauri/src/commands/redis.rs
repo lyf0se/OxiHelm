@@ -1,0 +1,71 @@
+//! Redis 键空间扫描、详情、命令执行与写入 IPC 命令。
+
+use oxihelm_types::{
+    RedisCommandInput, RedisCommandResult, RedisDeleteKeyInput, RedisKeyDetail, RedisKeyEntry,
+    RedisSaveKeyInput, RedisScanInput,
+};
+use tauri::State;
+
+use crate::state::AppState;
+
+#[tauri::command]
+pub(crate) async fn redis_scan_keys(
+    state: State<'_, AppState>,
+    input: RedisScanInput,
+) -> Result<Vec<RedisKeyEntry>, String> {
+    state
+        .core
+        .redis_scan_keys(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn redis_key_detail(
+    state: State<'_, AppState>,
+    connection_id: String,
+    key: String,
+    db: Option<i64>,
+) -> Result<RedisKeyDetail, String> {
+    state
+        .core
+        .redis_key_detail_in_db(&connection_id, &key, db)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn redis_execute_command(
+    state: State<'_, AppState>,
+    input: RedisCommandInput,
+) -> Result<RedisCommandResult, String> {
+    state
+        .core
+        .redis_execute_command(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn redis_save_key(
+    state: State<'_, AppState>,
+    input: RedisSaveKeyInput,
+) -> Result<RedisKeyDetail, String> {
+    state
+        .core
+        .redis_save_key(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn redis_delete_key(
+    state: State<'_, AppState>,
+    input: RedisDeleteKeyInput,
+) -> Result<u64, String> {
+    state
+        .core
+        .redis_delete_key(input)
+        .await
+        .map_err(|e| e.to_string())
+}

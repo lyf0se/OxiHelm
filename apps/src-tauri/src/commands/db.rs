@@ -1,0 +1,128 @@
+//! 关系型数据库连接、查询、结构巡检与 SQL 导入导出 IPC 命令。
+
+use oxihelm_types::{
+    DbBatchTxInput, DbBatchTxResult, DbDumpSqlInput, DbDumpSqlResult, DbImportSqlInput,
+    DbImportSqlResult, DbQueryInput, DbQueryResult, DbSchemaTree, DbTableNode, DbTableStructure,
+    DbTestResult,
+};
+use tauri::{AppHandle, Emitter, State};
+
+use crate::state::AppState;
+
+#[tauri::command]
+pub(crate) async fn db_test_connection(
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> Result<DbTestResult, String> {
+    state
+        .core
+        .db_test_connection(&connection_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn db_schema_tree(
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> Result<DbSchemaTree, String> {
+    state
+        .core
+        .db_schema_tree(&connection_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn db_list_database_tables(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: String,
+) -> Result<Vec<DbTableNode>, String> {
+    state
+        .core
+        .db_list_database_tables(&connection_id, &database)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn db_table_structure(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: Option<String>,
+    table: String,
+) -> Result<DbTableStructure, String> {
+    state
+        .core
+        .db_table_structure(&connection_id, database.as_deref(), &table)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn db_execute_query(
+    state: State<'_, AppState>,
+    input: DbQueryInput,
+    query_id: Option<String>,
+) -> Result<DbQueryResult, String> {
+    state
+        .core
+        .db_execute_query_with_id(input, query_id.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) fn db_cancel_query(state: State<'_, AppState>, query_id: String) -> bool {
+    state.core.db_cancel_query(&query_id)
+}
+
+#[tauri::command]
+pub(crate) async fn db_dump_sql(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: DbDumpSqlInput,
+    task_id: String,
+) -> Result<DbDumpSqlResult, String> {
+    state
+        .core
+        .db_dump_sql(input, task_id, move |progress| {
+            let _ = app.emit("db-sql-io-progress", progress);
+        })
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn db_import_sql(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: DbImportSqlInput,
+    task_id: String,
+) -> Result<DbImportSqlResult, String> {
+    state
+        .core
+        .db_import_sql(input, task_id, move |progress| {
+            let _ = app.emit("db-sql-io-progress", progress);
+        })
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) fn db_cancel_sql_io(state: State<'_, AppState>, task_id: String) -> bool {
+    state.core.db_cancel_sql_io(&task_id)
+}
+
+#[tauri::command]
+pub(crate) async fn db_execute_batch_tx(
+    state: State<'_, AppState>,
+    input: DbBatchTxInput,
+) -> Result<DbBatchTxResult, String> {
+    state
+        .core
+        .db_execute_batch_tx(input)
+        .await
+        .map_err(|e| e.to_string())
+}
