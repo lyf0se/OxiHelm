@@ -2,6 +2,30 @@
 
 本项目遵循 [语义化版本（Semantic Versioning）](https://semver.org/lang/zh-CN/) 规范。
 
+## [0.1.8] - 2026-12-30
+
+国内更新镜像、断点续传、工程化质量体系与核心代码全面模块化版本：**内置国内直连更新镜像与自定义更新源**、**更新下载 Range 断点续传与启动静默检查**、**Release 发布前门禁与镜像自动同步**、**五大巨型源码/测试文件按业务域拆分**，以及 **Biome Lint / cargo-audit / 前后端测试覆盖率** 落地。
+
+### 新增与改进
+
+- **国内更新镜像与更新器增强（`updater` / `SettingsWorkbench` / `App`）**
+  - 内置国内直连更新镜像（`https://oxihelm.lyf0se.cn/updates/latest.json`）并支持在「设置 → 关于与更新」中配置自定义更新源，检查更新优先走自建/国内镜像并在失败时自动回退 GitHub Releases，保持完整 `SHA256SUMS.txt` 校验。
+  - 更新包下载支持 HTTP `Range` 断点续传：取消或网络波动中断后保留 `.part` 分段文件，重试时自动续传并对完整文件重新计算校验 SHA-256。
+  - 新增「启动时静默检查更新」开关（24 小时节流，默认关闭，保持零遥测原则），发现新版本时通过轻提示通知。
+- **内网穿透体验优化（`oxihelm-ops` / `IntranetTunnelPanel`）**
+  - 自动识别 `cloudflared` 429 限流日志并展示可读提示，避免长时间卡在「分配地址中」。
+  - `cpolar` Authtoken 输入框旁新增「去 cpolar 控制台」直达链接。
+- **核心代码结构模块化重构（零行为变更）**
+  - `apps/src-tauri/src/lib.rs` 按业务域拆分为 18 个 Tauri 命令模块（2914 → 429 行）。
+  - `DevWorkbench.tsx` 拆分为 17 个子组件与共享类型（5703 → 2369 行）。
+  - `crates/oxihelm-types/src/lib.rs` 拆分为 18 个领域子模块并保留全量重导出（2995 → 43 行）。
+  - `apps/desktop/src/lib/bridge.ts` 拆分为 18 个按业务域划分的 IPC 桥接子模块（1594 → 38 行）。
+  - `app.e2e.test.tsx` 拆分为共享测试脚手架 `e2eHarness.tsx` 与 8 个业务域端到端测试文件。
+- **发布工程化与质量体系**
+  - 版本号改为构建期自动注入（`__APP_VERSION__` / `CARGO_PKG_VERSION`），减少发版手工改动。
+  - Release 工作流新增发布前校验门禁（`preflight`）与正式发布后自动同步国内镜像（`sync-mirror`）。
+  - 接入前端 Biome Lint、Dependabot、`cargo-audit` 依赖安全审计，以及前端 Vitest Coverage 与 Rust `cargo-llvm-cov` 测试覆盖率。
+
 ## [0.1.7] - 2026-12-30
 
 内网穿透与 AI 助手交互优化小版本：**内网穿透错误提示滞留与状态不刷新修复**、**FRP 替换为国内 cpolar 直连**、**AI 助手底部直接选择/切换数据源**，并补齐运维各面板错误横幅的关闭能力。
