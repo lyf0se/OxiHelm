@@ -12,13 +12,13 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use oxihelm_types::{
     ConnectionSummary, DbBatchTxResult, DbColumnMeta, DbDatabaseNode, DbQueryResult, DbSchemaTree,
-    DbTableNode, DbTableStructure, DbTestResult, OxiError, OxiResult,
+    DbSslMode, DbTableNode, DbTableStructure, DbTestResult, OxiError, OxiResult,
 };
 use postgres_native_tls::MakeTlsConnector;
 use serde_json::Value as JsonValue;
 use tokio_postgres::config::SslMode;
 use tokio_postgres::types::{FromSql, Type};
-use tokio_postgres::{Client, Config, Row, SimpleQueryMessage};
+use tokio_postgres::{Client, Config, NoTls, Row, SimpleQueryMessage};
 use uuid::Uuid;
 
 /// 默认建连与查询超时时间。
@@ -47,6 +47,13 @@ async fn open_client(
     password: Option<&str>,
     db_override: Option<&str>,
 ) -> OxiResult<Client> {
+    let ssl_mode = conn_info.ssl_mode.unwrap_or(DbSslMode::Preferred);
+    let pg_ssl_mode = match ssl_mode {
+        DbSslMode::Disabled => SslMode::Disable,
+        DbSslMode::Preferred => SslMode::Prefer,
+        DbSslMode::Required | DbSslMode::VerifyCa => SslMode::Require,
+    };
+
     let mut cfg = Config::new();
     cfg.host(conn_info.host.trim())
         .port(if conn_info.port == 0 {
@@ -56,7 +63,7 @@ async fn open_client(
         })
         .connect_timeout(CONNECT_TIMEOUT)
         .application_name("OxiHelm")
-        .ssl_mode(SslMode::Prefer);
+        .ssl_mode(pg_ssl_mode);
 
     let user = conn_info
         .username
@@ -83,26 +90,50 @@ async fn open_client(
         .unwrap_or("postgres");
     cfg.dbname(dbname);
 
-    let tls_connector = native_tls::TlsConnector::builder()
-        .build()
-        .map_err(|e| OxiError::Execution(format!("初始化 PostgreSQL TLS 连接器失败: {e}")))?;
-    let tls = MakeTlsConnector::new(tls_connector);
+    let client = if matches!(ssl_mode, DbSslMode::Disabled) {
+        let (client, connection) = tokio::time::timeout(CONNECT_TIMEOUT, cfg.connect(NoTls))
+            .await
+            .map_err(|_| {
+                OxiError::Execution(format!(
+                    "连接 PostgreSQL {}:{} 超时（{}秒）",
+                    conn_info.host,
+                    conn_info.port,
+                    CONNECT_TIMEOUT.as_secs()
+                ))
+            })?
+            .map_err(|e| OxiError::Execution(format!("连接 PostgreSQL 失败: {e}")))?;
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        client
+    } else {
+        let mut tls_builder = native_tls::TlsConnector::builder();
+        if matches!(ssl_mode, DbSslMode::Preferred | DbSslMode::Required) {
+            tls_builder.danger_accept_invalid_certs(true);
+            tls_builder.danger_accept_invalid_hostnames(true);
+        }
+        let tls_connector = tls_builder
+            .build()
+            .map_err(|e| OxiError::Execution(format!("初始化 PostgreSQL TLS 连接器失败: {e}")))?;
+        let tls = MakeTlsConnector::new(tls_connector);
 
-    let (client, connection) = tokio::time::timeout(CONNECT_TIMEOUT, cfg.connect(tls))
-        .await
-        .map_err(|_| {
-            OxiError::Execution(format!(
-                "连接 PostgreSQL {}:{} 超时（{}秒）",
-                conn_info.host,
-                conn_info.port,
-                CONNECT_TIMEOUT.as_secs()
-            ))
-        })?
-        .map_err(|e| OxiError::Execution(format!("连接 PostgreSQL 失败: {e}")))?;
+        let (client, connection) = tokio::time::timeout(CONNECT_TIMEOUT, cfg.connect(tls))
+            .await
+            .map_err(|_| {
+                OxiError::Execution(format!(
+                    "连接 PostgreSQL {}:{} 超时（{}秒）",
+                    conn_info.host,
+                    conn_info.port,
+                    CONNECT_TIMEOUT.as_secs()
+                ))
+            })?
+            .map_err(|e| OxiError::Execution(format!("连接 PostgreSQL 失败: {e}")))?;
 
-    tokio::spawn(async move {
-        let _ = connection.await;
-    });
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        client
+    };
 
     Ok(client)
 }
@@ -1033,6 +1064,8 @@ mod tests {
             database: Some("app".to_string()),
             color: None,
             notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
             has_secret: false,
             created_at: Utc::now(),
             updated_at: Utc::now(),

@@ -37,6 +37,20 @@ pub enum ConnectionKind {
     HttpEnv,
 }
 
+/// 数据库与缓存 TLS/SSL 传输加密模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DbSslMode {
+    /// 关闭 TLS，明文直连。
+    Disabled,
+    /// 优先 TLS，服务端不支持时自动降级明文（默认）。
+    Preferred,
+    /// 强制 TLS（允许自签名证书与 SSH 隧道回环域名差异）。
+    Required,
+    /// 强制 TLS 并严格校验系统信任 CA 与证书主机名。
+    VerifyCa,
+}
+
 /// 本机 `~/.ssh` 目录下扫描到的私钥文件信息（绝不直接回传文件内容）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,6 +108,12 @@ pub struct ConnectionSummary {
     pub color: Option<String>,
     /// 备注信息。
     pub notes: Option<String>,
+    /// 可选关联的 SSH 跳板机连接 ID（数据库/Redis 通过 SSH 隧道本地端口转发直连）。
+    #[serde(default)]
+    pub ssh_tunnel_connection_id: Option<String>,
+    /// 可选数据库/Redis TLS 加密模式（为空时等效 `Preferred`）。
+    #[serde(default)]
+    pub ssl_mode: Option<DbSslMode>,
     /// 是否关联了受加密保护的敏感凭证（密码/私钥/Token）。
     pub has_secret: bool,
     /// 创建时间（UTC）。
@@ -126,6 +146,12 @@ pub struct SaveConnectionInput {
     pub color: Option<String>,
     /// 备注信息。
     pub notes: Option<String>,
+    /// 可选关联的 SSH 跳板机连接 ID。
+    #[serde(default)]
+    pub ssh_tunnel_connection_id: Option<String>,
+    /// 可选数据库/Redis TLS 加密模式。
+    #[serde(default)]
+    pub ssl_mode: Option<DbSslMode>,
     /// 敏感凭证 JSON 或明文密码/私钥；仅在本地通过 AES-256-GCM 加密落盘。
     /// 更新连接时若传 `None`，表示保留原有加密凭证不变。
     pub secret_payload: Option<String>,

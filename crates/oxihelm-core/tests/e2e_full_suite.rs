@@ -89,6 +89,8 @@ fn e2e_vault_lifecycle_and_zero_plaintext_disk() {
         database: Some("billing".to_string()),
         color: Some("#EF4444".to_string()),
         notes: None,
+        ssh_tunnel_connection_id: None,
+        ssl_mode: None,
         secret_payload: Some(db_pass.to_string()),
     })
     .unwrap();
@@ -176,6 +178,8 @@ async fn e2e_sqlite_full_workbench_and_prod_guard() {
             database: None,
             color: None,
             notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
             secret_payload: None,
         })
         .unwrap();
@@ -192,6 +196,8 @@ async fn e2e_sqlite_full_workbench_and_prod_guard() {
             database: None,
             color: None,
             notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
             secret_payload: None,
         })
         .unwrap();
@@ -421,6 +427,8 @@ async fn e2e_redis_resp_protocol_loopback_and_risk_guard() {
             database: Some("0".to_string()),
             color: None,
             notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
             secret_payload: Some("pass@word:123".to_string()),
         })
         .unwrap();
@@ -819,6 +827,8 @@ async fn e2e_real_russh_server_terminal_exec_metrics_and_auth() {
             database: None,
             color: None,
             notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
             secret_payload: Some("oxi-ssh-pass".to_string()),
         })
         .unwrap();
@@ -847,6 +857,8 @@ async fn e2e_real_russh_server_terminal_exec_metrics_and_auth() {
             database: None,
             color: None,
             notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
             secret_payload: Some(key_payload),
         })
         .unwrap();
@@ -998,6 +1010,8 @@ async fn e2e_byok_ai_to_real_sqlite_execution_loop() {
             database: None,
             color: None,
             notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
             secret_payload: Some(conn_secret.to_string()),
         })
         .unwrap();
@@ -1846,6 +1860,8 @@ fn e2e_vault_e2ee_backup_restore_and_mcp_config() {
         database: None,
         color: None,
         notes: None,
+        ssh_tunnel_connection_id: None,
+        ssl_mode: None,
         secret_payload: Some(secret.to_string()),
     })
     .unwrap();
@@ -1868,6 +1884,8 @@ fn e2e_vault_e2ee_backup_restore_and_mcp_config() {
         database: None,
         color: None,
         notes: None,
+        ssh_tunnel_connection_id: None,
+        ssl_mode: None,
         secret_payload: None,
     })
     .unwrap();
@@ -1958,6 +1976,8 @@ async fn e2e_change_master_password_and_audit_trail() {
             database: None,
             color: None,
             notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
             secret_payload: Some("AuditDbSecret!55".to_string()),
         })
         .unwrap();

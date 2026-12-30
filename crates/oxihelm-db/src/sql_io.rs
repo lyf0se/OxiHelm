@@ -741,6 +741,8 @@ mod tests {
             database: Some("main".to_string()),
             color: None,
             notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
             has_secret: false,
             created_at: Utc::now(),
             updated_at: Utc::now(),

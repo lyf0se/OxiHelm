@@ -2,6 +2,7 @@
 
 pub mod auth;
 pub mod docker;
+pub mod forward;
 pub mod monitor;
 pub mod session;
 pub mod sftp;

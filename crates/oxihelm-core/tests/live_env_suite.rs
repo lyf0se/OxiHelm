@@ -101,6 +101,8 @@ async fn live_mysql_full_flow() {
             database: None,
             color: Some("#2563EB".to_string()),
             notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
             secret_payload: Some(pass.clone()),
         })
         .unwrap();
@@ -376,6 +378,8 @@ async fn live_redis_full_flow() {
             database: Some("0".to_string()),
             color: Some("#E06C3A".to_string()),
             notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
             secret_payload: pass,
         })
         .unwrap();
@@ -633,6 +637,8 @@ async fn live_ssh_and_sftp_full_flow() {
             database: None,
             color: Some("#0F766E".to_string()),
             notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
             secret_payload: Some(pem.clone()),
         })
         .unwrap();
@@ -667,6 +673,8 @@ async fn live_ssh_and_sftp_full_flow() {
         database: None,
         color: Some("#0F766E".to_string()),
         notes: None,
+        ssh_tunnel_connection_id: None,
+        ssl_mode: None,
         secret_payload: Some(json_secret),
     })
     .unwrap();
@@ -1130,6 +1138,8 @@ async fn live_postgres_full_flow() {
             secret_payload: pass.clone(),
             color: Some("#336791".to_string()),
             notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
         })
         .unwrap();
 

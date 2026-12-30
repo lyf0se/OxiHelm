@@ -10,10 +10,10 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use mysql_async::{Conn, OptsBuilder, Pool, PoolConstraints, PoolOpts};
-use oxihelm_types::{ConnectionSummary, OxiError, OxiResult};
+use mysql_async::{Conn, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts};
+use oxihelm_types::{ConnectionSummary, DbSslMode, OxiError, OxiResult};
 use redis::aio::MultiplexedConnection;
-use redis::{Client, IntoConnectionInfo, RedisConnectionInfo};
+use redis::{Client, ConnectionAddr, ConnectionInfo, IntoConnectionInfo, RedisConnectionInfo};
 use sha2::{Digest, Sha256};
 
 /// 最大缓存连接池/复用连接数量，防止多实例长期驻留占用过多描述符。
@@ -67,6 +67,22 @@ pub(crate) fn compute_conn_fingerprint(
     hasher.update([0u8]);
     hasher.update(db_scope.trim().as_bytes());
     hasher.update([0u8]);
+    hasher.update(
+        conn_info
+            .ssh_tunnel_connection_id
+            .as_deref()
+            .unwrap_or("")
+            .as_bytes(),
+    );
+    hasher.update([0u8]);
+    let ssl_tag = match conn_info.ssl_mode {
+        Some(DbSslMode::Disabled) => "disabled",
+        Some(DbSslMode::Preferred) | None => "preferred",
+        Some(DbSslMode::Required) => "required",
+        Some(DbSslMode::VerifyCa) => "verify_ca",
+    };
+    hasher.update(ssl_tag.as_bytes());
+    hasher.update([0u8]);
     hasher.update(secret.unwrap_or("").as_bytes());
     let digest = hasher.finalize();
     let mut hex = String::with_capacity(64);
@@ -105,6 +121,19 @@ fn build_mysql_pool(
     }
     if let Some(db) = effective_db.filter(|s| !s.trim().is_empty()) {
         builder = builder.db_name(Some(db.to_string()));
+    }
+    match conn_info.ssl_mode {
+        Some(DbSslMode::Required) => {
+            builder = builder.ssl_opts(
+                SslOpts::default()
+                    .with_danger_accept_invalid_certs(true)
+                    .with_danger_skip_domain_validation(true),
+            );
+        }
+        Some(DbSslMode::VerifyCa) => {
+            builder = builder.ssl_opts(SslOpts::default());
+        }
+        Some(DbSslMode::Disabled) | Some(DbSslMode::Preferred) | None => {}
     }
     Pool::new(builder)
 }
@@ -248,10 +277,27 @@ async fn connect_redis_fresh(
         rci = rci.set_password(pass);
     }
 
-    let info = (conn_info.host.clone(), port)
+    let use_tls = matches!(
+        conn_info.ssl_mode,
+        Some(DbSslMode::Required | DbSslMode::VerifyCa)
+    );
+    let info: ConnectionInfo = if use_tls {
+        let insecure = matches!(conn_info.ssl_mode, Some(DbSslMode::Required));
+        ConnectionAddr::TcpTls {
+            host: conn_info.host.clone(),
+            port,
+            insecure,
+            tls_params: None,
+        }
         .into_connection_info()
-        .map_err(|e| OxiError::Execution(format!("构造 Redis 连接地址失败: {e}")))?
-        .set_redis_settings(rci);
+        .map_err(|e| OxiError::Execution(format!("构造 Redis TLS 连接地址失败: {e}")))?
+        .set_redis_settings(rci)
+    } else {
+        (conn_info.host.clone(), port)
+            .into_connection_info()
+            .map_err(|e| OxiError::Execution(format!("构造 Redis 连接地址失败: {e}")))?
+            .set_redis_settings(rci)
+    };
 
     let client = Client::open(info)
         .map_err(|e| OxiError::Execution(format!("构造 Redis 客户端失败: {e}")))?;
@@ -399,6 +445,8 @@ mod tests {
             database: Some("app".to_string()),
             color: None,
             notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
             has_secret: true,
             created_at: Utc::now(),
             updated_at: Utc::now(),

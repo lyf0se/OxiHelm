@@ -326,6 +326,7 @@ export function App() {
             <ConnectionModal
               initial={editingConn}
               defaultKind={modalDefaultKind}
+              existingConnections={connections}
               onClose={() => setModalOpen(false)}
               onSave={handleSaveConnection}
             />

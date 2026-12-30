@@ -19,6 +19,7 @@ import { ConnectionBrandIcon } from "./SoftwareBrandIcon";
 import type {
   ConnectionKind,
   ConnectionSummary,
+  DbSslMode,
   DbTestResult,
   EnvironmentTag,
   LocalSshKeyInfo,
@@ -28,6 +29,8 @@ import type {
 interface ConnectionModalProps {
   initial?: ConnectionSummary | null;
   defaultKind?: ConnectionKind;
+  /** 保险库已有连接列表，用于为数据库/Redis 选择 SSH 跳板机隧道。 */
+  existingConnections?: ConnectionSummary[];
   onClose: () => void;
   onSave: (input: SaveConnectionInput) => Promise<void>;
 }
@@ -285,6 +288,7 @@ function defaultUsernameForKind(kind: ConnectionKind): string {
 export function ConnectionModal({
   initial,
   defaultKind = "mysql",
+  existingConnections = [],
   onClose,
   onSave,
 }: ConnectionModalProps) {
@@ -313,6 +317,10 @@ export function ConnectionModal({
   const [sshPassphrase, setSshPassphrase] = useState("");
   const [color, setColor] = useState(initial?.color ?? getKindMeta(defaultKind).badgeBg);
   const [notes, setNotes] = useState(initial?.notes ?? "");
+  const [sshTunnelConnectionId, setSshTunnelConnectionId] = useState<string>(
+    initial?.sshTunnelConnectionId ?? "",
+  );
+  const [sslMode, setSslMode] = useState<DbSslMode>(initial?.sslMode ?? "preferred");
   const [saving, setSaving] = useState(false);
   const [testingConn, setTestingConn] = useState(false);
   const [testResult, setTestResult] = useState<DbTestResult | null>(null);
@@ -322,6 +330,17 @@ export function ConnectionModal({
 
   const isSshLike = kind === "ssh" || kind === "ssh_tunnel";
   const isNoDbFieldKind = kind === "ssh" || kind === "rdp" || kind === "telnet";
+  const supportsNetworkDbSecurity =
+    kind === "mysql" ||
+    kind === "mariadb" ||
+    kind === "postgres" ||
+    kind === "redis" ||
+    kind === "mongodb" ||
+    kind === "sqlserver" ||
+    kind === "oracle";
+  const sshBastionOptions = existingConnections.filter(
+    (c) => (c.kind === "ssh" || c.kind === "ssh_tunnel") && c.id !== initial?.id,
+  );
   const activeMeta = getKindMeta(kind);
   const activeEnv = ENV_OPTIONS.find((e) => e.value === env) ?? ENV_OPTIONS[0];
   const effectiveColor = env === "prod" ? "#DC2626" : color || activeMeta.badgeBg;
@@ -542,6 +561,11 @@ export function ConnectionModal({
       database: database.trim() || null,
       color: effectiveColor,
       notes: notes.trim() || null,
+      sshTunnelConnectionId:
+        supportsNetworkDbSecurity && sshTunnelConnectionId.trim()
+          ? sshTunnelConnectionId.trim()
+          : null,
+      sslMode: supportsNetworkDbSecurity ? sslMode : null,
       secretPayload: finalSecret,
     };
   };
@@ -1013,6 +1037,70 @@ export function ConnectionModal({
                     />
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* 数据库 / Redis 网络安全：SSH 跳板机隧道与 SSL/TLS 加密模式 */}
+            {supportsNetworkDbSecurity && (
+              <div className="rounded-xl border border-slate-800 bg-elevated/35 p-3">
+                <div className="mb-2 text-2xs font-semibold text-slate-300">
+                  网络安全与跳板机隧道（可选）
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="conn-ssh-tunnel"
+                      className="mb-1 block text-xs text-slate-400"
+                    >
+                      SSH 跳板机隧道
+                    </label>
+                    <select
+                      id="conn-ssh-tunnel"
+                      aria-label="SSH 跳板机隧道"
+                      value={sshTunnelConnectionId}
+                      onChange={(e) => {
+                        setSshTunnelConnectionId(e.target.value);
+                        clearTestState();
+                      }}
+                      className="w-full rounded-lg border border-slate-700 bg-panel px-2.5 py-2 text-xs text-slate-100 outline-none focus:border-accent"
+                    >
+                      <option value="">直连（不使用跳板机）</option>
+                      {sshBastionOptions.map((ssh) => (
+                        <option key={ssh.id} value={ssh.id}>
+                          {ssh.name} ({ssh.host}:{ssh.port})
+                        </option>
+                      ))}
+                    </select>
+                    {sshBastionOptions.length === 0 && (
+                      <p className="mt-1 text-2xs text-slate-500">
+                        先新建 SSH 服务器连接后，即可在此选为跳板机
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="conn-ssl-mode"
+                      className="mb-1 block text-xs text-slate-400"
+                    >
+                      SSL / TLS 模式
+                    </label>
+                    <select
+                      id="conn-ssl-mode"
+                      aria-label="SSL / TLS 模式"
+                      value={sslMode}
+                      onChange={(e) => {
+                        setSslMode(e.target.value as DbSslMode);
+                        clearTestState();
+                      }}
+                      className="w-full rounded-lg border border-slate-700 bg-panel px-2.5 py-2 text-xs text-slate-100 outline-none focus:border-accent"
+                    >
+                      <option value="preferred">优先 TLS（默认，自动兼容明文）</option>
+                      <option value="disabled">关闭（明文直连）</option>
+                      <option value="required">强制 TLS（允许自签名/隧道）</option>
+                      <option value="verify_ca">严格校验 CA 证书</option>
+                    </select>
+                  </div>
+                </div>
               </div>
             )}
 

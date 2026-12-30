@@ -1364,6 +1364,8 @@ async fn handle_conn(
                     database: args.database,
                     color: args.color,
                     notes: args.notes,
+                    ssh_tunnel_connection_id: None,
+                    ssl_mode: None,
                     secret_payload,
                 })
                 .map_err(map_err)?;

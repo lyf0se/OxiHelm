@@ -150,6 +150,8 @@ export const coreBridge = {
       database: input.database,
       color: input.color,
       notes: input.notes,
+      sshTunnelConnectionId: input.sshTunnelConnectionId ?? null,
+      sslMode: input.sslMode ?? null,
       hasSecret: Boolean(input.secretPayload),
       createdAt: now,
       updatedAt: now,

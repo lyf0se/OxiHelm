@@ -15,10 +15,10 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use oxihelm_types::{
-    AiConfigView, AiProviderKind, AuditLogEntry, ConnectionKind, ConnectionSummary, EnvironmentTag,
-    HttpHeader, OxiError, OxiResult, RiskLevel, SaveAiConfigInput, SaveConnectionInput,
-    SaveHttpRequestInput, SaveTotpInput, SavedHttpRequest, TotpAccountView, TotpAlgorithm,
-    VaultExportResult, VaultImportMode, VaultImportResult, VaultStatus,
+    AiConfigView, AiProviderKind, AuditLogEntry, ConnectionKind, ConnectionSummary, DbSslMode,
+    EnvironmentTag, HttpHeader, OxiError, OxiResult, RiskLevel, SaveAiConfigInput,
+    SaveConnectionInput, SaveHttpRequestInput, SaveTotpInput, SavedHttpRequest, TotpAccountView,
+    TotpAlgorithm, VaultExportResult, VaultImportMode, VaultImportResult, VaultStatus,
 };
 use rand::rngs::OsRng;
 use rand::RngCore;
@@ -83,6 +83,8 @@ impl VaultStore {
                 database_name TEXT,
                 color TEXT,
                 notes TEXT,
+                ssh_tunnel_connection_id TEXT,
+                ssl_mode TEXT,
                 secret_nonce_b64 TEXT,
                 secret_ct_b64 TEXT,
                 created_at TEXT NOT NULL,
@@ -133,6 +135,31 @@ impl VaultStore {
             ",
         )
         .map_err(|e| OxiError::Storage(format!("初始化保险库表结构失败: {e}")))?;
+
+        // 增量列迁移：兼容旧版本地保险库，自动补齐 SSH 跳板机与 SSL 模式列
+        let existing_cols: Vec<String> = {
+            let mut pragma = conn
+                .prepare("PRAGMA table_info(connections)")
+                .map_err(|e| OxiError::Storage(format!("读取 connections 表结构失败: {e}")))?;
+            let mapped = pragma
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(|e| OxiError::Storage(format!("解析 connections 列信息失败: {e}")))?;
+            mapped.filter_map(Result::ok).collect()
+        };
+        if !existing_cols
+            .iter()
+            .any(|c| c == "ssh_tunnel_connection_id")
+        {
+            conn.execute(
+                "ALTER TABLE connections ADD COLUMN ssh_tunnel_connection_id TEXT",
+                [],
+            )
+            .map_err(|e| OxiError::Storage(format!("迁移 ssh_tunnel_connection_id 列失败: {e}")))?;
+        }
+        if !existing_cols.iter().any(|c| c == "ssl_mode") {
+            conn.execute("ALTER TABLE connections ADD COLUMN ssl_mode TEXT", [])
+                .map_err(|e| OxiError::Storage(format!("迁移 ssl_mode 列失败: {e}")))?;
+        }
 
         Ok(Self {
             data_dir: dir,
@@ -244,7 +271,7 @@ impl VaultStore {
             .conn
             .prepare(
                 "SELECT id, name, kind, env, host, port, username, database_name, color, notes,
-                        secret_ct_b64, created_at, updated_at
+                        ssh_tunnel_connection_id, ssl_mode, secret_ct_b64, created_at, updated_at
                  FROM connections
                  ORDER BY updated_at DESC",
             )
@@ -254,9 +281,11 @@ impl VaultStore {
             .query_map([], |row| {
                 let kind_str: String = row.get(2)?;
                 let env_str: String = row.get(3)?;
-                let secret_ct: Option<String> = row.get(10)?;
-                let created_str: String = row.get(11)?;
-                let updated_str: String = row.get(12)?;
+                let ssh_tunnel_connection_id: Option<String> = row.get(10)?;
+                let ssl_mode_str: Option<String> = row.get(11)?;
+                let secret_ct: Option<String> = row.get(12)?;
+                let created_str: String = row.get(13)?;
+                let updated_str: String = row.get(14)?;
 
                 Ok((
                     row.get::<_, String>(0)?,
@@ -269,6 +298,8 @@ impl VaultStore {
                     row.get::<_, Option<String>>(7)?,
                     row.get::<_, Option<String>>(8)?,
                     row.get::<_, Option<String>>(9)?,
+                    ssh_tunnel_connection_id,
+                    ssl_mode_str,
                     secret_ct.is_some(),
                     created_str,
                     updated_str,
@@ -289,6 +320,8 @@ impl VaultStore {
                 database,
                 color,
                 notes,
+                ssh_tunnel_connection_id,
+                ssl_mode_str,
                 has_secret,
                 created_str,
                 updated_str,
@@ -298,6 +331,7 @@ impl VaultStore {
                 .map_err(|e| OxiError::Storage(format!("未知连接类型 {kind_str}: {e}")))?;
             let env: EnvironmentTag = serde_json::from_str(&format!("\"{env_str}\""))
                 .map_err(|e| OxiError::Storage(format!("未知环境标签 {env_str}: {e}")))?;
+            let ssl_mode = parse_opt_ssl_mode(ssl_mode_str.as_deref());
             let created_at = DateTime::parse_from_rfc3339(&created_str)
                 .map(|dt| dt.with_timezone(&Utc))
                 .unwrap_or_else(|_| Utc::now());
@@ -316,6 +350,10 @@ impl VaultStore {
                 database,
                 color,
                 notes,
+                ssh_tunnel_connection_id: ssh_tunnel_connection_id
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+                ssl_mode,
                 has_secret,
                 created_at,
                 updated_at,
@@ -342,6 +380,14 @@ impl VaultStore {
         let now_str = now.to_rfc3339();
         let kind_str = enum_to_snake(&input.kind)?;
         let env_str = enum_to_snake(&input.env)?;
+        let ssh_tunnel_connection_id = input
+            .ssh_tunnel_connection_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let ssl_mode_str = match input.ssl_mode {
+            Some(ref m) => Some(enum_to_snake(m)?),
+            None => None,
+        };
 
         if let Some(existing_id) = input.id.filter(|s| !s.trim().is_empty()) {
             // 读取旧记录以保留创建时间和未修改的密文
@@ -373,8 +419,9 @@ impl VaultStore {
                     "UPDATE connections
                      SET name = ?1, kind = ?2, env = ?3, host = ?4, port = ?5,
                          username = ?6, database_name = ?7, color = ?8, notes = ?9,
-                         secret_nonce_b64 = ?10, secret_ct_b64 = ?11, updated_at = ?12
-                     WHERE id = ?13",
+                         ssh_tunnel_connection_id = ?10, ssl_mode = ?11,
+                         secret_nonce_b64 = ?12, secret_ct_b64 = ?13, updated_at = ?14
+                     WHERE id = ?15",
                     params![
                         trimmed_name,
                         kind_str,
@@ -385,6 +432,8 @@ impl VaultStore {
                         input.database,
                         input.color,
                         input.notes,
+                        ssh_tunnel_connection_id,
+                        ssl_mode_str,
                         secret_nonce,
                         secret_ct,
                         now_str,
@@ -408,6 +457,8 @@ impl VaultStore {
                 database: input.database,
                 color: input.color,
                 notes: input.notes,
+                ssh_tunnel_connection_id,
+                ssl_mode: input.ssl_mode,
                 has_secret: secret_ct.is_some(),
                 created_at,
                 updated_at: now,
@@ -427,8 +478,9 @@ impl VaultStore {
                 .execute(
                     "INSERT INTO connections (
                         id, name, kind, env, host, port, username, database_name,
-                        color, notes, secret_nonce_b64, secret_ct_b64, created_at, updated_at
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                        color, notes, ssh_tunnel_connection_id, ssl_mode,
+                        secret_nonce_b64, secret_ct_b64, created_at, updated_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                     params![
                         new_id,
                         trimmed_name,
@@ -440,6 +492,8 @@ impl VaultStore {
                         input.database,
                         input.color,
                         input.notes,
+                        ssh_tunnel_connection_id,
+                        ssl_mode_str,
                         secret_nonce,
                         secret_ct,
                         now_str,
@@ -459,6 +513,8 @@ impl VaultStore {
                 database: input.database,
                 color: input.color,
                 notes: input.notes,
+                ssh_tunnel_connection_id,
+                ssl_mode: input.ssl_mode,
                 has_secret: secret_ct.is_some(),
                 created_at: now,
                 updated_at: now,
@@ -507,6 +563,7 @@ impl VaultStore {
             .conn
             .query_row(
                 "SELECT id, name, kind, env, host, port, username, database_name, color, notes,
+                        ssh_tunnel_connection_id, ssl_mode,
                         secret_nonce_b64, secret_ct_b64, created_at, updated_at
                  FROM connections
                  WHERE id = ?1",
@@ -523,10 +580,12 @@ impl VaultStore {
                         database: row.get(7)?,
                         color: row.get(8)?,
                         notes: row.get(9)?,
-                        nonce_opt: row.get(10)?,
-                        ct_opt: row.get(11)?,
-                        created_str: row.get(12)?,
-                        updated_str: row.get(13)?,
+                        ssh_tunnel_connection_id: row.get(10)?,
+                        ssl_mode_str: row.get(11)?,
+                        nonce_opt: row.get(12)?,
+                        ct_opt: row.get(13)?,
+                        created_str: row.get(14)?,
+                        updated_str: row.get(15)?,
                     })
                 },
             )
@@ -544,6 +603,8 @@ impl VaultStore {
             database,
             color,
             notes,
+            ssh_tunnel_connection_id,
+            ssl_mode_str,
             nonce_opt,
             ct_opt,
             created_str,
@@ -557,6 +618,7 @@ impl VaultStore {
             .map_err(|e| OxiError::Storage(format!("未知连接类型 {kind_str}: {e}")))?;
         let env: EnvironmentTag = serde_json::from_str(&format!("\"{env_str}\""))
             .map_err(|e| OxiError::Storage(format!("未知环境标签 {env_str}: {e}")))?;
+        let ssl_mode = parse_opt_ssl_mode(ssl_mode_str.as_deref());
         let created_at = DateTime::parse_from_rfc3339(&created_str)
             .map(|dt| dt.with_timezone(&Utc))
             .unwrap_or_else(|_| Utc::now());
@@ -587,6 +649,10 @@ impl VaultStore {
             database,
             color,
             notes,
+            ssh_tunnel_connection_id: ssh_tunnel_connection_id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            ssl_mode,
             has_secret,
             created_at,
             updated_at,
@@ -1105,6 +1171,8 @@ impl VaultStore {
                 database: full.database,
                 color: full.color,
                 notes: full.notes,
+                ssh_tunnel_connection_id: full.ssh_tunnel_connection_id,
+                ssl_mode: full.ssl_mode,
                 secret_payload,
                 created_at: full.created_at,
                 updated_at: full.updated_at,
@@ -1352,11 +1420,16 @@ impl VaultStore {
                 }
                 _ => (None, None),
             };
+            let ssl_mode_str = match c.ssl_mode {
+                Some(ref m) => Some(enum_to_snake(m)?),
+                None => None,
+            };
             tx.execute(
                 "INSERT INTO connections (
                     id, name, kind, env, host, port, username, database_name,
-                    color, notes, secret_nonce_b64, secret_ct_b64, created_at, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                    color, notes, ssh_tunnel_connection_id, ssl_mode,
+                    secret_nonce_b64, secret_ct_b64, created_at, updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
                 ON CONFLICT(id) DO UPDATE SET
                     name = excluded.name,
                     kind = excluded.kind,
@@ -1367,6 +1440,8 @@ impl VaultStore {
                     database_name = excluded.database_name,
                     color = excluded.color,
                     notes = excluded.notes,
+                    ssh_tunnel_connection_id = excluded.ssh_tunnel_connection_id,
+                    ssl_mode = excluded.ssl_mode,
                     secret_nonce_b64 = excluded.secret_nonce_b64,
                     secret_ct_b64 = excluded.secret_ct_b64,
                     updated_at = excluded.updated_at",
@@ -1381,6 +1456,8 @@ impl VaultStore {
                     c.database,
                     c.color,
                     c.notes,
+                    c.ssh_tunnel_connection_id,
+                    ssl_mode_str,
                     secret_nonce,
                     secret_ct,
                     c.created_at.to_rfc3339(),
@@ -1851,6 +1928,8 @@ struct RawConnectionRow {
     database: Option<String>,
     color: Option<String>,
     notes: Option<String>,
+    ssh_tunnel_connection_id: Option<String>,
+    ssl_mode_str: Option<String>,
     nonce_opt: Option<String>,
     ct_opt: Option<String>,
     created_str: String,
@@ -1908,6 +1987,10 @@ struct BackupConnectionRecord {
     database: Option<String>,
     color: Option<String>,
     notes: Option<String>,
+    #[serde(default)]
+    ssh_tunnel_connection_id: Option<String>,
+    #[serde(default)]
+    ssl_mode: Option<DbSslMode>,
     secret_payload: Option<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -2056,6 +2139,12 @@ fn enum_to_snake<T: serde::Serialize>(val: &T) -> OxiResult<String> {
     Ok(raw.trim_matches('"').to_string())
 }
 
+fn parse_opt_ssl_mode(raw: Option<&str>) -> Option<DbSslMode> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| serde_json::from_str::<DbSslMode>(&format!("\"{s}\"")).ok())
+}
+
 /// 使用 Argon2id 从主密码与盐值派生 256-bit 密钥。
 fn derive_master_key(password: &str, salt: &[u8]) -> OxiResult<MasterKey> {
     // 兼顾本地解锁体验与抗暴力破解强度：32 MiB 内存、2 轮迭代、1 并发
@@ -2202,11 +2291,18 @@ mod tests {
                 database: Some("orders".to_string()),
                 color: Some("#DC2626".to_string()),
                 notes: Some("只读优先".to_string()),
+                ssh_tunnel_connection_id: Some("ssh-bastion-1".to_string()),
+                ssl_mode: Some(DbSslMode::Required),
                 secret_payload: Some("my-ultra-secret-password".to_string()),
             })
             .unwrap();
 
         assert!(saved.has_secret);
+        assert_eq!(
+            saved.ssh_tunnel_connection_id.as_deref(),
+            Some("ssh-bastion-1")
+        );
+        assert_eq!(saved.ssl_mode, Some(DbSslMode::Required));
 
         // 验证数据库磁盘上绝不以明文保存密码
         let raw_db_bytes = std::fs::read(dir.join("oxihelm_vault.db")).unwrap();
@@ -2233,6 +2329,8 @@ mod tests {
                 database: Some("orders".to_string()),
                 color: Some("#DC2626".to_string()),
                 notes: None,
+                ssh_tunnel_connection_id: None,
+                ssl_mode: None,
                 secret_payload: None,
             })
             .unwrap();
@@ -2428,6 +2526,8 @@ mod tests {
                 database: Some("core".to_string()),
                 color: Some("#DC2626".to_string()),
                 notes: Some("备份测试".to_string()),
+                ssh_tunnel_connection_id: Some("ssh-bak-1".to_string()),
+                ssl_mode: Some(DbSslMode::VerifyCa),
                 secret_payload: Some(conn_secret.to_string()),
             })
             .unwrap();
@@ -2503,6 +2603,8 @@ mod tests {
             database: None,
             color: None,
             notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
             secret_payload: None,
         })
         .unwrap();
@@ -2608,6 +2710,8 @@ mod tests {
                 database: None,
                 color: None,
                 notes: None,
+                ssh_tunnel_connection_id: None,
+                ssl_mode: None,
                 secret_payload: Some(conn_secret.to_string()),
             })
             .unwrap();

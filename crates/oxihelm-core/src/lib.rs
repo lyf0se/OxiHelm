@@ -141,6 +141,7 @@ impl OxiHelmCore {
         }
         oxihelm_db::query_cancel::cancel_all_queries();
         oxihelm_db::pool::clear_all_pools();
+        oxihelm_ops::forward::clear_all_forwards();
         oxihelm_ops::auth::clear_ssh_pool();
     }
 
@@ -185,6 +186,7 @@ impl OxiHelmCore {
     /// 锁定保险库并立即擦除内存主密钥与全部已认证连接池。
     pub fn vault_lock(&self) -> OxiResult<VaultStatus> {
         oxihelm_db::pool::clear_all_pools();
+        oxihelm_ops::forward::clear_all_forwards();
         oxihelm_ops::auth::clear_ssh_pool();
         self.ssh_sessions.close_all_now();
         let mut guard = self
@@ -400,6 +402,7 @@ impl OxiHelmCore {
             guard.save_connection(input)?
         };
         oxihelm_db::pool::invalidate_connection(&saved.id);
+        oxihelm_ops::forward::invalidate_forward_for_ssh(&saved.id);
         oxihelm_ops::auth::invalidate_ssh_pool(&saved.id);
         Ok(saved)
     }
@@ -407,6 +410,7 @@ impl OxiHelmCore {
     /// 删除指定连接并清理关联的复用连接池。
     pub fn delete_connection(&self, connection_id: &str) -> OxiResult<()> {
         oxihelm_db::pool::invalidate_connection(connection_id);
+        oxihelm_ops::forward::invalidate_forward_for_ssh(connection_id);
         oxihelm_ops::auth::invalidate_ssh_pool(connection_id);
         let guard = self
             .vault
@@ -497,9 +501,80 @@ impl OxiHelmCore {
         }
     }
 
+    /// 若数据库/缓存连接关联了 SSH 跳板机，则建立本地回环转发并返回重写后的有效连接信息。
+    async fn resolve_tunneled_db_conn(
+        &self,
+        mut conn: ConnectionSummary,
+    ) -> OxiResult<ConnectionSummary> {
+        let Some(ssh_id) = conn
+            .ssh_tunnel_connection_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+        else {
+            return Ok(conn);
+        };
+        if conn.kind == oxihelm_types::ConnectionKind::Sqlite {
+            return Ok(conn);
+        }
+        if ssh_id == conn.id {
+            return Err(OxiError::Validation(
+                "SSH 跳板机不能指向数据库自身".to_string(),
+            ));
+        }
+
+        let (ssh_conn, ssh_secret) = self.load_conn_with_secret(&ssh_id)?;
+        if !matches!(
+            ssh_conn.kind,
+            oxihelm_types::ConnectionKind::Ssh | oxihelm_types::ConnectionKind::SshTunnel
+        ) {
+            return Err(OxiError::Validation(format!(
+                "关联的跳板机「{}」不是 SSH 连接类型",
+                ssh_conn.name
+            )));
+        }
+
+        let target_port = if conn.port != 0 {
+            conn.port
+        } else {
+            match conn.kind {
+                oxihelm_types::ConnectionKind::Mysql | oxihelm_types::ConnectionKind::Mariadb => {
+                    3306
+                }
+                oxihelm_types::ConnectionKind::Postgres => 5432,
+                oxihelm_types::ConnectionKind::Redis => 6379,
+                oxihelm_types::ConnectionKind::Mongodb => 27017,
+                oxihelm_types::ConnectionKind::Sqlserver => 1433,
+                oxihelm_types::ConnectionKind::Oracle => 1521,
+                _ => conn.port,
+            }
+        };
+        let local_port = oxihelm_ops::forward::acquire_local_forward(
+            &ssh_conn,
+            ssh_secret.as_deref(),
+            &conn.host,
+            target_port,
+        )
+        .await?;
+        conn.host = "127.0.0.1".to_string();
+        conn.port = local_port;
+        Ok(conn)
+    }
+
+    /// 读取数据库/缓存连接及其密文，并在配置了 SSH 跳板机时透明解析本地转发地址。
+    async fn load_db_conn_with_secret(
+        &self,
+        connection_id: &str,
+    ) -> OxiResult<(ConnectionSummary, Option<String>)> {
+        let (conn, secret) = self.load_conn_with_secret(connection_id)?;
+        let effective = self.resolve_tunneled_db_conn(conn).await?;
+        Ok((effective, secret))
+    }
+
     /// 测试数据库或 Redis 连通性。
     pub async fn db_test_connection(&self, connection_id: &str) -> OxiResult<DbTestResult> {
-        let (conn, secret) = self.load_conn_with_secret(connection_id)?;
+        let (conn, secret) = self.load_db_conn_with_secret(connection_id).await?;
         oxihelm_db::test_connection(&conn, secret.as_deref()).await
     }
 
@@ -541,6 +616,12 @@ impl OxiHelmCore {
             database: input.database.clone().filter(|s| !s.trim().is_empty()),
             color: input.color.clone(),
             notes: input.notes.clone(),
+            ssh_tunnel_connection_id: input
+                .ssh_tunnel_connection_id
+                .clone()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            ssl_mode: input.ssl_mode,
             has_secret: secret.is_some(),
             created_at: now,
             updated_at: now,
@@ -559,7 +640,8 @@ impl OxiHelmCore {
             | oxihelm_types::ConnectionKind::Mongodb
             | oxihelm_types::ConnectionKind::Sqlserver
             | oxihelm_types::ConnectionKind::Oracle => {
-                oxihelm_db::test_connection(&conn, secret.as_deref()).await
+                let effective = self.resolve_tunneled_db_conn(conn).await?;
+                oxihelm_db::test_connection(&effective, secret.as_deref()).await
             }
             oxihelm_types::ConnectionKind::Ssh | oxihelm_types::ConnectionKind::SshTunnel => {
                 let res = oxihelm_ops::test_connection(&conn, secret.as_deref()).await?;
@@ -642,7 +724,7 @@ impl OxiHelmCore {
 
     /// 读取关系型数据库 Schema 对象树。
     pub async fn db_schema_tree(&self, connection_id: &str) -> OxiResult<DbSchemaTree> {
-        let (conn, secret) = self.load_conn_with_secret(connection_id)?;
+        let (conn, secret) = self.load_db_conn_with_secret(connection_id).await?;
         oxihelm_db::fetch_schema_tree(&conn, secret.as_deref()).await
     }
 
@@ -652,7 +734,7 @@ impl OxiHelmCore {
         connection_id: &str,
         database: &str,
     ) -> OxiResult<Vec<DbTableNode>> {
-        let (conn, secret) = self.load_conn_with_secret(connection_id)?;
+        let (conn, secret) = self.load_db_conn_with_secret(connection_id).await?;
         oxihelm_db::list_database_tables(&conn, secret.as_deref(), database).await
     }
 
@@ -663,7 +745,7 @@ impl OxiHelmCore {
         database: Option<&str>,
         table: &str,
     ) -> OxiResult<DbTableStructure> {
-        let (conn, secret) = self.load_conn_with_secret(connection_id)?;
+        let (conn, secret) = self.load_db_conn_with_secret(connection_id).await?;
         oxihelm_db::fetch_table_structure(&conn, secret.as_deref(), database, table).await
     }
 
@@ -678,15 +760,16 @@ impl OxiHelmCore {
         input: DbQueryInput,
         query_id: Option<&str>,
     ) -> OxiResult<DbQueryResult> {
-        let (conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        let (raw_conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
         self.enforce_risk_guard(
             ActionDomain::Sql,
             &input.sql,
-            conn.env,
-            &conn.name,
+            raw_conn.env,
+            &raw_conn.name,
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
+        let conn = self.resolve_tunneled_db_conn(raw_conn).await?;
         oxihelm_db::execute_sql_cancellable(
             &conn,
             secret.as_deref(),
@@ -712,7 +795,7 @@ impl OxiHelmCore {
     where
         F: FnMut(DbSqlIoProgress),
     {
-        let (conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        let (conn, secret) = self.load_db_conn_with_secret(&input.connection_id).await?;
         let cancel_flag = Arc::new(AtomicBool::new(false));
         if let Ok(mut guard) = self.sql_io_cancels.lock() {
             guard.insert(task_id.clone(), Arc::clone(&cancel_flag));
@@ -742,16 +825,17 @@ impl OxiHelmCore {
     where
         F: FnMut(DbSqlIoProgress),
     {
-        let (conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        let (raw_conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
         let pseudo_cmd = format!("IMPORT SQL FILE {}", input.file_path.trim());
         self.enforce_risk_guard(
             ActionDomain::Sql,
             &pseudo_cmd,
-            conn.env,
-            &conn.name,
+            raw_conn.env,
+            &raw_conn.name,
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
+        let conn = self.resolve_tunneled_db_conn(raw_conn).await?;
         let cancel_flag = Arc::new(AtomicBool::new(false));
         if let Ok(mut guard) = self.sql_io_cancels.lock() {
             guard.insert(task_id.clone(), Arc::clone(&cancel_flag));
@@ -828,8 +912,9 @@ impl OxiHelmCore {
             conn_id: conn.id.clone(),
         };
 
+        let effective = self.resolve_tunneled_db_conn(conn).await?;
         oxihelm_db::execute_sql_batch_tx(
-            &conn,
+            &effective,
             secret.as_deref(),
             input.database.as_deref(),
             &cleaned,
@@ -839,7 +924,7 @@ impl OxiHelmCore {
 
     /// 扫描 Redis 键空间（支持通过 `input.db` 临时切换逻辑库 `db0`–`db15`）。
     pub async fn redis_scan_keys(&self, input: RedisScanInput) -> OxiResult<Vec<RedisKeyEntry>> {
-        let (mut conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        let (mut conn, secret) = self.load_db_conn_with_secret(&input.connection_id).await?;
         if let Some(db) = input.db {
             conn.database = Some(db.max(0).to_string());
         }
@@ -862,7 +947,7 @@ impl OxiHelmCore {
         key: &str,
         db: Option<i64>,
     ) -> OxiResult<RedisKeyDetail> {
-        let (mut conn, secret) = self.load_conn_with_secret(connection_id)?;
+        let (mut conn, secret) = self.load_db_conn_with_secret(connection_id).await?;
         if let Some(idx) = db {
             conn.database = Some(idx.max(0).to_string());
         }
@@ -874,26 +959,27 @@ impl OxiHelmCore {
         &self,
         input: RedisCommandInput,
     ) -> OxiResult<RedisCommandResult> {
-        let (mut conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        let (mut raw_conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
         if let Some(db) = input.db {
-            conn.database = Some(db.max(0).to_string());
+            raw_conn.database = Some(db.max(0).to_string());
         }
         self.enforce_risk_guard(
             ActionDomain::Redis,
             &input.command,
-            conn.env,
-            &conn.name,
+            raw_conn.env,
+            &raw_conn.name,
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
+        let conn = self.resolve_tunneled_db_conn(raw_conn).await?;
         oxihelm_db::redis_execute_command(&conn, secret.as_deref(), &input.command).await
     }
 
     /// 图形化新增或更新 Redis 键（自动经服务端风控复核并支持保留原 TTL）。
     pub async fn redis_save_key(&self, input: RedisSaveKeyInput) -> OxiResult<RedisKeyDetail> {
-        let (mut conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        let (mut raw_conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
         if let Some(db) = input.db {
-            conn.database = Some(db.max(0).to_string());
+            raw_conn.database = Some(db.max(0).to_string());
         }
         let kind_upper = input.key_type.trim().to_uppercase();
         let pseudo_cmd = match kind_upper.as_str() {
@@ -906,11 +992,12 @@ impl OxiHelmCore {
         self.enforce_risk_guard(
             ActionDomain::Redis,
             &pseudo_cmd,
-            conn.env,
-            &conn.name,
+            raw_conn.env,
+            &raw_conn.name,
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
+        let conn = self.resolve_tunneled_db_conn(raw_conn).await?;
         oxihelm_db::redis_save_key(
             &conn,
             secret.as_deref(),
@@ -925,19 +1012,20 @@ impl OxiHelmCore {
 
     /// 图形化删除单个 Redis 键（强制经服务端风控复核）。
     pub async fn redis_delete_key(&self, input: RedisDeleteKeyInput) -> OxiResult<u64> {
-        let (mut conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        let (mut raw_conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
         if let Some(db) = input.db {
-            conn.database = Some(db.max(0).to_string());
+            raw_conn.database = Some(db.max(0).to_string());
         }
         let pseudo_cmd = format!("DEL {}", input.key.trim());
         self.enforce_risk_guard(
             ActionDomain::Redis,
             &pseudo_cmd,
-            conn.env,
-            &conn.name,
+            raw_conn.env,
+            &raw_conn.name,
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
+        let conn = self.resolve_tunneled_db_conn(raw_conn).await?;
         oxihelm_db::redis_delete_key(&conn, secret.as_deref(), &input.key).await
     }
 
@@ -2150,6 +2238,8 @@ impl OxiHelmCore {
             database: input.database,
             color: Some("#E06C3A".to_string()),
             notes: Some("由本地软件服务管理中心一键注册".to_string()),
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
             secret_payload: input.password,
         };
         self.save_connection(conn_input)
@@ -2490,6 +2580,8 @@ mod tests {
                 database: Some("0".to_string()),
                 color: Some("#E06C3A".to_string()),
                 notes: None,
+                ssh_tunnel_connection_id: None,
+                ssl_mode: None,
                 secret_payload: Some("redis-pass".to_string()),
             })
             .unwrap();
@@ -2536,6 +2628,8 @@ mod tests {
                 database: None,
                 color: None,
                 notes: None,
+                ssh_tunnel_connection_id: None,
+                ssl_mode: None,
                 secret_payload: None,
             })
             .unwrap();
@@ -2631,6 +2725,8 @@ mod tests {
                 database: None,
                 color: None,
                 notes: None,
+                ssh_tunnel_connection_id: None,
+                ssl_mode: None,
                 secret_payload: Some("dummy-pass".to_string()),
             })
             .unwrap();

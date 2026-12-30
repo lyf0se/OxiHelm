@@ -203,6 +203,8 @@ fn mcp_vault_sqlite_readonly_vs_allow_write_guard() {
                 database: None,
                 color: None,
                 notes: None,
+                ssh_tunnel_connection_id: None,
+                ssl_mode: None,
                 secret_payload: Some(secret.to_string()),
             })
             .unwrap();

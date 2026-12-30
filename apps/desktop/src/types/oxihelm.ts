@@ -40,6 +40,8 @@ export type NavModuleId =
   | "toolbox"
   | "settings";
 
+export type DbSslMode = "disabled" | "preferred" | "required" | "verify_ca";
+
 export interface ConnectionSummary {
   id: string;
   name: string;
@@ -51,6 +53,8 @@ export interface ConnectionSummary {
   database?: string | null;
   color?: string | null;
   notes?: string | null;
+  sshTunnelConnectionId?: string | null;
+  sslMode?: DbSslMode | null;
   hasSecret: boolean;
   createdAt: string;
   updatedAt: string;
@@ -67,6 +71,8 @@ export interface SaveConnectionInput {
   database?: string | null;
   color?: string | null;
   notes?: string | null;
+  sshTunnelConnectionId?: string | null;
+  sslMode?: DbSslMode | null;
   secretPayload?: string | null;
 }
 
