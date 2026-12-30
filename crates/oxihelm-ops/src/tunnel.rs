@@ -542,8 +542,7 @@ fn resolve_cpolar_binary() -> Option<String> {
         }
         // 兜底：在 %LOCALAPPDATA%\cpolar 下做两层浅扫描，兼容不同解压目录名
         if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-            if let Some(found) = find_cpolar_exe(&PathBuf::from(local_app_data).join("cpolar"), 2)
-            {
+            if let Some(found) = find_cpolar_exe(&PathBuf::from(local_app_data).join("cpolar"), 2) {
                 return Some(found.to_string_lossy().to_string());
             }
         }
@@ -655,7 +654,9 @@ mod tests {
     #[test]
     fn test_extract_cpolar_url_and_yaml() {
         assert_eq!(
-            extract_cpolar_url("t=2026-12-30 lvl=info msg=\"started tunnel\" url=https://1a2b3c.r3.cpolar.top"),
+            extract_cpolar_url(
+                "t=2026-12-30 lvl=info msg=\"started tunnel\" url=https://1a2b3c.r3.cpolar.top"
+            ),
             Some("https://1a2b3c.r3.cpolar.top".to_string())
         );
         assert_eq!(
@@ -692,7 +693,10 @@ mod tests {
             .unwrap();
         assert_eq!(ov.tunnels.len(), 1);
         assert_eq!(ov.tunnels[0].config.provider, TunnelProviderKind::Cpolar);
-        assert_eq!(ov.tunnels[0].config.cpolar_region.as_deref(), Some("cn_top"));
+        assert_eq!(
+            ov.tunnels[0].config.cpolar_region.as_deref(),
+            Some("cn_top")
+        );
         assert_eq!(ov.tunnels[0].status, "stopped");
 
         // SSH 反向隧道缺少必填目标主机时应直接拒绝，且不污染已保存配置
