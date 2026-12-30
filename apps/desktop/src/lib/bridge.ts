@@ -1111,7 +1111,7 @@ export const oxiBridge = {
 
   async opsTunnelOverview(): Promise<IntranetTunnelOverview> {
     if (!isTauriRuntime()) {
-      return { tunnels: [], tools: { cloudflared: false, ssh: false, frpc: false } };
+      return { tunnels: [], tools: { cloudflared: false, ssh: false, cpolar: false } };
     }
     return invoke<IntranetTunnelOverview>("ops_tunnel_overview");
   },

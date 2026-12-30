@@ -179,8 +179,19 @@ export function SslCertPanel({
             </button>
           </div>
           {probeError && (
-            <div className="rounded-xl border border-red-500/35 bg-red-500/10 px-3.5 py-2 text-sm text-red-500">
-              {probeError}
+            <div
+              role="alert"
+              className="flex items-start justify-between gap-3 rounded-xl border border-red-500/35 bg-red-500/10 px-3.5 py-2 text-sm text-red-500"
+            >
+              <span className="min-w-0 flex-1 break-words">{probeError}</span>
+              <button
+                type="button"
+                aria-label="关闭检测错误提示"
+                onClick={() => setProbeError(null)}
+                className="shrink-0 rounded-md p-0.5 text-red-500/80 transition hover:bg-red-500/15 hover:text-red-500"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
           )}
           {probeCert && (
@@ -267,8 +278,19 @@ export function SslCertPanel({
             </div>
 
             {remoteError && (
-              <div className="rounded-xl border border-red-500/35 bg-red-500/10 px-3.5 py-2 text-sm text-red-500">
-                {remoteError}
+              <div
+                role="alert"
+                className="flex items-start justify-between gap-3 rounded-xl border border-red-500/35 bg-red-500/10 px-3.5 py-2 text-sm text-red-500"
+              >
+                <span className="min-w-0 flex-1 break-words">{remoteError}</span>
+                <button
+                  type="button"
+                  aria-label="关闭远端错误提示"
+                  onClick={() => setRemoteError(null)}
+                  className="shrink-0 rounded-md p-0.5 text-red-500/80 transition hover:bg-red-500/15 hover:text-red-500"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
             )}
 

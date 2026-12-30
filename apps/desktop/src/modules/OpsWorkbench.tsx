@@ -1521,7 +1521,7 @@ export function OpsWorkbench({
           hidden={opsMode !== "tunnel"}
           className={opsMode === "tunnel" ? "flex min-h-0 flex-1 flex-col overflow-hidden" : "hidden"}
         >
-          <IntranetTunnelPanel onNotify={onNotify} />
+          <IntranetTunnelPanel active={opsMode === "tunnel"} onNotify={onNotify} />
         </div>
       )}
 

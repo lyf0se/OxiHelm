@@ -1026,23 +1026,23 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     });
     mocks.opsTunnelOverview.mockResolvedValue({
       tunnels: [],
-      tools: { cloudflared: true, ssh: true, frpc: false },
+      tools: { cloudflared: true, ssh: true, cpolar: false },
     });
     mocks.opsTunnelSave.mockResolvedValue({
       tunnels: [],
-      tools: { cloudflared: true, ssh: true, frpc: false },
+      tools: { cloudflared: true, ssh: true, cpolar: false },
     });
     mocks.opsTunnelDelete.mockResolvedValue({
       tunnels: [],
-      tools: { cloudflared: true, ssh: true, frpc: false },
+      tools: { cloudflared: true, ssh: true, cpolar: false },
     });
     mocks.opsTunnelStart.mockResolvedValue({
       tunnels: [],
-      tools: { cloudflared: true, ssh: true, frpc: false },
+      tools: { cloudflared: true, ssh: true, cpolar: false },
     });
     mocks.opsTunnelStop.mockResolvedValue({
       tunnels: [],
-      tools: { cloudflared: true, ssh: true, frpc: false },
+      tools: { cloudflared: true, ssh: true, cpolar: false },
     });
     mocks.runtimeListServices.mockResolvedValue([]);
     mocks.runtimeServiceTemplates.mockResolvedValue([]);
@@ -3065,13 +3065,13 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
       config: {
         id: string;
         name: string;
-        provider: "cloudflare" | "ssh_reverse" | "frpc";
+        provider: "cloudflare" | "ssh_reverse" | "cpolar";
         localPort: number;
         subdomain: string | null;
         sshTarget: string | null;
         remotePort: number | null;
-        frpServer: string | null;
-        frpToken: string | null;
+        cpolarRegion: string | null;
+        cpolarToken: string | null;
       };
       status: "stopped" | "starting" | "running" | "error";
       publicUrl: string | null;
@@ -3081,7 +3081,7 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     }[] = [];
     const tunOverview = () => ({
       tunnels: [...tunnels],
-      tools: { cloudflared: true, ssh: true, frpc: false },
+      tools: { cloudflared: true, ssh: true, cpolar: false },
     });
     mocks.opsTunnelOverview.mockImplementation(async () => tunOverview());
     mocks.opsTunnelSave.mockImplementation(async (input) => {
@@ -3095,8 +3095,8 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
             subdomain: input.subdomain,
             sshTarget: input.sshTarget,
             remotePort: input.remotePort,
-            frpServer: input.frpServer,
-            frpToken: input.frpToken,
+            cpolarRegion: input.cpolarRegion,
+            cpolarToken: input.cpolarToken,
           },
           status: "running",
           publicUrl: "https://demo.trycloudflare.com",

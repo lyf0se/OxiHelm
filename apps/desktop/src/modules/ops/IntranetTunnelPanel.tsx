@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Copy, GitFork, Play, Plus, RefreshCw, Square, Trash2, X } from "lucide-react";
 import { ModalBackdrop } from "../../components/ModalBackdrop";
 import { oxiBridge } from "../../lib/bridge";
@@ -12,64 +12,130 @@ function randomSubdomain(): string {
 }
 
 interface IntranetTunnelPanelProps {
+  /** 当前标签是否处于激活可见状态（切走时暂停后台轮询，切回时立即刷新） */
+  active?: boolean;
   onNotify: (msg: string) => void;
 }
 
 /**
- * 运维 → 内网穿透面板：支持 Cloudflare Quick Tunnel、SSH 反向隧道与自建 FRP 客户端（零第三方闭源中继）。
+ * 运维 → 内网穿透面板：支持 Cloudflare Quick Tunnel、国内 cpolar 与 SSH 反向隧道。
  */
-export function IntranetTunnelPanel({ onNotify }: IntranetTunnelPanelProps) {
+export function IntranetTunnelPanel({ active = true, onNotify }: IntranetTunnelPanelProps) {
   const [overview, setOverview] = useState<IntranetTunnelOverview>({
     tunnels: [],
-    tools: { cloudflared: false, ssh: false, frpc: false },
+    tools: { cloudflared: false, ssh: false, cpolar: false },
   });
   const [error, setError] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   const [name, setName] = useState("");
   const [provider, setProvider] = useState<TunnelProviderKind>("cloudflare");
   const [localPort, setLocalPort] = useState(8080);
   const [subdomain, setSubdomain] = useState(() => randomSubdomain());
+  const [cpolarSubdomain, setCpolarSubdomain] = useState("");
   const [sshTarget, setSshTarget] = useState("");
   const [remotePort, setRemotePort] = useState(18080);
-  const [frpServer, setFrpServer] = useState("");
-  const [frpToken, setFrpToken] = useState("");
+  const [cpolarRegion, setCpolarRegion] = useState("cn_top");
+  const [cpolarToken, setCpolarToken] = useState("");
 
   const [expandedLogs, setExpandedLogs] = useState<Record<string, boolean>>({});
+  const pollingInFlightRef = useRef(false);
 
-  const refresh = useCallback(async () => {
+  const fetchOverview = useCallback(async (clearError: boolean) => {
+    if (clearError) {
+      setError(null);
+    }
     try {
       const ov = await oxiBridge.opsTunnelOverview();
       setOverview(ov);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (clearError) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     }
   }, []);
 
+  const refresh = useCallback(async () => {
+    await fetchOverview(true);
+  }, [fetchOverview]);
+
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    if (!active) return;
+    void fetchOverview(false);
+  }, [active, fetchOverview]);
+
+  const hasStarting = overview.tunnels.some((item) => item.status === "starting");
+  const hasRunning = overview.tunnels.some((item) => item.status === "running");
+
+  // 存在启动中/运行中的隧道时自动轮询状态（分配地址中每 1.5 秒、运行中每 5 秒），无需手动点刷新
+  useEffect(() => {
+    if (!active || (!hasStarting && !hasRunning)) return;
+    const intervalMs = hasStarting ? 1500 : 5000;
+    const timer = window.setInterval(() => {
+      if (pollingInFlightRef.current) return;
+      pollingInFlightRef.current = true;
+      void fetchOverview(false).finally(() => {
+        pollingInFlightRef.current = false;
+      });
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [active, hasStarting, hasRunning, fetchOverview]);
+
+  // 页面级错误提示在 6 秒后自动消失，避免长期滞留界面
+  useEffect(() => {
+    if (!error) return;
+    const timer = window.setTimeout(() => {
+      setError(null);
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [error]);
+
+  const openModal = () => {
+    setModalError(null);
+    setModalOpen(true);
+  };
+
+  const closeModal = () => {
+    setModalError(null);
+    setModalOpen(false);
+  };
 
   const handleCreateAndStart = async () => {
+    setModalError(null);
     setError(null);
+    if (!Number.isInteger(localPort) || localPort < 1 || localPort > 65535) {
+      setModalError("本地端口须在 1 至 65535 之间");
+      return;
+    }
+    if (provider === "ssh_reverse" && !sshTarget.trim()) {
+      setModalError("SSH 反向隧道请填写目标主机（如 root@1.2.3.4）");
+      return;
+    }
     try {
       const ov = await oxiBridge.opsTunnelSave({
         name: name.trim() || `本地端口 :${localPort}`,
         provider,
         localPort,
-        subdomain: subdomain.trim() || null,
+        subdomain:
+          provider === "cloudflare"
+            ? subdomain.trim() || null
+            : provider === "cpolar"
+              ? cpolarSubdomain.trim() || null
+              : null,
         sshTarget: provider === "ssh_reverse" ? sshTarget.trim() || null : null,
-        remotePort: provider === "cloudflare" ? null : remotePort,
-        frpServer: provider === "frpc" ? frpServer.trim() || null : null,
-        frpToken: provider === "frpc" ? frpToken.trim() || null : null,
+        remotePort: provider === "ssh_reverse" ? remotePort : null,
+        cpolarRegion: provider === "cpolar" ? cpolarRegion.trim() || "cn_top" : null,
+        cpolarToken: provider === "cpolar" ? cpolarToken.trim() || null : null,
         startImmediately: true,
       });
       setOverview(ov);
       setModalOpen(false);
+      setModalError(null);
       setName("");
       onNotify("穿透连接已创建并尝试启动");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setModalError(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -119,7 +185,9 @@ export function IntranetTunnelPanel({ onNotify }: IntranetTunnelPanelProps) {
       ? `由 cloudflared 自动分配（标识 ${subdomain || "demo"}）`
       : provider === "ssh_reverse"
         ? `http://${(sshTarget || "server").split("@").pop()}:${remotePort}`
-        : `http://${(frpServer || "frp-server").split(":")[0]}:${remotePort}`;
+        : cpolarSubdomain.trim()
+          ? `https://${cpolarSubdomain.trim()}.cpolar.top（节点 ${cpolarRegion}）`
+          : `由 cpolar（节点 ${cpolarRegion}）自动分配国内 HTTPS 域名`;
 
   return (
     <div className="flex-1 overflow-y-auto bg-canvas/45 p-7">
@@ -137,8 +205,8 @@ export function IntranetTunnelPanel({ onNotify }: IntranetTunnelPanelProps) {
               {(
                 [
                   ["cloudflared", overview.tools.cloudflared],
+                  ["cpolar", overview.tools.cpolar],
                   ["ssh", overview.tools.ssh],
-                  ["frpc", overview.tools.frpc],
                 ] as const
               ).map(([tool, ready]) => (
                 <span
@@ -166,7 +234,7 @@ export function IntranetTunnelPanel({ onNotify }: IntranetTunnelPanelProps) {
             </button>
             <button
               type="button"
-              onClick={() => setModalOpen(true)}
+              onClick={openModal}
               className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-accent-fg hover:bg-accent-hover"
             >
               <Plus className="h-4 w-4" />
@@ -176,8 +244,19 @@ export function IntranetTunnelPanel({ onNotify }: IntranetTunnelPanelProps) {
         </div>
 
         {error && (
-          <div className="rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-2.5 text-sm text-red-500">
-            {error}
+          <div
+            role="alert"
+            className="flex items-start justify-between gap-3 rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-2.5 text-sm text-red-500"
+          >
+            <span className="min-w-0 flex-1 break-words">{error}</span>
+            <button
+              type="button"
+              aria-label="关闭错误提示"
+              onClick={() => setError(null)}
+              className="shrink-0 rounded-md p-0.5 text-red-500/80 transition hover:bg-red-500/15 hover:text-red-500"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
         )}
 
@@ -304,7 +383,7 @@ export function IntranetTunnelPanel({ onNotify }: IntranetTunnelPanelProps) {
       {modalOpen && (
         <ModalBackdrop
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4"
-          onClose={() => setModalOpen(false)}
+          onClose={closeModal}
         >
           <div
             className="w-full max-w-md space-y-4 rounded-2xl border border-slate-800 bg-surface p-6 shadow-2xl"
@@ -315,7 +394,7 @@ export function IntranetTunnelPanel({ onNotify }: IntranetTunnelPanelProps) {
               <button
                 type="button"
                 aria-label="关闭弹窗"
-                onClick={() => setModalOpen(false)}
+                onClick={closeModal}
                 className="rounded-lg p-1 text-slate-400 hover:bg-elevated"
               >
                 <X className="h-4 w-4" />
@@ -352,12 +431,15 @@ export function IntranetTunnelPanel({ onNotify }: IntranetTunnelPanelProps) {
                   <select
                     aria-label="穿透引擎"
                     value={provider}
-                    onChange={(e) => setProvider(e.target.value as TunnelProviderKind)}
+                    onChange={(e) => {
+                      setProvider(e.target.value as TunnelProviderKind);
+                      setModalError(null);
+                    }}
                     className="w-full rounded-lg border border-slate-700 bg-panel px-3 py-2 text-slate-100"
                   >
                     <option value="cloudflare">Cloudflare Tunnel</option>
+                    <option value="cpolar">cpolar（国内直连）</option>
                     <option value="ssh_reverse">SSH 反向隧道</option>
-                    <option value="frpc">FRP 客户端</option>
                   </select>
                 </label>
               </div>
@@ -391,7 +473,10 @@ export function IntranetTunnelPanel({ onNotify }: IntranetTunnelPanelProps) {
                     <input
                       type="text"
                       value={sshTarget}
-                      onChange={(e) => setSshTarget(e.target.value)}
+                      onChange={(e) => {
+                        setSshTarget(e.target.value);
+                        if (modalError) setModalError(null);
+                      }}
                       placeholder="root@1.2.3.4"
                       className="w-full rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-slate-100"
                     />
@@ -410,37 +495,48 @@ export function IntranetTunnelPanel({ onNotify }: IntranetTunnelPanelProps) {
                 </div>
               )}
 
-              {provider === "frpc" && (
+              {provider === "cpolar" && (
                 <div className="space-y-2.5">
                   <div className="grid grid-cols-2 gap-3">
                     <label className="space-y-1">
-                      <span className="text-xs text-slate-400">FRP 服务端</span>
-                      <input
-                        type="text"
-                        value={frpServer}
-                        onChange={(e) => setFrpServer(e.target.value)}
-                        placeholder="1.2.3.4:7000"
-                        className="w-full rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-slate-100"
-                      />
+                      <span className="text-xs text-slate-400">线路区域</span>
+                      <select
+                        aria-label="cpolar 线路区域"
+                        value={cpolarRegion}
+                        onChange={(e) => {
+                          setCpolarRegion(e.target.value);
+                          if (modalError) setModalError(null);
+                        }}
+                        className="w-full rounded-lg border border-slate-700 bg-panel px-3 py-2 text-slate-100"
+                      >
+                        <option value="cn_top">国内高速（cn_top）</option>
+                        <option value="cn">中国大陆（cn）</option>
+                        <option value="cn_vip">国内 VIP（cn_vip）</option>
+                        <option value="hk">中国香港（hk）</option>
+                        <option value="us">美国（us）</option>
+                      </select>
                     </label>
                     <label className="space-y-1">
-                      <span className="text-xs text-slate-400">远端端口</span>
+                      <span className="text-xs text-slate-400">固定子域名（可选）</span>
                       <input
-                        type="number"
-                        min={1}
-                        max={65535}
-                        value={remotePort}
-                        onChange={(e) => setRemotePort(Number(e.target.value) || 18080)}
+                        type="text"
+                        value={cpolarSubdomain}
+                        onChange={(e) => setCpolarSubdomain(e.target.value)}
+                        placeholder="留空随机分配"
                         className="w-full rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-slate-100"
                       />
                     </label>
                   </div>
                   <label className="block space-y-1">
-                    <span className="text-xs text-slate-400">Token（可选）</span>
+                    <span className="text-xs text-slate-400">Authtoken（可选）</span>
                     <input
-                      type="text"
-                      value={frpToken}
-                      onChange={(e) => setFrpToken(e.target.value)}
+                      type="password"
+                      value={cpolarToken}
+                      onChange={(e) => {
+                        setCpolarToken(e.target.value);
+                        if (modalError) setModalError(null);
+                      }}
+                      placeholder="留空则复用本机已登录的 cpolar 凭证"
                       className="w-full rounded-lg border border-slate-700 bg-panel px-3 py-2 font-mono text-slate-100"
                     />
                   </label>
@@ -450,12 +546,29 @@ export function IntranetTunnelPanel({ onNotify }: IntranetTunnelPanelProps) {
               <div className="rounded-lg border border-slate-800 bg-panel px-3 py-2 text-xs text-slate-400">
                 公网地址预览：<span className="font-mono text-slate-200">{previewHost}</span>
               </div>
+
+              {modalError && (
+                <div
+                  role="alert"
+                  className="flex items-start justify-between gap-2 rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-xs text-red-500"
+                >
+                  <span className="min-w-0 flex-1 break-words">{modalError}</span>
+                  <button
+                    type="button"
+                    aria-label="关闭弹窗错误提示"
+                    onClick={() => setModalError(null)}
+                    className="shrink-0 rounded p-0.5 text-red-500/80 hover:bg-red-500/15 hover:text-red-500"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
+                onClick={closeModal}
                 className="rounded-lg border border-slate-700 bg-panel px-4 py-2 text-sm text-slate-300"
               >
                 取消

@@ -1445,7 +1445,7 @@ export interface WebMonitorSnapshot {
   channels: MonitorNotifyChannel[];
 }
 
-export type TunnelProviderKind = "cloudflare" | "ssh_reverse" | "frpc";
+export type TunnelProviderKind = "cloudflare" | "ssh_reverse" | "cpolar";
 
 export interface IntranetTunnelConfig {
   id: string;
@@ -1455,8 +1455,8 @@ export interface IntranetTunnelConfig {
   subdomain: string | null;
   sshTarget: string | null;
   remotePort: number | null;
-  frpServer: string | null;
-  frpToken: string | null;
+  cpolarRegion: string | null;
+  cpolarToken: string | null;
   autoStart: boolean;
 }
 
@@ -1468,8 +1468,8 @@ export interface SaveIntranetTunnelInput {
   subdomain?: string | null;
   sshTarget?: string | null;
   remotePort?: number | null;
-  frpServer?: string | null;
-  frpToken?: string | null;
+  cpolarRegion?: string | null;
+  cpolarToken?: string | null;
   startImmediately: boolean;
 }
 
@@ -1485,7 +1485,7 @@ export interface IntranetTunnelStatus {
 export interface TunnelToolAvailability {
   cloudflared: boolean;
   ssh: boolean;
-  frpc: boolean;
+  cpolar: boolean;
 }
 
 export interface IntranetTunnelOverview {

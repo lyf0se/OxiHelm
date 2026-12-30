@@ -2893,8 +2893,9 @@ pub enum TunnelProviderKind {
     Cloudflare,
     /// SSH 反向端口转发隧道。
     SshReverse,
-    /// 自建 FRP 客户端（frpc）。
-    Frpc,
+    /// 国内 cpolar 内网穿透客户端（兼容旧配置别名 `frpc`）。
+    #[serde(alias = "frpc")]
+    Cpolar,
 }
 
 /// 持久化内网穿透配置。
@@ -2909,16 +2910,18 @@ pub struct IntranetTunnelConfig {
     pub provider: TunnelProviderKind,
     /// 本地端口（1~65535）。
     pub local_port: u16,
-    /// 子域名前缀（FRPC 或展示标识用）。
+    /// 子域名前缀（cpolar 固定二级子域名或展示标识用）。
     pub subdomain: Option<String>,
     /// SSH 反向隧道目标（如 `root@1.2.3.4`）。
     pub ssh_target: Option<String>,
-    /// SSH 反向隧道或 FRPC 远端端口。
+    /// SSH 反向隧道远端端口。
     pub remote_port: Option<u16>,
-    /// FRP 服务端地址（`host:port`）。
-    pub frp_server: Option<String>,
-    /// FRP Token。
-    pub frp_token: Option<String>,
+    /// cpolar 线路区域（如 `cn_top`、`cn`、`cn_vip`、`hk`、`us`；兼容旧字段 `frpServer`）。
+    #[serde(default, alias = "frpServer")]
+    pub cpolar_region: Option<String>,
+    /// cpolar Authtoken（可选，留空复用本机已登录凭证；兼容旧字段 `frpToken`）。
+    #[serde(default, alias = "frpToken")]
+    pub cpolar_token: Option<String>,
     /// 是否自动启动。
     pub auto_start: bool,
 }
@@ -2941,10 +2944,12 @@ pub struct SaveIntranetTunnelInput {
     pub ssh_target: Option<String>,
     /// 远端端口（可选）。
     pub remote_port: Option<u16>,
-    /// FRP 服务端地址（可选）。
-    pub frp_server: Option<String>,
-    /// FRP Token（可选）。
-    pub frp_token: Option<String>,
+    /// cpolar 线路区域（可选，默认 `cn_top`；兼容旧字段 `frpServer`）。
+    #[serde(default, alias = "frpServer")]
+    pub cpolar_region: Option<String>,
+    /// cpolar Authtoken（可选；兼容旧字段 `frpToken`）。
+    #[serde(default, alias = "frpToken")]
+    pub cpolar_token: Option<String>,
     /// 保存后是否立即启动。
     pub start_immediately: bool,
 }
@@ -2975,8 +2980,8 @@ pub struct TunnelToolAvailability {
     pub cloudflared: bool,
     /// 是否检测到 `ssh`。
     pub ssh: bool,
-    /// 是否检测到 `frpc`。
-    pub frpc: bool,
+    /// 是否检测到国内内网穿透工具 `cpolar`。
+    pub cpolar: bool,
 }
 
 /// 内网穿透模块总览。

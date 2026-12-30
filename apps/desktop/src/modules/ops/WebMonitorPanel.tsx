@@ -46,6 +46,7 @@ export function WebMonitorPanel({ onNotify }: WebMonitorPanelProps) {
   const [chUrl, setChUrl] = useState("");
 
   const loadSnapshot = useCallback(async () => {
+    setError(null);
     try {
       const snap = await oxiBridge.opsMonitorSnapshot();
       setSnapshot(snap);
@@ -245,8 +246,19 @@ export function WebMonitorPanel({ onNotify }: WebMonitorPanelProps) {
         </div>
 
         {error && (
-          <div className="rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-2.5 text-sm text-red-500">
-            {error}
+          <div
+            role="alert"
+            className="flex items-start justify-between gap-3 rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-2.5 text-sm text-red-500"
+          >
+            <span className="min-w-0 flex-1 break-words">{error}</span>
+            <button
+              type="button"
+              aria-label="关闭错误提示"
+              onClick={() => setError(null)}
+              className="shrink-0 rounded-md p-0.5 text-red-500/80 transition hover:bg-red-500/15 hover:text-red-500"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
         )}
 
