@@ -1,0 +1,178 @@
+/** 数据库与 Redis 真实驱动调用。 */
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type {
+  DbBatchTxInput,
+  DbBatchTxResult,
+  DbDumpSqlInput,
+  DbDumpSqlResult,
+  DbImportSqlInput,
+  DbImportSqlResult,
+  DbQueryInput,
+  DbQueryResult,
+  DbSchemaTree,
+  DbSqlIoProgress,
+  DbTableNode,
+  DbTableStructure,
+  DbTestResult,
+  RedisCommandInput,
+  RedisCommandResult,
+  RedisDeleteKeyInput,
+  RedisKeyDetail,
+  RedisKeyEntry,
+  RedisSaveKeyInput,
+  RedisScanInput,
+} from "../../types/oxihelm";
+import { DESKTOP_ONLY_MSG, isTauriRuntime } from "./shared";
+
+export const devBridge = {
+  async dbTestConnection(connectionId: string): Promise<DbTestResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<DbTestResult>("db_test_connection", { connectionId });
+  },
+
+  async dbSchemaTree(connectionId: string): Promise<DbSchemaTree> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<DbSchemaTree>("db_schema_tree", { connectionId });
+  },
+
+  async dbListDatabaseTables(connectionId: string, database: string): Promise<DbTableNode[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<DbTableNode[]>("db_list_database_tables", { connectionId, database });
+  },
+
+  async dbTableStructure(
+    connectionId: string,
+    database: string | null,
+    table: string,
+  ): Promise<DbTableStructure> {
+    if (!isTauriRuntime()) {
+      return { database: database ?? "main", table, columns: [], ddl: null };
+    }
+    return invoke<DbTableStructure>("db_table_structure", {
+      connectionId,
+      database,
+      table,
+    });
+  },
+
+  async dbExecuteQuery(input: DbQueryInput, queryId?: string | null): Promise<DbQueryResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<DbQueryResult>("db_execute_query", {
+      input,
+      ...(queryId ? { queryId } : {}),
+    });
+  },
+
+  async dbCancelQuery(queryId: string): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("db_cancel_query", { queryId });
+  },
+
+  async dbExecuteBatchTx(input: DbBatchTxInput): Promise<DbBatchTxResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<DbBatchTxResult>("db_execute_batch_tx", { input });
+  },
+
+  async dbDumpSql(
+    input: DbDumpSqlInput,
+    taskId: string,
+    onProgress?: (p: DbSqlIoProgress) => void,
+  ): Promise<DbDumpSqlResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    const unlisten = onProgress
+      ? await listen<DbSqlIoProgress>("db-sql-io-progress", (evt) => {
+          if (evt.payload.taskId === taskId) onProgress(evt.payload);
+        })
+      : null;
+    try {
+      return await invoke<DbDumpSqlResult>("db_dump_sql", { input, taskId });
+    } finally {
+      unlisten?.();
+    }
+  },
+
+  async dbImportSql(
+    input: DbImportSqlInput,
+    taskId: string,
+    onProgress?: (p: DbSqlIoProgress) => void,
+  ): Promise<DbImportSqlResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    const unlisten = onProgress
+      ? await listen<DbSqlIoProgress>("db-sql-io-progress", (evt) => {
+          if (evt.payload.taskId === taskId) onProgress(evt.payload);
+        })
+      : null;
+    try {
+      return await invoke<DbImportSqlResult>("db_import_sql", { input, taskId });
+    } finally {
+      unlisten?.();
+    }
+  },
+
+  async dbCancelSqlIo(taskId: string): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("db_cancel_sql_io", { taskId });
+  },
+
+  async pickOpenFile(options?: {
+    title?: string;
+    filterName?: string;
+    filterSpec?: string;
+  }): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<string | null>("pick_open_file", {
+      title: options?.title ?? null,
+      filterName: options?.filterName ?? null,
+      filterSpec: options?.filterSpec ?? null,
+    });
+  },
+
+  async pickSaveFile(options?: {
+    title?: string;
+    defaultName?: string;
+    filterName?: string;
+    filterSpec?: string;
+  }): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<string | null>("pick_save_file", {
+      title: options?.title ?? null,
+      defaultName: options?.defaultName ?? null,
+      filterName: options?.filterName ?? null,
+      filterSpec: options?.filterSpec ?? null,
+    });
+  },
+
+  async redisScanKeys(input: RedisScanInput): Promise<RedisKeyEntry[]> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<RedisKeyEntry[]>("redis_scan_keys", { input });
+  },
+
+  async redisKeyDetail(
+    connectionId: string,
+    key: string,
+    db?: number | null,
+  ): Promise<RedisKeyDetail> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<RedisKeyDetail>("redis_key_detail", {
+      connectionId,
+      key,
+      ...(typeof db === "number" ? { db } : {}),
+    });
+  },
+
+  async redisExecuteCommand(input: RedisCommandInput): Promise<RedisCommandResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<RedisCommandResult>("redis_execute_command", { input });
+  },
+
+  async redisSaveKey(input: RedisSaveKeyInput): Promise<RedisKeyDetail> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<RedisKeyDetail>("redis_save_key", { input });
+  },
+
+  async redisDeleteKey(input: RedisDeleteKeyInput): Promise<number> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<number>("redis_delete_key", { input });
+  },
+};
