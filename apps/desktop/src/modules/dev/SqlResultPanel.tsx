@@ -3,25 +3,78 @@ import { exportResultCsv, exportResultJson, formatCellValue, inferColumnType } f
 import type { DbPreferences } from "../../lib/theme";
 import type { DbQueryResult } from "../../types/oxihelm";
 
+/** 单条语句对应的查询结果条目（用于多语句多结果集切换）。 */
+export interface SqlResultEntry {
+  id: string;
+  sql: string;
+  result: DbQueryResult;
+}
+
 /**
- * 查询结果区：执行摘要、结果表格与 CSV/JSON 导出。
- *
- * 由 DevWorkbench 拆分出的子组件，状态与副作用仍由 DevWorkbench 统一编排。
+ * 查询结果区：多结果集 Tab 切换、执行摘要、结果表格与 CSV/JSON 导出。
  */
 export interface SqlResultPanelProps {
   dbPrefs: DbPreferences;
-  queryResult: DbQueryResult | null;
+  results: SqlResultEntry[];
+  activeResultIndex: number;
+  onSelectResultIndex: (idx: number) => void;
 }
 
-export function SqlResultPanel({ dbPrefs, queryResult }: SqlResultPanelProps) {
+export function SqlResultPanel({
+  dbPrefs,
+  results,
+  activeResultIndex,
+  onSelectResultIndex,
+}: SqlResultPanelProps) {
+  const safeIdx =
+    results.length > 0 ? Math.min(Math.max(0, activeResultIndex), results.length - 1) : 0;
+  const activeEntry = results[safeIdx] ?? null;
+  const queryResult = activeEntry?.result ?? null;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-panel">
+      {results.length > 1 && (
+        <div
+          role="tablist"
+          aria-label="多结果集切换"
+          className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-slate-800 bg-surface/60 px-3 py-1 text-2xs"
+        >
+          {results.map((entry, idx) => {
+            const active = idx === safeIdx;
+            const summary =
+              entry.result.columns.length > 0
+                ? `${entry.result.rows.length} 行`
+                : `影响 ${entry.result.affectedRows}`;
+            return (
+              <button
+                key={entry.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                title={entry.sql}
+                onClick={() => onSelectResultIndex(idx)}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition ${
+                  active
+                    ? "bg-accent-soft text-accent"
+                    : "text-slate-400 hover:bg-elevated hover:text-slate-100"
+                }`}
+              >
+                <span>结果 {idx + 1}</span>
+                <span className="font-mono text-[10px] opacity-75">
+                  {summary} · {entry.result.elapsedMs}ms
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {queryResult ? (
         <>
           <div className="flex shrink-0 items-center justify-between border-b border-slate-800 bg-elevated/40 px-4 py-1.5 text-2xs text-slate-400">
-            <span className="inline-flex items-center gap-2">
-              <Table2 className="h-3.5 w-3.5 text-accent" />
-              <span>
+            <span className="inline-flex min-w-0 items-center gap-2">
+              <Table2 className="h-3.5 w-3.5 shrink-0 text-accent" />
+              <span className="truncate">
                 {queryResult.message} · 耗时 {queryResult.elapsedMs} ms
                 {queryResult.affectedRows > 0
                   ? ` · 影响 ${queryResult.affectedRows} 行`
@@ -29,10 +82,10 @@ export function SqlResultPanel({ dbPrefs, queryResult }: SqlResultPanelProps) {
               </span>
             </span>
             {queryResult.columns.length > 0 && (
-              <div className="flex items-center gap-1.5">
+              <div className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => exportResultCsv(queryResult, "oxihelm_query")}
+                  onClick={() => exportResultCsv(queryResult, `oxihelm_query_${safeIdx + 1}`)}
                   className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs font-medium text-slate-300 hover:bg-elevated"
                 >
                   <Download className="h-3 w-3" />
@@ -40,7 +93,7 @@ export function SqlResultPanel({ dbPrefs, queryResult }: SqlResultPanelProps) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => exportResultJson(queryResult, "oxihelm_query")}
+                  onClick={() => exportResultJson(queryResult, `oxihelm_query_${safeIdx + 1}`)}
                   className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs font-medium text-slate-300 hover:bg-elevated"
                 >
                   <Download className="h-3 w-3" />

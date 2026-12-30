@@ -1,46 +1,45 @@
-import { Download, History, Play, Sparkles, Square, Upload } from "lucide-react";
+import { useMemo } from "react";
+import { Bookmark, Download, History, Play, PlayCircle, Sparkles, Square, Upload } from "lucide-react";
+import type { SQLNamespace } from "@codemirror/lang-sql";
 import { oxiBridge } from "../../lib/bridge";
+import { splitSqlStatements } from "../../lib/sqlSplit";
 import { simpleFormatSql } from "./helpers";
+import { SqlCodeMirror } from "./SqlCodeMirror";
+import type { SqlEditorHandle } from "./SqlCodeMirror";
 import type { SqlHistoryEntry } from "../../lib/sqlHistory";
 import type { DbPreferences } from "../../lib/theme";
 import type { ConnectionSummary } from "../../types/oxihelm";
-import type { SqlCompletionInfo, SqlIoModalState } from "./types";
-import type { Dispatch, SetStateAction, RefObject } from "react";
+import type { SqlIoModalState } from "./types";
+import type { Dispatch, RefObject, SetStateAction } from "react";
 
 /**
- * SQL 主操作工具栏与 IDE 风格编辑器（行号槽、当前行高亮、自动补全）。
+ * SQL 主操作工具栏与 CodeMirror 6 智能编辑器。
  *
- * 由 DevWorkbench 拆分出的子组件，状态与副作用仍由 DevWorkbench 统一编排。
+ * - 支持方言语法高亮、Schema 表/字段弹窗补全、括号配对；
+ * - 支持执行选中 / 光标所在单条语句（Ctrl+Enter）与执行全部多语句（Ctrl+Shift+Enter）；
+ * - 集成 SQL 历史与常用 SQL 片段收藏入口。
  */
 export interface SqlEditorPanelProps {
   onNotify: (msg: string) => void;
   runningSql: boolean;
   aiConverting: boolean;
-  sqlInputRef: RefObject<HTMLTextAreaElement | null>;
-  gutterRef: RefObject<HTMLDivElement | null>;
+  sqlEditorRef: RefObject<SqlEditorHandle | null>;
   editorHeight: number;
   editorBoxRef: RefObject<HTMLDivElement | null>;
   dbPrefs: DbPreferences;
-  cursorLine: number;
-  setCursorLine: Dispatch<SetStateAction<number>>;
-  editorScrollTop: number;
-  setEditorScrollTop: Dispatch<SetStateAction<number>>;
-  manualSuggestOpen: boolean;
-  setManualSuggestOpen: Dispatch<SetStateAction<boolean>>;
-  setSuggestDismissed: Dispatch<SetStateAction<boolean>>;
-  setCursorPos: Dispatch<SetStateAction<number>>;
-  completionInfo: SqlCompletionInfo;
-  applyCompletion: (suggestion: string) => void;
+  cmSchema: SQLNamespace;
   setSqlHistoryOpen: Dispatch<SetStateAction<boolean>>;
   setSqlHistoryQuery: Dispatch<SetStateAction<string>>;
   sqlHistoryList: SqlHistoryEntry[];
+  snippetsCount: number;
+  onOpenSnippets: () => void;
   setSqlIoModal: Dispatch<SetStateAction<SqlIoModalState | null>>;
   activeQueryIdRef: RefObject<string | null>;
   connection: ConnectionSummary;
   activeDatabase: string;
   sqlText: string;
   updateActiveSql: (nextSql: string) => void;
-  handleRunSql: (overrideSql?: string) => Promise<void>;
+  handleRunSql: (overrideSql?: string, mode?: "current" | "all") => Promise<void>;
   handleAiConvertSql: () => Promise<void>;
 }
 
@@ -48,24 +47,16 @@ export function SqlEditorPanel({
   onNotify,
   runningSql,
   aiConverting,
-  sqlInputRef,
-  gutterRef,
+  sqlEditorRef,
   editorHeight,
   editorBoxRef,
   dbPrefs,
-  cursorLine,
-  setCursorLine,
-  editorScrollTop,
-  setEditorScrollTop,
-  manualSuggestOpen,
-  setManualSuggestOpen,
-  setSuggestDismissed,
-  setCursorPos,
-  completionInfo,
-  applyCompletion,
+  cmSchema,
   setSqlHistoryOpen,
   setSqlHistoryQuery,
   sqlHistoryList,
+  snippetsCount,
+  onOpenSnippets,
   setSqlIoModal,
   activeQueryIdRef,
   connection,
@@ -75,19 +66,35 @@ export function SqlEditorPanel({
   handleRunSql,
   handleAiConvertSql,
 }: SqlEditorPanelProps) {
+  const statementCount = useMemo(() => splitSqlStatements(sqlText).length, [sqlText]);
+
   return (
     <>
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800 bg-panel px-3 py-1.5">
-        <div className="flex items-center gap-1.5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-panel px-3 py-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             disabled={runningSql}
-            onClick={() => void handleRunSql()}
+            title="执行选中文本，或执行当前光标所在的单条 SQL（Ctrl+Enter）"
+            onClick={() => void handleRunSql(undefined, "current")}
             className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1 text-xs font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-50"
           >
             <Play className="h-3 w-3 fill-current" />
             {runningSql ? "执行中..." : "执行 SQL"}
           </button>
+
+          {statementCount > 1 && (
+            <button
+              type="button"
+              disabled={runningSql}
+              title="按分号顺序执行编辑器内的全部 SQL 语句并展示多结果集（Ctrl+Shift+Enter）"
+              onClick={() => void handleRunSql(undefined, "all")}
+              className="inline-flex items-center gap-1 rounded-lg border border-accent/45 bg-accent-soft px-2.5 py-1 text-xs font-semibold text-accent hover:bg-accent hover:text-accent-fg disabled:opacity-50"
+            >
+              <PlayCircle className="h-3.5 w-3.5" />
+              <span>执行全部 ({statementCount})</span>
+            </button>
+          )}
 
           {runningSql && (
             <button
@@ -176,6 +183,20 @@ export function SqlEditorPanel({
 
           <button
             type="button"
+            onClick={onOpenSnippets}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-xs font-medium text-slate-300 hover:bg-elevated hover:text-slate-100"
+          >
+            <Bookmark className="h-3.5 w-3.5 text-accent" />
+            <span>片段</span>
+            {snippetsCount > 0 && (
+              <span className="rounded-full bg-elevated px-1.5 py-0.5 font-mono text-2xs text-slate-400">
+                {snippetsCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() => {
               setSqlHistoryQuery("");
               setSqlHistoryOpen(true);
@@ -192,11 +213,16 @@ export function SqlEditorPanel({
           </button>
         </div>
 
-        <span className="hidden items-center gap-1 text-2xs text-slate-500 sm:inline-flex">
+        <span className="hidden items-center gap-1 text-2xs text-slate-500 xl:inline-flex">
           <kbd className="rounded bg-elevated px-1.5 py-0.5 font-mono text-2xs text-slate-500">
             Ctrl+Enter
           </kbd>
-          <span>执行选中或全文</span>
+          <span>当前语句</span>
+          <span className="mx-0.5 text-slate-700">·</span>
+          <kbd className="rounded bg-elevated px-1.5 py-0.5 font-mono text-2xs text-slate-500">
+            Ctrl+Shift+Enter
+          </kbd>
+          <span>全部</span>
         </span>
       </div>
 
@@ -205,115 +231,17 @@ export function SqlEditorPanel({
         style={{ height: editorHeight }}
         className="relative flex shrink-0 overflow-hidden bg-code"
       >
-        {dbPrefs.showLineNumbers && (
-          <div
-            ref={gutterRef}
-            aria-hidden="true"
-            style={{ fontSize: `${dbPrefs.fontSize}px`, lineHeight: 1.6 }}
-            className="w-10 shrink-0 select-none overflow-hidden border-r border-slate-800/80 bg-elevated/45 py-2.5 pr-2 text-right font-mono text-slate-500"
-          >
-            {Array.from({ length: Math.max(1, sqlText.split("\n").length) }, (_, idx) => (
-              <div
-                key={idx}
-                className={
-                  dbPrefs.highlightCurrentLine && idx === cursorLine
-                    ? "font-semibold text-accent"
-                    : ""
-                }
-              >
-                {idx + 1}
-              </div>
-            ))}
-          </div>
-        )}
-        <div className="relative flex-1 overflow-hidden">
-          {dbPrefs.highlightCurrentLine && (
-            <div
-              aria-hidden="true"
-              style={{
-                top: `${10 + cursorLine * dbPrefs.fontSize * 1.6 - editorScrollTop}px`,
-                height: `${dbPrefs.fontSize * 1.6}px`,
-              }}
-              className="pointer-events-none absolute inset-x-0 bg-accent-soft/45"
-            />
-          )}
-          <textarea
-            ref={sqlInputRef}
-            value={sqlText}
-            onScroll={(e) => {
-              setEditorScrollTop(e.currentTarget.scrollTop);
-              if (gutterRef.current) {
-                gutterRef.current.scrollTop = e.currentTarget.scrollTop;
-              }
-            }}
-            onClick={(e) => {
-              const pos = e.currentTarget.selectionStart ?? 0;
-              setCursorPos(pos);
-              setCursorLine(sqlText.slice(0, pos).split("\n").length - 1);
-            }}
-            onKeyUp={(e) => {
-              const pos = e.currentTarget.selectionStart ?? 0;
-              setCursorPos(pos);
-              setCursorLine(sqlText.slice(0, pos).split("\n").length - 1);
-            }}
-            onChange={(e) => {
-              const nextVal = e.target.value;
-              const pos = e.target.selectionStart ?? nextVal.length;
-              updateActiveSql(nextVal);
-              setCursorPos(pos);
-              setCursorLine(nextVal.slice(0, pos).split("\n").length - 1);
-              setSuggestDismissed(false);
-            }}
-            onKeyDown={(e) => {
-              if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-                e.preventDefault();
-                void handleRunSql();
-              } else if ((e.ctrlKey || e.metaKey) && e.key === " ") {
-                e.preventDefault();
-                setManualSuggestOpen(true);
-                setSuggestDismissed(false);
-              } else if (
-                e.key === "Escape" &&
-                (completionInfo.items.length > 0 || manualSuggestOpen)
-              ) {
-                e.preventDefault();
-                setManualSuggestOpen(false);
-                setSuggestDismissed(true);
-              } else if (e.key === "Tab" && completionInfo.items.length > 0) {
-                e.preventDefault();
-                applyCompletion(completionInfo.items[0]);
-              }
-            }}
-            style={{ fontSize: `${dbPrefs.fontSize}px`, lineHeight: 1.6 }}
-            placeholder="输入 SQL 语句，或输入中文需求后点击「AI 生成 SQL」；写操作与生产变更将自动触发风控弹窗..."
-            className={`relative z-10 h-full w-full resize-none bg-transparent px-3.5 py-2.5 font-mono text-slate-100 outline-none placeholder:font-sans placeholder:text-xs placeholder:text-slate-500 ${
-              dbPrefs.wordWrap ? "whitespace-pre-wrap" : "overflow-x-auto whitespace-pre"
-            }`}
-          />
-
-          {completionInfo.items.length > 0 && (
-            <div
-              role="listbox"
-              aria-label="SQL 自动补全建议"
-              className="absolute bottom-2 left-3 z-20 flex flex-wrap items-center gap-1 rounded-lg border border-slate-700 bg-surface px-2 py-1 shadow-lg"
-            >
-              <span className="mr-1 text-2xs text-slate-500">Tab 补全：</span>
-              {completionInfo.items.map((item) => (
-                <button
-                  key={item}
-                  type="button"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    applyCompletion(item);
-                  }}
-                  className="rounded bg-elevated px-1.5 py-0.5 font-mono text-2xs text-slate-200 hover:bg-accent-soft hover:text-accent"
-                >
-                  {item}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        <SqlCodeMirror
+          ref={sqlEditorRef}
+          value={sqlText}
+          kind={connection.kind}
+          schema={cmSchema}
+          defaultSchema={activeDatabase}
+          dbPrefs={dbPrefs}
+          onChange={updateActiveSql}
+          onRunSelectionOrCurrent={() => void handleRunSql(undefined, "current")}
+          onRunAll={() => void handleRunSql(undefined, "all")}
+        />
       </div>
     </>
   );

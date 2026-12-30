@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Sparkles, X } from "lucide-react";
+import type { SQLNamespace } from "@codemirror/lang-sql";
 import { oxiBridge } from "../lib/bridge";
 import { createImeGate } from "../lib/ime";
 import { startPanelResizeDrag } from "../lib/resizeDrag";
 import { appendSqlHistory, loadSqlHistory } from "../lib/sqlHistory";
+import { loadSqlSnippets } from "../lib/sqlSnippets";
+import { extractStatementAtCursor, splitSqlStatements } from "../lib/sqlSplit";
 import {
   buildBatchRowInsertStatements,
   buildBatchRowUpdateStatements,
@@ -18,10 +22,8 @@ import {
 } from "./devSqlMutation";
 import {
   DB_KINDS,
-  SQL_KEYWORDS,
   buildTableSelectSql,
   defaultSqlTabs,
-  extractPrefixAtCursor,
   formatCompactServerVersion,
   getDefaultRedisDb,
   isSystemDb,
@@ -38,9 +40,13 @@ import { SqlResultPanel } from "./dev/SqlResultPanel";
 import { TableViewer } from "./dev/TableViewer";
 import { TableContextMenu } from "./dev/TableContextMenu";
 import { SqlHistoryModal } from "./dev/SqlHistoryModal";
+import { SqlSnippetsModal } from "./dev/SqlSnippetsModal";
 import { WorkbenchModals } from "./dev/WorkbenchModals";
+import type { SqlEditorHandle } from "./dev/SqlCodeMirror";
+import type { SqlResultEntry } from "./dev/SqlResultPanel";
 import type { RedisKeyEditorSubmitPayload } from "../components/RedisKeyEditorModal";
 import type { SqlHistoryEntry } from "../lib/sqlHistory";
+import type { SqlSnippet } from "../lib/sqlSnippets";
 import type {
   CellEditorDraft,
   PendingInsertFieldDraft,
@@ -53,7 +59,6 @@ import type {
   ConnectionKind,
   ConnectionSummary,
   DbColumnMeta,
-  DbQueryResult,
   DbSchemaTree,
   DbTableStructure,
   DbTestResult,
@@ -118,17 +123,23 @@ export function DevWorkbench({
   const [activeDbByConn, setActiveDbByConn] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
 
-  // 按连接隔离保存的多标签页与查询结果状态
+  // 按连接隔离保存的多标签页与多结果集状态
   const [tabsByConn, setTabsByConn] = useState<Record<string, DevTab[]>>({});
   const [activeTabByConn, setActiveTabByConn] = useState<Record<string, string>>({});
-  const [queryResultByConn, setQueryResultByConn] = useState<Record<string, DbQueryResult | null>>(
+  const [queryResultsByConn, setQueryResultsByConn] = useState<Record<string, SqlResultEntry[]>>(
     {},
   );
+  const [activeResultIdxByConn, setActiveResultIdxByConn] = useState<Record<string, number>>({});
   const [runningSql, setRunningSql] = useState(false);
   const [aiConverting, setAiConverting] = useState(false);
+  const [aiDiagnosing, setAiDiagnosing] = useState(false);
+  const [lastFailedSql, setLastFailedSql] = useState<{
+    connId: string;
+    sql: string;
+    error: string;
+  } | null>(null);
   const [jumpPageInput, setJumpPageInput] = useState<Record<string, string>>({});
-  const sqlInputRef = useRef<HTMLTextAreaElement | null>(null);
-  const gutterRef = useRef<HTMLDivElement | null>(null);
+  const sqlEditorRef = useRef<SqlEditorHandle | null>(null);
   const lastHandledOpenTickRef = useRef<number>(0);
   const tabSeqRef = useRef<number>(1);
 
@@ -138,11 +149,6 @@ export function DevWorkbench({
   const editorBoxRef = useRef<HTMLDivElement | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const [dbPrefs, setDbPrefs] = useState<DbPreferences>(() => loadDbPreferences());
-  const [cursorLine, setCursorLine] = useState(0);
-  const [editorScrollTop, setEditorScrollTop] = useState(0);
-  const [manualSuggestOpen, setManualSuggestOpen] = useState(false);
-  const [suggestDismissed, setSuggestDismissed] = useState(false);
-  const [cursorPos, setCursorPos] = useState(0);
 
   useEffect(() => {
     const onPrefs = (e: Event) => {
@@ -200,10 +206,12 @@ export function DevWorkbench({
   const insertRowSeqRef = useRef(1);
   const imeGateRef = useRef(createImeGate(180));
 
-  // SQL 查询历史（按连接持久化）
+  // SQL 查询历史（按连接持久化）与收藏片段库
   const [sqlHistoryOpen, setSqlHistoryOpen] = useState(false);
   const [sqlHistoryQuery, setSqlHistoryQuery] = useState("");
   const [sqlHistoryList, setSqlHistoryList] = useState<SqlHistoryEntry[]>([]);
+  const [sqlSnippetsOpen, setSqlSnippetsOpen] = useState(false);
+  const [sqlSnippets, setSqlSnippets] = useState<SqlSnippet[]>(() => loadSqlSnippets());
 
   // 表查看器当前页列值筛选（按 tabId -> colName -> 允许的值集合，空值记为 "__NULL__"）
   const [colFiltersByTab, setColFiltersByTab] = useState<
@@ -322,7 +330,8 @@ export function DevWorkbench({
   const activeDatabase = connection
     ? activeDbByConn[connection.id] ?? connection.database ?? ""
     : "";
-  const queryResult = connection ? queryResultByConn[connection.id] ?? null : null;
+  const queryResults = connection ? queryResultsByConn[connection.id] ?? [] : [];
+  const activeResultIdx = connection ? activeResultIdxByConn[connection.id] ?? 0 : 0;
   const sqlText = activeTab && activeTab.kind === "query" ? activeTab.sql : "";
   const testInfo = connection ? testInfoMap[connection.id] ?? null : null;
   const testing = connection ? Boolean(connectingConns[connection.id]) : false;
@@ -693,99 +702,155 @@ export function DevWorkbench({
     setExpandedGroups((prev) => ({ ...prev, [groupKey]: !prev[groupKey] }));
   }, []);
 
-  const executeSqlDirect = async (
+  const executeSqlStatementsDirect = async (
     conn: ConnectionSummary,
-    targetSql: string,
+    statements: string[],
     dbName: string,
     confirmed: boolean,
     confirmPhrase?: string,
   ) => {
     setRunningSql(true);
     setError(null);
-    const startedAt = Date.now();
-    const queryId = `sql-${startedAt}-${Math.random().toString(36).slice(2, 7)}`;
-    activeQueryIdRef.current = queryId;
+    setLastFailedSql(null);
+    const collected: SqlResultEntry[] = [];
+    let totalElapsed = 0;
+
     try {
-      const res = await oxiBridge.dbExecuteQuery(
-        {
-          connectionId: conn.id,
-          database: dbName.trim() || null,
-          sql: targetSql,
-          confirmed,
-          confirmPhrase: confirmPhrase ?? null,
-        },
-        queryId,
-      );
-      setQueryResultByConn((prev) => ({ ...prev, [conn.id]: res }));
-      const nextHistory = appendSqlHistory({
-        connectionId: conn.id,
-        database: dbName.trim() || conn.database || "",
-        sql: targetSql,
-        elapsedMs: res.elapsedMs,
-        rowCount: res.rows.length,
-        affectedRows: res.affectedRows,
-        ok: true,
-      });
-      if (conn.id === connection?.id) {
-        setSqlHistoryList(nextHistory);
+      for (let i = 0; i < statements.length; i += 1) {
+        const stmt = statements[i];
+        const startedAt = Date.now();
+        const queryId = `sql-${startedAt}-${i}-${Math.random().toString(36).slice(2, 6)}`;
+        activeQueryIdRef.current = queryId;
+        try {
+          const res = await oxiBridge.dbExecuteQuery(
+            {
+              connectionId: conn.id,
+              database: dbName.trim() || null,
+              sql: stmt,
+              confirmed,
+              confirmPhrase: confirmPhrase ?? null,
+            },
+            queryId,
+          );
+          totalElapsed += res.elapsedMs;
+          collected.push({ id: queryId, sql: stmt, result: res });
+          const nextHistory = appendSqlHistory({
+            connectionId: conn.id,
+            database: dbName.trim() || conn.database || "",
+            sql: stmt,
+            elapsedMs: res.elapsedMs,
+            rowCount: res.rows.length,
+            affectedRows: res.affectedRows,
+            ok: true,
+          });
+          if (conn.id === connection?.id) {
+            setSqlHistoryList(nextHistory);
+          }
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          const prefix = statements.length > 1 ? `第 ${i + 1} 条语句失败：` : "";
+          setError(`${prefix}${errMsg}`);
+          setLastFailedSql({ connId: conn.id, sql: stmt, error: errMsg });
+          const nextHistory = appendSqlHistory({
+            connectionId: conn.id,
+            database: dbName.trim() || conn.database || "",
+            sql: stmt,
+            elapsedMs: Date.now() - startedAt,
+            rowCount: 0,
+            affectedRows: 0,
+            ok: false,
+            errorMsg: errMsg,
+          });
+          if (conn.id === connection?.id) {
+            setSqlHistoryList(nextHistory);
+          }
+          break;
+        }
       }
-      onNotify(`${res.message}（${res.elapsedMs} ms）`);
-      if (confirmed) {
-        await loadSchemaForConn(conn, false);
-      }
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : String(err);
-      setError(errMsg);
-      const nextHistory = appendSqlHistory({
-        connectionId: conn.id,
-        database: dbName.trim() || conn.database || "",
-        sql: targetSql,
-        elapsedMs: Date.now() - startedAt,
-        rowCount: 0,
-        affectedRows: 0,
-        ok: false,
-        errorMsg: errMsg,
-      });
-      if (conn.id === connection?.id) {
-        setSqlHistoryList(nextHistory);
+
+      if (collected.length > 0) {
+        setQueryResultsByConn((prev) => ({ ...prev, [conn.id]: collected }));
+        setActiveResultIdxByConn((prev) => ({ ...prev, [conn.id]: collected.length - 1 }));
+        if (collected.length === 1) {
+          const first = collected[0].result;
+          onNotify(`${first.message}（${first.elapsedMs} ms）`);
+        } else {
+          onNotify(`已顺序执行 ${collected.length} 条语句（总耗时 ${totalElapsed} ms）`);
+        }
+        if (confirmed) {
+          await loadSchemaForConn(conn, false);
+        }
       }
     } finally {
-      if (activeQueryIdRef.current === queryId) {
-        activeQueryIdRef.current = null;
-      }
+      activeQueryIdRef.current = null;
       setRunningSql(false);
     }
   };
 
-  const handleRunSql = async (overrideSql?: string) => {
+  const handleRunSql = async (overrideSql?: string, mode: "current" | "all" = "current") => {
     if (!connection) return;
-    const el = sqlInputRef.current;
-    const selected =
-      !overrideSql && el && el.selectionStart !== el.selectionEnd
-        ? el.value.slice(el.selectionStart, el.selectionEnd)
-        : "";
-    const targetSql = (overrideSql ?? (selected || sqlText)).trim();
-    if (!targetSql) {
+    const editor = sqlEditorRef.current;
+    let statements: string[] = [];
+
+    if (overrideSql !== undefined) {
+      const trimmed = overrideSql.trim();
+      if (trimmed) statements = [trimmed];
+    } else if (mode === "all") {
+      statements = splitSqlStatements(sqlText).map((s) => s.sql);
+    } else {
+      const selected = editor?.getSelectedText().trim() ?? "";
+      if (selected) {
+        statements = splitSqlStatements(selected).map((s) => s.sql);
+      } else {
+        const cursorOffset = editor?.getCursorOffset() ?? sqlText.length;
+        const single = extractStatementAtCursor(sqlText, cursorOffset).trim();
+        if (single) statements = [single];
+      }
+    }
+
+    if (statements.length === 0) {
       setError("请输入要执行的 SQL 语句");
       return;
     }
 
-    const req: RiskAssessInput = {
-      domain: "sql",
-      command: targetSql,
-      env: connection.env,
-      targetName: connection.name,
-    };
-    const assessment = await oxiBridge.assessCommandRisk(req);
-    if (assessment.requiresConfirmation) {
+    // 逐条评估风控并取最高风险级别（L2 > L1 > L0），严禁绕过服务端确认
+    const riskRank = { l0_read_only: 0, l1_write_change: 1, l2_destructive: 2 } as const;
+    let highestReq: RiskAssessInput | null = null;
+    let highestAssessment: Awaited<ReturnType<typeof oxiBridge.assessCommandRisk>> | null = null;
+
+    for (const stmt of statements) {
+      const req: RiskAssessInput = {
+        domain: "sql",
+        command: stmt,
+        env: connection.env,
+        targetName: connection.name,
+      };
+      const assessment = await oxiBridge.assessCommandRisk(req);
+      if (
+        !highestAssessment ||
+        riskRank[assessment.level] > riskRank[highestAssessment.level] ||
+        (assessment.requiresConfirmation && !highestAssessment.requiresConfirmation)
+      ) {
+        highestReq = req;
+        highestAssessment = assessment;
+      }
+    }
+
+    if (highestReq && highestAssessment?.requiresConfirmation) {
+      const previewReq: RiskAssessInput =
+        statements.length > 1
+          ? { ...highestReq, command: statements.join(";\n") }
+          : highestReq;
       setPendingRisk({
-        req,
-        assessment,
-        run: (phrase) => executeSqlDirect(connection, targetSql, activeDatabase, true, phrase),
+        req: previewReq,
+        assessment: highestAssessment,
+        run: (phrase) =>
+          executeSqlStatementsDirect(connection, statements, activeDatabase, true, phrase),
       });
       return;
     }
-    await executeSqlDirect(connection, targetSql, activeDatabase, false);
+
+    await executeSqlStatementsDirect(connection, statements, activeDatabase, false);
   };
 
   const executeTableQueryDirect = useCallback(
@@ -1867,6 +1932,45 @@ export function DevWorkbench({
     }
   };
 
+  /** 当 SQL 执行报错时，一键携带错误详情与当前库表 Schema 请求 AI 诊断并回填修复后的 SQL。 */
+  const handleAiDiagnoseSql = async () => {
+    if (!connection || !lastFailedSql || lastFailedSql.connId !== connection.id) return;
+    setAiDiagnosing(true);
+    try {
+      const schemaHint = currentSchema
+        ? currentSchema.databases
+            .slice(0, 3)
+            .map((d) => `${d.name}(${d.tables.map((t) => t.name).slice(0, 12).join(",")})`)
+            .join("; ")
+        : "";
+      const reply = await oxiBridge.aiChat({
+        messages: [
+          {
+            role: "user",
+            content: `以下 ${connection.kind.toUpperCase()} SQL 执行报错，请定位原因并给出修复后的可执行 SQL 代码块：\n\n报错信息：${lastFailedSql.error}\n\n原始 SQL：\n\`\`\`sql\n${lastFailedSql.sql}\n\`\`\``,
+          },
+        ],
+        connectionId: connection.id,
+        extraContext: schemaHint || null,
+      });
+      const sqlAction = reply.actions.find((a) => a.domain === "sql");
+      const codeMatch = reply.reply.match(/```(?:sql)?\s*([\s\S]*?)```/i);
+      const fixedSql = (sqlAction?.command ?? codeMatch?.[1] ?? "").trim();
+      if (fixedSql) {
+        updateActiveSql(fixedSql);
+        setError(null);
+        setLastFailedSql(null);
+        onNotify("AI 已诊断并回填修复后的 SQL，请复核后执行");
+      } else {
+        onNotify(reply.reply.slice(0, 120) || "AI 未返回可直接执行的修复 SQL");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAiDiagnosing(false);
+    }
+  };
+
   const handleCopyText = async (text: string, label: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -2101,60 +2205,35 @@ export function DevWorkbench({
     [onNotify],
   );
 
-  const completionInfo = useMemo(() => {
-    const activeAuto = dbPrefs.autoComplete && !suggestDismissed;
-    if (!activeAuto && !manualSuggestOpen) {
-      return { start: cursorPos, prefix: "", items: [] as string[] };
+  /** 聚合当前连接的库/表对象树与已加载表字段，供 CodeMirror 6 提供表名与字段自动补全。 */
+  const cmSchema = useMemo<SQLNamespace>(() => {
+    const colCache = new Map<string, string[]>();
+    for (const tab of currentTabs) {
+      if (tab.kind === "table" && tab.structure?.columns.length) {
+        const cols = tab.structure.columns.map((c) => c.name);
+        colCache.set(`${tab.database}.${tab.tableName}`, cols);
+        colCache.set(tab.tableName, cols);
+      }
     }
-    const { start, prefix } = extractPrefixAtCursor(sqlText, cursorPos);
-    if (!prefix && !manualSuggestOpen) return { start, prefix, items: [] as string[] };
-    const lowerPrefix = prefix.toLowerCase();
-    const candidates = new Set<string>();
+
+    const ns: Record<string, SQLNamespace> = {};
     if (currentSchema) {
       for (const db of currentSchema.databases) {
-        candidates.add(db.name);
+        const dbTables: Record<string, string[]> = {};
         for (const tbl of db.tables) {
-          candidates.add(tbl.name);
+          const cols =
+            colCache.get(`${db.name}.${tbl.name}`) ?? colCache.get(tbl.name) ?? [];
+          dbTables[tbl.name] = cols;
+          // 同时把当前活跃库的表提升到顶层，便于未写库前缀时直接补全表与字段
+          if (!activeDatabase || db.name === activeDatabase) {
+            ns[tbl.name] = cols;
+          }
         }
+        ns[db.name] = dbTables;
       }
     }
-    for (const kw of SQL_KEYWORDS) {
-      candidates.add(dbPrefs.formatKeywordCase === "lower" ? kw.toLowerCase() : kw);
-    }
-    const items = Array.from(candidates)
-      .filter((c) =>
-        lowerPrefix
-          ? c.toLowerCase().startsWith(lowerPrefix) && c.toLowerCase() !== lowerPrefix
-          : true,
-      )
-      .slice(0, 6);
-    return { start, prefix, items };
-  }, [
-    sqlText,
-    cursorPos,
-    dbPrefs.autoComplete,
-    dbPrefs.formatKeywordCase,
-    suggestDismissed,
-    manualSuggestOpen,
-    currentSchema,
-  ]);
-
-  const applyCompletion = (suggestion: string) => {
-    const before = sqlText.slice(0, completionInfo.start);
-    const after = sqlText.slice(cursorPos);
-    const next = `${before}${suggestion}${after}`;
-    const nextCursor = before.length + suggestion.length;
-    updateActiveSql(next);
-    setManualSuggestOpen(false);
-    setSuggestDismissed(true);
-    setCursorPos(nextCursor);
-    requestAnimationFrame(() => {
-      if (sqlInputRef.current) {
-        sqlInputRef.current.focus();
-        sqlInputRef.current.setSelectionRange(nextCursor, nextCursor);
-      }
-    });
-  };
+    return ns;
+  }, [currentSchema, currentTabs, activeDatabase]);
 
   const firstDbConn = dbConnections[0] ?? null;
 
@@ -2224,8 +2303,31 @@ export function DevWorkbench({
       ) : (
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           {error && (
-            <div className="shrink-0 border-b border-red-500/30 bg-red-500/10 px-4 py-1.5 text-xs text-red-400">
-              {error}
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-red-500/30 bg-red-500/10 px-4 py-1.5 text-xs text-red-400">
+              <span className="min-w-0 flex-1 break-words">{error}</span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {activeTab?.kind === "query" &&
+                  lastFailedSql &&
+                  lastFailedSql.connId === connection.id && (
+                    <button
+                      type="button"
+                      disabled={aiDiagnosing}
+                      onClick={() => void handleAiDiagnoseSql()}
+                      className="inline-flex items-center gap-1 rounded-md border border-accent/45 bg-accent-soft px-2 py-0.5 text-2xs font-semibold text-accent hover:bg-accent hover:text-accent-fg disabled:opacity-50"
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      <span>{aiDiagnosing ? "诊断中..." : "AI 诊断修复"}</span>
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  title="关闭错误提示"
+                  onClick={() => setError(null)}
+                  className="rounded p-0.5 text-red-400/80 hover:bg-red-500/20 hover:text-red-300"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           )}
 
@@ -2332,24 +2434,16 @@ export function DevWorkbench({
                     onNotify={onNotify}
                     runningSql={runningSql}
                     aiConverting={aiConverting}
-                    sqlInputRef={sqlInputRef}
-                    gutterRef={gutterRef}
+                    sqlEditorRef={sqlEditorRef}
                     editorHeight={editorHeight}
                     editorBoxRef={editorBoxRef}
                     dbPrefs={dbPrefs}
-                    cursorLine={cursorLine}
-                    setCursorLine={setCursorLine}
-                    editorScrollTop={editorScrollTop}
-                    setEditorScrollTop={setEditorScrollTop}
-                    manualSuggestOpen={manualSuggestOpen}
-                    setManualSuggestOpen={setManualSuggestOpen}
-                    setSuggestDismissed={setSuggestDismissed}
-                    setCursorPos={setCursorPos}
-                    completionInfo={completionInfo}
-                    applyCompletion={applyCompletion}
+                    cmSchema={cmSchema}
                     setSqlHistoryOpen={setSqlHistoryOpen}
                     setSqlHistoryQuery={setSqlHistoryQuery}
                     sqlHistoryList={sqlHistoryList}
+                    snippetsCount={sqlSnippets.length}
+                    onOpenSnippets={() => setSqlSnippetsOpen(true)}
                     setSqlIoModal={setSqlIoModal}
                     activeQueryIdRef={activeQueryIdRef}
                     connection={connection}
@@ -2381,7 +2475,14 @@ export function DevWorkbench({
                     className="relative h-px shrink-0 cursor-row-resize bg-slate-800 before:absolute before:inset-x-0 before:-top-1.5 before:-bottom-1.5 before:z-10 before:content-[''] after:pointer-events-none after:absolute after:inset-x-0 after:-top-px after:z-10 after:h-[3px] after:bg-transparent after:transition-colors after:content-[''] hover:after:bg-accent/55 data-[dragging=1]:after:bg-accent"
                   />
 
-                  <SqlResultPanel dbPrefs={dbPrefs} queryResult={queryResult} />
+                  <SqlResultPanel
+                    dbPrefs={dbPrefs}
+                    results={queryResults}
+                    activeResultIndex={activeResultIdx}
+                    onSelectResultIndex={(idx) =>
+                      setActiveResultIdxByConn((prev) => ({ ...prev, [connection.id]: idx }))
+                    }
+                  />
                 </>
               )}
             </div>
@@ -2415,6 +2516,25 @@ export function DevWorkbench({
           activeTab={activeTab}
           updateActiveSql={updateActiveSql}
           handleNewQueryTab={handleNewQueryTab}
+        />
+      )}
+
+      {sqlSnippetsOpen && connection && (
+        <SqlSnippetsModal
+          snippets={sqlSnippets}
+          setSnippets={setSqlSnippets}
+          currentSql={sqlText}
+          onInsertSql={(snippetSql) => {
+            if (activeTab?.kind === "query" && sqlEditorRef.current) {
+              sqlEditorRef.current.insertAtCursor(snippetSql);
+            } else {
+              handleNewQueryTab(snippetSql);
+            }
+          }}
+          onOpenInNewTab={(snippetSql) => handleNewQueryTab(snippetSql)}
+          onCopyText={handleCopyText}
+          onClose={() => setSqlSnippetsOpen(false)}
+          onNotify={onNotify}
         />
       )}
 
