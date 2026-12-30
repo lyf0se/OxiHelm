@@ -2,6 +2,7 @@ import { ChevronDown, ChevronRight, Database, Eye, RefreshCw, Table2 } from "luc
 import type { DevTab } from "./helpers";
 import type { DbPreferences } from "../../lib/theme";
 import type { ConnectionSummary, DbSchemaTree } from "../../types/oxihelm";
+import type { SchemaContextMenuState } from "./types";
 import type { Dispatch, SetStateAction } from "react";
 
 /**
@@ -29,7 +30,9 @@ export interface SchemaTreeProps {
     database: string,
     tableName: string,
     tableType?: string,
+    initialViewMode?: "data" | "structure" | "ddl",
   ) => void;
+  setSchemaContextMenu: Dispatch<SetStateAction<SchemaContextMenuState | null>>;
 }
 
 export function SchemaTree({
@@ -48,9 +51,15 @@ export function SchemaTree({
   toggleDatabase,
   toggleGroup,
   openTableViewer,
+  setSchemaContextMenu,
 }: SchemaTreeProps) {
   const tree = schemasByConn[conn.id];
   if (!tree || conn.kind === "redis") return null;
+
+  const clampMenuPos = (clientX: number, clientY: number) => ({
+    x: Math.min(clientX, Math.max(12, window.innerWidth - 220)),
+    y: Math.min(clientY, Math.max(12, window.innerHeight - 320)),
+  });
 
   return (
     <div className="ml-3 space-y-0.5 border-l border-slate-800 pl-2 pt-1">
@@ -75,7 +84,19 @@ export function SchemaTree({
                 setActiveDbByConn((prev) => ({ ...prev, [conn.id]: db.name }));
               }}
               onDoubleClick={() => void toggleDatabase(conn, db.name)}
-              title="双击展开/收起数据库"
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onSelectConnection(conn.id);
+                setActiveDbByConn((prev) => ({ ...prev, [conn.id]: db.name }));
+                const pos = clampMenuPos(e.clientX, e.clientY);
+                setSchemaContextMenu({
+                  ...pos,
+                  conn,
+                  target: { kind: "database", database: db.name },
+                });
+              }}
+              title="双击展开/收起数据库，右键打开快捷菜单"
               className={`flex cursor-pointer select-none items-center gap-1 rounded-lg px-1 py-1 text-left text-xs transition ${
                 activeDb
                   ? "bg-elevated/80 text-slate-100"
@@ -145,6 +166,21 @@ export function SchemaTree({
                                   key={tbl.name}
                                   type="button"
                                   onClick={() => openTableViewer(conn, db.name, tbl.name, tbl.tableType)}
+                                  onContextMenu={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    const pos = clampMenuPos(e.clientX, e.clientY);
+                                    setSchemaContextMenu({
+                                      ...pos,
+                                      conn,
+                                      target: {
+                                        kind: "table",
+                                        database: db.name,
+                                        tableName: tbl.name,
+                                        tableType: tbl.tableType,
+                                      },
+                                    });
+                                  }}
                                   title={tbl.comment || tbl.tableType}
                                   className={`flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-2xs transition ${
                                     isTabActive
@@ -200,6 +236,21 @@ export function SchemaTree({
                                   key={tbl.name}
                                   type="button"
                                   onClick={() => openTableViewer(conn, db.name, tbl.name, tbl.tableType)}
+                                  onContextMenu={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    const pos = clampMenuPos(e.clientX, e.clientY);
+                                    setSchemaContextMenu({
+                                      ...pos,
+                                      conn,
+                                      target: {
+                                        kind: "table",
+                                        database: db.name,
+                                        tableName: tbl.name,
+                                        tableType: tbl.tableType,
+                                      },
+                                    });
+                                  }}
                                   title={tbl.comment || tbl.tableType}
                                   className={`flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-2xs transition ${
                                     isTabActive

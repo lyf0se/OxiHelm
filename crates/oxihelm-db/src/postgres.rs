@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use oxihelm_types::{
-    ConnectionSummary, DbBatchTxResult, DbColumnMeta, DbDatabaseNode, DbQueryResult, DbSchemaTree,
-    DbSslMode, DbTableNode, DbTableStructure, DbTestResult, OxiError, OxiResult,
+    ConnectionSummary, DbBatchTxResult, DbColumnMeta, DbDatabaseNode, DbForeignKeyMeta,
+    DbIndexMeta, DbQueryResult, DbSchemaTree, DbSslMode, DbTableNode, DbTableStructure,
+    DbTestResult, OxiError, OxiResult,
 };
 use postgres_native_tls::MakeTlsConnector;
 use serde_json::Value as JsonValue;
@@ -392,10 +393,159 @@ pub async fn fetch_table_structure(
         None => None,
     };
 
+    // 读取索引元数据（pg_index + pg_class + pg_am）
+    let mut indexes: Vec<DbIndexMeta> = Vec::new();
+    if let Ok(idx_rows) = client
+        .query(
+            "SELECT
+                ic.relname AS index_name,
+                ix.indisunique,
+                ix.indisprimary,
+                am.amname AS index_type,
+                COALESCE(
+                    array_to_string(
+                        ARRAY(
+                            SELECT a.attname
+                            FROM unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord)
+                            JOIN pg_catalog.pg_attribute a
+                              ON a.attrelid = tc.oid AND a.attnum = k.attnum
+                            ORDER BY k.ord
+                        ),
+                        ','
+                    ),
+                    ''
+                ) AS col_list
+             FROM pg_catalog.pg_index ix
+             JOIN pg_catalog.pg_class tc ON tc.oid = ix.indrelid
+             JOIN pg_catalog.pg_namespace n ON n.oid = tc.relnamespace
+             JOIN pg_catalog.pg_class ic ON ic.oid = ix.indexrelid
+             JOIN pg_catalog.pg_am am ON am.oid = ic.relam
+             WHERE n.nspname = $1 AND tc.relname = $2
+             ORDER BY ix.indisprimary DESC, ic.relname ASC",
+            &[&schema_name, &relname],
+        )
+        .await
+    {
+        for row in idx_rows {
+            let name: String = row.try_get(0).unwrap_or_default();
+            let is_unique: bool = row.try_get(1).unwrap_or(false);
+            let is_primary: bool = row.try_get(2).unwrap_or(false);
+            let idx_type: Option<String> = row
+                .try_get::<_, String>(3)
+                .ok()
+                .map(|s| s.to_uppercase())
+                .filter(|s| !s.is_empty());
+            let col_csv: String = row.try_get(4).unwrap_or_default();
+            let cols: Vec<String> = col_csv
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+            if !name.is_empty() {
+                indexes.push(DbIndexMeta {
+                    name,
+                    columns: cols,
+                    is_unique,
+                    is_primary,
+                    index_type: idx_type,
+                });
+            }
+        }
+    }
+
+    // 读取外键约束元数据（pg_constraint contype = 'f'）
+    let mut foreign_keys: Vec<DbForeignKeyMeta> = Vec::new();
+    let decode_fk_action = |code: &str| -> Option<String> {
+        match code {
+            "a" => Some("NO ACTION".to_string()),
+            "r" => Some("RESTRICT".to_string()),
+            "c" => Some("CASCADE".to_string()),
+            "n" => Some("SET NULL".to_string()),
+            "d" => Some("SET DEFAULT".to_string()),
+            _ => None,
+        }
+    };
+    if let Ok(fk_rows) = client
+        .query(
+            "SELECT
+                con.conname,
+                rn.nspname || '.' || rc.relname AS ref_table,
+                con.confupdtype::text,
+                con.confdeltype::text,
+                COALESCE(
+                    array_to_string(
+                        ARRAY(
+                            SELECT a.attname
+                            FROM unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
+                            JOIN pg_catalog.pg_attribute a
+                              ON a.attrelid = con.conrelid AND a.attnum = k.attnum
+                            ORDER BY k.ord
+                        ),
+                        ','
+                    ),
+                    ''
+                ) AS src_cols,
+                COALESCE(
+                    array_to_string(
+                        ARRAY(
+                            SELECT a.attname
+                            FROM unnest(con.confkey) WITH ORDINALITY AS k(attnum, ord)
+                            JOIN pg_catalog.pg_attribute a
+                              ON a.attrelid = con.confrelid AND a.attnum = k.attnum
+                            ORDER BY k.ord
+                        ),
+                        ','
+                    ),
+                    ''
+                ) AS ref_cols
+             FROM pg_catalog.pg_constraint con
+             JOIN pg_catalog.pg_class tc ON tc.oid = con.conrelid
+             JOIN pg_catalog.pg_namespace tn ON tn.oid = tc.relnamespace
+             JOIN pg_catalog.pg_class rc ON rc.oid = con.confrelid
+             JOIN pg_catalog.pg_namespace rn ON rn.oid = rc.relnamespace
+             WHERE con.contype = 'f' AND tn.nspname = $1 AND tc.relname = $2
+             ORDER BY con.conname ASC",
+            &[&schema_name, &relname],
+        )
+        .await
+    {
+        for row in fk_rows {
+            let name: String = row.try_get(0).unwrap_or_default();
+            let ref_table: String = row.try_get(1).unwrap_or_default();
+            let upd_code: String = row.try_get(2).unwrap_or_default();
+            let del_code: String = row.try_get(3).unwrap_or_default();
+            let src_csv: String = row.try_get(4).unwrap_or_default();
+            let ref_csv: String = row.try_get(5).unwrap_or_default();
+            if !name.is_empty() && !ref_table.is_empty() {
+                foreign_keys.push(DbForeignKeyMeta {
+                    name,
+                    columns: src_csv
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect(),
+                    referenced_table: ref_table,
+                    referenced_columns: ref_csv
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect(),
+                    on_update: decode_fk_action(upd_code.trim()),
+                    on_delete: decode_fk_action(del_code.trim()),
+                });
+            }
+        }
+    }
+
     Ok(DbTableStructure {
         database: current_db,
         table: raw_table.to_string(),
         columns,
+        indexes,
+        foreign_keys,
         ddl,
     })
 }

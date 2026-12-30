@@ -140,3 +140,16 @@ export interface InspectedCellState {
   currentIsNull: boolean;
   meta?: DbColumnMeta;
 }
+
+/** 左侧对象树右键菜单目标（库节点或表/视图节点）。 */
+export type SchemaContextMenuTarget =
+  | { kind: "database"; database: string }
+  | { kind: "table"; database: string; tableName: string; tableType: string };
+
+/** 左侧对象树右键菜单状态。 */
+export interface SchemaContextMenuState {
+  x: number;
+  y: number;
+  conn: ConnectionSummary;
+  target: SchemaContextMenuTarget;
+}

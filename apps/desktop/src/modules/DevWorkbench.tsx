@@ -39,6 +39,7 @@ import { SqlEditorPanel } from "./dev/SqlEditorPanel";
 import { SqlResultPanel } from "./dev/SqlResultPanel";
 import { TableViewer } from "./dev/TableViewer";
 import { TableContextMenu } from "./dev/TableContextMenu";
+import { SchemaContextMenu } from "./dev/SchemaContextMenu";
 import { SqlHistoryModal } from "./dev/SqlHistoryModal";
 import { SqlSnippetsModal } from "./dev/SqlSnippetsModal";
 import { WorkbenchModals } from "./dev/WorkbenchModals";
@@ -74,6 +75,7 @@ import type {
   PendingRiskState,
   RedisEditorState,
   RowEditorState,
+  SchemaContextMenuState,
   SqlIoModalState,
   TableContextMenuState,
 } from "./dev/types";
@@ -236,11 +238,17 @@ export function DevWorkbench({
   const [tableContextMenu, setTableContextMenu] = useState<TableContextMenuState | null>(
     null,
   );
+  const [schemaContextMenu, setSchemaContextMenu] = useState<SchemaContextMenuState | null>(
+    null,
+  );
   const [inspectedCell, setInspectedCell] = useState<InspectedCellState | null>(null);
 
   useEffect(() => {
-    if (!tableContextMenu) return;
-    const dismiss = () => setTableContextMenu(null);
+    if (!tableContextMenu && !schemaContextMenu) return;
+    const dismiss = () => {
+      setTableContextMenu(null);
+      setSchemaContextMenu(null);
+    };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") dismiss();
     };
@@ -252,7 +260,7 @@ export function DevWorkbench({
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("resize", dismiss);
     };
-  }, [tableContextMenu]);
+  }, [tableContextMenu, schemaContextMenu]);
 
   const tabsByConnRef = useRef(tabsByConn);
   tabsByConnRef.current = tabsByConn;
@@ -1771,8 +1779,46 @@ export function DevWorkbench({
     ],
   );
 
+  /** 强制刷新指定数据库的表与视图列表（供对象树右键菜单调用）。 */
+  const handleRefreshDatabaseTables = useCallback(
+    async (conn: ConnectionSummary, dbName: string) => {
+      const dbKey = `${conn.id}::${dbName}`;
+      setExpandedDbs((prev) => ({ ...prev, [dbKey]: true }));
+      setLoadingDbs((prev) => ({ ...prev, [dbKey]: true }));
+      setError(null);
+      try {
+        const tables = await oxiBridge.dbListDatabaseTables(conn.id, dbName);
+        setSchemasByConn((prev) => {
+          const tree = prev[conn.id];
+          if (!tree) return prev;
+          return {
+            ...prev,
+            [conn.id]: {
+              databases: tree.databases.map((db) =>
+                db.name === dbName ? { ...db, tables } : db,
+              ),
+            },
+          };
+        });
+        setLoadedDbs((prev) => ({ ...prev, [dbKey]: true }));
+        onNotify(`已刷新 ${dbName} 表列表（${tables.length} 项）`);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoadingDbs((prev) => ({ ...prev, [dbKey]: false }));
+      }
+    },
+    [onNotify],
+  );
+
   const openTableViewer = useCallback(
-    (conn: ConnectionSummary, database: string, tableName: string, tableType = "TABLE") => {
+    (
+      conn: ConnectionSummary,
+      database: string,
+      tableName: string,
+      tableType = "TABLE",
+      initialViewMode: "data" | "structure" | "ddl" = "data",
+    ) => {
       const isView = tableType.toUpperCase() === "VIEW";
       onSelectConnection(conn.id);
       setActiveDbByConn((prev) => ({ ...prev, [conn.id]: database }));
@@ -1783,8 +1829,12 @@ export function DevWorkbench({
       );
       if (existing) {
         setActiveTabByConn((prev) => ({ ...prev, [conn.id]: existing.id }));
-        if (existing.isView !== isView) {
-          updateTableTab(conn, existing.id, (t) => ({ ...t, isView }));
+        if (existing.isView !== isView || existing.viewMode !== initialViewMode) {
+          updateTableTab(conn, existing.id, (t) => ({
+            ...t,
+            isView,
+            viewMode: initialViewMode,
+          }));
         }
         if (!existing.result && !existing.loading) {
           void runTableQuery(conn, existing);
@@ -1807,7 +1857,7 @@ export function DevWorkbench({
         orderByClause: "",
         page: 1,
         pageSize: 100,
-        viewMode: "data",
+        viewMode: initialViewMode,
         result: null,
         structure: null,
         loading: true,
@@ -1854,6 +1904,62 @@ export function DevWorkbench({
       setActiveTabByConn((prev) => ({ ...prev, [connection.id]: id }));
     },
     [connection, ensureConnTabs],
+  );
+
+  /** 在指定连接的指定数据库中新建查询标签页（供对象树右键菜单调用）。 */
+  const handleNewQueryInDatabase = useCallback(
+    (conn: ConnectionSummary, database: string, prefillSql = "") => {
+      onSelectConnection(conn.id);
+      setActiveDbByConn((prev) => ({ ...prev, [conn.id]: database }));
+      const id = `q-${Date.now()}-${tabSeqRef.current++}`;
+      setTabsByConn((prev) => {
+        const list = ensureConnTabs(conn, prev);
+        const tabNum = nextQueryTabNumber(list);
+        return {
+          ...prev,
+          [conn.id]: [
+            ...list,
+            {
+              id,
+              kind: "query",
+              title: `查询 ${tabNum}`,
+              sql: prefillSql,
+            },
+          ],
+        };
+      });
+      setActiveTabByConn((prev) => ({ ...prev, [conn.id]: id }));
+    },
+    [onSelectConnection, ensureConnTabs],
+  );
+
+  /** 对象树右键触发的高危 DDL/清空表操作：强制经服务端风控评估与口令确认弹窗，成功后刷新对象树。 */
+  const handleRunSchemaDangerSql = useCallback(
+    async (conn: ConnectionSummary, database: string, sql: string) => {
+      onSelectConnection(conn.id);
+      setActiveDbByConn((prev) => ({ ...prev, [conn.id]: database }));
+      const req: RiskAssessInput = {
+        domain: "sql",
+        command: sql,
+        env: conn.env,
+        targetName: conn.name,
+      };
+      const assessment = await oxiBridge.assessCommandRisk(req);
+      const execConfirmed = async (phrase?: string) => {
+        await executeSqlStatementsDirect(conn, [sql], database, true, phrase);
+        await loadSchemaForConn(conn, false);
+      };
+      if (assessment.requiresConfirmation) {
+        setPendingRisk({
+          req,
+          assessment,
+          run: execConfirmed,
+        });
+        return;
+      }
+      await execConfirmed();
+    },
+    [onSelectConnection, loadSchemaForConn],
   );
 
   const handleCloseTab = useCallback(
@@ -2274,6 +2380,7 @@ export function DevWorkbench({
         toggleDatabase={toggleDatabase}
         toggleGroup={toggleGroup}
         openTableViewer={openTableViewer}
+        setSchemaContextMenu={setSchemaContextMenu}
       />
 
       {/* 可拖拽侧栏分割条 */}
@@ -2488,6 +2595,21 @@ export function DevWorkbench({
             </div>
           )}
         </div>
+      )}
+
+      {schemaContextMenu && (
+        <SchemaContextMenu
+          menu={schemaContextMenu}
+          setMenu={setSchemaContextMenu}
+          onOpenTableViewer={openTableViewer}
+          onRefreshDatabase={handleRefreshDatabaseTables}
+          onNewQueryInDatabase={handleNewQueryInDatabase}
+          onOpenSqlIo={(mode, conn, database, initialTables) =>
+            setSqlIoModal({ mode, conn, database, initialTables })
+          }
+          onRunDangerSql={handleRunSchemaDangerSql}
+          onCopyText={handleCopyText}
+        />
       )}
 
       {tableContextMenu && (

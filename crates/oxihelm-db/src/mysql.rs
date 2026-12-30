@@ -6,8 +6,9 @@ use mysql_async::consts::{ColumnFlags, ColumnType};
 use mysql_async::prelude::*;
 use mysql_async::{Conn, Row, TxOpts, Value as MysqlValue};
 use oxihelm_types::{
-    ConnectionSummary, DbBatchTxResult, DbColumnMeta, DbDatabaseNode, DbQueryResult, DbSchemaTree,
-    DbTableNode, DbTableStructure, DbTestResult, OxiError, OxiResult,
+    ConnectionSummary, DbBatchTxResult, DbColumnMeta, DbDatabaseNode, DbForeignKeyMeta,
+    DbIndexMeta, DbQueryResult, DbSchemaTree, DbTableNode, DbTableStructure, DbTestResult,
+    OxiError, OxiResult,
 };
 use serde_json::Value as JsonValue;
 
@@ -241,11 +242,109 @@ pub async fn fetch_table_structure(
         .flatten()
         .and_then(|row| mysql_row_string(&row, 1));
 
+    // 读取索引元数据（information_schema.STATISTICS）
+    let mut indexes: Vec<DbIndexMeta> = Vec::new();
+    if let Ok(idx_rows) = conn
+        .exec::<Row, _, _>(
+            "SELECT INDEX_NAME, COLUMN_NAME, NON_UNIQUE, INDEX_TYPE
+             FROM information_schema.STATISTICS
+             WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+             ORDER BY INDEX_NAME ASC, SEQ_IN_INDEX ASC",
+            (&db_name, table_name),
+        )
+        .await
+    {
+        for row in &idx_rows {
+            let idx_name = mysql_row_string(row, 0).unwrap_or_default();
+            let col_name = mysql_row_string(row, 1).unwrap_or_default();
+            let non_unique = mysql_row_string(row, 2).unwrap_or_else(|| "1".to_string());
+            let idx_type = mysql_row_string(row, 3).filter(|s| !s.is_empty());
+            if idx_name.is_empty() {
+                continue;
+            }
+            if let Some(existing) = indexes.iter_mut().find(|i| i.name == idx_name) {
+                if !col_name.is_empty() {
+                    existing.columns.push(col_name);
+                }
+            } else {
+                indexes.push(DbIndexMeta {
+                    is_primary: idx_name.eq_ignore_ascii_case("PRIMARY"),
+                    is_unique: non_unique == "0",
+                    name: idx_name,
+                    columns: if col_name.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![col_name]
+                    },
+                    index_type: idx_type,
+                });
+            }
+        }
+    }
+
+    // 读取外键约束元数据（KEY_COLUMN_USAGE + REFERENTIAL_CONSTRAINTS）
+    let mut foreign_keys: Vec<DbForeignKeyMeta> = Vec::new();
+    if let Ok(fk_rows) = conn
+        .exec::<Row, _, _>(
+            "SELECT kcu.CONSTRAINT_NAME, kcu.COLUMN_NAME, kcu.REFERENCED_TABLE_NAME,
+                    kcu.REFERENCED_COLUMN_NAME, rc.UPDATE_RULE, rc.DELETE_RULE
+             FROM information_schema.KEY_COLUMN_USAGE kcu
+             LEFT JOIN information_schema.REFERENTIAL_CONSTRAINTS rc
+               ON kcu.CONSTRAINT_SCHEMA = rc.CONSTRAINT_SCHEMA
+              AND kcu.CONSTRAINT_NAME = rc.CONSTRAINT_NAME
+              AND kcu.TABLE_NAME = rc.TABLE_NAME
+             WHERE kcu.TABLE_SCHEMA = ? AND kcu.TABLE_NAME = ?
+               AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
+             ORDER BY kcu.CONSTRAINT_NAME ASC, kcu.ORDINAL_POSITION ASC",
+            (&db_name, table_name),
+        )
+        .await
+    {
+        for row in &fk_rows {
+            let fk_name = mysql_row_string(row, 0).unwrap_or_default();
+            let col_name = mysql_row_string(row, 1).unwrap_or_default();
+            let ref_table = mysql_row_string(row, 2).unwrap_or_default();
+            let ref_col = mysql_row_string(row, 3).unwrap_or_default();
+            let on_update = mysql_row_string(row, 4).filter(|s| !s.is_empty());
+            let on_delete = mysql_row_string(row, 5).filter(|s| !s.is_empty());
+            if fk_name.is_empty() || ref_table.is_empty() {
+                continue;
+            }
+            if let Some(existing) = foreign_keys.iter_mut().find(|f| f.name == fk_name) {
+                if !col_name.is_empty() {
+                    existing.columns.push(col_name);
+                }
+                if !ref_col.is_empty() {
+                    existing.referenced_columns.push(ref_col);
+                }
+            } else {
+                foreign_keys.push(DbForeignKeyMeta {
+                    name: fk_name,
+                    columns: if col_name.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![col_name]
+                    },
+                    referenced_table: ref_table,
+                    referenced_columns: if ref_col.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![ref_col]
+                    },
+                    on_update,
+                    on_delete,
+                });
+            }
+        }
+    }
+
     drop(conn);
     Ok(DbTableStructure {
         database: db_name,
         table: table_name.to_string(),
         columns,
+        indexes,
+        foreign_keys,
         ddl,
     })
 }

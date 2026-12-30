@@ -1,0 +1,295 @@
+import {
+  Code2,
+  Copy,
+  Database,
+  Download,
+  Eraser,
+  FilePlus2,
+  KeyRound,
+  RefreshCw,
+  Table2,
+  Trash2,
+  Upload,
+} from "lucide-react";
+import { quoteColumnIdent, quoteTableIdent } from "../devSqlMutation";
+import { isSystemDb } from "./helpers";
+import type { ConnectionSummary } from "../../types/oxihelm";
+import type { SchemaContextMenuState } from "./types";
+import type { Dispatch, SetStateAction } from "react";
+
+/**
+ * 左侧对象树右键快捷菜单：覆盖库节点与表/视图节点常用管理动作，
+ * 危险动作（清空表 / 删表 / 删视图 / 删库）统一经 SQL 执行入口走 L2 风控口令弹窗。
+ */
+export interface SchemaContextMenuProps {
+  menu: SchemaContextMenuState;
+  setMenu: Dispatch<SetStateAction<SchemaContextMenuState | null>>;
+  onOpenTableViewer: (
+    conn: ConnectionSummary,
+    database: string,
+    tableName: string,
+    tableType?: string,
+    initialViewMode?: "data" | "structure" | "ddl",
+  ) => void;
+  onRefreshDatabase: (conn: ConnectionSummary, database: string) => Promise<void>;
+  onNewQueryInDatabase: (conn: ConnectionSummary, database: string, prefillSql?: string) => void;
+  onOpenSqlIo: (
+    mode: "dump" | "import",
+    conn: ConnectionSummary,
+    database: string,
+    initialTables?: string[],
+  ) => void;
+  onRunDangerSql: (conn: ConnectionSummary, database: string, sql: string) => Promise<void>;
+  onCopyText: (text: string, label: string) => Promise<void>;
+}
+
+export function SchemaContextMenu({
+  menu,
+  setMenu,
+  onOpenTableViewer,
+  onRefreshDatabase,
+  onNewQueryInDatabase,
+  onOpenSqlIo,
+  onRunDangerSql,
+  onCopyText,
+}: SchemaContextMenuProps) {
+  const { conn, target } = menu;
+  const dismiss = () => setMenu(null);
+
+  if (target.kind === "database") {
+    const { database } = target;
+    const canDropDb = conn.kind !== "sqlite" && !isSystemDb(conn.kind, database);
+    const dropDbSql = `DROP DATABASE ${quoteColumnIdent(conn.kind, database)};`;
+
+    return (
+      <div
+        role="menu"
+        aria-label="数据库对象右键菜单"
+        style={{ left: menu.x, top: menu.y }}
+        onMouseDown={(e) => e.stopPropagation()}
+        className="fixed z-50 w-52 overflow-hidden rounded-xl border border-slate-700/90 bg-surface py-1 text-xs shadow-xl"
+      >
+        <div className="border-b border-slate-800 px-3 py-1 font-mono text-2xs text-slate-400">
+          {database}
+        </div>
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            dismiss();
+            onNewQueryInDatabase(conn, database);
+          }}
+          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+        >
+          <FilePlus2 className="h-3.5 w-3.5 shrink-0 text-accent" />
+          <span>在此库新建查询</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            dismiss();
+            void onRefreshDatabase(conn, database);
+          }}
+          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+        >
+          <RefreshCw className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+          <span>刷新库表列表</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            dismiss();
+            void onCopyText(database, "数据库名");
+          }}
+          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+        >
+          <Copy className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+          <span>复制数据库名</span>
+        </button>
+        <div className="my-1 border-t border-slate-800" />
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            dismiss();
+            onOpenSqlIo("dump", conn, database);
+          }}
+          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+        >
+          <Download className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+          <span>导出整库 SQL</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            dismiss();
+            onOpenSqlIo("import", conn, database);
+          }}
+          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+        >
+          <Upload className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+          <span>导入 SQL 到此库</span>
+        </button>
+        {canDropDb && (
+          <>
+            <div className="my-1 border-t border-slate-800" />
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                dismiss();
+                void onRunDangerSql(conn, database, dropDbSql);
+              }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-red-400 hover:bg-red-500/15"
+            >
+              <Database className="h-3.5 w-3.5 shrink-0" />
+              <span>删除数据库（L2）</span>
+            </button>
+          </>
+        )}
+      </div>
+    );
+  }
+
+  const { database, tableName, tableType } = target;
+  const isView = tableType.toUpperCase() === "VIEW";
+  const qTable = quoteTableIdent(conn.kind, database, tableName);
+  const selectTpl = `SELECT *\nFROM ${qTable}\nLIMIT 100;`;
+  const insertTpl = `INSERT INTO ${qTable} (col1, col2)\nVALUES ('val1', 'val2');`;
+  const truncateSql =
+    conn.kind === "sqlite" ? `DELETE FROM ${qTable};` : `TRUNCATE TABLE ${qTable};`;
+  const dropSql = isView ? `DROP VIEW ${qTable};` : `DROP TABLE ${qTable};`;
+
+  return (
+    <div
+      role="menu"
+      aria-label="表对象右键菜单"
+      style={{ left: menu.x, top: menu.y }}
+      onMouseDown={(e) => e.stopPropagation()}
+      className="fixed z-50 w-52 overflow-hidden rounded-xl border border-slate-700/90 bg-surface py-1 text-xs shadow-xl"
+    >
+      <div className="truncate border-b border-slate-800 px-3 py-1 font-mono text-2xs text-slate-400">
+        {tableName}
+      </div>
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          dismiss();
+          onOpenTableViewer(conn, database, tableName, tableType, "data");
+        }}
+        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+      >
+        <Table2 className="h-3.5 w-3.5 shrink-0 text-accent" />
+        <span>打开表数据（前 100 行）</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          dismiss();
+          onOpenTableViewer(conn, database, tableName, tableType, "structure");
+        }}
+        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+      >
+        <KeyRound className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+        <span>查看表结构 / 索引 / 外键</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          dismiss();
+          onOpenTableViewer(conn, database, tableName, tableType, "ddl");
+        }}
+        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+      >
+        <Code2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+        <span>查看建表 DDL</span>
+      </button>
+      <div className="my-1 border-t border-slate-800" />
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          dismiss();
+          onNewQueryInDatabase(conn, database, selectTpl);
+        }}
+        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+      >
+        <FilePlus2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+        <span>生成 SELECT 查询</span>
+      </button>
+      {!isView && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            dismiss();
+            onNewQueryInDatabase(conn, database, insertTpl);
+          }}
+          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+        >
+          <FilePlus2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+          <span>生成 INSERT 模板</span>
+        </button>
+      )}
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          dismiss();
+          void onCopyText(tableName, "表名");
+        }}
+        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+      >
+        <Copy className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+        <span>复制表名</span>
+      </button>
+      {!isView && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            dismiss();
+            onOpenSqlIo("dump", conn, database, [tableName]);
+          }}
+          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+        >
+          <Download className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+          <span>导出此表 SQL</span>
+        </button>
+      )}
+      <div className="my-1 border-t border-slate-800" />
+      {!isView && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            dismiss();
+            void onRunDangerSql(conn, database, truncateSql);
+          }}
+          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-amber-400 hover:bg-amber-500/15"
+        >
+          <Eraser className="h-3.5 w-3.5 shrink-0" />
+          <span>清空表数据（L2）</span>
+        </button>
+      )}
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          dismiss();
+          void onRunDangerSql(conn, database, dropSql);
+        }}
+        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-red-400 hover:bg-red-500/15"
+      >
+        <Trash2 className="h-3.5 w-3.5 shrink-0" />
+        <span>{isView ? "删除视图（L2）" : "删除表（L2）"}</span>
+      </button>
+    </div>
+  );
+}

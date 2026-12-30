@@ -5,8 +5,8 @@
 use std::time::Instant;
 
 use oxihelm_types::{
-    DbBatchTxResult, DbColumnMeta, DbDatabaseNode, DbQueryResult, DbSchemaTree, DbTableNode,
-    DbTableStructure, DbTestResult, OxiError, OxiResult,
+    DbBatchTxResult, DbColumnMeta, DbDatabaseNode, DbForeignKeyMeta, DbIndexMeta, DbQueryResult,
+    DbSchemaTree, DbTableNode, DbTableStructure, DbTestResult, OxiError, OxiResult,
 };
 use rusqlite::types::ValueRef;
 use rusqlite::Connection;
@@ -153,10 +153,77 @@ pub async fn fetch_table_structure(
             )
             .ok();
 
+        // 读取索引元数据（PRAGMA index_list + index_info）
+        let mut indexes: Vec<DbIndexMeta> = Vec::new();
+        if let Ok(mut idx_stmt) = conn.prepare(&format!("PRAGMA index_list(\"{escaped}\")")) {
+            let idx_entries: Vec<(String, bool, String)> = idx_stmt
+                .query_map([], |row| {
+                    let name: String = row.get(1)?;
+                    let unique: i64 = row.get(2)?;
+                    let origin: String = row.get(3).unwrap_or_default();
+                    Ok((name, unique != 0, origin))
+                })
+                .map(|rows| rows.filter_map(Result::ok).collect())
+                .unwrap_or_default();
+
+            for (idx_name, is_unique, origin) in idx_entries {
+                let esc_idx = idx_name.replace('"', "\"\"");
+                let cols: Vec<String> = conn
+                    .prepare(&format!("PRAGMA index_info(\"{esc_idx}\")"))
+                    .and_then(|mut s| {
+                        let mapped = s.query_map([], |r| r.get::<_, String>(2))?;
+                        Ok(mapped.filter_map(Result::ok).collect())
+                    })
+                    .unwrap_or_default();
+                indexes.push(DbIndexMeta {
+                    name: idx_name,
+                    columns: cols,
+                    is_unique,
+                    is_primary: origin.eq_ignore_ascii_case("pk"),
+                    index_type: Some("BTREE".to_string()),
+                });
+            }
+        }
+
+        // 读取外键约束元数据（PRAGMA foreign_key_list，按 id 聚合多列外键）
+        let mut fk_map: std::collections::BTreeMap<i64, DbForeignKeyMeta> =
+            std::collections::BTreeMap::new();
+        if let Ok(mut fk_stmt) = conn.prepare(&format!("PRAGMA foreign_key_list(\"{escaped}\")")) {
+            if let Ok(rows) = fk_stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4).unwrap_or_default(),
+                    row.get::<_, String>(5).ok(),
+                    row.get::<_, String>(6).ok(),
+                ))
+            }) {
+                for item in rows.filter_map(Result::ok) {
+                    let (fk_id, ref_table, from_col, to_col, on_update, on_delete) = item;
+                    let entry = fk_map.entry(fk_id).or_insert_with(|| DbForeignKeyMeta {
+                        name: format!("fk_{table_name}_{fk_id}"),
+                        columns: Vec::new(),
+                        referenced_table: ref_table,
+                        referenced_columns: Vec::new(),
+                        on_update: on_update.filter(|s| !s.is_empty()),
+                        on_delete: on_delete.filter(|s| !s.is_empty()),
+                    });
+                    entry.columns.push(from_col);
+                    if !to_col.is_empty() {
+                        entry.referenced_columns.push(to_col);
+                    }
+                }
+            }
+        }
+        let foreign_keys: Vec<DbForeignKeyMeta> = fk_map.into_values().collect();
+
         Ok(DbTableStructure {
             database: db_name,
             table: table_name,
             columns,
+            indexes,
+            foreign_keys,
             ddl,
         })
     })
@@ -342,4 +409,78 @@ pub async fn execute_batch_tx(path: String, statements: Vec<String>) -> OxiResul
     })
     .await
     .map_err(|e| OxiError::Execution(format!("SQLite 事务任务异常: {e}")))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_sqlite_fetch_table_structure_indexes_and_foreign_keys() {
+        let dir = std::env::temp_dir().join(format!(
+            "oxihelm_sqlite_idx_fk_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("schema_meta.db");
+        let path_str = db_path.to_string_lossy().to_string();
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "
+                PRAGMA foreign_keys = ON;
+                CREATE TABLE users (
+                    id INTEGER PRIMARY KEY,
+                    email TEXT NOT NULL UNIQUE
+                );
+                CREATE TABLE orders (
+                    id INTEGER PRIMARY KEY,
+                    user_id INTEGER NOT NULL,
+                    order_no TEXT NOT NULL,
+                    FOREIGN KEY (user_id) REFERENCES users(id) ON UPDATE RESTRICT ON DELETE CASCADE
+                );
+                CREATE UNIQUE INDEX idx_orders_no ON orders(order_no);
+                CREATE INDEX idx_orders_user ON orders(user_id, order_no);
+                ",
+            )
+            .unwrap();
+        }
+
+        let structure =
+            fetch_table_structure(path_str, Some("main".to_string()), "orders".to_string())
+                .await
+                .unwrap();
+
+        assert_eq!(structure.columns.len(), 3);
+        let uniq_idx = structure
+            .indexes
+            .iter()
+            .find(|i| i.name == "idx_orders_no")
+            .expect("应包含唯一索引 idx_orders_no");
+        assert!(uniq_idx.is_unique);
+        assert_eq!(uniq_idx.columns, vec!["order_no"]);
+
+        let comp_idx = structure
+            .indexes
+            .iter()
+            .find(|i| i.name == "idx_orders_user")
+            .expect("应包含复合索引 idx_orders_user");
+        assert!(!comp_idx.is_unique);
+        assert_eq!(comp_idx.columns, vec!["user_id", "order_no"]);
+
+        assert_eq!(structure.foreign_keys.len(), 1);
+        let fk = &structure.foreign_keys[0];
+        assert_eq!(fk.columns, vec!["user_id"]);
+        assert_eq!(fk.referenced_table, "users");
+        assert_eq!(fk.referenced_columns, vec!["id"]);
+        assert_eq!(fk.on_update.as_deref(), Some("RESTRICT"));
+        assert_eq!(fk.on_delete.as_deref(), Some("CASCADE"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

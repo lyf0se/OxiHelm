@@ -162,10 +162,29 @@ export interface DbColumnMeta {
   comment?: string | null;
 }
 
+export interface DbIndexMeta {
+  name: string;
+  columns: string[];
+  isUnique: boolean;
+  isPrimary: boolean;
+  indexType?: string | null;
+}
+
+export interface DbForeignKeyMeta {
+  name: string;
+  columns: string[];
+  referencedTable: string;
+  referencedColumns: string[];
+  onUpdate?: string | null;
+  onDelete?: string | null;
+}
+
 export interface DbTableStructure {
   database: string;
   table: string;
   columns: DbColumnMeta[];
+  indexes?: DbIndexMeta[];
+  foreignKeys?: DbForeignKeyMeta[];
   ddl?: string | null;
 }
 

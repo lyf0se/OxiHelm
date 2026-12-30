@@ -22,6 +22,7 @@ import type {
   DbTestResult,
   RedisKeyEntry,
 } from "../../types/oxihelm";
+import type { SchemaContextMenuState } from "./types";
 import type { Dispatch, SetStateAction, RefObject } from "react";
 
 /**
@@ -67,7 +68,9 @@ export interface ConnectionSidebarProps {
     database: string,
     tableName: string,
     tableType?: string,
+    initialViewMode?: "data" | "structure" | "ddl",
   ) => void;
+  setSchemaContextMenu: Dispatch<SetStateAction<SchemaContextMenuState | null>>;
 }
 
 export function ConnectionSidebar({
@@ -104,6 +107,7 @@ export function ConnectionSidebar({
   toggleDatabase,
   toggleGroup,
   openTableViewer,
+  setSchemaContextMenu,
 }: ConnectionSidebarProps) {
   return (
     <aside
@@ -315,7 +319,7 @@ export function ConnectionSidebar({
                       })()}
                     </div>
                   ) : (
-                    <SchemaTree conn={conn} onSelectConnection={onSelectConnection} schemasByConn={schemasByConn} loadedDbs={loadedDbs} loadingDbs={loadingDbs} expandedDbs={expandedDbs} expandedGroups={expandedGroups} activeDbByConn={activeDbByConn} setActiveDbByConn={setActiveDbByConn} dbPrefs={dbPrefs} connection={connection} activeTab={activeTab} toggleDatabase={toggleDatabase} toggleGroup={toggleGroup} openTableViewer={openTableViewer} />
+                    <SchemaTree conn={conn} onSelectConnection={onSelectConnection} schemasByConn={schemasByConn} loadedDbs={loadedDbs} loadingDbs={loadingDbs} expandedDbs={expandedDbs} expandedGroups={expandedGroups} activeDbByConn={activeDbByConn} setActiveDbByConn={setActiveDbByConn} dbPrefs={dbPrefs} connection={connection} activeTab={activeTab} toggleDatabase={toggleDatabase} toggleGroup={toggleGroup} openTableViewer={openTableViewer} setSchemaContextMenu={setSchemaContextMenu} />
                   ))}
               </div>
             );
