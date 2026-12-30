@@ -1,0 +1,176 @@
+import { Copy, Pencil, RotateCcw, Table2, Trash2 } from "lucide-react";
+import { isBinaryPlaceholder, isBinarySqlType } from "../devSqlMutation";
+import type { TableViewerTab } from "./helpers";
+import type { ConnectionSummary, DbColumnMeta } from "../../types/oxihelm";
+import type { TableContextMenuState } from "./types";
+import type { Dispatch, SetStateAction } from "react";
+
+/**
+ * 表数据网格的行/单元格右键菜单。
+ *
+ * 由 DevWorkbench 拆分出的子组件，状态与副作用仍由 DevWorkbench 统一编排。
+ */
+export interface TableContextMenuProps {
+  selectedRowKeysByTab: Record<string, string[]>;
+  tableContextMenu: TableContextMenuState;
+  setTableContextMenu: Dispatch<SetStateAction<TableContextMenuState | null>>;
+  handleOpenEditRow: (
+    conn: ConnectionSummary,
+    tab: TableViewerTab,
+    row: unknown[],
+    focusColumn?: string | null,
+  ) => Promise<void>;
+  handleDeleteRowSelection: (
+    conn: ConnectionSummary,
+    tab: TableViewerTab,
+    keys: string[],
+  ) => Promise<void>;
+  handleStartInlineEdit: (
+    tab: TableViewerTab,
+    rowIndex: number,
+    colIndex: number,
+    colName: string,
+    originalCell: unknown,
+    meta?: DbColumnMeta,
+  ) => void;
+  handleRemovePendingInsertRow: (tabId: string, tempId: string) => void;
+  handleDiscardPendingEdits: (tabId: string, rowIndex?: number) => void;
+  handleCopyText: (text: string, label: string) => Promise<void>;
+}
+
+export function TableContextMenu({
+  selectedRowKeysByTab,
+  tableContextMenu,
+  setTableContextMenu,
+  handleOpenEditRow,
+  handleDeleteRowSelection,
+  handleStartInlineEdit,
+  handleRemovePendingInsertRow,
+  handleDiscardPendingEdits,
+  handleCopyText,
+}: TableContextMenuProps) {
+  return (
+    <div
+      role="menu"
+      style={{ left: tableContextMenu.x, top: tableContextMenu.y }}
+      onMouseDown={(e) => e.stopPropagation()}
+      className="fixed z-50 w-48 overflow-hidden rounded-xl border border-slate-700/90 bg-surface py-1 text-xs shadow-xl"
+    >
+      {tableContextMenu.target.kind === "insert" ? (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            const { tab, target } = tableContextMenu;
+            setTableContextMenu(null);
+            if (target.kind === "insert") {
+              handleRemovePendingInsertRow(tab.id, target.tempId);
+            }
+          }}
+          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-red-400 hover:bg-red-500/15"
+        >
+          <Trash2 className="h-3.5 w-3.5 shrink-0" />
+          <span>移除此新增行</span>
+        </button>
+      ) : (
+        (() => {
+          const { conn, tab, target } = tableContextMenu;
+          const curSelected = selectedRowKeysByTab[tab.id] ?? [];
+          const targetKey = `row:${target.rowIndex}`;
+          const deleteKeys =
+            curSelected.length > 1 && curSelected.includes(targetKey)
+              ? curSelected
+              : [targetKey];
+          const isBin =
+            isBinaryPlaceholder(target.cellRaw) || isBinarySqlType(target.meta?.dataType);
+          return (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setTableContextMenu(null);
+                  void handleCopyText(target.cellText, "单元格内容");
+                }}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+              >
+                <Copy className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <span>复制单元格内容</span>
+              </button>
+              {!tab.isView && !isBin && target.colName && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setTableContextMenu(null);
+                    handleStartInlineEdit(
+                      tab,
+                      target.rowIndex,
+                      target.colIndex,
+                      target.colName,
+                      target.cellRaw,
+                      target.meta,
+                    );
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+                >
+                  <Pencil className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                  <span>编辑此单元格</span>
+                </button>
+              )}
+              {!tab.isView && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setTableContextMenu(null);
+                    void handleOpenEditRow(conn, tab, target.row, target.colName);
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+                >
+                  <Table2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                  <span>表单编辑整行</span>
+                </button>
+              )}
+              {!tab.isView && target.hasPending && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setTableContextMenu(null);
+                    handleDiscardPendingEdits(tab.id, target.rowIndex);
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-amber-400 hover:bg-amber-500/15"
+                >
+                  <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+                  <span>撤销本行修改</span>
+                </button>
+              )}
+              {!tab.isView && (
+                <>
+                  <div className="my-1 border-t border-slate-800" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setTableContextMenu(null);
+                      void handleDeleteRowSelection(conn, tab, deleteKeys);
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-red-400 hover:bg-red-500/15"
+                  >
+                    <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {deleteKeys.length > 1
+                        ? `删除选中的 ${deleteKeys.length} 行`
+                        : "删除此行"}
+                    </span>
+                  </button>
+                </>
+              )}
+            </>
+          );
+        })()
+      )}
+    </div>
+  );
+}

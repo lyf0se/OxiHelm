@@ -1,0 +1,233 @@
+import { ChevronDown, ChevronRight, Database, Eye, RefreshCw, Table2 } from "lucide-react";
+import type { DevTab } from "./helpers";
+import type { DbPreferences } from "../../lib/theme";
+import type { ConnectionSummary, DbSchemaTree } from "../../types/oxihelm";
+import type { Dispatch, SetStateAction } from "react";
+
+/**
+ * 连接下的对象树：库节点双击展开/收起、表与视图分组展示，非预加载库懒加载。
+ *
+ * 由 DevWorkbench 拆分出的子组件，状态与副作用仍由 DevWorkbench 统一编排。
+ */
+export interface SchemaTreeProps {
+  conn: ConnectionSummary;
+  onSelectConnection: (id: string) => void;
+  schemasByConn: Record<string, DbSchemaTree>;
+  loadedDbs: Record<string, boolean>;
+  loadingDbs: Record<string, boolean>;
+  expandedDbs: Record<string, boolean>;
+  expandedGroups: Record<string, boolean>;
+  activeDbByConn: Record<string, string>;
+  setActiveDbByConn: Dispatch<SetStateAction<Record<string, string>>>;
+  dbPrefs: DbPreferences;
+  connection: ConnectionSummary | null;
+  activeTab: DevTab | null;
+  toggleDatabase: (conn: ConnectionSummary, dbName: string) => Promise<void>;
+  toggleGroup: (groupKey: string) => void;
+  openTableViewer: (
+    conn: ConnectionSummary,
+    database: string,
+    tableName: string,
+    tableType?: string,
+  ) => void;
+}
+
+export function SchemaTree({
+  conn,
+  onSelectConnection,
+  schemasByConn,
+  loadedDbs,
+  loadingDbs,
+  expandedDbs,
+  expandedGroups,
+  activeDbByConn,
+  setActiveDbByConn,
+  dbPrefs,
+  connection,
+  activeTab,
+  toggleDatabase,
+  toggleGroup,
+  openTableViewer,
+}: SchemaTreeProps) {
+  const tree = schemasByConn[conn.id];
+  if (!tree || conn.kind === "redis") return null;
+
+  return (
+    <div className="ml-3 space-y-0.5 border-l border-slate-800 pl-2 pt-1">
+      {tree.databases.map((db) => {
+        const dbKey = `${conn.id}::${db.name}`;
+        const isDbOpen = Boolean(expandedDbs[dbKey]);
+        const isDbLoading = Boolean(loadingDbs[dbKey]);
+        const isDbLoaded = Boolean(loadedDbs[dbKey]);
+        const baseTables = db.tables.filter((t) => t.tableType !== "VIEW");
+        const views = db.tables.filter((t) => t.tableType === "VIEW");
+        const tablesGroupKey = `${dbKey}::tables`;
+        const viewsGroupKey = `${dbKey}::views`;
+        const tablesOpen = expandedGroups[tablesGroupKey] ?? true;
+        const viewsOpen = Boolean(expandedGroups[viewsGroupKey]);
+        const activeDb = (activeDbByConn[conn.id] ?? conn.database ?? "") === db.name;
+
+        return (
+          <div key={db.name}>
+            <div
+              onClick={() => {
+                onSelectConnection(conn.id);
+                setActiveDbByConn((prev) => ({ ...prev, [conn.id]: db.name }));
+              }}
+              onDoubleClick={() => void toggleDatabase(conn, db.name)}
+              title="双击展开/收起数据库"
+              className={`flex cursor-pointer select-none items-center gap-1 rounded-lg px-1 py-1 text-left text-xs transition ${
+                activeDb
+                  ? "bg-elevated/80 text-slate-100"
+                  : "text-slate-200 hover:bg-elevated/60"
+              }`}
+            >
+              <button
+                type="button"
+                aria-label={isDbOpen ? `收起数据库 ${db.name}` : `展开数据库 ${db.name}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void toggleDatabase(conn, db.name);
+                }}
+                className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-slate-500 hover:bg-panel hover:text-slate-200"
+              >
+                {isDbLoading ? (
+                  <RefreshCw className="h-3 w-3 animate-spin text-accent" />
+                ) : isDbOpen ? (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5" />
+                )}
+              </button>
+              <Database className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+              <span className="truncate font-mono font-medium">{db.name}</span>
+              {isDbLoaded && (
+                <span className="ml-auto shrink-0 pr-1 text-2xs text-slate-500">
+                  {db.tables.length}
+                </span>
+              )}
+            </div>
+
+            {isDbOpen && (
+              <div className="ml-4 mt-0.5 space-y-0.5 border-l border-slate-800 pl-1.5">
+                {isDbLoading ? (
+                  <div className="px-2 py-1 text-2xs text-slate-500">加载表列表中...</div>
+                ) : (
+                  <>
+                    {/* 表分组 */}
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => toggleGroup(tablesGroupKey)}
+                        className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-2xs font-medium text-slate-300 hover:bg-elevated"
+                      >
+                        {tablesOpen ? (
+                          <ChevronDown className="h-3 w-3 shrink-0 text-slate-500" />
+                        ) : (
+                          <ChevronRight className="h-3 w-3 shrink-0 text-slate-500" />
+                        )}
+                        <Table2 className="h-3.5 w-3.5 shrink-0 text-accent" />
+                        <span>表 {baseTables.length}</span>
+                      </button>
+                      {tablesOpen && (
+                        <div className="ml-4 mt-0.5 space-y-0.5 border-l border-slate-800 pl-1.5">
+                          {baseTables.length === 0 ? (
+                            <div className="px-1.5 py-0.5 text-2xs text-slate-500">暂无表</div>
+                          ) : (
+                            baseTables.map((tbl) => {
+                              const isTabActive =
+                                conn.id === connection?.id &&
+                                activeTab?.kind === "table" &&
+                                activeTab.database === db.name &&
+                                activeTab.tableName === tbl.name;
+                              return (
+                                <button
+                                  key={tbl.name}
+                                  type="button"
+                                  onClick={() => openTableViewer(conn, db.name, tbl.name, tbl.tableType)}
+                                  title={tbl.comment || tbl.tableType}
+                                  className={`flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-2xs transition ${
+                                    isTabActive
+                                      ? "bg-accent-soft font-semibold text-accent"
+                                      : "text-slate-300 hover:bg-elevated hover:text-slate-100"
+                                  }`}
+                                >
+                                  <Table2 className="h-3 w-3 shrink-0 text-accent" />
+                                  <span className="truncate font-mono">{tbl.name}</span>
+                                  {dbPrefs.showTableComments && tbl.comment && (
+                                    <span className="truncate text-2xs text-slate-500">
+                                      {tbl.comment}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 视图分组 */}
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => toggleGroup(viewsGroupKey)}
+                        className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-2xs font-medium text-slate-300 hover:bg-elevated"
+                      >
+                        {viewsOpen ? (
+                          <ChevronDown className="h-3 w-3 shrink-0 text-slate-500" />
+                        ) : (
+                          <ChevronRight className="h-3 w-3 shrink-0 text-slate-500" />
+                        )}
+                        <Eye className="h-3.5 w-3.5 shrink-0 text-purple-400" />
+                        <span>视图 {views.length}</span>
+                      </button>
+                      {viewsOpen && (
+                        <div className="ml-4 mt-0.5 space-y-0.5 border-l border-slate-800 pl-1.5">
+                          {views.length === 0 ? (
+                            <div className="px-1.5 py-0.5 text-2xs text-slate-500">
+                              暂无视图
+                            </div>
+                          ) : (
+                            views.map((tbl) => {
+                              const isTabActive =
+                                conn.id === connection?.id &&
+                                activeTab?.kind === "table" &&
+                                activeTab.database === db.name &&
+                                activeTab.tableName === tbl.name;
+                              return (
+                                <button
+                                  key={tbl.name}
+                                  type="button"
+                                  onClick={() => openTableViewer(conn, db.name, tbl.name, tbl.tableType)}
+                                  title={tbl.comment || tbl.tableType}
+                                  className={`flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-2xs transition ${
+                                    isTabActive
+                                      ? "bg-accent-soft font-semibold text-accent"
+                                      : "text-slate-300 hover:bg-elevated hover:text-slate-100"
+                                  }`}
+                                >
+                                  <Eye className="h-3 w-3 shrink-0 text-purple-400" />
+                                  <span className="truncate font-mono">{tbl.name}</span>
+                                  {dbPrefs.showTableComments && tbl.comment && (
+                                    <span className="truncate text-2xs text-slate-500">
+                                      {tbl.comment}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
