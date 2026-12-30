@@ -1,0 +1,546 @@
+import { useMemo, useState } from "react";
+import { AlertTriangle, Code2, Copy, KeyRound, Play, Plus, RotateCcw, Table2, Trash2, X } from "lucide-react";
+import { ModalBackdrop } from "../../components/ModalBackdrop";
+import {
+  buildAlterTableDdl,
+  buildCreateTableDdl,
+  commonTypesForKind,
+  defaultInitialColumns,
+  structureToDesignerDraft,
+} from "./ddlBuilder";
+import type { DesignerColumnDraft, DesignerIndexDraft } from "./ddlBuilder";
+import type { ConnectionSummary, DbTableStructure } from "../../types/oxihelm";
+
+/**
+ * 可视化表结构设计器弹窗（新建表 / 编辑表结构 + 索引管理 + 实时 DDL 预览）。
+ *
+ * 所有变更均生成标准 SQL 并经父级 `onExecuteDdl` 统一走服务端 L1/L2 风控弹窗确认后执行。
+ */
+export interface TableDesignerModalProps {
+  mode: "create" | "alter";
+  conn: ConnectionSummary;
+  database: string;
+  initialStructure?: DbTableStructure | null;
+  onExecuteDdl: (
+    conn: ConnectionSummary,
+    database: string,
+    statements: string[],
+    targetTable: string,
+  ) => Promise<void>;
+  onCopyText: (text: string, label: string) => Promise<void>;
+  onClose: () => void;
+}
+
+export function TableDesignerModal({
+  mode,
+  conn,
+  database,
+  initialStructure,
+  onExecuteDdl,
+  onCopyText,
+  onClose,
+}: TableDesignerModalProps) {
+  const initDraft = useMemo(() => {
+    if (mode === "alter" && initialStructure) {
+      return structureToDesignerDraft(initialStructure);
+    }
+    return {
+      columns: defaultInitialColumns(conn.kind),
+      indexes: [] as DesignerIndexDraft[],
+    };
+  }, [mode, initialStructure, conn.kind]);
+
+  const [tableName, setTableName] = useState(
+    mode === "alter" ? (initialStructure?.table ?? "") : "",
+  );
+  const [columns, setColumns] = useState<DesignerColumnDraft[]>(initDraft.columns);
+  const [indexes, setIndexes] = useState<DesignerIndexDraft[]>(initDraft.indexes);
+  const [activeTab, setActiveTab] = useState<"columns" | "indexes">("columns");
+  const [submitting, setSubmitting] = useState(false);
+
+  const typeOptions = useMemo(() => commonTypesForKind(conn.kind), [conn.kind]);
+  const activeColNames = useMemo(
+    () => columns.filter((c) => !c.deleted && c.name.trim()).map((c) => c.name.trim()),
+    [columns],
+  );
+
+  const ddlResult = useMemo(() => {
+    if (mode === "create") {
+      return buildCreateTableDdl(conn.kind, database, tableName, columns, indexes);
+    }
+    if (!initialStructure) {
+      return { statements: [], warnings: [] };
+    }
+    return buildAlterTableDdl(
+      conn.kind,
+      database,
+      initialStructure.table,
+      initialStructure,
+      columns,
+      indexes,
+    );
+  }, [mode, conn.kind, database, tableName, initialStructure, columns, indexes]);
+
+  const previewSql = ddlResult.statements.join("\n\n");
+
+  const handleAddColumn = () => {
+    setColumns((prev) => [
+      ...prev,
+      {
+        id: `col-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: "",
+        dataType: conn.kind === "sqlite" ? "TEXT" : "VARCHAR(255)",
+        nullable: true,
+        isPrimaryKey: false,
+        autoIncrement: false,
+        defaultValue: "",
+        comment: "",
+      },
+    ]);
+  };
+
+  const handleUpdateColumn = (id: string, patch: Partial<DesignerColumnDraft>) => {
+    setColumns((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c)));
+  };
+
+  const handleRemoveOrToggleColumn = (col: DesignerColumnDraft) => {
+    if (col.originalName) {
+      handleUpdateColumn(col.id, { deleted: !col.deleted });
+    } else {
+      setColumns((prev) => prev.filter((c) => c.id !== col.id));
+    }
+  };
+
+  const handleAddIndex = () => {
+    const firstCol = activeColNames[0] ?? "";
+    const baseName = tableName.trim() || "tbl";
+    setIndexes((prev) => [
+      ...prev,
+      {
+        id: `idx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: `idx_${baseName}_${firstCol || prev.length + 1}`,
+        columns: firstCol ? [firstCol] : [],
+        isUnique: false,
+      },
+    ]);
+  };
+
+  const handleUpdateIndex = (id: string, patch: Partial<DesignerIndexDraft>) => {
+    setIndexes((prev) => prev.map((i) => (i.id === id ? { ...i, ...patch } : i)));
+  };
+
+  const handleRemoveOrToggleIndex = (idx: DesignerIndexDraft) => {
+    if (idx.originalName) {
+      handleUpdateIndex(idx.id, { deleted: !idx.deleted });
+    } else {
+      setIndexes((prev) => prev.filter((i) => i.id !== idx.id));
+    }
+  };
+
+  const handleSubmit = async () => {
+    if (ddlResult.statements.length === 0) return;
+    setSubmitting(true);
+    try {
+      await onExecuteDdl(
+        conn,
+        database,
+        ddlResult.statements,
+        mode === "create" ? tableName.trim() : (initialStructure?.table ?? tableName.trim()),
+      );
+      onClose();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <ModalBackdrop
+      onClose={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+    >
+      <div
+        role="dialog"
+        aria-label={mode === "create" ? "可视化新建表" : "可视化编辑表结构"}
+        className="flex max-h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-700/90 bg-surface shadow-2xl"
+      >
+        {/* 顶栏 */}
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-800 px-5 py-3.5">
+          <div className="flex items-center gap-2">
+            <Table2 className="h-4 w-4 text-accent" />
+            <h3 className="text-sm font-semibold text-slate-100">
+              {mode === "create" ? "可视化新建表" : `编辑表结构 · ${initialStructure?.table ?? ""}`}
+            </h3>
+            <span className="rounded bg-elevated px-2 py-0.5 font-mono text-2xs text-slate-400">
+              {conn.name} / {database || "main"}
+            </span>
+          </div>
+          <button
+            type="button"
+            title="关闭设计器"
+            onClick={onClose}
+            className="rounded-lg p-1 text-slate-400 hover:bg-elevated hover:text-slate-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* 表名与页签栏 */}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-elevated/30 px-5 py-2.5 text-xs">
+          <div className="flex items-center gap-2">
+            <label htmlFor="designer-table-name" className="text-slate-400">
+              表名
+            </label>
+            <input
+              id="designer-table-name"
+              aria-label="表名"
+              type="text"
+              value={tableName}
+              readOnly={mode === "alter"}
+              onChange={(e) => setTableName(e.target.value)}
+              placeholder="例如：orders"
+              className="w-56 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 font-mono text-xs text-slate-100 outline-none focus:border-accent read-only:opacity-75"
+            />
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setActiveTab("columns")}
+              className={`rounded-md px-2.5 py-1 font-medium transition ${
+                activeTab === "columns"
+                  ? "bg-accent-soft text-accent"
+                  : "text-slate-400 hover:bg-elevated hover:text-slate-100"
+              }`}
+            >
+              字段 ({columns.filter((c) => !c.deleted).length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("indexes")}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
+                activeTab === "indexes"
+                  ? "bg-accent-soft text-accent"
+                  : "text-slate-400 hover:bg-elevated hover:text-slate-100"
+              }`}
+            >
+              <KeyRound className="h-3 w-3" />
+              <span>索引 ({indexes.filter((i) => !i.deleted).length})</span>
+            </button>
+            {activeTab === "columns" ? (
+              <button
+                type="button"
+                onClick={handleAddColumn}
+                className="ml-2 inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 font-semibold text-accent-fg hover:bg-accent-hover"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>添加字段</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={activeColNames.length === 0}
+                onClick={handleAddIndex}
+                className="ml-2 inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-40"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>添加索引</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <datalist id="oxihelm-sql-types">
+          {typeOptions.map((t) => (
+            <option key={t} value={t} />
+          ))}
+        </datalist>
+
+        {/* 主体编辑表格 */}
+        <div className="min-h-0 flex-1 overflow-auto px-5 py-3">
+          {activeTab === "columns" ? (
+            <div className="overflow-hidden rounded-xl border border-slate-800">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead className="bg-elevated/80 text-2xs text-slate-300">
+                  <tr>
+                    <th className="border-b border-r border-slate-800 px-2.5 py-2">字段名</th>
+                    <th className="border-b border-r border-slate-800 px-2.5 py-2">数据类型</th>
+                    <th className="w-12 border-b border-r border-slate-800 px-2 py-2 text-center">
+                      主键
+                    </th>
+                    <th className="w-12 border-b border-r border-slate-800 px-2 py-2 text-center">
+                      可空
+                    </th>
+                    <th className="w-12 border-b border-r border-slate-800 px-2 py-2 text-center">
+                      自增
+                    </th>
+                    <th className="border-b border-r border-slate-800 px-2.5 py-2">默认值</th>
+                    <th className="border-b border-r border-slate-800 px-2.5 py-2">注释</th>
+                    <th className="w-12 border-b border-slate-800 px-2 py-2 text-center">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {columns.map((col, idx) => (
+                    <tr
+                      key={col.id}
+                      className={`border-b border-slate-800/70 ${
+                        col.deleted
+                          ? "bg-red-500/10 opacity-60 line-through"
+                          : !col.originalName && mode === "alter"
+                            ? "bg-emerald-500/5"
+                            : ""
+                      }`}
+                    >
+                      <td className="border-r border-slate-800/70 p-1.5">
+                        <input
+                          type="text"
+                          aria-label={`字段 ${idx + 1} 名称`}
+                          disabled={col.deleted}
+                          value={col.name}
+                          onChange={(e) => handleUpdateColumn(col.id, { name: e.target.value })}
+                          placeholder="column_name"
+                          className="w-full rounded border border-slate-700/80 bg-panel px-2 py-1 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                        />
+                      </td>
+                      <td className="border-r border-slate-800/70 p-1.5">
+                        <input
+                          type="text"
+                          list="oxihelm-sql-types"
+                          aria-label={`字段 ${idx + 1} 类型`}
+                          disabled={col.deleted}
+                          value={col.dataType}
+                          onChange={(e) => handleUpdateColumn(col.id, { dataType: e.target.value })}
+                          placeholder="VARCHAR(255)"
+                          className="w-full rounded border border-slate-700/80 bg-panel px-2 py-1 font-mono text-xs text-accent outline-none focus:border-accent"
+                        />
+                      </td>
+                      <td className="border-r border-slate-800/70 p-1.5 text-center">
+                        <input
+                          type="checkbox"
+                          aria-label={`字段 ${idx + 1} 主键`}
+                          disabled={col.deleted || mode === "alter"}
+                          checked={col.isPrimaryKey}
+                          onChange={(e) =>
+                            handleUpdateColumn(col.id, {
+                              isPrimaryKey: e.target.checked,
+                              nullable: e.target.checked ? false : col.nullable,
+                            })
+                          }
+                          className="h-3.5 w-3.5 accent-accent"
+                        />
+                      </td>
+                      <td className="border-r border-slate-800/70 p-1.5 text-center">
+                        <input
+                          type="checkbox"
+                          aria-label={`字段 ${idx + 1} 可空`}
+                          disabled={col.deleted || col.isPrimaryKey}
+                          checked={col.nullable}
+                          onChange={(e) => handleUpdateColumn(col.id, { nullable: e.target.checked })}
+                          className="h-3.5 w-3.5 accent-accent"
+                        />
+                      </td>
+                      <td className="border-r border-slate-800/70 p-1.5 text-center">
+                        <input
+                          type="checkbox"
+                          aria-label={`字段 ${idx + 1} 自增`}
+                          disabled={col.deleted || mode === "alter"}
+                          checked={col.autoIncrement}
+                          onChange={(e) =>
+                            handleUpdateColumn(col.id, { autoIncrement: e.target.checked })
+                          }
+                          className="h-3.5 w-3.5 accent-accent"
+                        />
+                      </td>
+                      <td className="border-r border-slate-800/70 p-1.5">
+                        <input
+                          type="text"
+                          aria-label={`字段 ${idx + 1} 默认值`}
+                          disabled={col.deleted}
+                          value={col.defaultValue}
+                          onChange={(e) =>
+                            handleUpdateColumn(col.id, { defaultValue: e.target.value })
+                          }
+                          placeholder="如 0 / CURRENT_TIMESTAMP"
+                          className="w-full rounded border border-slate-700/80 bg-panel px-2 py-1 font-mono text-xs text-slate-200 outline-none focus:border-accent"
+                        />
+                      </td>
+                      <td className="border-r border-slate-800/70 p-1.5">
+                        <input
+                          type="text"
+                          aria-label={`字段 ${idx + 1} 注释`}
+                          disabled={col.deleted}
+                          value={col.comment}
+                          onChange={(e) => handleUpdateColumn(col.id, { comment: e.target.value })}
+                          placeholder="字段说明"
+                          className="w-full rounded border border-slate-700/80 bg-panel px-2 py-1 text-xs text-slate-200 outline-none focus:border-accent"
+                        />
+                      </td>
+                      <td className="p-1.5 text-center">
+                        <button
+                          type="button"
+                          title={col.deleted ? "撤销删除" : "删除字段"}
+                          onClick={() => handleRemoveOrToggleColumn(col)}
+                          className="rounded p-1 text-slate-400 hover:bg-red-500/15 hover:text-red-400"
+                        >
+                          {col.deleted ? (
+                            <RotateCcw className="h-3.5 w-3.5 text-amber-400" />
+                          ) : (
+                            <Trash2 className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {indexes.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-800 py-8 text-center text-xs text-slate-500">
+                  暂无普通或唯一索引，点击右上角「添加索引」即可创建。
+                </div>
+              ) : (
+                indexes.map((idxItem, i) => (
+                  <div
+                    key={idxItem.id}
+                    className={`flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-panel/70 p-2.5 text-xs ${
+                      idxItem.deleted ? "opacity-55 line-through" : ""
+                    }`}
+                  >
+                    <input
+                      type="text"
+                      aria-label={`索引 ${i + 1} 名称`}
+                      disabled={idxItem.deleted}
+                      value={idxItem.name}
+                      onChange={(e) => handleUpdateIndex(idxItem.id, { name: e.target.value })}
+                      placeholder="idx_name"
+                      className="w-44 rounded-lg border border-slate-700 bg-surface px-2.5 py-1 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                    />
+                    <label className="inline-flex cursor-pointer items-center gap-1 text-2xs text-slate-300">
+                      <input
+                        type="checkbox"
+                        disabled={idxItem.deleted}
+                        checked={idxItem.isUnique}
+                        onChange={(e) =>
+                          handleUpdateIndex(idxItem.id, { isUnique: e.target.checked })
+                        }
+                        className="h-3.5 w-3.5 accent-accent"
+                      />
+                      <span>UNIQUE</span>
+                    </label>
+                    <div className="flex flex-1 flex-wrap items-center gap-1">
+                      {activeColNames.map((colName) => {
+                        const checked = idxItem.columns.includes(colName);
+                        return (
+                          <button
+                            key={colName}
+                            type="button"
+                            disabled={idxItem.deleted}
+                            onClick={() => {
+                              const nextCols = checked
+                                ? idxItem.columns.filter((c) => c !== colName)
+                                : [...idxItem.columns, colName];
+                              handleUpdateIndex(idxItem.id, { columns: nextCols });
+                            }}
+                            className={`rounded-md border px-2 py-0.5 font-mono text-2xs transition ${
+                              checked
+                                ? "border-accent bg-accent-soft font-semibold text-accent"
+                                : "border-slate-700 bg-surface text-slate-400 hover:text-slate-200"
+                            }`}
+                          >
+                            {colName}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <button
+                      type="button"
+                      title={idxItem.deleted ? "撤销删除" : "删除索引"}
+                      onClick={() => handleRemoveOrToggleIndex(idxItem)}
+                      className="rounded p-1 text-slate-400 hover:bg-red-500/15 hover:text-red-400"
+                    >
+                      {idxItem.deleted ? (
+                        <RotateCcw className="h-3.5 w-3.5 text-amber-400" />
+                      ) : (
+                        <Trash2 className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {/* 警告提示（如 SQLite 不支持原地改列） */}
+          {ddlResult.warnings.length > 0 && (
+            <div className="mt-3 space-y-1 rounded-xl border border-amber-500/35 bg-amber-500/10 p-2.5 text-2xs text-amber-300">
+              {ddlResult.warnings.map((w) => (
+                <div key={w} className="flex items-start gap-1.5">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{w}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* 实时 DDL 预览区 */}
+          <div className="mt-4 overflow-hidden rounded-xl border border-slate-800 bg-code">
+            <div className="flex items-center justify-between border-b border-slate-800 px-3 py-1.5 text-2xs text-slate-400">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-300">
+                <Code2 className="h-3.5 w-3.5 text-accent" />
+                <span>实时 DDL 预览（{ddlResult.statements.length} 条语句）</span>
+              </span>
+              {previewSql && (
+                <button
+                  type="button"
+                  onClick={() => void onCopyText(previewSql, "变更 DDL")}
+                  className="inline-flex items-center gap-1 rounded border border-slate-700 bg-panel px-2 py-0.5 text-2xs text-slate-300 hover:bg-elevated"
+                >
+                  <Copy className="h-3 w-3" />
+                  <span>复制 DDL</span>
+                </button>
+              )}
+            </div>
+            <pre className="max-h-40 overflow-auto p-3 font-mono text-2xs leading-relaxed text-slate-200">
+              {previewSql ||
+                (mode === "create"
+                  ? "-- 填写表名与至少一个字段后自动生成 CREATE TABLE 语句"
+                  : "-- 当前未检测到结构变更")}
+            </pre>
+          </div>
+        </div>
+
+        {/* 底部操作栏 */}
+        <div className="flex shrink-0 items-center justify-between border-t border-slate-800 px-5 py-3 text-xs">
+          <span className="text-2xs text-slate-400">
+            执行 DDL 将自动经由 OxiHelm 服务端风控复核（L1/L2 弹窗确认）
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-slate-700 bg-panel px-3.5 py-1.5 text-slate-300 hover:bg-elevated"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={submitting || ddlResult.statements.length === 0}
+              onClick={() => void handleSubmit()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-1.5 font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-45"
+            >
+              <Play className="h-3.5 w-3.5 fill-current" />
+              <span>
+                {submitting
+                  ? "提交中..."
+                  : mode === "create"
+                    ? "执行建表"
+                    : "应用结构变更"}
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </ModalBackdrop>
+  );
+}

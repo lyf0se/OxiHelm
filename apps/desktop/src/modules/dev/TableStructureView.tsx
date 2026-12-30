@@ -1,4 +1,4 @@
-import { Copy, KeyRound, Link2, RefreshCw } from "lucide-react";
+import { Copy, KeyRound, Link2, Pencil, RefreshCw } from "lucide-react";
 import type { TableViewerTab } from "./helpers";
 
 /**
@@ -7,9 +7,14 @@ import type { TableViewerTab } from "./helpers";
 export interface TableStructureViewProps {
   handleCopyText: (text: string, label: string) => Promise<void>;
   tab: TableViewerTab;
+  onEditStructure?: () => void;
 }
 
-export function TableStructureView({ handleCopyText, tab }: TableStructureViewProps) {
+export function TableStructureView({
+  handleCopyText,
+  tab,
+  onEditStructure,
+}: TableStructureViewProps) {
   const indexes = tab.structure?.indexes ?? [];
   const foreignKeys = tab.structure?.foreignKeys ?? [];
 
@@ -28,6 +33,16 @@ export function TableStructureView({ handleCopyText, tab }: TableStructureViewPr
               <section>
                 <div className="mb-2 flex items-center justify-between text-xs font-semibold text-slate-200">
                   <span>字段列表（{tab.structure.columns.length}）</span>
+                  {!tab.isView && onEditStructure && (
+                    <button
+                      type="button"
+                      onClick={onEditStructure}
+                      className="inline-flex items-center gap-1 rounded-lg border border-accent/45 bg-accent-soft px-2.5 py-1 text-2xs font-semibold text-accent hover:bg-accent hover:text-accent-fg"
+                    >
+                      <Pencil className="h-3 w-3" />
+                      <span>编辑表结构</span>
+                    </button>
+                  )}
                 </div>
                 <div className="overflow-hidden rounded-xl border border-slate-800">
                   <table className="w-full border-collapse text-left text-xs">

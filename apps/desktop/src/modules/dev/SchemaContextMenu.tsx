@@ -6,6 +6,8 @@ import {
   Eraser,
   FilePlus2,
   KeyRound,
+  Pencil,
+  Plus,
   RefreshCw,
   Table2,
   Trash2,
@@ -41,6 +43,8 @@ export interface SchemaContextMenuProps {
   ) => void;
   onRunDangerSql: (conn: ConnectionSummary, database: string, sql: string) => Promise<void>;
   onCopyText: (text: string, label: string) => Promise<void>;
+  onCreateTable?: (conn: ConnectionSummary, database: string) => void;
+  onDesignTable?: (conn: ConnectionSummary, database: string, tableName: string) => Promise<void>;
 }
 
 export function SchemaContextMenu({
@@ -52,6 +56,8 @@ export function SchemaContextMenu({
   onOpenSqlIo,
   onRunDangerSql,
   onCopyText,
+  onCreateTable,
+  onDesignTable,
 }: SchemaContextMenuProps) {
   const { conn, target } = menu;
   const dismiss = () => setMenu(null);
@@ -84,6 +90,20 @@ export function SchemaContextMenu({
           <FilePlus2 className="h-3.5 w-3.5 shrink-0 text-accent" />
           <span>在此库新建查询</span>
         </button>
+        {onCreateTable && (
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              dismiss();
+              onCreateTable(conn, database);
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+          >
+            <Plus className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+            <span>可视化新建表</span>
+          </button>
+        )}
         <button
           type="button"
           role="menuitem"
@@ -198,6 +218,20 @@ export function SchemaContextMenu({
         <KeyRound className="h-3.5 w-3.5 shrink-0 text-amber-400" />
         <span>查看表结构 / 索引 / 外键</span>
       </button>
+      {!isView && onDesignTable && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            dismiss();
+            void onDesignTable(conn, database, tableName);
+          }}
+          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+        >
+          <Pencil className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+          <span>设计表结构（修改列/索引）</span>
+        </button>
+      )}
       <button
         type="button"
         role="menuitem"

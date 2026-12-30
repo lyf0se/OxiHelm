@@ -115,6 +115,7 @@ export interface TableViewerProps {
     nextValue: string,
     nextIsNull: boolean,
   ) => void;
+  onEditTableStructure?: (conn: ConnectionSummary, database: string, tableName: string) => void;
 }
 
 export function TableViewer({
@@ -157,6 +158,7 @@ export function TableViewer({
   inspectedCell,
   setInspectedCell,
   handleStageInspectorEdit,
+  onEditTableStructure,
 }: TableViewerProps) {
   const [visualFilterOpenByTab, setVisualFilterOpenByTab] = useState<Record<string, boolean>>({});
   const [visualFilterRulesByTab, setVisualFilterRulesByTab] = useState<
@@ -660,7 +662,15 @@ export function TableViewer({
         </>
       )}
 
-      <TableStructureView handleCopyText={handleCopyText} tab={tab} />
+      <TableStructureView
+        handleCopyText={handleCopyText}
+        tab={tab}
+        onEditStructure={
+          onEditTableStructure
+            ? () => onEditTableStructure(conn, tab.database, tab.tableName)
+            : undefined
+        }
+      />
     </div>
   );
 }

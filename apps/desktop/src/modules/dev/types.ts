@@ -153,3 +153,11 @@ export interface SchemaContextMenuState {
   conn: ConnectionSummary;
   target: SchemaContextMenuTarget;
 }
+
+/** 可视化表结构设计器弹窗状态。 */
+export interface TableDesignerState {
+  mode: "create" | "alter";
+  conn: ConnectionSummary;
+  database: string;
+  structure?: DbTableStructure | null;
+}

@@ -42,6 +42,7 @@ import { TableContextMenu } from "./dev/TableContextMenu";
 import { SchemaContextMenu } from "./dev/SchemaContextMenu";
 import { SqlHistoryModal } from "./dev/SqlHistoryModal";
 import { SqlSnippetsModal } from "./dev/SqlSnippetsModal";
+import { TableDesignerModal } from "./dev/TableDesignerModal";
 import { WorkbenchModals } from "./dev/WorkbenchModals";
 import type { SqlEditorHandle } from "./dev/SqlCodeMirror";
 import type { SqlResultEntry } from "./dev/SqlResultPanel";
@@ -78,6 +79,7 @@ import type {
   SchemaContextMenuState,
   SqlIoModalState,
   TableContextMenuState,
+  TableDesignerState,
 } from "./dev/types";
 
 export { formatCompactServerVersion, parseRedisKeyspace };
@@ -214,6 +216,7 @@ export function DevWorkbench({
   const [sqlHistoryList, setSqlHistoryList] = useState<SqlHistoryEntry[]>([]);
   const [sqlSnippetsOpen, setSqlSnippetsOpen] = useState(false);
   const [sqlSnippets, setSqlSnippets] = useState<SqlSnippet[]>(() => loadSqlSnippets());
+  const [tableDesigner, setTableDesigner] = useState<TableDesignerState | null>(null);
 
   // 表查看器当前页列值筛选（按 tabId -> colName -> 允许的值集合，空值记为 "__NULL__"）
   const [colFiltersByTab, setColFiltersByTab] = useState<
@@ -1962,6 +1965,87 @@ export function DevWorkbench({
     [onSelectConnection, loadSchemaForConn],
   );
 
+  /** 打开「可视化新建表」设计器。 */
+  const handleOpenCreateTable = useCallback(
+    (conn: ConnectionSummary, database: string) => {
+      onSelectConnection(conn.id);
+      setActiveDbByConn((prev) => ({ ...prev, [conn.id]: database }));
+      setTableDesigner({ mode: "create", conn, database, structure: null });
+    },
+    [onSelectConnection],
+  );
+
+  /** 加载最新表结构并打开「编辑表结构」设计器。 */
+  const handleOpenAlterTable = useCallback(
+    async (conn: ConnectionSummary, database: string, tableName: string) => {
+      onSelectConnection(conn.id);
+      setActiveDbByConn((prev) => ({ ...prev, [conn.id]: database }));
+      try {
+        const structure = await oxiBridge.dbTableStructure(conn.id, database || null, tableName);
+        setTableDesigner({ mode: "alter", conn, database, structure });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [onSelectConnection],
+  );
+
+  /** 执行表结构设计器生成的 DDL：逐条评估风险并经风控确认弹窗后顺序执行，刷新对象树与表结构。 */
+  const handleExecuteDesignerDdl = useCallback(
+    async (
+      conn: ConnectionSummary,
+      database: string,
+      statements: string[],
+      targetTable: string,
+    ) => {
+      if (statements.length === 0) return;
+      const riskRank = { l0_read_only: 0, l1_write_change: 1, l2_destructive: 2 } as const;
+      let highestReq: RiskAssessInput | null = null;
+      let highestAssessment: Awaited<ReturnType<typeof oxiBridge.assessCommandRisk>> | null = null;
+
+      for (const stmt of statements) {
+        const req: RiskAssessInput = {
+          domain: "sql",
+          command: stmt,
+          env: conn.env,
+          targetName: conn.name,
+        };
+        const assessment = await oxiBridge.assessCommandRisk(req);
+        if (
+          !highestAssessment ||
+          riskRank[assessment.level] > riskRank[highestAssessment.level] ||
+          (assessment.requiresConfirmation && !highestAssessment.requiresConfirmation)
+        ) {
+          highestReq = req;
+          highestAssessment = assessment;
+        }
+      }
+
+      const runConfirmed = async (phrase?: string) => {
+        await executeSqlStatementsDirect(conn, statements, database, true, phrase);
+        await handleRefreshDatabaseTables(conn, database);
+        const openedTab = (tabsByConn[conn.id] ?? []).find(
+          (t): t is TableViewerTab =>
+            t.kind === "table" && t.database === database && t.tableName === targetTable,
+        );
+        if (openedTab) {
+          void loadTableStructure(conn, openedTab.id, database, targetTable);
+        }
+      };
+
+      if (highestReq && highestAssessment?.requiresConfirmation) {
+        setPendingRisk({
+          req: { ...highestReq, command: statements.join("\n") },
+          assessment: highestAssessment,
+          run: runConfirmed,
+        });
+        return;
+      }
+      await runConfirmed();
+    },
+    [handleRefreshDatabaseTables, tabsByConn, loadTableStructure],
+  );
+
   const handleCloseTab = useCallback(
     (id: string) => {
       if (!connection) return;
@@ -2534,6 +2618,7 @@ export function DevWorkbench({
                   inspectedCell={inspectedCell}
                   setInspectedCell={setInspectedCell}
                   handleStageInspectorEdit={handleStageInspectorEdit}
+                  onEditTableStructure={(c, db, tbl) => void handleOpenAlterTable(c, db, tbl)}
                 />
               ) : (
                 <>
@@ -2609,6 +2694,20 @@ export function DevWorkbench({
           }
           onRunDangerSql={handleRunSchemaDangerSql}
           onCopyText={handleCopyText}
+          onCreateTable={handleOpenCreateTable}
+          onDesignTable={handleOpenAlterTable}
+        />
+      )}
+
+      {tableDesigner && (
+        <TableDesignerModal
+          mode={tableDesigner.mode}
+          conn={tableDesigner.conn}
+          database={tableDesigner.database}
+          initialStructure={tableDesigner.structure}
+          onExecuteDdl={handleExecuteDesignerDdl}
+          onCopyText={handleCopyText}
+          onClose={() => setTableDesigner(null)}
         />
       )}
 
