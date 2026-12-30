@@ -2852,4 +2852,71 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn test_legacy_vault_schema_migration_adds_ssh_and_ssl_columns() {
+        let dir = temp_dir("legacy_mig");
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_file = dir.join("oxihelm_vault.db");
+
+        // 模拟 v0.1.8 之前的老表结构（不含 ssh_tunnel_connection_id 与 ssl_mode 两列）
+        {
+            let raw = Connection::open(&db_file).unwrap();
+            raw.execute_batch(
+                "CREATE TABLE connections (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    env TEXT NOT NULL,
+                    host TEXT NOT NULL,
+                    port INTEGER NOT NULL,
+                    username TEXT,
+                    database_name TEXT,
+                    color TEXT,
+                    notes TEXT,
+                    secret_nonce_b64 TEXT,
+                    secret_ct_b64 TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );",
+            )
+            .unwrap();
+        }
+
+        // 新版 VaultStore 打开旧库应自动完成幂等列迁移
+        let mut vault = VaultStore::open(&dir).unwrap();
+        vault.initialize("LegacyPass#123").unwrap();
+        let saved = vault
+            .save_connection(SaveConnectionInput {
+                id: None,
+                name: "迁移后云库".to_string(),
+                kind: ConnectionKind::Postgres,
+                env: EnvironmentTag::Prod,
+                host: "db.internal".to_string(),
+                port: 5432,
+                username: Some("postgres".to_string()),
+                database: Some("app".to_string()),
+                color: None,
+                notes: None,
+                ssh_tunnel_connection_id: Some("ssh-legacy-1".to_string()),
+                ssl_mode: Some(DbSslMode::VerifyCa),
+                secret_payload: None,
+            })
+            .unwrap();
+        assert_eq!(
+            saved.ssh_tunnel_connection_id.as_deref(),
+            Some("ssh-legacy-1")
+        );
+        assert_eq!(saved.ssl_mode, Some(DbSslMode::VerifyCa));
+
+        let listed = vault.list_connections().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            listed[0].ssh_tunnel_connection_id.as_deref(),
+            Some("ssh-legacy-1")
+        );
+        assert_eq!(listed[0].ssl_mode, Some(DbSslMode::VerifyCa));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

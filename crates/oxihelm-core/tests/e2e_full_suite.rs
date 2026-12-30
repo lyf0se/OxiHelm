@@ -2032,3 +2032,167 @@ async fn e2e_change_master_password_and_audit_trail() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ===========================================================================
+// 11. 真实 russh direct-tcpip 跳板机转发连库端到端测试
+// ===========================================================================
+
+#[derive(Clone)]
+struct ForwardSshServer {
+    forwarded_hits: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl russh::server::Server for ForwardSshServer {
+    type Handler = Self;
+    fn new_client(&mut self, _peer: Option<std::net::SocketAddr>) -> Self {
+        self.clone()
+    }
+}
+
+impl russh::server::Handler for ForwardSshServer {
+    type Error = russh::Error;
+
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        if user == "bastion" && password == "tunnel-pass-99" {
+            Ok(Auth::Accept)
+        } else {
+            Ok(Auth::reject())
+        }
+    }
+
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host_to_connect: &str,
+        port_to_connect: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.forwarded_hits
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let target = format!("{host_to_connect}:{port_to_connect}");
+        let Ok(mut upstream) = tokio::net::TcpStream::connect(&target).await else {
+            return Ok(());
+        };
+        reply.accept().await;
+        tokio::spawn(async move {
+            let mut ch_stream = channel.into_stream();
+            let _ = tokio::io::copy_bidirectional(&mut ch_stream, &mut upstream).await;
+        });
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn test_e2e_db_via_real_ssh_direct_tcpip_tunnel() {
+    let redis_port = spawn_mock_redis_server().await;
+    let forwarded_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+    let mut srv_cfg = russh::server::Config::default();
+    let host_key = PrivateKey::from(Ed25519Keypair::from_seed(&[33u8; 32]));
+    srv_cfg.keys.push(host_key);
+    srv_cfg.auth_rejection_time = Duration::from_millis(50);
+    let srv_cfg = Arc::new(srv_cfg);
+
+    let ssh_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ssh_port = ssh_listener.local_addr().unwrap().port();
+    let mut ssh_srv = ForwardSshServer {
+        forwarded_hits: Arc::clone(&forwarded_hits),
+    };
+    let (sh_tx, sh_rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let running = ssh_srv.run_on_socket(srv_cfg, &ssh_listener);
+        let _ = sh_tx.send(running.handle());
+        let _ = running.await;
+    });
+    let shutdown = sh_rx.await.unwrap();
+
+    let dir = unique_temp_dir("ssh_db_tunnel");
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("TunnelMaster#123").unwrap();
+
+    let bastion = core
+        .save_connection(SaveConnectionInput {
+            id: None,
+            name: "测试跳板机".to_string(),
+            kind: ConnectionKind::Ssh,
+            env: EnvironmentTag::Dev,
+            host: "127.0.0.1".to_string(),
+            port: ssh_port,
+            username: Some("bastion".to_string()),
+            database: None,
+            color: None,
+            notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
+            secret_payload: Some("tunnel-pass-99".to_string()),
+        })
+        .unwrap();
+
+    let tunneled_redis = core
+        .save_connection(SaveConnectionInput {
+            id: None,
+            name: "内网 Redis（走跳板机）".to_string(),
+            kind: ConnectionKind::Redis,
+            env: EnvironmentTag::Dev,
+            host: "127.0.0.1".to_string(),
+            port: redis_port,
+            username: None,
+            database: Some("0".to_string()),
+            color: None,
+            notes: None,
+            ssh_tunnel_connection_id: Some(bastion.id.clone()),
+            ssl_mode: Some(oxihelm_types::DbSslMode::Disabled),
+            secret_payload: None,
+        })
+        .unwrap();
+
+    // 1. 正式连接通过 SSH direct-tcpip 隧道探测成功
+    let test_res = core.db_test_connection(&tunneled_redis.id).await.unwrap();
+    assert!(test_res.ok);
+    assert_eq!(test_res.server_version, "7.4.2");
+    assert!(
+        forwarded_hits.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+        "数据库流量必须经过真实 SSH direct-tcpip 隧道转发"
+    );
+
+    // 2. 通过 SSH 跳板机真实扫描 Redis 键空间
+    let keys = core
+        .redis_scan_keys(RedisScanInput {
+            connection_id: tunneled_redis.id.clone(),
+            pattern: "*".to_string(),
+            count: 20,
+            db: Some(0),
+        })
+        .await
+        .unwrap();
+    assert!(keys.iter().any(|k| k.key == "user:1"));
+
+    // 3. 新建草稿探测模式同样支持 SSH 跳板机隧道
+    let draft_res = core
+        .test_connection_draft(SaveConnectionInput {
+            id: None,
+            name: "草稿 Redis".to_string(),
+            kind: ConnectionKind::Redis,
+            env: EnvironmentTag::Dev,
+            host: "127.0.0.1".to_string(),
+            port: redis_port,
+            username: None,
+            database: Some("0".to_string()),
+            color: None,
+            notes: None,
+            ssh_tunnel_connection_id: Some(bastion.id.clone()),
+            ssl_mode: Some(oxihelm_types::DbSslMode::Disabled),
+            secret_payload: None,
+        })
+        .await
+        .unwrap();
+    assert!(draft_res.ok);
+    assert_eq!(draft_res.server_version, "7.4.2");
+
+    core.vault_lock().unwrap();
+    shutdown.shutdown("test done".to_string());
+    let _ = std::fs::remove_dir_all(&dir);
+}
