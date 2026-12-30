@@ -11,6 +11,9 @@ dist/
 **/dist/
 .vite/
 *.tsbuildinfo
+coverage/
+**/coverage/
+lcov.info
 
 # Tauri 构建产物与生成文件
 apps/src-tauri/target/

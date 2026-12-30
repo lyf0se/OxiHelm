@@ -11,6 +11,7 @@
     "typecheck": "pnpm --filter @oxihelm/desktop typecheck",
     "lint": "pnpm --filter @oxihelm/desktop lint",
     "test": "pnpm --filter @oxihelm/desktop test",
+    "test:coverage": "pnpm --filter @oxihelm/desktop test:coverage",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
@@ -18,6 +19,7 @@
     "rust:fmt": "cargo fmt --all -- --check",
     "rust:clippy": "cargo clippy --workspace --all-targets -- -D warnings",
     "rust:test": "cargo test --workspace --exclude oxihelm-desktop",
+    "rust:coverage": "cargo llvm-cov --workspace --exclude oxihelm-desktop --summary-only",
     "cli:build": "cargo build --release -p oxihelm-cli",
     "mcp:build": "cargo build --release -p oxihelm-mcp",
     "check:all": "pnpm rust:fmt && pnpm rust:clippy && pnpm rust:test && pnpm test && pnpm build"

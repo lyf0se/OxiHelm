@@ -18,5 +18,17 @@ export default defineConfig({
     css: false,
     // 端到端集成用例包含多轮用户交互，放宽单测超时避免 CI 2 核环境偶发 5s 超时
     testTimeout: 15000,
+    coverage: {
+      provider: "v8",
+      reporter: ["text", "html", "json-summary"],
+      reportsDirectory: "./coverage",
+      include: ["src/**/*.{ts,tsx}"],
+      exclude: [
+        "src/__tests__/**",
+        "src/**/*.test.{ts,tsx}",
+        "src/vite-env.d.ts",
+        "src/types/**",
+      ],
+    },
   },
 });
