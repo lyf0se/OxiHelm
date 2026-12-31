@@ -37,19 +37,19 @@ describe("P0-12 只读连接 UI 端到端", () => {
     await unlockFreshApp(user);
 
     await clickTopNav(user, "开发");
-    await user.click((await screen.findAllByText("只读SQLite"))[0]);
+    await user.click((await screen.findAllByText("只读SQLite", {}, { timeout: 10000 }))[0]);
     await user.click(screen.getByRole("button", { name: "测试连接" }));
 
-    expect(await screen.findByText(/只读连接「只读SQLite」已启用/)).toBeInTheDocument();
+    expect(await screen.findByText(/只读连接「只读SQLite」已启用/, {}, { timeout: 10000 })).toBeInTheDocument();
 
     // SQL 编辑器工具栏的「导入 SQL」写入口在只读连接下禁用并附 Tooltip
-    const importSqlBtn = await screen.findByRole("button", { name: "导入 SQL" });
+    const importSqlBtn = await screen.findByRole("button", { name: "导入 SQL" }, { timeout: 10000 });
     expect(importSqlBtn).toBeDisabled();
     expect(importSqlBtn).toHaveAttribute("title", expect.stringContaining("只读模式"));
 
-    const tableBtn = await screen.findByRole("button", { name: "users" });
+    const tableBtn = await screen.findByRole("button", { name: "users" }, { timeout: 10000 });
     await user.click(tableBtn);
-    expect(await screen.findByText("mars")).toBeInTheDocument();
+    expect(await screen.findByText("mars", {}, { timeout: 10000 })).toBeInTheDocument();
 
     const addBtn = screen.getByRole("button", { name: "新增行" });
     expect(addBtn).toBeDisabled();
@@ -65,4 +65,4 @@ describe("P0-12 只读连接 UI 端到端", () => {
     expect(screen.getByRole("button", { name: "新建查询" })).not.toBeDisabled();
     expect(screen.getByRole("button", { name: "CSV" })).not.toBeDisabled();
   });
-});
+}, 30000);

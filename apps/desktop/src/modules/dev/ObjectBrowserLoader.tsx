@@ -82,62 +82,72 @@ export function ObjectBrowserLoader({
   onCopyText,
   onOpenTable,
 }: ObjectBrowserLoaderProps) {
-  const effectiveDb =
+  const requestedDb =
     database.trim() ||
     (connection.database ?? "").trim() ||
     (connection.kind === "sqlite" ? "main" : "");
-  const [node, setNode] = useState<DbDatabaseNode | null>(schema ?? null);
+  const initialNode =
+    schema && (!requestedDb || schema.name === requestedDb) ? schema : null;
+  const [node, setNode] = useState<DbDatabaseNode | null>(initialNode);
   const [structures, setStructures] = useState<DbTableStructure[]>([]);
   const [failures, setFailures] = useState<StructureLoadFailure[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const disposedRef = useRef(false);
+  const requestSeqRef = useRef(0);
 
   const loadAll = useCallback(async () => {
-    disposedRef.current = false;
+    // 每次请求独占序号：旧请求完成后发现序号已过期即丢弃结果，避免覆盖新库数据
+    const seq = ++requestSeqRef.current;
+    const isStale = () => requestSeqRef.current !== seq;
     setLoading(true);
     setError(null);
     try {
-      let dbNode: DbDatabaseNode | null = schema ?? null;
+      let dbNode: DbDatabaseNode | null =
+        schema && (!requestedDb || schema.name === requestedDb) ? schema : null;
       if (!dbNode) {
         const tree: DbSchemaTree = await oxiBridge.dbSchemaTree(connection.id);
-        dbNode =
-          tree.databases.find((d) => d.name === effectiveDb) ??
-          tree.databases.find((d) => d.name === (connection.database ?? "")) ??
-          tree.databases[0] ??
-          { name: effectiveDb || "main", tables: [] };
+        if (isStale()) return;
+        const exact = requestedDb
+          ? tree.databases.find((d) => d.name === requestedDb)
+          : tree.databases[0];
+        // 目标库不在 schema 树中时不得回退到无关库节点：以目标库名占位，待按库补载
+        dbNode = exact ?? { name: requestedDb, tables: [] };
       }
-      const dbName = effectiveDb || dbNode.name;
+      let dbName = requestedDb || dbNode.name;
       if ((dbNode.tables ?? []).length === 0 && (dbNode.objects ?? []).length === 0) {
         const hydrated = await oxiBridge.dbListDatabaseObjects(connection.id, dbName);
+        if (isStale()) return;
+        const hydratedName = (hydrated.name ?? "").trim();
+        // 以补载结果更新节点名，保证后续结构 database 与节点 name 一致、不被 collectObjects 过滤掉
         dbNode = {
           ...dbNode,
+          name: hydratedName || dbNode.name || dbName,
           tables: hydrated.tables ?? [],
           objects: hydrated.objects ?? [],
         };
+        dbName = dbNode.name;
       }
+      const resolvedDb = dbNode.name || dbName;
       const targets = collectStructureTargets(dbNode);
       const loaded =
         targets.length > 0
-          ? await loadObjectStructures(connection.id, dbName, targets)
+          ? await loadObjectStructures(connection.id, resolvedDb, targets)
           : { structures: [], failures: [] };
-      if (disposedRef.current) return;
+      if (isStale()) return;
       setNode(dbNode);
       setStructures(loaded.structures);
       setFailures(loaded.failures);
     } catch (err) {
-      if (!disposedRef.current) {
-        setError(err instanceof Error ? err.message : String(err));
-      }
+      if (!isStale()) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (!disposedRef.current) setLoading(false);
+      if (!isStale()) setLoading(false);
     }
-  }, [connection.id, connection.database, effectiveDb, schema]);
+  }, [connection.id, connection.database, connection.kind, requestedDb, schema]);
 
   useEffect(() => {
     void loadAll();
     return () => {
-      disposedRef.current = true;
+      requestSeqRef.current += 1;
     };
   }, [loadAll]);
 
@@ -188,7 +198,7 @@ export function ObjectBrowserLoader({
   return (
     <ObjectBrowserModal
       connName={connection.name}
-      database={effectiveDb || node.name}
+      database={node.name || requestedDb}
       schema={node}
       structures={structures}
       structureErrors={failures}

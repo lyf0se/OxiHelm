@@ -299,3 +299,27 @@ async fn test_oracle_adapter_detection_streams_past_initial_100_rows() {
     assert_eq!(sink.rows.len(), 150);
     assert_eq!(cursor.fetch_sizes.len(), 2, "首批后必须继续 fetch_more");
 }
+
+#[test]
+fn sqlserver_binary_cells_are_tagged_for_lossless_placeholder_detection() {
+    use crate::sqlserver::tds_column_to_json;
+    use serde_json::json;
+    use tiberius::ColumnData;
+
+    // 空二进制 / ≤32 字节小二进制 / >32 字节截断二进制都必须带 (N B) 标注
+    assert_eq!(
+        tds_column_to_json(&ColumnData::Binary(Some(Vec::new().into()))),
+        json!("0x (0 B)")
+    );
+    assert_eq!(
+        tds_column_to_json(&ColumnData::Binary(Some(
+            vec![0xDE, 0xAD, 0xBE, 0xEF].into()
+        ))),
+        json!("0xDEADBEEF (4 B)")
+    );
+    let big = vec![0xABu8; 40];
+    let rendered = tds_column_to_json(&ColumnData::Binary(Some(big.into())));
+    let text = rendered.as_str().unwrap();
+    assert!(text.starts_with("0xABAB"), "{text}");
+    assert!(text.ends_with("... (40 B)"), "{text}");
+}

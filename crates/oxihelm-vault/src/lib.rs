@@ -1861,12 +1861,15 @@ impl VaultStore {
         }
 
         let re_tls_keys = tls_key::prepare_reencrypt_tls_keys(&self.conn, &current_key, &new_key)?;
+        let re_sealed =
+            config_seal::prepare_reencrypt_sealed_configs(&self.conn, &current_key, &new_key)?;
 
         let tx = self
             .conn
             .transaction()
             .map_err(|e| OxiError::Storage(format!("开启主密码轮换事务失败: {e}")))?;
         tls_key::apply_reencrypt_tls_keys(&tx, re_tls_keys)?;
+        config_seal::apply_reencrypt_sealed_configs(&tx, re_sealed)?;
 
         tx.execute(
             "UPDATE vault_meta SET salt_b64 = ?1, verifier_nonce_b64 = ?2, verifier_ct_b64 = ?3 WHERE id = 1",

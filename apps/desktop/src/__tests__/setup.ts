@@ -1,5 +1,10 @@
 import "@testing-library/jest-dom/vitest";
+import { configure } from "@testing-library/react";
 import { vi } from "vitest";
+
+// 并行跑全量用例时事件循环/渲染明显变慢：放宽 findBy/waitFor 的默认 1000ms 异步等待上限，
+// 避免新增用例在负载下出现假失败（仍受单测 15s 总超时约束）。
+configure({ asyncUtilTimeout: 5000 });
 
 // jsdom 缺少 ResizeObserver，补齐轻量占位实现
 if (typeof globalThis.ResizeObserver === "undefined") {

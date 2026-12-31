@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use oxihelm_ai::{
     chat_completion, chat_completion_stream, generate_ai_test_cases, test_provider_connection,
@@ -13,6 +14,9 @@ use oxihelm_ops::{SshSessionManager, TunnelManager, WebMonitorManager};
 use oxihelm_runtime::{RuntimeServiceManager, SoftwareInstallManager};
 use oxihelm_test::MitmProxyManager;
 mod backup_scheduler;
+#[cfg(test)]
+#[path = "tests/backup_scheduler_tests.rs"]
+mod backup_scheduler_tests;
 mod db_io;
 mod excel_admin;
 #[cfg(test)]
@@ -104,6 +108,7 @@ pub struct OxiHelmCore {
     software_installer: SoftwareInstallManager,
     web_monitor: WebMonitorManager,
     tunnel_manager: TunnelManager,
+    pub(crate) backup_failure_cooldowns: Mutex<HashMap<String, Instant>>,
 }
 
 impl OxiHelmCore {
@@ -129,6 +134,7 @@ impl OxiHelmCore {
             software_installer: SoftwareInstallManager::new(),
             web_monitor: WebMonitorManager::new(dir_buf.clone()),
             tunnel_manager: TunnelManager::new(dir_buf),
+            backup_failure_cooldowns: Mutex::new(HashMap::new()),
         })
     }
 
@@ -227,19 +233,14 @@ impl OxiHelmCore {
 
     /// 原子轮换保险库主密码（事务性重加密全部凭证，绝不记录密码明文）。
     pub fn vault_change_password(&self, input: VaultChangePasswordInput) -> OxiResult<VaultStatus> {
-        // 备份任务清单由保险库主密钥密封：轮换前先解出明文，轮换成功后再用新主密钥重新密封，
-        // 避免主密码轮换后清单永久无法解密。读取失败时在轮换前直接返回，防止丢失任务配置。
-        let jobs_path = self.backup_jobs_path()?;
-        let jobs_snapshot = if jobs_path.is_file() {
-            let store = self.read_backup_store(&jobs_path)?;
-            Some((jobs_path, store))
-        } else {
-            None
-        };
+        // 先把旧版独立清单文件迁移进保险库，使其随本次轮换事务原子重加密
+        self.migrate_legacy_backup_file()?;
         let mut guard = self
             .vault
             .lock()
             .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
+        // 备份任务清单已迁入保险库 SQLite `sealed_configs` 表，随本次轮换事务原子重加密：
+        // 任一环节失败都会回滚，不会出现“密码已换但清单仍用旧密钥”的半成功状态。
         let status = guard.change_master_password(&input.old_password, &input.new_password)?;
         let _ = guard.append_audit_log(
             "vault",
@@ -249,10 +250,6 @@ impl OxiHelmCore {
             true,
             "主密码已原子轮换并完成全表重加密",
         );
-        drop(guard);
-        if let Some((path, store)) = jobs_snapshot {
-            self.write_backup_store(&path, &store)?;
-        }
         Ok(status)
     }
 

@@ -1,22 +1,26 @@
-//! SQL Server `simple_query` 流式结果读取辅助（独立小模块，避免撑大 `sqlserver.rs` 与 `sqlserver_result.rs`）。
+//! SQL Server 单次 TDS 请求的完整 token 流读取（独立小模块，避免撑大 `sqlserver.rs`）。
+//!
+//! 通过 `Client::query`（RPC `sp_executesql`）一次性执行整段批处理，并在同一 token 流中
+//! 按序消费 `Metadata` / `Row` / `RowsAffected`：不拆段、不重放，完整保留 T-SQL 批次作用域
+//! （`SCOPE_IDENTITY()`、变量、临时表、TRY/CATCH 均在同一次请求内生效）。
 
 use futures_util::TryStreamExt;
 use oxihelm_types::{OxiError, OxiResult};
 use tiberius::QueryItem;
 
 use crate::sqlserver::{row_to_json_vec, MssqlClient};
-use crate::sqlserver_result::{normalize_mssql_columns, MssqlResultCollector};
+use crate::sqlserver_result::{normalize_mssql_columns, MssqlResultTracker};
 
-/// 在已建立的连接上流式执行一条可能返回结果集的 T-SQL，并把每个结果集喂给归集器（新元数据重置边界）。
-pub(crate) async fn stream_mssql_query(
+/// 执行整段 T-SQL 并归集结果集与受影响行数。
+pub(crate) async fn run_mssql_batch(
     client: &mut MssqlClient,
     sql: &str,
-    collector: &mut MssqlResultCollector,
-) -> OxiResult<()> {
+) -> OxiResult<(Vec<String>, Vec<Vec<serde_json::Value>>, bool, u64)> {
     let mut stream = client
-        .simple_query(sql)
+        .query(sql, &[])
         .await
         .map_err(|e| OxiError::Execution(format!("SQL Server 执行失败: {e}")))?;
+    let mut tracker = MssqlResultTracker::new(sql);
     while let Some(item) = stream
         .try_next()
         .await
@@ -29,10 +33,11 @@ pub(crate) async fn stream_mssql_query(
                     .iter()
                     .map(|c| c.name().to_string())
                     .collect();
-                collector.start_result_set(normalize_mssql_columns(&raw));
+                tracker.on_metadata(normalize_mssql_columns(&raw));
             }
-            QueryItem::Row(row) => collector.push_row(row_to_json_vec(row)),
+            QueryItem::Row(row) => tracker.on_row(row_to_json_vec(row)),
+            QueryItem::RowsAffected(rows) => tracker.on_rows_affected(rows),
         }
     }
-    Ok(())
+    Ok(tracker.finish())
 }

@@ -20,9 +20,7 @@ use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
 use crate::diagnostics::SLOW_QUERY_THRESHOLD_SECS;
-use crate::sqlserver_result::{
-    plan_mssql_batch, MssqlBatchPlan, MssqlResultCollector, MAX_PREVIEW_ROWS,
-};
+use crate::sqlserver_result::MAX_PREVIEW_ROWS;
 pub(crate) type MssqlClient = Client<Compat<TcpStream>>;
 /// 默认建连超时时间。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -171,11 +169,9 @@ pub(crate) fn tds_column_to_json(data: &ColumnData<'_>) -> JsonValue {
                 .iter()
                 .map(|b| format!("{b:02X}"))
                 .collect();
-            if bytes.len() > preview_len {
-                JsonValue::String(format!("0x{hex}... ({} B)", bytes.len()))
-            } else {
-                JsonValue::String(format!("0x{hex}"))
-            }
+            // 所有二进制（含空值与 ≤32 字节小值）统一带 `(N B)` 标注，前端可无歧义识别为二进制占位符
+            let ellipsis = if bytes.len() > preview_len { "..." } else { "" };
+            JsonValue::String(format!("0x{hex}{ellipsis} ({} B)", bytes.len()))
         }
         ColumnData::Numeric(Some(num)) => JsonValue::String(num.to_string()),
         ColumnData::Xml(Some(xml)) => JsonValue::String(xml.to_string()),
@@ -704,42 +700,10 @@ pub async fn execute_query_cancellable(
         crate::query_cancel::QueryCancelGuard::none()
     };
 
-    let mut collector = MssqlResultCollector::default();
-    let mut affected_rows: u64 = 0;
-    match plan_mssql_batch(trimmed) {
-        MssqlBatchPlan::ExecuteWhole => {
-            let res = client
-                .execute(trimmed, &[])
-                .await
-                .map_err(|e| OxiError::Execution(format!("SQL Server 执行失败: {e}")))?;
-            affected_rows = res.total();
-        }
-        MssqlBatchPlan::QueryWhole => {
-            crate::sqlserver_stream::stream_mssql_query(&mut client, trimmed, &mut collector)
-                .await?;
-        }
-        MssqlBatchPlan::SplitMixed(segments) => {
-            for seg in segments {
-                if seg.returns_rows {
-                    crate::sqlserver_stream::stream_mssql_query(
-                        &mut client,
-                        &seg.sql,
-                        &mut collector,
-                    )
-                    .await?;
-                } else {
-                    let res = client
-                        .execute(seg.sql.as_str(), &[])
-                        .await
-                        .map_err(|e| OxiError::Execution(format!("SQL Server 执行失败: {e}")))?;
-                    affected_rows = affected_rows.saturating_add(res.total());
-                }
-            }
-        }
-    }
+    let (columns, rows, truncated, affected_rows) =
+        crate::sqlserver_stream::run_mssql_batch(&mut client, trimmed).await?;
 
     let elapsed_ms = start.elapsed().as_millis() as u64;
-    let (columns, rows, truncated) = collector.finish();
     if columns.is_empty() {
         return Ok(DbQueryResult {
             columns: vec![],

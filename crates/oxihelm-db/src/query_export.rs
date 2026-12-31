@@ -314,6 +314,7 @@ async fn stream_mssql_export<S: ExportSink>(
                     }
                 }
             }
+            tiberius::QueryItem::RowsAffected(_) => {}
             tiberius::QueryItem::Row(row) => {
                 if !columns_emitted {
                     if columns.is_empty() {

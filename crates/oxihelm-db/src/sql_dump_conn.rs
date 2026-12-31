@@ -246,6 +246,7 @@ impl DumpConn {
                                     .collect();
                             }
                         }
+                        tiberius::QueryItem::RowsAffected(_) => {}
                         tiberius::QueryItem::Row(row) => {
                             let vals: Vec<DumpCell> = row
                                 .into_iter()

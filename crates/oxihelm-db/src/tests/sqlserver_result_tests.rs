@@ -1,0 +1,258 @@
+//! SQL Server 结果集与受影响行数归集回归测试（位于 tests/ 目录，避免撑大源码模块行数）。
+
+use crate::sqlserver_result::*;
+use serde_json::json;
+use serde_json::Value as JsonValue;
+
+enum Event {
+    Meta(&'static [&'static str]),
+    Row(Vec<JsonValue>),
+    Done(u64),
+}
+
+fn run_tracker(sql: &str, events: &[Event]) -> (Vec<String>, Vec<Vec<JsonValue>>, u64) {
+    let mut tracker = MssqlResultTracker::new(sql);
+    for ev in events {
+        match ev {
+            Event::Meta(cols) => tracker.on_metadata(cols.iter().map(|s| s.to_string()).collect()),
+            Event::Row(vals) => tracker.on_row(vals.clone()),
+            Event::Done(n) => tracker.on_rows_affected(*n),
+        }
+    }
+    let (cols, rows, _truncated, affected) = tracker.finish();
+    (cols, rows, affected)
+}
+
+#[test]
+fn collector_resets_boundary_on_each_result_set_without_mixing_columns() {
+    let mut c = MssqlResultCollector::default();
+    c.start_result_set(vec!["id".into(), "name".into()]);
+    c.push_row(vec![json!(1), json!("alice")]);
+    c.start_result_set(normalize_mssql_columns(&["total".into(), "".into()]));
+    assert_eq!(c.finish().0, vec!["total".to_string(), "col_2".to_string()]);
+
+    let mut c = MssqlResultCollector::default();
+    c.start_result_set(vec!["id".into()]);
+    c.push_row(vec![json!(1)]);
+    c.start_result_set(vec!["code".into(), "label".into()]);
+    c.push_row(vec![json!("A"), json!("甲")]);
+    let (cols, rows, truncated) = c.finish();
+    assert_eq!(cols, vec!["code".to_string(), "label".to_string()]);
+    assert_eq!(rows, vec![vec![json!("A"), json!("甲")]]);
+    assert!(!truncated);
+}
+
+#[test]
+fn collector_marks_truncated_after_preview_limit() {
+    let mut c = MssqlResultCollector::default();
+    c.start_result_set(vec!["n".into()]);
+    for i in 0..(MAX_PREVIEW_ROWS + 5) {
+        c.push_row(vec![json!(i)]);
+    }
+    let (_, rows, truncated) = c.finish();
+    assert_eq!(rows.len(), MAX_PREVIEW_ROWS);
+    assert!(truncated);
+}
+
+#[test]
+fn row_statement_kinds_distinguishes_select_output_dml_and_column_named_output() {
+    let cases: &[(&str, &[RowStmtKind])] = &[
+            ("SELECT 1", &[RowStmtKind::RowQuery]),
+            (
+                "WITH c AS (SELECT 1 AS a) SELECT * FROM c",
+                &[RowStmtKind::RowQuery],
+            ),
+            ("WITH c AS (SELECT 1 AS a) INSERT INTO t SELECT a FROM c", &[]),
+            (
+                "WITH c AS (SELECT 1 AS a) INSERT INTO t SELECT a FROM c\nSELECT * FROM t",
+                &[RowStmtKind::RowQuery],
+            ),
+            ("INSERT INTO t VALUES (1)", &[]),
+            ("INSERT INTO t (output) VALUES (1)", &[]),
+            (
+                "INSERT INTO t VALUES (1)\nSELECT * FROM t",
+                &[RowStmtKind::RowQuery],
+            ),
+            (
+                "INSERT INTO t VALUES (1); SELECT SCOPE_IDENTITY()",
+                &[RowStmtKind::RowQuery],
+            ),
+            (
+                "UPDATE t SET a = 1\nSELECT * FROM t",
+                &[RowStmtKind::RowQuery],
+            ),
+            (
+                "UPDATE t SET output = 1 WHERE output IN (1, 2) AND output LIKE 'a%'",
+                &[],
+            ),
+            (
+                "DELETE FROM t WHERE output IN (1) OR output LIKE 'x'",
+                &[],
+            ),
+            (
+                "INSERT INTO t OUTPUT inserted.id VALUES (1)",
+                &[RowStmtKind::OutputDml],
+            ),
+            (
+                "UPDATE t SET a = 1 OUTPUT inserted.* WHERE id = 1",
+                &[RowStmtKind::OutputDml],
+            ),
+            (
+                "DELETE FROM t OUTPUT deleted.id WHERE id = 1",
+                &[RowStmtKind::OutputDml],
+            ),
+            (
+                "WITH c AS (SELECT 1 AS a) INSERT INTO t OUTPUT inserted.id SELECT a FROM c",
+                &[RowStmtKind::OutputDml],
+            ),
+            ("SELECT 1 UNION SELECT 2", &[RowStmtKind::RowQuery]),
+            ("EXEC sp_who", &[RowStmtKind::RowQuery]),
+            ("sp_who", &[RowStmtKind::RowQuery]),
+            ("dbo.usp_report", &[RowStmtKind::RowQuery]),
+            (
+                "SELECT 1; INSERT INTO t VALUES (1); SELECT 2",
+                &[RowStmtKind::RowQuery, RowStmtKind::RowQuery],
+            ),
+            (
+                "BEGIN TRY INSERT INTO t VALUES (1); SELECT * FROM t END TRY BEGIN CATCH SELECT 2 END CATCH",
+                &[RowStmtKind::RowQuery, RowStmtKind::RowQuery],
+            ),
+        ];
+    for (sql, expected) in cases {
+        assert_eq!(row_statement_kinds(sql), *expected, "SQL: {sql}");
+    }
+}
+
+#[test]
+fn tracker_collects_rows_and_affected_rows_from_single_token_stream() {
+    // INSERT ...; SELECT SCOPE_IDENTITY()：同一 token 流同时拿到受影响行数与查询结果
+    let (cols, rows, affected) = run_tracker(
+        "INSERT INTO t VALUES (1); SELECT SCOPE_IDENTITY()",
+        &[
+            Event::Done(1),
+            Event::Meta(&["id"]),
+            Event::Row(vec![json!(42)]),
+            Event::Done(1),
+        ],
+    );
+    assert_eq!(affected, 1);
+    assert_eq!(cols, vec!["id".to_string()]);
+    assert_eq!(rows, vec![vec![json!(42)]]);
+
+    // 无分号写读：INSERT 的 Done 无元数据直接累计；随后的 SELECT Done 行数忽略
+    let (_, rows, affected) = run_tracker(
+        "INSERT INTO t VALUES (1)\nSELECT * FROM t",
+        &[
+            Event::Done(1),
+            Event::Meta(&["id"]),
+            Event::Row(vec![json!(1)]),
+            Event::Done(1),
+        ],
+    );
+    assert_eq!(affected, 1);
+    assert_eq!(rows.len(), 1);
+
+    // CTE 写入后无分号 SELECT
+    let (_, rows, affected) = run_tracker(
+        "WITH c AS (SELECT 1 AS a) INSERT INTO t SELECT a FROM c\nSELECT * FROM t",
+        &[
+            Event::Done(1),
+            Event::Meta(&["a"]),
+            Event::Row(vec![json!(1)]),
+            Event::Done(1),
+        ],
+    );
+    assert_eq!(affected, 1);
+    assert_eq!(rows.len(), 1);
+
+    // TRY/CATCH 写读：写语句 Done 累计、读语句 Done 忽略
+    let (_, rows, affected) = run_tracker(
+            "BEGIN TRY INSERT INTO t VALUES (1); SELECT * FROM t END TRY BEGIN CATCH SELECT 2 END CATCH",
+            &[
+                Event::Done(1),
+                Event::Meta(&["id"]),
+                Event::Row(vec![json!(1)]),
+                Event::Done(1),
+            ],
+        );
+    assert_eq!(affected, 1);
+    assert_eq!(rows.len(), 1);
+
+    // INSERT ... OUTPUT：同一 token 流既保留 OUTPUT 行，又累计受影响行数
+    let (cols, rows, affected) = run_tracker(
+        "INSERT INTO t OUTPUT inserted.id VALUES (1)",
+        &[
+            Event::Meta(&["id"]),
+            Event::Row(vec![json!(7)]),
+            Event::Done(1),
+        ],
+    );
+    assert_eq!(cols, vec!["id".to_string()]);
+    assert_eq!(rows, vec![vec![json!(7)]]);
+    assert_eq!(affected, 1);
+}
+
+#[test]
+fn tracker_handles_pure_select_writes_and_bare_proc_calls() {
+    // 纯 SELECT：Done 行数等于返回行数，不得计入受影响行数
+    let (_, rows, affected) = run_tracker(
+        "SELECT 1",
+        &[
+            Event::Meta(&["x"]),
+            Event::Row(vec![json!(1)]),
+            Event::Done(1),
+        ],
+    );
+    assert_eq!(affected, 0);
+    assert_eq!(rows.len(), 1);
+
+    // 列名为 output 的纯写：无元数据 → Done 行数全部累计
+    let (_, _, affected) = run_tracker(
+        "INSERT INTO t (output) VALUES (1); UPDATE t SET output = 2 WHERE output IN (1)",
+        &[Event::Done(1), Event::Done(1)],
+    );
+    assert_eq!(affected, 2);
+
+    // 裸存储过程调用返回结果集：行保留、受影响行数保持 0
+    for sql in ["sp_who", "dbo.usp_report"] {
+        let (_, rows, affected) = run_tracker(
+            sql,
+            &[
+                Event::Meta(&["spid"]),
+                Event::Row(vec![json!(52)]),
+                Event::Row(vec![json!(53)]),
+                Event::Done(2),
+            ],
+        );
+        assert_eq!(affected, 0, "SQL: {sql}");
+        assert_eq!(rows.len(), 2, "SQL: {sql}");
+    }
+
+    // 多结果集 SELECT：两个 Done 行数均忽略
+    let (cols, rows, affected) = run_tracker(
+        "SELECT 1; SELECT 2",
+        &[
+            Event::Meta(&["a"]),
+            Event::Row(vec![json!(1)]),
+            Event::Done(1),
+            Event::Meta(&["b"]),
+            Event::Row(vec![json!(2)]),
+            Event::Done(1),
+        ],
+    );
+    assert_eq!(cols, vec!["b".to_string()]);
+    assert_eq!(rows, vec![vec![json!(2)]]);
+    assert_eq!(affected, 0);
+}
+
+#[test]
+fn export_metadata_boundary_rejects_second_result_set_after_columns_emitted() {
+    assert_eq!(
+        mssql_export_on_metadata(false),
+        MssqlExportMetadataAction::ReplaceColumns
+    );
+    assert_eq!(
+        mssql_export_on_metadata(true),
+        MssqlExportMetadataAction::RejectMultiResult
+    );
+}

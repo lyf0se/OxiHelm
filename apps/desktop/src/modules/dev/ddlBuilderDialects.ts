@@ -294,7 +294,9 @@ export function buildModifyColumnStatements(
 
   if (kind === "sqlite") {
     warnings.push(
-      `SQLite 原生 ALTER TABLE 不支持原地修改列「${nextName}」的类型/可空/默认值，已自动跳过该列修改。`,
+      blockingWarning(
+        `SQLite 原生 ALTER TABLE 不支持原地修改列「${nextName}」的类型/可空/默认值，已自动跳过该列修改；请重建表以完成该变更。`,
+      ),
     );
     return [];
   }

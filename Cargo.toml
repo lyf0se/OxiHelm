@@ -105,3 +105,6 @@ panic = "abort"
 strip = true
 lto = "thin"
 opt-level = "s"
+
+[patch.crates-io]
+tiberius = { path = "vendor/tiberius" }

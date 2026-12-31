@@ -205,6 +205,38 @@ describe("ddlBuilder 多方言建表与改表 DDL 引擎", () => {
     expect(out.statements).toHaveLength(0);
     expect(out.warnings).toHaveLength(1);
     expect(out.warnings[0]).toContain("SQLite 原生 ALTER TABLE 不支持原地修改列");
+    // P2 复审：SQLite 不支持原地改列必须是【阻断】级警告，避免与其他加列操作同批时执行部分 DDL
+    expect(hasBlockingDdlWarning(out.warnings)).toBe(true);
+  });
+
+  it("P2 SQLite 改列与新增列同批时仍整体阻断保存（不得执行部分 DDL 留下半成品结构）", () => {
+    const orig: DbTableStructure = {
+      database: "main",
+      table: "items",
+      columns: [
+        { name: "title", dataType: "TEXT", nullable: true, isPrimaryKey: false, defaultValue: null, extra: null, comment: null },
+      ],
+      indexes: [],
+      foreignKeys: [],
+      ddl: null,
+    };
+    const draft = structureToDesignerDraft(orig);
+    draft.columns[0] = { ...draft.columns[0], nullable: false };
+    draft.columns.push({
+      id: "new-1",
+      name: "note",
+      dataType: "TEXT",
+      nullable: true,
+      isPrimaryKey: false,
+      autoIncrement: false,
+      defaultValue: "",
+      comment: "",
+    });
+    const out = buildAlterTableDdl("sqlite", "main", "items", orig, draft.columns, draft.indexes);
+    // 新增列语句虽然生成，但改列被阻断 → 整个变更必须被阻断保存
+    expect(out.statements.some((s) => s.includes("ADD COLUMN"))).toBe(true);
+    expect(out.warnings.some((w) => w.includes("SQLite 原生 ALTER TABLE 不支持原地修改列"))).toBe(true);
+    expect(hasBlockingDdlWarning(out.warnings)).toBe(true);
   });
 
   it("多方言生成外键 ALTER TABLE ADD CONSTRAINT 与 DROP 语句", () => {

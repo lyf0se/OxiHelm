@@ -1,13 +1,14 @@
-//! SQL Server 结果集归集与批处理路由（独立模块，避免撑大 `sqlserver.rs`）。
+//! SQL Server 结果集与受影响行数归集（独立模块，避免撑大 `sqlserver.rs`）。
 //!
 //! - `MssqlResultCollector` 以每次 `QueryItem::Metadata` 为新结果集边界重置列名/行缓冲，
 //!   避免多语句返回多个结果集时把后续结果集的行混进首结果集表头；
-//! - `plan_mssql_batch` 使用 T-SQL 词法分析（字符串 / 注释 / 引号 / 方括号 / 括号深度）规划执行方式：
-//!   * 纯写/DDL（含 CTE 写入、`OUTPUT` 列写入）整批走 `Client::execute` 拿准确 `affected_rows`；
-//!   * 含结果集的批整批走 `simple_query` 流式读取（含 `INSERT ... SELECT`、`BEGIN TRY SELECT`、
-//!     无分号 `UPDATE ... SELECT` 等）；
-//!   * 顶层分号分隔且各段均为独立简单语句的写读混合批拆段执行：写段 `execute` 累计受影响行数、
-//!     读段 `simple_query` 取结果集（同一连接内顺序执行，保持会话上下文）。
+//! - `MssqlResultTracker` 消费同一次 TDS token 流（Metadata / Row / RowsAffected）：
+//!   不使用任何拆段重放，完整保留 T-SQL 批次作用域（`SCOPE_IDENTITY()`、变量、临时表、TRY/CATCH）；
+//!   - 无结果集的 Done 行数一律计为受影响行数（纯写 / DDL / 列名为 output 的写入）；
+//!   - 带结果集的 Done 行数通过 SQL 语句序列判定：`SELECT` 等查询行数不计入受影响行数，
+//!     `INSERT/UPDATE/DELETE/MERGE ... OUTPUT` 的行数同时计为受影响行数。
+
+use std::collections::VecDeque;
 
 use serde_json::Value as JsonValue;
 
@@ -59,38 +60,27 @@ pub(crate) fn normalize_mssql_columns(raw: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// 批处理执行方式规划结果。
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum MssqlBatchPlan {
-    /// 整批只有写入 / DDL：整批走 `Client::execute`，累计 `affected_rows`。
-    ExecuteWhole,
-    /// 可能返回结果集且无法安全拆分：整批走 `simple_query` 流式读取。
-    QueryWhole,
-    /// 可安全拆分的写读混合批：按顶层分号拆段，写段走 `execute`、读段走 `simple_query`。
-    SplitMixed(Vec<MssqlSegment>),
-}
-
-/// 拆段后的单条语句：`returns_rows` 表示该段可能产出结果集。
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct MssqlSegment {
-    pub(crate) sql: String,
-    pub(crate) returns_rows: bool,
+/// 会向客户端返回结果集的语句类型（用于区分 Done 行数是 SELECT 行数还是 DML OUTPUT 受影响行数）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowStmtKind {
+    /// SELECT / VALUES / EXEC / DBCC / 裸存储过程调用等：Done 行数是返回行数，不计入 affected_rows。
+    RowQuery,
+    /// `INSERT/UPDATE/DELETE/MERGE ... OUTPUT ...`：同时返回行且 Done 行数是受影响行数。
+    OutputDml,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TokKind {
-    /// 关键字/标识符（统一大写存储；`@x` / `#t` 保留前缀便于识别批内局部符号）。
+    /// 关键字/标识符（统一大写存储；`@x` / `#t` / `$action` 保留前缀）。
     Word(String),
     Semicolon,
-    /// 字符串、引号标识符、方括号标识符、括号、运算符等非单词 token（`text` 存原文）。
+    /// 字符串、引号标识符、方括号标识符、括号、运算符等非单词 token。
     Other(String),
 }
 
 #[derive(Debug, Clone)]
 struct Tok {
     kind: TokKind,
-    start: usize,
-    end: usize,
     /// 该 token 所在括号深度（`(` 与 `)` 记为外层深度）。
     depth: usize,
 }
@@ -150,7 +140,7 @@ fn skip_block_comment(chars: &[char], start: usize) -> usize {
     i
 }
 
-/// 词法切分 T-SQL：跳过空白 / 行注释 / 嵌套块注释，字符串与三类引号标识符整体成 token。
+/// 词法切分 T-SQL：跳过空白 / 行注释 / 嵌套块注释，字符串与引号标识符整体成 token。
 fn tokenize(sql: &str) -> Vec<Tok> {
     let chars: Vec<char> = sql.chars().collect();
     let len = chars.len();
@@ -170,36 +160,28 @@ fn tokenize(sql: &str) -> Vec<Tok> {
         } else if ch == '/' && next == Some('*') {
             i = skip_block_comment(&chars, i);
         } else if ch == '\'' || ch == '"' {
-            let end = skip_quoted(&chars, i, ch);
+            let end = skip_quoted(&chars, i, ch).min(len);
             toks.push(Tok {
-                kind: TokKind::Other(chars[i..end.min(len)].iter().collect()),
-                start: i,
-                end: end.min(len),
+                kind: TokKind::Other(chars[i..end].iter().collect()),
                 depth,
             });
-            i = end.min(len);
+            i = end;
         } else if ch == '[' {
-            let end = skip_bracket_ident(&chars, i);
+            let end = skip_bracket_ident(&chars, i).min(len);
             toks.push(Tok {
-                kind: TokKind::Other(chars[i..end.min(len)].iter().collect()),
-                start: i,
-                end: end.min(len),
+                kind: TokKind::Other(chars[i..end].iter().collect()),
                 depth,
             });
-            i = end.min(len);
+            i = end;
         } else if ch == ';' {
             toks.push(Tok {
                 kind: TokKind::Semicolon,
-                start: i,
-                end: i + 1,
                 depth,
             });
             i += 1;
         } else if ch == '(' {
             toks.push(Tok {
                 kind: TokKind::Other("(".into()),
-                start: i,
-                end: i + 1,
                 depth,
             });
             depth += 1;
@@ -208,8 +190,6 @@ fn tokenize(sql: &str) -> Vec<Tok> {
             depth = depth.saturating_sub(1);
             toks.push(Tok {
                 kind: TokKind::Other(")".into()),
-                start: i,
-                end: i + 1,
                 depth,
             });
             i += 1;
@@ -225,15 +205,11 @@ fn tokenize(sql: &str) -> Vec<Tok> {
                 .to_ascii_uppercase();
             toks.push(Tok {
                 kind: TokKind::Word(text),
-                start,
-                end: i,
                 depth,
             });
         } else {
             toks.push(Tok {
                 kind: TokKind::Other(ch.to_string()),
-                start: i,
-                end: i + 1,
                 depth,
             });
             i += 1;
@@ -242,54 +218,16 @@ fn tokenize(sql: &str) -> Vec<Tok> {
     toks
 }
 
-/// 按顶层分号把原文与 token 序列切分为非空语句段（保留原文片段，不重排任何字符）。
-fn split_segments<'a>(chars: &[char], toks: &'a [Tok]) -> Vec<(String, &'a [Tok])> {
-    let mut out: Vec<(String, &'a [Tok])> = Vec::new();
-    let mut seg_tok_start = 0usize;
-    let mut seg_char_start = 0usize;
-    let mut idx = 0usize;
-    while idx < toks.len() {
-        let is_top_semi = toks[idx].depth == 0 && matches!(toks[idx].kind, TokKind::Semicolon);
-        if is_top_semi || idx + 1 == toks.len() {
-            let tok_end = if is_top_semi { idx } else { idx + 1 };
-            let char_end = if is_top_semi {
-                toks[idx].start
-            } else {
-                toks[idx].end
-            };
-            if tok_end > seg_tok_start {
-                let text: String = chars[seg_char_start..char_end].iter().collect();
-                let trimmed = text.trim();
-                if !trimmed.is_empty() {
-                    out.push((trimmed.to_string(), &toks[seg_tok_start..tok_end]));
-                }
-            }
-            seg_tok_start = tok_end + 1;
-            seg_char_start = if is_top_semi { toks[idx].end } else { char_end };
-        }
-        idx += 1;
-    }
-    out
-}
+/// `OUTPUT` 之后若为这些操作符/子句关键字，说明它是列名而非 DML 的 OUTPUT 子句。
+const OUTPUT_OPERATOR_WORDS: &[&str] = &[
+    "IN", "LIKE", "BETWEEN", "IS", "NOT", "AND", "OR", "NULL", "EXISTS", "CASE", "WHEN", "THEN",
+    "ELSE", "END", "ASC", "DESC", "COLLATE", "ESCAPE", "SELECT", "VALUES", "SET", "WHERE", "FROM",
+    "AS", "INTO",
+];
 
-/// 语句头归类：用于区分 `INSERT ... SELECT`（不返回行）与真正的 `SELECT` 语句。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Head {
-    None,
-    Insert,
-    Update,
-    Delete,
-    Merge,
-    With,
-    /// `CREATE` / `ALTER VIEW|PROC|FUNCTION|TRIGGER ... AS SELECT` 等 DDL，不向客户端返回行。
-    Ddl,
-    Other,
-}
-
-/// 判断顶层 `OUTPUT` 是否为 DML 的 `OUTPUT` 子句（而非列名或 `SET output = ...` 赋值）。
+/// 判断顶层 `OUTPUT` 是否为 DML 的 `OUTPUT` 子句（而非列名、`SET output = ...` 或 `output IN (...)`）。
 fn is_output_clause(toks: &[Tok], i: usize) -> bool {
-    let prev = i.checked_sub(1).and_then(|p| toks.get(p));
-    if let Some(p) = prev {
+    if let Some(p) = i.checked_sub(1).and_then(|p| toks.get(p)) {
         match &p.kind {
             TokKind::Word(w) if w == "SET" => return false,
             TokKind::Other(t) if matches!(t.as_str(), "," | "=" | "." | "(") => return false,
@@ -300,127 +238,218 @@ fn is_output_clause(toks: &[Tok], i: usize) -> bool {
         return false;
     };
     match &next.kind {
-        TokKind::Word(w) => !matches!(
-            w.as_str(),
-            "INTO" | "SELECT" | "VALUES" | "SET" | "WHERE" | "FROM" | "AS" | "IS"
-        ),
+        TokKind::Word(w) if matches!(w.as_str(), "INSERTED" | "DELETED" | "$ACTION") => true,
+        TokKind::Word(w) if !OUTPUT_OPERATOR_WORDS.contains(&w.as_str()) => {
+            matches!(toks.get(i + 2), Some(Tok { kind: TokKind::Other(t), .. }) if t == "(")
+        }
         TokKind::Other(t) => matches!(t.as_str(), "*" | "("),
-        TokKind::Semicolon => false,
+        _ => false,
     }
 }
 
-/// 判断单条语句段是否可能向客户端返回结果集。
-fn segment_returns_rows(toks: &[Tok]) -> bool {
-    let mut head = Head::None;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Head {
+    #[default]
+    None,
+    Insert,
+    Update,
+    Delete,
+    Merge,
+    With,
+    Ddl,
+    Select,
+    Other,
+}
+
+#[derive(Debug, Default)]
+struct StmtScan {
+    head: Head,
+    output_pushed: bool,
+    insert_src: bool,
+    insert_values: bool,
+    set_op_pending: bool,
+    /// 仅批次开头或分号后为 true，用于识别省略 EXEC 的裸存储过程调用（如 `sp_who` / `dbo.usp_report`）。
+    at_start: bool,
+}
+
+impl StmtScan {
+    fn new_batch() -> Self {
+        Self {
+            at_start: true,
+            ..Self::default()
+        }
+    }
+
+    fn start_new(&mut self, head: Head) {
+        self.head = head;
+        self.output_pushed = false;
+        self.insert_src = false;
+        self.insert_values = false;
+        self.set_op_pending = false;
+        self.at_start = false;
+    }
+}
+
+/// 依出现顺序列出批次中所有「会返回结果集」的语句类型（只关心 Metadata 后 Done 行的归属）。
+pub(crate) fn row_statement_kinds(sql: &str) -> Vec<RowStmtKind> {
+    let toks = tokenize(sql);
+    let mut out = Vec::new();
+    let mut scan = StmtScan::new_batch();
     for (i, tok) in toks.iter().enumerate() {
         if tok.depth != 0 {
             continue;
         }
         match &tok.kind {
-            TokKind::Word(w) => match w.as_str() {
-                "SELECT" => {
-                    // `INSERT ... SELECT` 与 DDL 内的 SELECT 不返回行；其余场景（独立 SELECT、
-                    // 无分号续写的 SELECT、BEGIN TRY 内 SELECT、CTE 后的 SELECT）均视为返回结果集。
-                    if !matches!(head, Head::Insert | Head::Ddl) {
-                        return true;
+            TokKind::Semicolon => scan = StmtScan::new_batch(),
+            TokKind::Other(t) => {
+                if scan.at_start && t == "(" {
+                    out.push(RowStmtKind::RowQuery);
+                    scan.start_new(Head::Select);
+                }
+            }
+            TokKind::Word(w) => {
+                match w.as_str() {
+                    "SELECT" => {
+                        if scan.set_op_pending {
+                            scan.set_op_pending = false;
+                        } else {
+                            match scan.head {
+                                Head::Insert if !scan.insert_src && !scan.insert_values => {
+                                    scan.insert_src = true;
+                                }
+                                Head::Ddl => {}
+                                _ => {
+                                    out.push(RowStmtKind::RowQuery);
+                                    scan.start_new(Head::Select);
+                                }
+                            }
+                        }
+                    }
+                    "UNION" | "INTERSECT" | "EXCEPT" => scan.set_op_pending = true,
+                    "ALL" | "DISTINCT" => {}
+                    "INSERT" => {
+                        if scan.head != Head::Merge {
+                            scan.start_new(Head::Insert);
+                        }
+                    }
+                    "UPDATE" => {
+                        if scan.head != Head::Merge {
+                            scan.start_new(Head::Update);
+                        }
+                    }
+                    "DELETE" => {
+                        if scan.head != Head::Merge {
+                            scan.start_new(Head::Delete);
+                        }
+                    }
+                    "SET" => {
+                        // UPDATE ... SET 与 MERGE ... THEN UPDATE SET 属同一语句；仅独立 SET 语句重置状态
+                        if !matches!(scan.head, Head::Update | Head::Merge) {
+                            scan.start_new(Head::Other);
+                        }
+                    }
+                    "MERGE" => scan.start_new(Head::Merge),
+                    "WITH" => scan.start_new(Head::With),
+                    "OUTPUT" => {
+                        if matches!(
+                            scan.head,
+                            Head::Insert | Head::Update | Head::Delete | Head::Merge
+                        ) && !scan.output_pushed
+                            && is_output_clause(&toks, i)
+                        {
+                            out.push(RowStmtKind::OutputDml);
+                            scan.output_pushed = true;
+                        }
+                    }
+                    "VALUES" => match scan.head {
+                        Head::Insert => scan.insert_values = true,
+                        Head::None => {
+                            out.push(RowStmtKind::RowQuery);
+                            scan.start_new(Head::Select);
+                        }
+                        _ => {}
+                    },
+                    "EXEC" | "EXECUTE" => {
+                        if scan.head == Head::Insert && !scan.insert_src && !scan.insert_values {
+                            scan.insert_src = true;
+                        } else {
+                            out.push(RowStmtKind::RowQuery);
+                            scan.start_new(Head::Select);
+                        }
+                    }
+                    "DBCC" => {
+                        out.push(RowStmtKind::RowQuery);
+                        scan.start_new(Head::Select);
+                    }
+                    "CREATE" | "ALTER" => scan.start_new(Head::Ddl),
+                    "DROP" | "TRUNCATE" | "USE" | "GRANT" | "REVOKE" | "DENY" | "COMMIT"
+                    | "ROLLBACK" | "SAVE" | "PRINT" | "WAITFOR" | "BACKUP" | "RESTORE"
+                    | "CHECKPOINT" | "RECONFIGURE" | "KILL" | "SHUTDOWN" | "ENABLE" | "DISABLE"
+                    | "BULK" | "RAISERROR" | "THROW" | "RETURN" | "WRITETEXT" | "UPDATETEXT"
+                    | "DECLARE" | "BEGIN" | "END" | "IF" | "ELSE" | "WHILE" | "TRY" | "CATCH"
+                    | "GOTO" | "GO" => scan.start_new(Head::Other),
+                    _ => {
+                        // 省略 EXEC 的裸存储过程调用（`sp_who` / `dbo.usp_report`）保守视为查询
+                        if scan.at_start && !w.starts_with('@') && !w.starts_with('#') {
+                            out.push(RowStmtKind::RowQuery);
+                            scan.start_new(Head::Select);
+                        }
                     }
                 }
-                "INSERT" => head = Head::Insert,
-                "UPDATE" => head = Head::Update,
-                "DELETE" => head = Head::Delete,
-                "MERGE" => head = Head::Merge,
-                "WITH" => head = Head::With,
-                "VALUES" => {
-                    if head == Head::None {
-                        return true;
-                    }
-                }
-                "EXEC" | "EXECUTE" | "DBCC" => return true,
-                "CREATE" | "ALTER" => head = Head::Ddl,
-                "DROP" | "TRUNCATE" | "USE" | "SET" | "GRANT" | "REVOKE" | "DENY" | "COMMIT"
-                | "ROLLBACK" | "SAVE" | "PRINT" | "WAITFOR" | "BACKUP" | "RESTORE"
-                | "CHECKPOINT" | "RECONFIGURE" | "KILL" | "SHUTDOWN" | "ENABLE" | "DISABLE"
-                | "BULK" | "RAISERROR" | "THROW" | "RETURN" | "WRITETEXT" | "UPDATETEXT"
-                | "DECLARE" | "BEGIN" | "END" => head = Head::Other,
-                "OUTPUT" if is_output_clause(toks, i) => return true,
-                _ => {}
-            },
-            TokKind::Other(text) => {
-                // 以括号开头的查询表达式如 `(SELECT 1) UNION (SELECT 2)` 保守视为返回结果集
-                if i == 0 && text == "(" {
-                    return true;
-                }
-            }
-            TokKind::Semicolon => {}
-        }
-    }
-    false
-}
-
-/// 判断语句段是否可在不改变语义的前提下独立执行（排除批级变量、临时表、块语句与 DDL）。
-fn segment_is_simple(toks: &[Tok]) -> bool {
-    const SIMPLE_HEADS: &[&str] = &[
-        "INSERT", "UPDATE", "DELETE", "MERGE", "SELECT", "WITH", "EXEC", "EXECUTE", "VALUES",
-        "DBCC", "TRUNCATE", "DROP",
-    ];
-    const BLOCK_WORDS: &[&str] = &[
-        "BEGIN", "TRY", "CATCH", "IF", "ELSE", "WHILE", "RETURN", "GOTO", "GO", "DECLARE",
-    ];
-    let first_word = toks.iter().find_map(|t| match &t.kind {
-        TokKind::Word(w) if t.depth == 0 => Some(w.as_str()),
-        _ => None,
-    });
-    if !matches!(first_word, Some(w) if SIMPLE_HEADS.contains(&w)) {
-        return false;
-    }
-    for tok in toks {
-        if let TokKind::Word(w) = &tok.kind {
-            if w.starts_with('@') || w.starts_with('#') {
-                return false;
-            }
-            if BLOCK_WORDS.contains(&w.as_str()) {
-                return false;
+                scan.at_start = false;
             }
         }
     }
-    true
+    out
 }
 
-/// 规划 T-SQL 批处理的执行方式（纯函数，便于单测覆盖各类 T-SQL 写法）。
-pub(crate) fn plan_mssql_batch(sql: &str) -> MssqlBatchPlan {
-    let chars: Vec<char> = sql.chars().collect();
-    let toks = tokenize(sql);
-    let segments = split_segments(&chars, &toks);
-    if segments.is_empty() {
-        return MssqlBatchPlan::ExecuteWhole;
+/// 同一次 TDS token 流的结果集 + 受影响行数归集器。
+#[derive(Debug)]
+pub(crate) struct MssqlResultTracker {
+    collector: MssqlResultCollector,
+    affected_rows: u64,
+    row_kinds: VecDeque<RowStmtKind>,
+    saw_result_since_done: bool,
+}
+
+impl MssqlResultTracker {
+    pub(crate) fn new(sql: &str) -> Self {
+        Self {
+            collector: MssqlResultCollector::default(),
+            affected_rows: 0,
+            row_kinds: row_statement_kinds(sql).into(),
+            saw_result_since_done: false,
+        }
     }
-    let flags: Vec<bool> = segments
-        .iter()
-        .map(|(_, seg_toks)| segment_returns_rows(seg_toks))
-        .collect();
-    let any_rows = flags.iter().any(|&b| b);
-    let any_write = flags.iter().any(|&b| !b);
-    if !any_rows {
-        return MssqlBatchPlan::ExecuteWhole;
+
+    pub(crate) fn on_metadata(&mut self, columns: Vec<String>) {
+        self.collector.start_result_set(columns);
+        self.saw_result_since_done = true;
     }
-    if !any_write || segments.len() < 2 {
-        return MssqlBatchPlan::QueryWhole;
+
+    pub(crate) fn on_row(&mut self, row: Vec<JsonValue>) {
+        self.collector.push_row(row);
+        self.saw_result_since_done = true;
     }
-    if segments
-        .iter()
-        .all(|(_, seg_toks)| segment_is_simple(seg_toks))
-    {
-        let parts = segments
-            .into_iter()
-            .zip(flags)
-            .map(|((segment_sql, _), returns_rows)| MssqlSegment {
-                sql: segment_sql,
-                returns_rows,
-            })
-            .collect();
-        return MssqlBatchPlan::SplitMixed(parts);
+
+    /// 处理 Done token 报告的行数：无结果集的语句直接累计；带结果集的语句按语句类型区分
+    /// SELECT 返回行数（忽略）与 DML `OUTPUT` 受影响行数（累计）。
+    pub(crate) fn on_rows_affected(&mut self, rows: u64) {
+        if self.saw_result_since_done {
+            if self.row_kinds.pop_front() == Some(RowStmtKind::OutputDml) {
+                self.affected_rows = self.affected_rows.saturating_add(rows);
+            }
+        } else {
+            self.affected_rows = self.affected_rows.saturating_add(rows);
+        }
+        self.saw_result_since_done = false;
     }
-    MssqlBatchPlan::QueryWhole
+
+    /// 产出最终 `(columns, rows, truncated, affected_rows)`。
+    pub(crate) fn finish(self) -> (Vec<String>, Vec<Vec<JsonValue>>, bool, u64) {
+        let (columns, rows, truncated) = self.collector.finish();
+        (columns, rows, truncated, self.affected_rows)
+    }
 }
 
 /// 流式导出遇到新结果集元数据时的处理决策。
@@ -438,155 +467,5 @@ pub(crate) fn mssql_export_on_metadata(columns_emitted: bool) -> MssqlExportMeta
         MssqlExportMetadataAction::RejectMultiResult
     } else {
         MssqlExportMetadataAction::ReplaceColumns
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn collector_resets_boundary_on_each_result_set_without_mixing_columns() {
-        let mut c = MssqlResultCollector::default();
-        c.start_result_set(vec!["id".into(), "name".into()]);
-        c.push_row(vec![json!(1), json!("alice")]);
-        c.start_result_set(normalize_mssql_columns(&["total".into(), "".into()]));
-        assert_eq!(c.finish().0, vec!["total".to_string(), "col_2".to_string()]);
-
-        let mut c = MssqlResultCollector::default();
-        c.start_result_set(vec!["id".into()]);
-        c.push_row(vec![json!(1)]);
-        c.start_result_set(vec!["code".into(), "label".into()]);
-        c.push_row(vec![json!("A"), json!("甲")]);
-        let (cols, rows, truncated) = c.finish();
-        assert_eq!(cols, vec!["code".to_string(), "label".to_string()]);
-        assert_eq!(rows, vec![vec![json!("A"), json!("甲")]]);
-        assert!(!truncated);
-    }
-
-    #[test]
-    fn collector_marks_truncated_after_preview_limit() {
-        let mut c = MssqlResultCollector::default();
-        c.start_result_set(vec!["n".into()]);
-        for i in 0..(MAX_PREVIEW_ROWS + 5) {
-            c.push_row(vec![json!(i)]);
-        }
-        let (_, rows, truncated) = c.finish();
-        assert_eq!(rows.len(), MAX_PREVIEW_ROWS);
-        assert!(truncated);
-    }
-
-    #[test]
-    fn pure_writes_cte_writes_and_output_column_writes_route_to_execute() {
-        for sql in [
-            "INSERT INTO t (a) VALUES (1)",
-            "UPDATE t SET a = 1 WHERE id = 2; DELETE FROM t WHERE id = 3;",
-            "INSERT INTO t SELECT * FROM s",
-            "CREATE TABLE t (id INT); DROP TABLE old_t",
-            "SET NOCOUNT ON; TRUNCATE TABLE t; INSERT INTO t VALUES (1)",
-            "INSERT INTO [select] ([output]) VALUES (1)",
-            "INSERT INTO t (output) VALUES (1)",
-            "UPDATE t SET output = 1 WHERE id = 2",
-            "INSERT INTO t (a, output) SELECT a, output FROM s",
-            "DELETE FROM t WHERE output = 1",
-            "UPDATE t SET output = output + 1",
-            "-- SELECT 1\nINSERT INTO t VALUES ('SELECT 2')",
-            "DECLARE @x INT; SET @x = 1; INSERT INTO t VALUES (@x)",
-            "WITH c AS (SELECT 1 AS a) INSERT INTO t SELECT a FROM c",
-            "WITH c AS (SELECT id FROM s) UPDATE t SET a = 1 FROM t JOIN c ON t.id = c.id",
-            "WITH c AS (SELECT id FROM s) DELETE FROM t WHERE id IN (SELECT id FROM c)",
-            "WITH c AS (SELECT id FROM s) MERGE t USING c ON t.id = c.id WHEN MATCHED THEN DELETE;",
-            "BEGIN TRY INSERT INTO t VALUES (1) END TRY BEGIN CATCH THROW END CATCH",
-            "   ",
-        ] {
-            assert_eq!(
-                plan_mssql_batch(sql),
-                MssqlBatchPlan::ExecuteWhole,
-                "SQL: {sql}"
-            );
-        }
-    }
-
-    #[test]
-    fn query_constructs_route_so_rows_are_never_lost_by_execute() {
-        for sql in [
-            "SELECT 1",
-            "  /* lead */ select id from t",
-            "WITH c AS (SELECT 1 AS a) SELECT * FROM c",
-            "INSERT INTO t OUTPUT inserted.id VALUES (1)",
-            "UPDATE t SET a = 1 OUTPUT inserted.* WHERE id = 1",
-            "DELETE FROM t OUTPUT deleted.id WHERE id = 1",
-            "WITH c AS (SELECT 1 AS a) INSERT INTO t OUTPUT inserted.id SELECT a FROM c",
-            "EXEC sp_who",
-            "DECLARE @x INT; SELECT @x = 1; SELECT @x",
-            "DBCC SQLPERF(LOGSPACE)",
-            "(SELECT 1) UNION ALL (SELECT 2)",
-            "UPDATE t SET a = 1\nSELECT * FROM t",
-            "BEGIN TRY SELECT 1 END TRY BEGIN CATCH SELECT 2 END CATCH",
-            "INSERT INTO t VALUES (1); SELECT @@ROWCOUNT",
-        ] {
-            assert_eq!(
-                plan_mssql_batch(sql),
-                MssqlBatchPlan::QueryWhole,
-                "SQL: {sql}"
-            );
-        }
-    }
-
-    #[test]
-    fn simple_mixed_batches_split_into_write_and_read_segments() {
-        let plan = plan_mssql_batch("INSERT INTO t VALUES (1); SELECT * FROM t");
-        match plan {
-            MssqlBatchPlan::SplitMixed(segs) => {
-                assert_eq!(segs.len(), 2);
-                assert_eq!(segs[0].sql, "INSERT INTO t VALUES (1)");
-                assert!(!segs[0].returns_rows);
-                assert_eq!(segs[1].sql, "SELECT * FROM t");
-                assert!(segs[1].returns_rows);
-            }
-            other => panic!("expected SplitMixed, got {other:?}"),
-        }
-
-        // CTE 写入 + 查询：写段走 execute 累计行数、读段取结果
-        let plan = plan_mssql_batch(
-            "WITH c AS (SELECT id FROM s) INSERT INTO t SELECT id FROM c; SELECT * FROM t;",
-        );
-        match plan {
-            MssqlBatchPlan::SplitMixed(segs) => {
-                assert_eq!(segs.len(), 2);
-                assert!(!segs[0].returns_rows);
-                assert!(segs[1].returns_rows);
-            }
-            other => panic!("expected SplitMixed, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn mixed_batches_with_batch_scoped_state_are_not_split() {
-        for sql in [
-            "DECLARE @x INT = 1; INSERT INTO t VALUES (@x); SELECT @x",
-            "SET NOCOUNT ON; INSERT INTO t VALUES (1); SELECT * FROM t",
-            "CREATE TABLE #tmp (id INT); INSERT INTO #tmp VALUES (1); SELECT * FROM #tmp",
-            "BEGIN TRY INSERT INTO t VALUES (1); SELECT * FROM t END TRY BEGIN CATCH END CATCH",
-        ] {
-            assert_eq!(
-                plan_mssql_batch(sql),
-                MssqlBatchPlan::QueryWhole,
-                "SQL: {sql}"
-            );
-        }
-    }
-
-    #[test]
-    fn export_metadata_boundary_rejects_second_result_set_after_columns_emitted() {
-        assert_eq!(
-            mssql_export_on_metadata(false),
-            MssqlExportMetadataAction::ReplaceColumns
-        );
-        assert_eq!(
-            mssql_export_on_metadata(true),
-            MssqlExportMetadataAction::RejectMultiResult
-        );
     }
 }

@@ -1,7 +1,8 @@
 //! 数据库定时备份调度与保留策略（备份只读导出落盘，恢复复用 `db_import_sql` 风控）。
 //!
 //! 安全与隔离要点：
-//! - 任务清单 `db_backup_jobs.json` 使用保险库主密钥做 AES-256-GCM 加密落盘（兼容读取旧版明文文件）；
+//! - 任务清单保存在保险库 SQLite 的 `sealed_configs` 表中（主密钥加密，随主密码轮换事务原子重加密），
+//!   并兼容迁移旧版 `db_backup_jobs.json`（旧密封文件或明文）；
 //! - 每个任务在 `output_dir` 下写入专属子目录 `<job_id>/`，保留策略只清理本任务自己的
 //!   `<prefix>_<时间戳>.sql` 成功备份文件，多个任务共享父目录互不误删；
 //! - 保存目录与恢复文件路径均做存在性 / 类型校验并 `canonicalize` 规范化；
@@ -20,9 +21,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::OxiHelmCore;
 
-/// 备份任务清单加密落盘的 AAD 与密文头标识。
+/// 保险库 `sealed_configs` 表中的任务清单键名。
+const BACKUP_JOBS_CONFIG_KEY: &str = "db_backup_jobs";
+/// 旧版独立密封文件（`db_backup_jobs.json`）的 AAD 与密文头标识（仅用于一次性迁移）。
 const BACKUP_JOBS_AAD: &str = "oxihelm:backup-jobs:v1";
 const BACKUP_JOBS_SEALED_PREFIX: &str = "OXIHELM_SEALED_V1:";
+/// 调度器对失败任务的进程内冷却时间，防止清单不可写时每分钟热重试。
+const BACKUP_FAILURE_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// 支持 SQL 转储 / 导入的引擎白名单（与 `sql_dump_conn` / `sql_io` 能力保持单一真相）。
 pub fn backup_supported_kind(kind: ConnectionKind) -> bool {
@@ -76,7 +81,7 @@ fn canonicalize_dir(raw: &str, label: &str) -> OxiResult<PathBuf> {
 }
 
 /// 将任务 ID 转为安全的专属子目录名，保证任务之间互不覆盖/误删。
-fn backup_job_dir_name(job_id: &str) -> String {
+pub(crate) fn backup_job_dir_name(job_id: &str) -> String {
     let cleaned: String = job_id
         .chars()
         .map(|c| {
@@ -95,7 +100,7 @@ fn backup_job_dir_name(job_id: &str) -> String {
 }
 
 /// 判断文件名是否为本任务生成的成功备份文件（`<prefix>_<纯数字/下划线时间戳>.sql`）。
-fn is_job_backup_file(name: &str, prefix: &str) -> bool {
+pub(crate) fn is_job_backup_file(name: &str, prefix: &str) -> bool {
     let Some(rest) = name.strip_prefix(prefix).and_then(|s| s.strip_prefix('_')) else {
         return false;
     };
@@ -106,7 +111,7 @@ fn is_job_backup_file(name: &str, prefix: &str) -> bool {
 }
 
 /// 仅清理任务专属子目录内由本任务生成的旧备份文件，绝不触碰父目录或其他任务文件。
-fn apply_retention(job_dir: &Path, prefix: &str, keep: u32) {
+pub(crate) fn apply_retention(job_dir: &Path, prefix: &str, keep: u32) {
     let Ok(entries) = fs::read_dir(job_dir) else {
         return;
     };
@@ -129,16 +134,40 @@ fn apply_retention(job_dir: &Path, prefix: &str, keep: u32) {
 }
 
 impl OxiHelmCore {
-    pub(crate) fn backup_jobs_path(&self) -> OxiResult<PathBuf> {
-        Ok(PathBuf::from(self.vault_status()?.data_dir).join("db_backup_jobs.json"))
+    /// 读取备份任务清单：优先保险库 `sealed_configs` 表；不存在时尝试一次性迁移旧版
+    /// `db_backup_jobs.json`（旧密封格式或历史明文），迁移成功后删除旧文件。
+    pub(crate) fn read_backup_store(&self) -> OxiResult<BackupStoreFile> {
+        let existing = {
+            let guard = self
+                .vault
+                .lock()
+                .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
+            guard.get_sealed_config(BACKUP_JOBS_CONFIG_KEY)?
+        };
+        if let Some(plain) = existing {
+            return serde_json::from_slice(&plain)
+                .map_err(|e| OxiError::Storage(format!("解析备份任务失败: {e}")));
+        }
+        self.migrate_legacy_backup_store()
     }
 
-    pub(crate) fn read_backup_store(&self, path: &Path) -> OxiResult<BackupStoreFile> {
-        if !path.is_file() {
+    /// 若仍存在旧版独立清单文件（明文或旧密封格式），先迁移进保险库 `sealed_configs`，
+    /// 使其随主密码轮换事务一起重加密，避免轮换后旧文件无法解密。
+    pub(crate) fn migrate_legacy_backup_file(&self) -> OxiResult<()> {
+        let legacy_path = PathBuf::from(self.vault_status()?.data_dir).join("db_backup_jobs.json");
+        if legacy_path.is_file() {
+            let _ = self.migrate_legacy_backup_store()?;
+        }
+        Ok(())
+    }
+
+    fn migrate_legacy_backup_store(&self) -> OxiResult<BackupStoreFile> {
+        let legacy_path = PathBuf::from(self.vault_status()?.data_dir).join("db_backup_jobs.json");
+        if !legacy_path.is_file() {
             return Ok(BackupStoreFile::default());
         }
-        let raw = fs::read_to_string(path)
-            .map_err(|e| OxiError::Storage(format!("读取备份任务文件失败: {e}")))?;
+        let raw = fs::read_to_string(&legacy_path)
+            .map_err(|e| OxiError::Storage(format!("读取旧版备份任务文件失败: {e}")))?;
         let json_text = if let Some(sealed) = raw.trim().strip_prefix(BACKUP_JOBS_SEALED_PREFIX) {
             let guard = self
                 .vault
@@ -148,46 +177,35 @@ impl OxiHelmCore {
             String::from_utf8(plain)
                 .map_err(|e| OxiError::Storage(format!("解析备份任务失败: {e}")))?
         } else {
-            // 兼容旧版本明文 db_backup_jobs.json：读取后下次保存自动改为加密落盘
             raw
         };
-        serde_json::from_str(&json_text)
-            .map_err(|e| OxiError::Storage(format!("解析备份任务失败: {e}")))
+        let store: BackupStoreFile = serde_json::from_str(&json_text)
+            .map_err(|e| OxiError::Storage(format!("解析备份任务失败: {e}")))?;
+        self.write_backup_store(&store)?;
+        let _ = fs::remove_file(&legacy_path);
+        Ok(store)
     }
 
-    pub(crate) fn write_backup_store(&self, path: &Path, store: &BackupStoreFile) -> OxiResult<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| OxiError::Storage(format!("创建备份任务目录失败: {e}")))?;
-        }
+    pub(crate) fn write_backup_store(&self, store: &BackupStoreFile) -> OxiResult<()> {
         let data = serde_json::to_vec(store)
             .map_err(|e| OxiError::Storage(format!("序列化备份任务失败: {e}")))?;
-        let sealed = {
-            let guard = self
-                .vault
-                .lock()
-                .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
-            guard.seal_config_bytes(BACKUP_JOBS_AAD, &data)?
-        };
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, format!("{BACKUP_JOBS_SEALED_PREFIX}{sealed}"))
-            .map_err(|e| OxiError::Storage(format!("写入备份任务临时文件失败: {e}")))?;
-        fs::rename(&tmp, path)
-            .map_err(|e| OxiError::Storage(format!("原子保存备份任务失败: {e}")))?;
-        Ok(())
+        let guard = self
+            .vault
+            .lock()
+            .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
+        guard.put_sealed_config(BACKUP_JOBS_CONFIG_KEY, &data)
     }
 
-    /// 将一次任务执行结果（成功或失败）写入任务清单并推进 next_run_at。
+    /// 将一次任务执行结果（成功或失败）写入任务清单并推进 next_run_at；落盘失败必须向上传播。
     fn record_backup_run(
         &self,
-        path: &Path,
         job_id: &str,
         success: bool,
         message: String,
         file_path: &str,
         elapsed_ms: u64,
     ) -> OxiResult<()> {
-        let mut fresh = self.read_backup_store(path)?;
+        let mut fresh = self.read_backup_store()?;
         if let Some(slot) = fresh.jobs.iter_mut().find(|j| j.id == job_id) {
             let now = Utc::now();
             slot.last_run_at = Some(now.to_rfc3339());
@@ -205,7 +223,29 @@ impl OxiHelmCore {
             );
             slot.recent_runs.truncate(20);
         }
-        self.write_backup_store(path, &fresh)
+        self.write_backup_store(&fresh)
+    }
+
+    fn backup_cooldown_active(&self, job_id: &str) -> bool {
+        self.backup_failure_cooldowns
+            .lock()
+            .map(|map| {
+                map.get(job_id)
+                    .is_some_and(|at| at.elapsed() < BACKUP_FAILURE_COOLDOWN)
+            })
+            .unwrap_or(false)
+    }
+
+    fn mark_backup_cooldown(&self, job_id: &str) {
+        if let Ok(mut map) = self.backup_failure_cooldowns.lock() {
+            map.insert(job_id.to_string(), Instant::now());
+        }
+    }
+
+    fn clear_backup_cooldown(&self, job_id: &str) {
+        if let Ok(mut map) = self.backup_failure_cooldowns.lock() {
+            map.remove(job_id);
+        }
     }
 
     /// 校验目标连接存在且其引擎支持 SQL 转储 / 导入。
@@ -225,7 +265,7 @@ impl OxiHelmCore {
     }
 
     pub fn list_backup_jobs(&self) -> OxiResult<Vec<DbBackupJob>> {
-        Ok(self.read_backup_store(&self.backup_jobs_path()?)?.jobs)
+        Ok(self.read_backup_store()?.jobs)
     }
 
     pub fn save_backup_job(&self, input: SaveDbBackupJobInput) -> OxiResult<DbBackupJob> {
@@ -239,8 +279,7 @@ impl OxiHelmCore {
         let output_dir = canonicalize_dir(&input.output_dir, "备份保存目录")?;
         let interval = input.interval_hours.clamp(1, 24 * 30);
         let retention = input.retention_count.clamp(1, 200);
-        let path = self.backup_jobs_path()?;
-        let mut store = self.read_backup_store(&path)?;
+        let mut store = self.read_backup_store()?;
         let next_run = (Utc::now() + Duration::hours(interval as i64)).to_rfc3339();
         let existing = input
             .id
@@ -275,26 +314,24 @@ impl OxiHelmCore {
         } else {
             store.jobs.push(job.clone());
         }
-        self.write_backup_store(&path, &store)?;
+        self.write_backup_store(&store)?;
         Ok(job)
     }
 
     pub fn delete_backup_job(&self, id: &str) -> OxiResult<bool> {
-        let path = self.backup_jobs_path()?;
-        let mut store = self.read_backup_store(&path)?;
+        let mut store = self.read_backup_store()?;
         let before = store.jobs.len();
         store.jobs.retain(|j| j.id != id);
         let removed = store.jobs.len() != before;
         if removed {
-            self.write_backup_store(&path, &store)?;
+            self.write_backup_store(&store)?;
         }
         Ok(removed)
     }
 
     pub async fn run_backup_job_now(&self, job_id: &str) -> OxiResult<DbBackupRunResult> {
-        let path = self.backup_jobs_path()?;
         let job = self
-            .read_backup_store(&path)?
+            .read_backup_store()?
             .jobs
             .into_iter()
             .find(|j| j.id == job_id)
@@ -318,14 +355,13 @@ impl OxiHelmCore {
             Ok(dir) => dir,
             Err(e) => {
                 let message = format!("备份失败: {e}");
-                let _ = self.record_backup_run(
-                    &path,
+                self.record_backup_run(
                     job_id,
                     false,
                     message,
                     "",
                     start.elapsed().as_millis() as u64,
-                );
+                )?;
                 return Err(e);
             }
         };
@@ -391,14 +427,13 @@ impl OxiHelmCore {
             }
         };
 
-        let _ = self.record_backup_run(
-            &path,
+        self.record_backup_run(
             job_id,
             success,
             message.clone(),
             &file_path.display().to_string(),
             elapsed_ms,
-        );
+        )?;
 
         dump_result?;
         Ok(DbBackupRunResult {
@@ -424,12 +459,29 @@ impl OxiHelmCore {
             .map(|j| j.id)
             .collect();
         let mut count = 0usize;
+        let mut first_error: Option<OxiError> = None;
         for id in due {
-            if self.run_backup_job_now(&id).await.is_ok() {
-                count += 1;
+            if self.backup_cooldown_active(&id) {
+                continue;
+            }
+            match self.run_backup_job_now(&id).await {
+                Ok(_) => {
+                    self.clear_backup_cooldown(&id);
+                    count += 1;
+                }
+                Err(err) => {
+                    // 失败（含状态落盘失败）不再被静默吞掉：返回错误并设置进程内冷却，避免每分钟热重试
+                    self.mark_backup_cooldown(&id);
+                    if first_error.is_none() {
+                        first_error = Some(err);
+                    }
+                }
             }
         }
-        Ok(count)
+        match first_error {
+            Some(err) => Err(err),
+            None => Ok(count),
+        }
     }
 
     pub async fn restore_sql_backup(
@@ -456,131 +508,5 @@ impl OxiHelmCore {
         input.file_path = strip_verbatim_prefix(canonical).display().to_string();
         let task_id = format!("restore_{}", Utc::now().timestamp_millis());
         self.db_import_sql(input, task_id, |_| {}).await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn backup_job_dir_name_sanitizes_path_separators() {
-        assert_eq!(backup_job_dir_name("job_123-abc"), "job_123-abc");
-        assert_eq!(backup_job_dir_name("../evil"), "___evil");
-        assert_eq!(backup_job_dir_name(""), "job");
-    }
-
-    #[test]
-    fn is_job_backup_file_matches_only_own_timestamped_sql_names() {
-        let prefix = "main_abc12345";
-        assert!(is_job_backup_file(
-            "main_abc12345_20260101_120000_123.sql",
-            prefix
-        ));
-        assert!(!is_job_backup_file(
-            "main_abc12345_20260101_120000_123.sql.bak",
-            prefix
-        ));
-        assert!(!is_job_backup_file(
-            "other_abc12345_20260101_120000_123.sql",
-            prefix
-        ));
-        assert!(!is_job_backup_file("main_abc12345_manual.sql", prefix));
-        assert!(!is_job_backup_file("main_abc12345_.sql", prefix));
-    }
-
-    #[test]
-    fn apply_retention_keeps_newest_and_ignores_foreign_files() {
-        let dir =
-            std::env::temp_dir().join(format!("oxihelm_retention_unit_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let prefix = "main_abc12345";
-        for i in 1..=3 {
-            fs::write(dir.join(format!("{prefix}_2026010{i}_000000_000.sql")), "x").unwrap();
-        }
-        fs::write(dir.join("manual-notes.sql"), "keep").unwrap();
-        fs::write(dir.join(format!("{prefix}_readme.txt")), "keep").unwrap();
-        apply_retention(&dir, prefix, 2);
-        assert_eq!(
-            fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).count(),
-            4
-        );
-        assert!(dir.join("manual-notes.sql").is_file());
-        assert!(dir.join(format!("{prefix}_readme.txt")).is_file());
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn due_job_precheck_failure_marks_error_and_is_not_hot_retried() {
-        use oxihelm_types::{
-            ConnectionKind, EnvironmentTag, SaveConnectionInput, SaveDbBackupJobInput,
-        };
-        let dir = std::env::temp_dir().join(format!("oxihelm_due_unit_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let core = OxiHelmCore::open_at(&dir).unwrap();
-        core.vault_initialize("Due#2026pass").unwrap();
-        let conn = core
-            .save_connection(SaveConnectionInput {
-                id: None,
-                name: "到点源".to_string(),
-                kind: ConnectionKind::Sqlite,
-                env: EnvironmentTag::Dev,
-                host: dir.join("src.sqlite").to_string_lossy().into_owned(),
-                port: 0,
-                username: None,
-                database: None,
-                color: None,
-                notes: None,
-                ssh_tunnel_connection_id: None,
-                ssl_mode: None,
-                read_only: false,
-                ssl_ca_pem: None,
-                ssl_cert_pem: None,
-                ssl_key_pem: None,
-                secret_payload: None,
-            })
-            .unwrap();
-        let job = core
-            .save_backup_job(SaveDbBackupJobInput {
-                id: None,
-                name: "到点任务".to_string(),
-                connection_id: conn.id.clone(),
-                database: String::new(),
-                interval_hours: 1,
-                output_dir: dir.join("due-out").to_string_lossy().into_owned(),
-                retention_count: 1,
-                enabled: true,
-            })
-            .unwrap();
-        // 手动把 next_run_at 改为过去，使任务到点
-        let store_path = core.backup_jobs_path().unwrap();
-        let mut store = core.read_backup_store(&store_path).unwrap();
-        store.jobs[0].next_run_at = (Utc::now() - Duration::minutes(5)).to_rfc3339();
-        core.write_backup_store(&store_path, &store).unwrap();
-        // 删除连接制造预检失败
-        core.delete_connection(&conn.id).unwrap();
-
-        assert_eq!(core.run_due_backup_jobs().await.unwrap(), 0);
-        let after = core
-            .list_backup_jobs()
-            .unwrap()
-            .into_iter()
-            .find(|j| j.id == job.id)
-            .unwrap();
-        assert_eq!(after.last_status, "error");
-        assert_eq!(after.recent_runs.len(), 1);
-        assert!(!after.recent_runs[0].success);
-        // 已推进 next_run_at：再次调度不会立即重复执行
-        assert_eq!(core.run_due_backup_jobs().await.unwrap(), 0);
-        let again = core
-            .list_backup_jobs()
-            .unwrap()
-            .into_iter()
-            .find(|j| j.id == job.id)
-            .unwrap();
-        assert_eq!(again.recent_runs.len(), 1);
-        let _ = fs::remove_dir_all(&dir);
     }
 }

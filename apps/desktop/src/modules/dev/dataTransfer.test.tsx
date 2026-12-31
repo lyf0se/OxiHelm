@@ -207,18 +207,41 @@ describe("P2 跨连接数据传输纯函数", () => {
       value: "<BLOB 4 bytes>",
     });
     expect(findLossyTransferCell([["<BLOB 4B>"]])).not.toBeNull();
-    // SQL Server 大二进制输出 0x... (N B)
+    // SQL Server 大二进制输出 0x... (N B)，小二进制 / 空二进制统一带 (N B) 标注
     expect(findLossyTransferCell([[1, "0xDEADBEEF... (64 B)"]])).toEqual({
       row: 0,
       column: 1,
       value: "0xDEADBEEF... (64 B)",
     });
+    expect(findLossyTransferCell([[1, "0xDEADBEEF (4 B)"]])).toEqual({
+      row: 0,
+      column: 1,
+      value: "0xDEADBEEF (4 B)",
+    });
+    expect(findLossyTransferCell([["0x (0 B)"]])).toEqual({
+      row: 0,
+      column: 0,
+      value: "0x (0 B)",
+    });
+    // 兼容旧版 SQL Server 无标注小二进制输出（大写偶数字节 hex 与空 0x）
+    expect(findLossyTransferCell([[1, "0xDEADBEEF"]])).toEqual({
+      row: 0,
+      column: 1,
+      value: "0xDEADBEEF",
+    });
+    expect(findLossyTransferCell([["0x"]])).toEqual({ row: 0, column: 0, value: "0x" });
+    // 非偶数字节的普通文本不被误判为二进制占位符
+    expect(findLossyTransferCell([[1, "0x123"]])).toBeNull();
     expect(findLossyTransferCell([[1, "普通 0xABCD 文本"]])).toBeNull();
     for (const [dialect, value] of [
       ["mysql", "<BINARY 4 bytes>"],
       ["postgres", "<NUMERIC 8 bytes>"],
       ["sqlite", "<BLOB 4 bytes>"],
       ["sqlserver", "0xAB...(8 B)"],
+      ["sqlserver", "0xDEADBEEF (4 B)"],
+      ["sqlserver", "0x (0 B)"],
+      ["sqlserver", "0xDEADBEEF"],
+      ["sqlserver", "0x"],
     ] as const) {
       expect(() => formatTransferLiteral(dialect, value)).toThrow(/占位符/);
       expect(() =>

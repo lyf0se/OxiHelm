@@ -22,6 +22,7 @@ import type {
 } from "../../types/oxihelm";
 import { ModalBackdrop } from "../../components/ModalBackdrop";
 import { buildKillSessionPreviewSql, killSessionActionTitle } from "./sessionMonitorSql";
+import { blockReadOnlyWrite, isReadOnlyConnection, READ_ONLY_TOOLTIP } from "./readOnly";
 
 export { buildKillSessionPreviewSql } from "./sessionMonitorSql";
 
@@ -160,6 +161,7 @@ export function SessionMonitorDrawer({
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [killingKey, setKillingKey] = useState<string | null>(null);
 
+  const readOnly = isReadOnlyConnection(connection);
   const isSupported =
     connection.kind === "mysql" ||
     connection.kind === "mariadb" ||
@@ -247,6 +249,7 @@ export function SessionMonitorDrawer({
   };
 
   const handleRequestKill = async (session: DbActiveSession, queryOnly: boolean) => {
+    if (blockReadOnlyWrite(connection, "终止会话", onNotify)) return;
     let previewSql: string;
     try {
       previewSql = buildKillSessionPreviewSql(connection.kind, session.sessionId, queryOnly);
@@ -363,11 +366,7 @@ export function SessionMonitorDrawer({
                   活跃 <strong>{stats.active}</strong>
                 </span>
                 <span
-                  className={`rounded-md px-2 py-0.5 font-mono ${
-                    stats.slow > 0
-                      ? "bg-red-500/20 font-semibold text-red-300"
-                      : "bg-elevated text-slate-400"
-                  }`}
+                  className={`rounded-md px-2 py-0.5 font-mono ${stats.slow > 0 ? "bg-red-500/20 font-semibold text-red-300" : "bg-elevated text-slate-400"}`}
                 >
                   慢查询 (≥{slowThresholdSecs}s) <strong>{stats.slow}</strong>
                 </span>
@@ -532,10 +531,10 @@ export function SessionMonitorDrawer({
                               {active && connection.kind !== "sqlserver" && (
                                 <button
                                   type="button"
-                                  disabled={killingKey === `${s.sessionId}:q`}
-                                  title={killSessionActionTitle(connection.kind, true)}
+                                  disabled={readOnly || killingKey === `${s.sessionId}:q`}
+                                  title={readOnly ? READ_ONLY_TOOLTIP : killSessionActionTitle(connection.kind, true)}
                                   onClick={() => void handleRequestKill(s, true)}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-amber-500/45 bg-amber-500/15 px-2 py-1 text-2xs font-semibold text-amber-300 hover:bg-amber-500/25 disabled:opacity-50"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-amber-500/45 bg-amber-500/15 px-2 py-1 text-2xs font-semibold text-amber-300 hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-50"
                                 >
                                   <StopCircle className="h-3 w-3" />
                                   中断查询
@@ -543,10 +542,10 @@ export function SessionMonitorDrawer({
                               )}
                               <button
                                 type="button"
-                                disabled={killingKey === `${s.sessionId}:c`}
-                                title={killSessionActionTitle(connection.kind, false)}
+                                disabled={readOnly || killingKey === `${s.sessionId}:c`}
+                                title={readOnly ? READ_ONLY_TOOLTIP : killSessionActionTitle(connection.kind, false)}
                                 onClick={() => void handleRequestKill(s, false)}
-                                className="inline-flex items-center gap-1 rounded-lg border border-red-500/45 bg-red-500/15 px-2 py-1 text-2xs font-semibold text-red-300 hover:bg-red-500/25 disabled:opacity-50"
+                                className="inline-flex items-center gap-1 rounded-lg border border-red-500/45 bg-red-500/15 px-2 py-1 text-2xs font-semibold text-red-300 hover:bg-red-500/25 disabled:cursor-not-allowed disabled:opacity-50"
                               >
                                 <Slash className="h-3 w-3" />
                                 断开会话
@@ -563,11 +562,7 @@ export function SessionMonitorDrawer({
                                 onClick={() =>
                                   setExpandedId(expanded ? null : s.sessionId)
                                 }
-                                className={`min-w-0 flex-1 cursor-pointer font-mono text-2xs text-slate-200 ${
-                                  expanded
-                                    ? "whitespace-pre-wrap break-all"
-                                    : "truncate whitespace-nowrap"
-                                }`}
+                                className={`min-w-0 flex-1 cursor-pointer font-mono text-2xs text-slate-200 ${expanded ? "whitespace-pre-wrap break-all" : "truncate whitespace-nowrap"}`}
                                 title="点击展开或收起完整 SQL"
                               >
                                 {s.query}

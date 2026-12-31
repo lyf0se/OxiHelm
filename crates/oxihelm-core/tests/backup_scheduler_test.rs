@@ -189,15 +189,20 @@ async fn test_backup_jobs_are_encrypted_isolated_and_validated() {
         .unwrap();
     assert_ne!(job_a.id, job_b.id);
 
-    // 任务清单必须加密落盘，密文中不得出现任务名/目录明文
-    let store_path = dir.join("db_backup_jobs.json");
-    let raw = std::fs::read_to_string(&store_path).unwrap();
+    // 任务清单保存在保险库 SQLite 的 encrypted sealed_configs 表中：不再生成独立 JSON 文件，
+    // 且保险库数据库文件字节中不得出现任务名/目录明文
     assert!(
-        raw.starts_with("OXIHELM_SEALED_V1:"),
-        "jobs file must be sealed"
+        !dir.join("db_backup_jobs.json").exists(),
+        "任务清单应迁入保险库 SQLite，不再独立落盘"
     );
-    assert!(!raw.contains("任务A-加密清单"));
-    assert!(!raw.contains("shared-backups"));
+    let vault_bytes = std::fs::read(dir.join("oxihelm_vault.db")).unwrap();
+    let contains_plain = |needle: &str| {
+        vault_bytes
+            .windows(needle.len())
+            .any(|window| window == needle.as_bytes())
+    };
+    assert!(!contains_plain("任务A-加密清单"));
+    assert!(!contains_plain("shared-backups"));
     assert_eq!(core.list_backup_jobs().unwrap().len(), 2);
 
     // 两个任务共享父目录但各自写入专属子目录，保留策略互不误删
@@ -354,10 +359,12 @@ async fn test_backup_jobs_survive_master_password_rotation() {
     let run = core.run_backup_job_now(&second.id).await.unwrap();
     assert!(std::path::Path::new(&run.file_path).is_file());
 
-    // 清单密文不出现明文任务名；锁定后不可读，用新主密码解锁后可读
-    let raw = std::fs::read_to_string(dir.join("db_backup_jobs.json")).unwrap();
-    assert!(raw.starts_with("OXIHELM_SEALED_V1:"));
-    assert!(!raw.contains("轮换前任务"));
+    // 清单密文不出现明文任务名（主密钥轮换在同一事务内原子重加密 sealed_configs）；
+    // 锁定后不可读，用新主密码解锁后可读
+    let vault_bytes = std::fs::read(dir.join("oxihelm_vault.db")).unwrap();
+    assert!(!vault_bytes
+        .windows("轮换前任务".len())
+        .any(|window| window == "轮换前任务".as_bytes()));
     core.vault_lock().unwrap();
     assert!(core.list_backup_jobs().is_err());
     core.vault_unlock("New#2026pass").unwrap();
@@ -418,5 +425,45 @@ async fn test_backup_precheck_failure_records_status_and_advances_next_run() {
         "{}",
         after.recent_runs[0].message
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn test_legacy_backup_jobs_json_is_migrated_into_vault_and_removed() {
+    let dir = std::env::temp_dir().join(format!("oxihelm_bk_legacy_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("Legacy#2026pass").unwrap();
+    let db_path = dir.join("src.sqlite");
+    let conn = core
+        .save_connection(sqlite_conn_input("迁移源", db_path.to_str().unwrap()))
+        .unwrap();
+    let legacy = serde_json::json!({
+        "jobs": [{
+            "id": "job_legacy_1",
+            "name": "旧版任务",
+            "connectionId": conn.id,
+            "database": "main",
+            "intervalHours": 24,
+            "outputDir": dir.join("legacy-out").to_string_lossy(),
+            "retentionCount": 3,
+            "enabled": true,
+            "lastRunAt": null,
+            "nextRunAt": "2099-01-01T00:00:00Z",
+            "lastStatus": "never",
+            "recentRuns": []
+        }]
+    });
+    let legacy_path = dir.join("db_backup_jobs.json");
+    std::fs::write(&legacy_path, serde_json::to_string(&legacy).unwrap()).unwrap();
+
+    let jobs = core.list_backup_jobs().unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].id, "job_legacy_1");
+    assert!(!legacy_path.exists(), "迁移后应删除旧版明文 JSON 文件");
+    // 迁移结果已写入保险库，后续读取不再依赖旧文件
+    assert_eq!(core.list_backup_jobs().unwrap()[0].name, "旧版任务");
+    core.vault_lock().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }

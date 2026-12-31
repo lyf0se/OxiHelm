@@ -86,4 +86,36 @@ describe("P0-10 SQL Server 会话监控：不存在「仅中断查询」语义",
       });
     });
   });
+
+  it("P2 只读连接禁用会话监控的中断查询/断开会话按钮并附 Tooltip，点击不触发风控评估", async () => {
+    const readOnlyMysql: ConnectionSummary = {
+      ...sqlserverConn,
+      id: "conn-mysql-ro",
+      name: "只读 MySQL",
+      kind: "mysql",
+      env: "dev",
+      readOnly: true,
+    };
+    render(
+      <SessionMonitorDrawer
+        connection={readOnlyMysql}
+        activeDatabase="orders"
+        onClose={vi.fn()}
+        onNotify={vi.fn()}
+        onCopyText={vi.fn().mockResolvedValue(undefined)}
+        onRequestRisk={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText("#52")).toBeInTheDocument());
+    const interruptBtn = screen.getByRole("button", { name: /中断查询/ });
+    const killBtn = screen.getByRole("button", { name: /断开会话/ });
+    expect(interruptBtn).toBeDisabled();
+    expect(killBtn).toBeDisabled();
+    expect(interruptBtn).toHaveAttribute("title", expect.stringContaining("只读模式"));
+    expect(killBtn).toHaveAttribute("title", expect.stringContaining("只读模式"));
+    fireEvent.click(interruptBtn);
+    fireEvent.click(killBtn);
+    expect(oxiBridge.assessCommandRisk).not.toHaveBeenCalled();
+    expect(oxiBridge.dbKillSession).not.toHaveBeenCalled();
+  });
 });

@@ -45,6 +45,9 @@ pub mod sql_stream_splitter;
 pub mod sqlite;
 pub mod sqlserver;
 pub(crate) mod sqlserver_result;
+#[cfg(test)]
+#[path = "tests/sqlserver_result_tests.rs"]
+mod sqlserver_result_tests;
 pub(crate) mod sqlserver_stream;
 use futures_util::stream::{self, StreamExt};
 use oxihelm_types::{

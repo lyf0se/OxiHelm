@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ObjectBrowserLoader,
@@ -200,6 +200,103 @@ describe("P0-10 对象浏览器懒加载 structures 并展示字段/索引/DDL",
     const result = await loadObjectStructures("mysql-1", "big", tables.map((t) => t.name));
     expect(result.structures).toHaveLength(count);
     expect(result.failures).toEqual([]);
+  });
+
+  it("P2 目标库不在 schema 树时不回退到无关库，补载后以真实库名匹配结构", async () => {
+    vi.mocked(oxiBridge.dbSchemaTree).mockResolvedValue({
+      databases: [
+        {
+          name: "other_db",
+          tables: [{ name: "other_tbl", tableType: "TABLE", rowEstimate: 1, comment: null }],
+          objects: [],
+        },
+      ],
+    });
+    vi.mocked(oxiBridge.dbListDatabaseObjects).mockResolvedValue({
+      name: "target_db",
+      tables: [{ name: "orders", tableType: "TABLE", rowEstimate: 12, comment: null }],
+      objects: [],
+    });
+    vi.mocked(oxiBridge.dbTableStructure).mockImplementation(async (_connId, db, table) => ({
+      database: db ?? "",
+      table,
+      columns: [
+        { name: "id", dataType: "BIGINT", nullable: false, isPrimaryKey: true },
+        { name: "amount", dataType: "DECIMAL(10,2)", nullable: true, isPrimaryKey: false },
+      ],
+      indexes: [],
+      foreignKeys: [],
+      ddl: `CREATE TABLE ${table} (id BIGINT);`,
+    }));
+    render(
+      <ObjectBrowserLoader
+        connection={conn}
+        database="target_db"
+        onClose={() => {}}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("dialog", { name: "对象浏览器" })).toBeInTheDocument();
+    });
+    // 不得回退展示 other_db 的对象；补载按目标库名进行
+    expect(oxiBridge.dbListDatabaseObjects).toHaveBeenCalledWith("mysql-1", "target_db");
+    expect(oxiBridge.dbTableStructure).toHaveBeenCalledWith("mysql-1", "target_db", "orders");
+    expect(screen.getByTestId("object-row-TABLE:orders")).toBeInTheDocument();
+    expect(screen.queryByTestId("object-row-TABLE:other_tbl")).not.toBeInTheDocument();
+    // 补载后节点名匹配，字段/DDL 不得因库名不等被丢弃
+    expect(screen.getByText("字段 (2)")).toBeInTheDocument();
+    expect(screen.getByText("CREATE TABLE orders (id BIGINT);")).toBeInTheDocument();
+  });
+
+  it("P2 异步竞态：旧库慢请求完成后不覆盖新库加载结果", async () => {
+    let resolveSlow: (node: DbDatabaseNode) => void = () => {};
+    vi.mocked(oxiBridge.dbListDatabaseObjects).mockImplementation((_connId, db) => {
+      if (db === "db_a") {
+        return new Promise<DbDatabaseNode>((resolve) => {
+          resolveSlow = resolve;
+        });
+      }
+      return Promise.resolve({
+        name: "db_b",
+        tables: [{ name: "b_table", tableType: "TABLE", rowEstimate: 1, comment: null }],
+        objects: [],
+      });
+    });
+    vi.mocked(oxiBridge.dbTableStructure).mockImplementation(async (_connId, db, table) => ({
+      database: db ?? "",
+      table,
+      columns: [{ name: "id", dataType: "INT", nullable: false, isPrimaryKey: true }],
+      indexes: [],
+      foreignKeys: [],
+      ddl: `CREATE TABLE ${table} (id INT);`,
+    }));
+    const emptyA: DbDatabaseNode = { name: "db_a", tables: [], objects: [] };
+    const emptyB: DbDatabaseNode = { name: "db_b", tables: [], objects: [] };
+    const { rerender } = render(
+      <ObjectBrowserLoader connection={conn} database="db_a" schema={emptyA} onClose={() => {}} />,
+    );
+    await waitFor(() =>
+      expect(oxiBridge.dbListDatabaseObjects).toHaveBeenCalledWith("mysql-1", "db_a"),
+    );
+    // 在旧请求未返回时切换到 db_b
+    rerender(
+      <ObjectBrowserLoader connection={conn} database="db_b" schema={emptyB} onClose={() => {}} />,
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("dialog", { name: "对象浏览器" })).toBeInTheDocument();
+      expect(screen.getByTestId("object-row-TABLE:b_table")).toBeInTheDocument();
+    });
+    // 旧库请求此时才返回：结果必须被丢弃，不能覆盖 db_b
+    await act(async () => {
+      resolveSlow({
+        name: "db_a",
+        tables: [{ name: "a_table", tableType: "TABLE", rowEstimate: 1, comment: null }],
+        objects: [],
+      });
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("object-row-TABLE:b_table")).toBeInTheDocument();
+    expect(screen.queryByTestId("object-row-TABLE:a_table")).not.toBeInTheDocument();
   });
 
   it("DevAnalysisModals 未传 schema 时按需拉取 schema 树后再加载结构与 DDL", async () => {
