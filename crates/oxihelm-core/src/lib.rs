@@ -29,13 +29,14 @@ use oxihelm_types::{
     IssueSslCertInput, IssueSslCertResult, JwtDecodeResult, KillProcessInput, KillProcessResult,
     LoadTestInput, LoadTestResult, LocalRuntimeInfo, ManagedServiceConfig, ManagedServiceStatus,
     McpClientConfigInfo, McpToolBrief, MitmCaInfo, MitmListFilter, MitmProxyStatus, MitmStartInput,
-    ModuleCapability, NetworkDiagnoseResult, NetworkEgressInfo, OxiError, OxiResult,
-    ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo, RedisCommandInput, RedisCommandResult,
-    RedisDeleteKeyInput, RedisKeyDetail, RedisKeyEntry, RedisSaveKeyInput, RedisScanInput,
-    RegisterServiceConnectionInput, RemoteSitesOverview, RiskAssessInput, RiskAssessment,
-    RiskLevel, RunTestSuiteInput, RuntimeDeleteServiceInput, RuntimeServiceAction,
-    RuntimeServiceActionInput, RuntimeServiceLogsResult, SaveAiConfigInput, SaveConnectionInput,
-    SaveHttpRequestInput, SaveIntranetTunnelInput, SaveManagedServiceInput,
+    ModuleCapability, MongoDeleteDocInput, MongoInsertDocInput, MongoMutationResult,
+    MongoQueryInput, MongoQueryResult, MongoUpdateDocInput, NetworkDiagnoseResult,
+    NetworkEgressInfo, OxiError, OxiResult, ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo,
+    RedisCommandInput, RedisCommandResult, RedisDeleteKeyInput, RedisKeyDetail, RedisKeyEntry,
+    RedisSaveKeyInput, RedisScanInput, RegisterServiceConnectionInput, RemoteSitesOverview,
+    RiskAssessInput, RiskAssessment, RiskLevel, RunTestSuiteInput, RuntimeDeleteServiceInput,
+    RuntimeServiceAction, RuntimeServiceActionInput, RuntimeServiceLogsResult, SaveAiConfigInput,
+    SaveConnectionInput, SaveHttpRequestInput, SaveIntranetTunnelInput, SaveManagedServiceInput,
     SaveMonitorChannelInput, SaveTotpInput, SaveWebMonitorInput, SavedHttpRequest,
     ServiceTemplateItem, SftpChmodInput, SftpDeleteInput, SftpListResult, SftpRenameInput,
     SftpWriteTextInput, SoftwareCatalogItem, SoftwareConfigFile, SoftwareInstallDirInfo,
@@ -547,6 +548,7 @@ impl OxiHelmCore {
                 oxihelm_types::ConnectionKind::Postgres => 5432,
                 oxihelm_types::ConnectionKind::Redis => 6379,
                 oxihelm_types::ConnectionKind::Mongodb => 27017,
+                oxihelm_types::ConnectionKind::Clickhouse => 8123,
                 oxihelm_types::ConnectionKind::Sqlserver => 1433,
                 oxihelm_types::ConnectionKind::Oracle => 1521,
                 _ => conn.port,
@@ -640,6 +642,7 @@ impl OxiHelmCore {
             | oxihelm_types::ConnectionKind::Sqlite
             | oxihelm_types::ConnectionKind::Redis
             | oxihelm_types::ConnectionKind::Mongodb
+            | oxihelm_types::ConnectionKind::Clickhouse
             | oxihelm_types::ConnectionKind::Sqlserver
             | oxihelm_types::ConnectionKind::Oracle => {
                 let effective = self.resolve_tunneled_db_conn(conn).await?;
@@ -836,6 +839,87 @@ impl OxiHelmCore {
             input.query_only,
         )
         .await
+    }
+
+    /// 分页查询 MongoDB 集合文档（只读 L0）。
+    pub async fn mongo_query_documents(
+        &self,
+        input: MongoQueryInput,
+    ) -> OxiResult<MongoQueryResult> {
+        let (conn, secret) = self.load_db_conn_with_secret(&input.connection_id).await?;
+        oxihelm_db::mongo_query_documents(&conn, secret.as_deref(), &input).await
+    }
+
+    /// 插入单条 MongoDB 文档（强制经服务端 L1/L2 风控复核）。
+    pub async fn mongo_insert_document(
+        &self,
+        input: MongoInsertDocInput,
+    ) -> OxiResult<MongoMutationResult> {
+        let (raw_conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        let risk_cmd = oxihelm_db::mongodb_driver::build_mongo_risk_command(
+            "insert",
+            &input.database,
+            &input.collection,
+            None,
+        );
+        self.enforce_risk_guard(
+            ActionDomain::Sql,
+            &risk_cmd,
+            raw_conn.env,
+            &raw_conn.name,
+            input.confirmed,
+            input.confirm_phrase.as_deref(),
+        )?;
+        let conn = self.resolve_tunneled_db_conn(raw_conn).await?;
+        oxihelm_db::mongo_insert_document(&conn, secret.as_deref(), &input).await
+    }
+
+    /// 更新或替换单条 MongoDB 文档（强制经服务端 L1/L2 风控复核）。
+    pub async fn mongo_update_document(
+        &self,
+        input: MongoUpdateDocInput,
+    ) -> OxiResult<MongoMutationResult> {
+        let (raw_conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        let risk_cmd = oxihelm_db::mongodb_driver::build_mongo_risk_command(
+            "update",
+            &input.database,
+            &input.collection,
+            Some(&input.filter_json),
+        );
+        self.enforce_risk_guard(
+            ActionDomain::Sql,
+            &risk_cmd,
+            raw_conn.env,
+            &raw_conn.name,
+            input.confirmed,
+            input.confirm_phrase.as_deref(),
+        )?;
+        let conn = self.resolve_tunneled_db_conn(raw_conn).await?;
+        oxihelm_db::mongo_update_document(&conn, secret.as_deref(), &input).await
+    }
+
+    /// 删除单条 MongoDB 文档（强制经服务端 L1/L2 风控复核）。
+    pub async fn mongo_delete_document(
+        &self,
+        input: MongoDeleteDocInput,
+    ) -> OxiResult<MongoMutationResult> {
+        let (raw_conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        let risk_cmd = oxihelm_db::mongodb_driver::build_mongo_risk_command(
+            "delete",
+            &input.database,
+            &input.collection,
+            Some(&input.filter_json),
+        );
+        self.enforce_risk_guard(
+            ActionDomain::Sql,
+            &risk_cmd,
+            raw_conn.env,
+            &raw_conn.name,
+            input.confirmed,
+            input.confirm_phrase.as_deref(),
+        )?;
+        let conn = self.resolve_tunneled_db_conn(raw_conn).await?;
+        oxihelm_db::mongo_delete_document(&conn, secret.as_deref(), &input).await
     }
 
     /// 流式原子转储单表或整库为 `.sql` 文件（只读操作，支持实时进度与取消）。

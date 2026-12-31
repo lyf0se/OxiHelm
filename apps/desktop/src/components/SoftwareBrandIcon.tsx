@@ -51,6 +51,7 @@ export const SOFTWARE_BRAND_COLORS: Record<string, { fg: string; bg: string }> =
   postgresql: { fg: "#336791", bg: "rgba(51, 103, 145, 0.11)" },
   sqlite: { fg: "#0284C7", bg: "rgba(2, 132, 199, 0.11)" },
   mongodb: { fg: "#13AA52", bg: "rgba(19, 170, 82, 0.1)" },
+  clickhouse: { fg: "#D97706", bg: "rgba(217, 119, 6, 0.11)" },
   sqlserver: { fg: "#CC2927", bg: "rgba(204, 41, 39, 0.1)" },
   oracle: { fg: "#F80000", bg: "rgba(248, 0, 0, 0.09)" },
   neo4j: { fg: "#018BFF", bg: "rgba(1, 139, 255, 0.1)" },
@@ -530,6 +531,16 @@ export function ConnectionBrandIcon({
   if (kind === "mongodb") {
     return (
       <SoftwareBrandIcon id="mongodb" category="数据库服务器" size={size} tileColor={accentColor} />
+    );
+  }
+  if (kind === "clickhouse") {
+    return (
+      <SoftwareBrandIcon
+        id="clickhouse"
+        category="数据库服务器"
+        size={size}
+        tileColor={accentColor}
+      />
     );
   }
   if (kind === "sqlserver") {

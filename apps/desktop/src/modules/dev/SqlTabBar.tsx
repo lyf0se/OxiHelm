@@ -110,7 +110,9 @@ export function SqlTabBar({
         )}
         {(connection.kind === "mysql" ||
           connection.kind === "mariadb" ||
-          connection.kind === "postgres") &&
+          connection.kind === "postgres" ||
+          connection.kind === "clickhouse" ||
+          connection.kind === "sqlserver") &&
           (currentSchema && currentSchema.databases.length > 0 ? (
             <select
               value={activeDatabase}
@@ -147,7 +149,9 @@ export function SqlTabBar({
         {onOpenSessionMonitor &&
           (connection.kind === "mysql" ||
             connection.kind === "mariadb" ||
-            connection.kind === "postgres") && (
+            connection.kind === "postgres" ||
+            connection.kind === "clickhouse" ||
+            connection.kind === "sqlserver") && (
             <button
               type="button"
               title="打开数据库活跃会话监控与慢查询管理抽屉"

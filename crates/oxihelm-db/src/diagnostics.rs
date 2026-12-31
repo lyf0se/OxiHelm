@@ -75,6 +75,47 @@ pub async fn explain_sql(
             let elapsed_ms = start.elapsed().as_millis() as u64;
             Ok(parse_sqlite_explain_rows(&res, &explain_stmt, elapsed_ms))
         }
+        ConnectionKind::Clickhouse => {
+            let explain_stmt = format!("EXPLAIN PLAN {target_sql}");
+            let res = crate::clickhouse::execute_query(conn_info, secret, database, &explain_stmt)
+                .await?;
+            let elapsed_ms = start.elapsed().as_millis() as u64;
+            let raw_lines: Vec<String> = res
+                .rows
+                .iter()
+                .filter_map(|r| r.first().and_then(|v| v.as_str()).map(str::to_string))
+                .collect();
+            let nodes: Vec<DbExplainNode> = raw_lines
+                .iter()
+                .enumerate()
+                .map(|(i, line)| DbExplainNode {
+                    id: format!("ch-{}", i + 1),
+                    title: line.trim().to_string(),
+                    operation: line.split_whitespace().next().unwrap_or("PLAN").to_string(),
+                    table_name: None,
+                    access_type: None,
+                    index_name: None,
+                    possible_keys: vec![],
+                    estimated_rows: None,
+                    estimated_cost: None,
+                    filtered_pct: None,
+                    filter_condition: None,
+                    extra: vec![],
+                    is_full_table_scan: false,
+                    is_high_rows: false,
+                    warnings: vec![],
+                    children: vec![],
+                })
+                .collect();
+            Ok(finalize_explain_result(
+                "clickhouse",
+                &explain_stmt,
+                elapsed_ms,
+                None,
+                nodes,
+                raw_lines.join("\n"),
+            ))
+        }
         other => Err(OxiError::NotImplemented(format!(
             "{other:?} 暂不支持 EXPLAIN 执行计划可视化"
         ))),
@@ -1450,6 +1491,12 @@ pub async fn list_active_sessions(
                 message: format!("已获取 {count} 个 PostgreSQL 会话"),
             })
         }
+        ConnectionKind::Clickhouse => {
+            crate::clickhouse::list_active_sessions(conn_info, secret, database).await
+        }
+        ConnectionKind::Sqlserver => {
+            crate::sqlserver::list_active_sessions(conn_info, secret, database).await
+        }
         ConnectionKind::Sqlite => Err(OxiError::Validation(
             "SQLite 为本地嵌入式文件数据库，不支持服务端活跃会话监控".to_string(),
         )),
@@ -1500,6 +1547,17 @@ pub fn build_kill_session_sql(
             } else {
                 Ok(format!("SELECT pg_terminate_backend({pid})"))
             }
+        }
+        ConnectionKind::Sqlserver => {
+            let spid: i32 = cleaned.parse().map_err(|_| {
+                OxiError::Validation(format!("SQL Server SPID 超出范围：`{cleaned}`"))
+            })?;
+            if spid <= 0 {
+                return Err(OxiError::Validation(
+                    "SQL Server SPID 必须大于 0".to_string(),
+                ));
+            }
+            Ok(format!("KILL {spid}"))
         }
         ConnectionKind::Sqlite => Err(OxiError::Validation(
             "SQLite 为本地文件数据库，不支持终止服务端会话".to_string(),
@@ -1565,6 +1623,17 @@ pub async fn kill_session(
                 executed_sql: sql,
                 elapsed_ms,
                 message,
+            })
+        }
+        ConnectionKind::Sqlserver => {
+            let _ = crate::sqlserver::execute_query(conn_info, secret, None, &sql).await?;
+            let elapsed_ms = start.elapsed().as_millis() as u64;
+            Ok(DbKillSessionResult {
+                session_id: session_id.trim().to_string(),
+                query_only,
+                executed_sql: sql,
+                elapsed_ms,
+                message: format!("已对 SQL Server SPID {} 下发 KILL 指令", session_id.trim()),
             })
         }
         _ => Err(OxiError::Validation(

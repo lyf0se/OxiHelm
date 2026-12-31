@@ -5,6 +5,8 @@ use oxihelm_types::{
     DbDumpSqlResult, DbExplainInput, DbExplainResult, DbImportDataInput, DbImportDataResult,
     DbImportSqlInput, DbImportSqlResult, DbKillSessionInput, DbKillSessionResult, DbQueryInput,
     DbQueryResult, DbSchemaTree, DbSessionListResult, DbTableNode, DbTableStructure, DbTestResult,
+    MongoDeleteDocInput, MongoInsertDocInput, MongoMutationResult, MongoQueryInput,
+    MongoQueryResult, MongoUpdateDocInput,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -188,6 +190,54 @@ pub(crate) async fn db_execute_batch_tx(
     state
         .core
         .db_execute_batch_tx(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn mongo_query_documents(
+    state: State<'_, AppState>,
+    input: MongoQueryInput,
+) -> Result<MongoQueryResult, String> {
+    state
+        .core
+        .mongo_query_documents(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn mongo_insert_document(
+    state: State<'_, AppState>,
+    input: MongoInsertDocInput,
+) -> Result<MongoMutationResult, String> {
+    state
+        .core
+        .mongo_insert_document(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn mongo_update_document(
+    state: State<'_, AppState>,
+    input: MongoUpdateDocInput,
+) -> Result<MongoMutationResult, String> {
+    state
+        .core
+        .mongo_update_document(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn mongo_delete_document(
+    state: State<'_, AppState>,
+    input: MongoDeleteDocInput,
+) -> Result<MongoMutationResult, String> {
+    state
+        .core
+        .mongo_delete_document(input)
         .await
         .map_err(|e| e.to_string())
 }

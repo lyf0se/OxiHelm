@@ -45,6 +45,7 @@ const DEFAULT_PORTS: Record<ConnectionKind, number> = {
   sqlite: 0,
   redis: 6379,
   mongodb: 27017,
+  clickhouse: 8123,
   sqlserver: 1433,
   oracle: 1521,
   ssh: 22,
@@ -113,6 +114,14 @@ const KIND_METAS: KindMeta[] = [
     desc: "文档型 NoSQL 数据库",
     group: "database",
     badgeBg: "#13AA52",
+  },
+  {
+    value: "clickhouse",
+    label: "ClickHouse",
+    shortLabel: "ClickHouse",
+    desc: "列式 OLAP 分析库（HTTP）",
+    group: "database",
+    badgeBg: "#D97706",
   },
   {
     value: "sqlserver",
@@ -274,6 +283,7 @@ function defaultUsernameForKind(kind: ConnectionKind): string {
     return "";
   }
   if (kind === "postgres") return "postgres";
+  if (kind === "clickhouse") return "default";
   if (kind === "sqlserver") return "sa";
   if (kind === "oracle") return "system";
   if (kind === "rdp") return "Administrator";
@@ -336,6 +346,7 @@ export function ConnectionModal({
     kind === "postgres" ||
     kind === "redis" ||
     kind === "mongodb" ||
+    kind === "clickhouse" ||
     kind === "sqlserver" ||
     kind === "oracle";
   const sshBastionOptions = existingConnections.filter(
@@ -482,6 +493,7 @@ export function ConnectionModal({
       else if (scheme === "postgres" || scheme === "postgresql") nextKind = "postgres";
       else if (scheme === "redis" || scheme === "rediss") nextKind = "redis";
       else if (scheme === "mongodb" || scheme === "mongodb+srv") nextKind = "mongodb";
+      else if (scheme === "clickhouse" || scheme === "clickhouses") nextKind = "clickhouse";
       else if (scheme === "mssql" || scheme === "sqlserver") nextKind = "sqlserver";
       else if (scheme === "oracle") nextKind = "oracle";
       else if (scheme === "sqlite" || scheme === "file") nextKind = "sqlite";

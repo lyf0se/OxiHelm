@@ -62,6 +62,40 @@ export function commonTypesForKind(kind: ConnectionKind): string[] {
   if (kind === "sqlite") {
     return ["INTEGER", "TEXT", "REAL", "NUMERIC", "BLOB"];
   }
+  if (kind === "clickhouse") {
+    return [
+      "UInt64",
+      "Int64",
+      "Int32",
+      "Float64",
+      "String",
+      "LowCardinality(String)",
+      "DateTime",
+      "DateTime64(3)",
+      "Date",
+      "UUID",
+      "Bool",
+      "Decimal(18,2)",
+      "Nullable(String)",
+    ];
+  }
+  if (kind === "sqlserver") {
+    return [
+      "BIGINT",
+      "INT",
+      "SMALLINT",
+      "BIT",
+      "NVARCHAR(255)",
+      "NVARCHAR(MAX)",
+      "VARCHAR(255)",
+      "DECIMAL(18,2)",
+      "DATETIME2",
+      "DATETIMEOFFSET",
+      "DATE",
+      "UNIQUEIDENTIFIER",
+      "VARBINARY(MAX)",
+    ];
+  }
   return [
     "BIGINT",
     "INT",

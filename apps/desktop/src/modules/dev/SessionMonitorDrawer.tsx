@@ -175,7 +175,9 @@ export function SessionMonitorDrawer({
   const isSupported =
     connection.kind === "mysql" ||
     connection.kind === "mariadb" ||
-    connection.kind === "postgres";
+    connection.kind === "postgres" ||
+    connection.kind === "clickhouse" ||
+    connection.kind === "sqlserver";
 
   const fetchSessions = useCallback(async () => {
     if (!isSupported) return;
@@ -356,7 +358,7 @@ export function SessionMonitorDrawer({
               当前连接（{connection.kind.toUpperCase()}）不支持服务端活跃会话监控
             </p>
             <p className="max-w-md text-2xs text-slate-500">
-              活跃会话监控支持 MySQL / MariaDB（SHOW FULL PROCESSLIST）与 PostgreSQL（pg_stat_activity）。
+              活跃会话监控支持 MySQL / MariaDB（SHOW FULL PROCESSLIST）、PostgreSQL（pg_stat_activity）、ClickHouse（system.processes）与 SQL Server（sys.dm_exec_sessions）。
             </p>
           </div>
         ) : (

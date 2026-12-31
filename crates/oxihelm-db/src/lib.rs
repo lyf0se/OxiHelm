@@ -1,8 +1,10 @@
 //! OxiHelm 数据库与缓存真实驱动引擎（SQLite / MySQL / PostgreSQL / Redis）。
 
+pub mod clickhouse;
 pub mod data_import;
 pub mod diagnostics;
 pub mod java_ser;
+pub mod mongodb_driver;
 pub mod mysql;
 pub mod pool;
 pub mod postgres;
@@ -10,11 +12,14 @@ pub mod query_cancel;
 pub mod redis_driver;
 pub mod sql_io;
 pub mod sqlite;
+pub mod sqlserver;
 
 use oxihelm_types::{
     ConnectionKind, ConnectionSummary, DbBatchTxResult, DbExplainResult, DbKillSessionResult,
     DbQueryResult, DbSchemaTree, DbSessionListResult, DbTableNode, DbTableStructure, DbTestResult,
-    OxiError, OxiResult, RedisCommandResult, RedisKeyDetail, RedisKeyEntry,
+    MongoDeleteDocInput, MongoInsertDocInput, MongoMutationResult, MongoQueryInput,
+    MongoQueryResult, MongoUpdateDocInput, OxiError, OxiResult, RedisCommandResult, RedisKeyDetail,
+    RedisKeyEntry,
 };
 
 /// 当前已支持的数据库与缓存引擎清单。
@@ -25,6 +30,9 @@ pub fn supported_engines() -> &'static [ConnectionKind] {
         ConnectionKind::Postgres,
         ConnectionKind::Sqlite,
         ConnectionKind::Redis,
+        ConnectionKind::Mongodb,
+        ConnectionKind::Clickhouse,
+        ConnectionKind::Sqlserver,
     ]
 }
 
@@ -70,8 +78,9 @@ pub async fn test_connection(
         }
         ConnectionKind::Postgres => postgres::test_connection(conn_info, secret).await,
         ConnectionKind::Redis => redis_driver::test_connection(conn_info, secret).await,
-        ConnectionKind::Mongodb => tcp_probe_database(conn_info, "MongoDB").await,
-        ConnectionKind::Sqlserver => tcp_probe_database(conn_info, "SQL Server").await,
+        ConnectionKind::Mongodb => mongodb_driver::test_connection(conn_info, secret).await,
+        ConnectionKind::Clickhouse => clickhouse::test_connection(conn_info, secret).await,
+        ConnectionKind::Sqlserver => sqlserver::test_connection(conn_info, secret).await,
         ConnectionKind::Oracle => tcp_probe_database(conn_info, "Oracle").await,
         other => Err(OxiError::NotImplemented(format!(
             "当前版本暂未接入 {other:?} 实时驱动，规划于后续阶段"
@@ -90,8 +99,11 @@ pub async fn fetch_schema_tree(
             mysql::fetch_schema_tree(conn_info, secret).await
         }
         ConnectionKind::Postgres => postgres::fetch_schema_tree(conn_info, secret).await,
+        ConnectionKind::Mongodb => mongodb_driver::fetch_schema_tree(conn_info, secret).await,
+        ConnectionKind::Clickhouse => clickhouse::fetch_schema_tree(conn_info, secret).await,
+        ConnectionKind::Sqlserver => sqlserver::fetch_schema_tree(conn_info, secret).await,
         other => Err(OxiError::NotImplemented(format!(
-            "{other:?} 不支持关系型 Schema 对象树"
+            "{other:?} 不支持数据库 Schema 对象树"
         ))),
     }
 }
@@ -111,6 +123,15 @@ pub async fn list_database_tables(
         }
         ConnectionKind::Postgres => {
             postgres::list_database_tables(conn_info, secret, database).await
+        }
+        ConnectionKind::Mongodb => {
+            mongodb_driver::list_database_tables(conn_info, secret, database).await
+        }
+        ConnectionKind::Clickhouse => {
+            clickhouse::list_database_tables(conn_info, secret, database).await
+        }
+        ConnectionKind::Sqlserver => {
+            sqlserver::list_database_tables(conn_info, secret, database).await
         }
         other => Err(OxiError::NotImplemented(format!(
             "{other:?} 不支持按库读取表列表"
@@ -139,6 +160,15 @@ pub async fn fetch_table_structure(
         }
         ConnectionKind::Postgres => {
             postgres::fetch_table_structure(conn_info, secret, database, table).await
+        }
+        ConnectionKind::Mongodb => {
+            mongodb_driver::fetch_table_structure(conn_info, secret, database, table).await
+        }
+        ConnectionKind::Clickhouse => {
+            clickhouse::fetch_table_structure(conn_info, secret, database, table).await
+        }
+        ConnectionKind::Sqlserver => {
+            sqlserver::fetch_table_structure(conn_info, secret, database, table).await
         }
         other => Err(OxiError::NotImplemented(format!(
             "{other:?} 不支持读取表结构"
@@ -179,6 +209,12 @@ pub async fn execute_sql_cancellable(
         ConnectionKind::Postgres => {
             postgres::execute_query_cancellable(conn_info, secret, database, sql, query_id).await
         }
+        ConnectionKind::Clickhouse => {
+            clickhouse::execute_query_cancellable(conn_info, secret, database, sql, query_id).await
+        }
+        ConnectionKind::Sqlserver => {
+            sqlserver::execute_query_cancellable(conn_info, secret, database, sql, query_id).await
+        }
         other => Err(OxiError::NotImplemented(format!(
             "{other:?} 不支持 SQL 执行接口"
         ))),
@@ -201,6 +237,12 @@ pub async fn execute_sql_batch_tx(
         }
         ConnectionKind::Postgres => {
             postgres::execute_batch_tx(conn_info, secret, database, statements).await
+        }
+        ConnectionKind::Clickhouse => {
+            clickhouse::execute_batch_tx(conn_info, secret, database, statements).await
+        }
+        ConnectionKind::Sqlserver => {
+            sqlserver::execute_batch_tx(conn_info, secret, database, statements).await
         }
         other => Err(OxiError::NotImplemented(format!(
             "{other:?} 暂不支持批量原子事务执行"
@@ -235,6 +277,62 @@ pub async fn kill_session(
     query_only: bool,
 ) -> OxiResult<DbKillSessionResult> {
     diagnostics::kill_session(conn_info, secret, session_id, query_only).await
+}
+
+/// 分页查询 MongoDB 集合文档（支持 Filter / Sort / Projection JSON）。
+pub async fn mongo_query_documents(
+    conn_info: &ConnectionSummary,
+    secret: Option<&str>,
+    input: &MongoQueryInput,
+) -> OxiResult<MongoQueryResult> {
+    if conn_info.kind != ConnectionKind::Mongodb {
+        return Err(OxiError::Validation(
+            "仅 MongoDB 连接支持文档集合查询".to_string(),
+        ));
+    }
+    mongodb_driver::query_documents(conn_info, secret, input).await
+}
+
+/// 插入单条 MongoDB 文档。
+pub async fn mongo_insert_document(
+    conn_info: &ConnectionSummary,
+    secret: Option<&str>,
+    input: &MongoInsertDocInput,
+) -> OxiResult<MongoMutationResult> {
+    if conn_info.kind != ConnectionKind::Mongodb {
+        return Err(OxiError::Validation(
+            "仅 MongoDB 连接支持文档插入".to_string(),
+        ));
+    }
+    mongodb_driver::insert_document(conn_info, secret, input).await
+}
+
+/// 更新或替换单条 MongoDB 文档。
+pub async fn mongo_update_document(
+    conn_info: &ConnectionSummary,
+    secret: Option<&str>,
+    input: &MongoUpdateDocInput,
+) -> OxiResult<MongoMutationResult> {
+    if conn_info.kind != ConnectionKind::Mongodb {
+        return Err(OxiError::Validation(
+            "仅 MongoDB 连接支持文档更新".to_string(),
+        ));
+    }
+    mongodb_driver::update_document(conn_info, secret, input).await
+}
+
+/// 删除单条 MongoDB 文档。
+pub async fn mongo_delete_document(
+    conn_info: &ConnectionSummary,
+    secret: Option<&str>,
+    input: &MongoDeleteDocInput,
+) -> OxiResult<MongoMutationResult> {
+    if conn_info.kind != ConnectionKind::Mongodb {
+        return Err(OxiError::Validation(
+            "仅 MongoDB 连接支持文档删除".to_string(),
+        ));
+    }
+    mongodb_driver::delete_document(conn_info, secret, input).await
 }
 
 /// 扫描 Redis 键空间。

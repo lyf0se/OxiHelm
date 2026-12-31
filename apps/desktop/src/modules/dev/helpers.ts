@@ -42,6 +42,7 @@ export const DB_KINDS: ConnectionKind[] = [
   "redis",
   "postgres",
   "mongodb",
+  "clickhouse",
   "sqlserver",
   "oracle",
 ];
@@ -53,6 +54,7 @@ export const DB_KIND_STYLE: Record<string, { badge: string; bg: string }> = {
   sqlite: { badge: "SQLite", bg: "#0284C7" },
   redis: { badge: "Redis", bg: "#DC382D" },
   mongodb: { badge: "MongoDB", bg: "#13AA52" },
+  clickhouse: { badge: "ClickHouse", bg: "#D97706" },
   sqlserver: { badge: "SQL Server", bg: "#CC2927" },
   oracle: { badge: "Oracle", bg: "#F80000" },
 };
@@ -173,6 +175,12 @@ export function defaultSqlForKind(kind: ConnectionKind): string {
   if (kind === "postgres") {
     return "SELECT version() AS version, current_database() AS current_db;";
   }
+  if (kind === "clickhouse") {
+    return "SELECT version() AS version, currentDatabase() AS current_db;";
+  }
+  if (kind === "sqlserver") {
+    return "SELECT CAST(SERVERPROPERTY('ProductVersion') AS NVARCHAR(64)) AS version, DB_NAME() AS current_db;";
+  }
   return "SELECT 1 AS ping;";
 }
 
@@ -204,10 +212,19 @@ export function isSystemDb(kind: ConnectionKind, dbName: string): boolean {
   if (kind === "postgres") {
     return ["template0", "template1"].includes(lower);
   }
+  if (kind === "clickhouse") {
+    return ["system", "information_schema"].includes(lower);
+  }
+  if (kind === "sqlserver") {
+    return ["master", "tempdb", "model", "msdb"].includes(lower);
+  }
+  if (kind === "mongodb") {
+    return ["admin", "local", "config"].includes(lower);
+  }
   return false;
 }
 
-/** 构造表查看器分页查询 SQL；无附加条件且首屏时保持简洁 SELECT ... LIMIT 形式。 */
+/** 构造表查看器分页查询 SQL；无附加条件且首屏时保持简洁形式，SQL Server 自动生成 TOP / OFFSET FETCH。 */
 export function buildTableSelectSql(
   kind: ConnectionKind,
   database: string,
@@ -223,6 +240,19 @@ export function buildTableSelectSql(
   const safePage = Math.max(1, page);
   const safeSize = Math.min(500, Math.max(1, pageSize));
   const offset = (safePage - 1) * safeSize;
+
+  if (kind === "sqlserver") {
+    if (offset === 0) {
+      let sql = `SELECT TOP ${safeSize} * FROM ${ident}`;
+      if (cleanWhere) sql += ` WHERE ${cleanWhere}`;
+      if (cleanOrder) sql += ` ORDER BY ${cleanOrder}`;
+      return `${sql};`;
+    }
+    let sql = `SELECT * FROM ${ident}`;
+    if (cleanWhere) sql += ` WHERE ${cleanWhere}`;
+    sql += ` ORDER BY ${cleanOrder || "(SELECT NULL)"} OFFSET ${offset} ROWS FETCH NEXT ${safeSize} ROWS ONLY`;
+    return `${sql};`;
+  }
 
   let sql = `SELECT * FROM ${ident}`;
   if (cleanWhere) {

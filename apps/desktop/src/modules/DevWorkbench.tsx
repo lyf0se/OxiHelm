@@ -33,6 +33,7 @@ import {
 import { DB_PREFS_CHANGE_EVENT, loadDbPreferences } from "../lib/theme";
 import { ConnectionSidebar } from "./dev/ConnectionSidebar";
 import { EmptyWorkbenchState } from "./dev/EmptyWorkbenchState";
+import { MongoPanel } from "./dev/MongoPanel";
 import { RedisPanel } from "./dev/RedisPanel";
 import { SqlTabBar } from "./dev/SqlTabBar";
 import { SqlEditorPanel } from "./dev/SqlEditorPanel";
@@ -147,6 +148,9 @@ export function DevWorkbench({
   >({});
   const [explainStateByConn, setExplainStateByConn] = useState<
     Record<string, ExplainPanelState>
+  >({});
+  const [mongoTargetByConn, setMongoTargetByConn] = useState<
+    Record<string, { database: string; collection: string }>
   >({});
   const [sessionMonitorOpen, setSessionMonitorOpen] = useState(false);
   const [runningSql, setRunningSql] = useState(false);
@@ -1846,6 +1850,13 @@ export function DevWorkbench({
       const isView = tableType.toUpperCase() === "VIEW";
       onSelectConnection(conn.id);
       setActiveDbByConn((prev) => ({ ...prev, [conn.id]: database }));
+      if (conn.kind === "mongodb") {
+        setMongoTargetByConn((prev) => ({
+          ...prev,
+          [conn.id]: { database, collection: tableName },
+        }));
+        return;
+      }
 
       const existing = (tabsByConn[conn.id] ?? []).find(
         (t): t is TableViewerTab =>
@@ -2734,6 +2745,22 @@ export function DevWorkbench({
               handleRunRedisCmd={handleRunRedisCmd}
               handleSelectRedisKey={handleSelectRedisKey}
               handleDeleteRedisKey={handleDeleteRedisKey}
+            />
+          ) : connection.kind === "mongodb" ? (
+            /* ========================== MongoDB 文档工作台 ========================== */
+            <MongoPanel
+              connection={connection}
+              schema={currentSchema}
+              testInfo={testInfo}
+              testing={testing}
+              selectedTarget={mongoTargetByConn[connection.id] ?? null}
+              onSelectTarget={(target) =>
+                setMongoTargetByConn((prev) => ({ ...prev, [connection.id]: target }))
+              }
+              onReconnect={openConnection}
+              onCopyText={handleCopyText}
+              onNotify={onNotify}
+              onRequestRisk={(req, assessment, run) => setPendingRisk({ req, assessment, run })}
             />
           ) : (
             /* ===================== SQL 查询与表查看器多标签工作台 ===================== */

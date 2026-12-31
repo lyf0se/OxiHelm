@@ -213,10 +213,16 @@ export function quoteTableIdent(
   database: string,
   tableName: string,
 ): string {
-  if (kind === "mysql" || kind === "mariadb") {
+  if (kind === "mysql" || kind === "mariadb" || kind === "clickhouse") {
     const qDb = `\`${database.replace(/`/g, "``")}\``;
     const qTbl = `\`${tableName.replace(/`/g, "``")}\``;
     return database.trim() ? `${qDb}.${qTbl}` : qTbl;
+  }
+  if (kind === "sqlserver") {
+    return tableName
+      .split(".")
+      .map((seg) => `[${seg.replace(/\]/g, "]]")}]`)
+      .join(".");
   }
   if (kind === "postgres") {
     return tableName
@@ -229,8 +235,11 @@ export function quoteTableIdent(
 
 /** 按数据库方言安全引用单个列名。 */
 export function quoteColumnIdent(kind: ConnectionKind, col: string): string {
-  if (kind === "mysql" || kind === "mariadb") {
+  if (kind === "mysql" || kind === "mariadb" || kind === "clickhouse") {
     return `\`${col.replace(/`/g, "``")}\``;
+  }
+  if (kind === "sqlserver") {
+    return `[${col.replace(/\]/g, "]]")}]`;
   }
   return `"${col.replace(/"/g, '""')}"`;
 }

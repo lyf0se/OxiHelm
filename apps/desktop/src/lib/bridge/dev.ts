@@ -24,6 +24,12 @@ import type {
   DbTableNode,
   DbTableStructure,
   DbTestResult,
+  MongoDeleteDocInput,
+  MongoInsertDocInput,
+  MongoMutationResult,
+  MongoQueryInput,
+  MongoQueryResult,
+  MongoUpdateDocInput,
   RedisCommandInput,
   RedisCommandResult,
   RedisDeleteKeyInput,
@@ -97,6 +103,26 @@ export const devBridge = {
   async dbKillSession(input: DbKillSessionInput): Promise<DbKillSessionResult> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
     return invoke<DbKillSessionResult>("db_kill_session", { input });
+  },
+
+  async mongoQueryDocuments(input: MongoQueryInput): Promise<MongoQueryResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<MongoQueryResult>("mongo_query_documents", { input });
+  },
+
+  async mongoInsertDocument(input: MongoInsertDocInput): Promise<MongoMutationResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<MongoMutationResult>("mongo_insert_document", { input });
+  },
+
+  async mongoUpdateDocument(input: MongoUpdateDocInput): Promise<MongoMutationResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<MongoMutationResult>("mongo_update_document", { input });
+  },
+
+  async mongoDeleteDocument(input: MongoDeleteDocInput): Promise<MongoMutationResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<MongoMutationResult>("mongo_delete_document", { input });
   },
 
   async dbExecuteBatchTx(input: DbBatchTxInput): Promise<DbBatchTxResult> {

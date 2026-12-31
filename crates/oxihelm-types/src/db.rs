@@ -544,3 +544,107 @@ pub struct DbKillSessionResult {
     pub elapsed_ms: u64,
     pub message: String,
 }
+
+// ===========================================================================
+// MongoDB 原生文档查询与风控 CRUD 模型（M3.1）
+// ===========================================================================
+
+/// MongoDB 集合文档分页查询输入参数（只读 L0）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoQueryInput {
+    /// 目标连接 ID。
+    pub connection_id: String,
+    /// 目标数据库名。
+    pub database: String,
+    /// 目标集合名。
+    pub collection: String,
+    /// Filter JSON 字符串（为空时等效 `{}`）。
+    #[serde(default)]
+    pub filter_json: Option<String>,
+    /// Sort JSON 字符串（如 `{"_id": -1}`，可选）。
+    #[serde(default)]
+    pub sort_json: Option<String>,
+    /// Projection JSON 字符串（可选）。
+    #[serde(default)]
+    pub projection_json: Option<String>,
+    /// 页码（从 1 开始，默认 1）。
+    #[serde(default)]
+    pub page: Option<u64>,
+    /// 每页条数（默认 25，最大 200）。
+    #[serde(default)]
+    pub page_size: Option<u64>,
+}
+
+/// MongoDB 集合文档分页查询结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoQueryResult {
+    pub database: String,
+    pub collection: String,
+    /// 文档 JSON 列表（保留 `_id` 字段，Extended JSON 与友好展示兼容）。
+    #[serde(default)]
+    pub documents: Vec<serde_json::Value>,
+    /// 从当前页文档自动推断的顶层字段列表（`_id` 置顶）。
+    #[serde(default)]
+    pub inferred_fields: Vec<String>,
+    /// 符合筛选条件的总文档数。
+    pub total_count: u64,
+    pub page: u64,
+    pub page_size: u64,
+    pub elapsed_ms: u64,
+    pub message: String,
+}
+
+/// MongoDB 新增单条文档输入参数（强制经服务端风控复核）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoInsertDocInput {
+    pub connection_id: String,
+    pub database: String,
+    pub collection: String,
+    /// 待插入的 JSON 对象字符串。
+    pub document_json: String,
+    pub confirmed: bool,
+    pub confirm_phrase: Option<String>,
+}
+
+/// MongoDB 更新单条文档输入参数（强制经服务端风控复核）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoUpdateDocInput {
+    pub connection_id: String,
+    pub database: String,
+    pub collection: String,
+    /// 目标文档定位 Filter JSON（例如 `{"_id": {"$oid": "..."}}` 或 `{"_id": "..."}`）。
+    pub filter_json: String,
+    /// 完整替换文档 JSON（自动保留原 `_id`）或含 `$set` 等操作符的更新文档 JSON。
+    pub update_json: String,
+    pub confirmed: bool,
+    pub confirm_phrase: Option<String>,
+}
+
+/// MongoDB 删除文档输入参数（强制经服务端风控复核）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoDeleteDocInput {
+    pub connection_id: String,
+    pub database: String,
+    pub collection: String,
+    /// 目标文档定位 Filter JSON（不可为空对象 `{}`，除非明确全清走 L2）。
+    pub filter_json: String,
+    pub confirmed: bool,
+    pub confirm_phrase: Option<String>,
+}
+
+/// MongoDB 文档写入 / 更新 / 删除执行结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MongoMutationResult {
+    pub matched_count: u64,
+    pub modified_count: u64,
+    pub deleted_count: u64,
+    pub inserted_id: Option<String>,
+    pub elapsed_ms: u64,
+    pub message: String,
+}

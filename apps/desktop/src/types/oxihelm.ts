@@ -9,6 +9,7 @@ export type ConnectionKind =
   | "redis"
   | "postgres"
   | "mongodb"
+  | "clickhouse"
   | "sqlserver"
   | "oracle"
   | "ssh"
@@ -403,6 +404,70 @@ export interface DbKillSessionResult {
   sessionId: string;
   queryOnly: boolean;
   executedSql: string;
+  elapsedMs: number;
+  message: string;
+}
+
+// ===========================================================================
+// MongoDB 原生文档查询与风控 CRUD 模型（M3.1）
+// ===========================================================================
+
+export interface MongoQueryInput {
+  connectionId: string;
+  database: string;
+  collection: string;
+  filterJson?: string | null;
+  sortJson?: string | null;
+  projectionJson?: string | null;
+  page?: number | null;
+  pageSize?: number | null;
+}
+
+export interface MongoQueryResult {
+  database: string;
+  collection: string;
+  documents: Record<string, unknown>[];
+  inferredFields: string[];
+  totalCount: number;
+  page: number;
+  pageSize: number;
+  elapsedMs: number;
+  message: string;
+}
+
+export interface MongoInsertDocInput {
+  connectionId: string;
+  database: string;
+  collection: string;
+  documentJson: string;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}
+
+export interface MongoUpdateDocInput {
+  connectionId: string;
+  database: string;
+  collection: string;
+  filterJson: string;
+  updateJson: string;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}
+
+export interface MongoDeleteDocInput {
+  connectionId: string;
+  database: string;
+  collection: string;
+  filterJson: string;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}
+
+export interface MongoMutationResult {
+  matchedCount: number;
+  modifiedCount: number;
+  deletedCount: number;
+  insertedId?: string | null;
   elapsedMs: number;
   message: string;
 }

@@ -434,9 +434,14 @@ pub async fn call_tool(core: &OxiHelmCore, name: &str, args: &Value, allow_write
             };
             if !matches!(
                 conn.kind,
-                ConnectionKind::Mysql | ConnectionKind::Postgres | ConnectionKind::Sqlite
+                ConnectionKind::Mysql
+                    | ConnectionKind::Mariadb
+                    | ConnectionKind::Postgres
+                    | ConnectionKind::Sqlite
+                    | ConnectionKind::Clickhouse
+                    | ConnectionKind::Sqlserver
             ) {
-                return err_text(format!("连接 `{}` 不是关系型数据库", conn.name));
+                return err_text(format!("连接 `{}` 不支持 SQL 查询接口", conn.name));
             }
             if let Err(blocked) = enforce_mcp_policy(
                 core,

@@ -47,6 +47,7 @@ export const CONNECTION_KIND_META: Record<
   sqlite: { badge: "SQLite", bar: "#0284C7", text: "#0284C7", group: "db" },
   redis: { badge: "Redis", bar: "#DC382D", text: "#DC382D", group: "db" },
   mongodb: { badge: "MongoDB", bar: "#13AA52", text: "#13AA52", group: "db" },
+  clickhouse: { badge: "ClickHouse", bar: "#D97706", text: "#D97706", group: "db" },
   sqlserver: { badge: "SQL Server", bar: "#CC2927", text: "#CC2927", group: "db" },
   oracle: { badge: "Oracle", bar: "#F80000", text: "#F80000", group: "db" },
   ssh: { badge: "SSH", bar: "#7C3AED", text: "#7C3AED", group: "server" },

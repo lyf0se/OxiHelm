@@ -19,6 +19,8 @@ pub enum ConnectionKind {
     Postgres,
     /// MongoDB 文档型数据库。
     Mongodb,
+    /// ClickHouse 列式分析数据库（HTTP JSONCompact 协议）。
+    Clickhouse,
     /// Microsoft SQL Server 关系型数据库。
     Sqlserver,
     /// Oracle 关系型数据库。
