@@ -1015,9 +1015,9 @@ function runVerify(mode) {
         id: "vendor-tiberius-tests",
         name: "vendor/tiberius 补丁回归测试",
         bin: "cargo",
-        args: ["test", "--manifest-path", "vendor/tiberius/Cargo.toml", "--lib", "--offline", "--locked"],
+        args: ["test", "--manifest-path", "vendor/tiberius/Cargo.toml", "--lib", "--all-features", "--offline", "--locked"],
         action:
-          "运行 `cargo test --manifest-path vendor/tiberius/Cargo.toml --lib --offline --locked` 定位 SQL Server TDS 补丁回归失败。",
+          "运行 `cargo test --manifest-path vendor/tiberius/Cargo.toml --lib --all-features --offline --locked` 定位 SQL Server TDS 补丁回归失败。",
       }),
     );
     checks.push(
@@ -1025,9 +1025,9 @@ function runVerify(mode) {
         id: "vendor-tiberius-doctests",
         name: "vendor/tiberius 文档示例编译检查",
         bin: "cargo",
-        args: ["test", "--manifest-path", "vendor/tiberius/Cargo.toml", "--doc", "--offline", "--locked"],
+        args: ["test", "--manifest-path", "vendor/tiberius/Cargo.toml", "--doc", "--all-features", "--offline", "--locked"],
         action:
-          "运行 `cargo test --manifest-path vendor/tiberius/Cargo.toml --doc --offline --locked` 修复文档示例编译失败。",
+          "运行 `cargo test --manifest-path vendor/tiberius/Cargo.toml --doc --all-features --offline --locked` 修复文档示例编译失败。",
       }),
     );
     checks.push(

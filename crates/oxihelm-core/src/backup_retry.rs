@@ -239,4 +239,38 @@ impl OxiHelmCore {
         apply_retention(job_dir, prefix, retention_count);
         Ok(())
     }
+
+    /// 校验备份任务存在（用于在写预写栅栏之前拦截无效 ID，避免污染重试栅栏）。
+    pub(crate) fn ensure_backup_job_exists(&self, job_id: &str) -> OxiResult<()> {
+        if self
+            .read_backup_store()?
+            .jobs
+            .iter()
+            .any(|job| job.id == job_id)
+        {
+            Ok(())
+        } else {
+            Err(OxiError::Validation("备份任务不存在".into()))
+        }
+    }
+
+    /// 获取任务级 in-flight 互斥守卫：同一备份任务定时与手动、两次手动并发时只允许一个执行。
+    pub(crate) fn try_begin_backup_inflight(
+        &self,
+        job_id: &str,
+    ) -> OxiResult<crate::BackupInflightGuard> {
+        let mut set = self
+            .backup_inflight
+            .lock()
+            .map_err(|_| OxiError::Storage("备份任务互斥锁异常".into()))?;
+        if !set.insert(job_id.to_string()) {
+            return Err(OxiError::Validation(
+                "该备份任务正在执行中，请等待当前任务完成后再试".into(),
+            ));
+        }
+        Ok(crate::BackupInflightGuard {
+            set: std::sync::Arc::clone(&self.backup_inflight),
+            job_id: job_id.to_string(),
+        })
+    }
 }

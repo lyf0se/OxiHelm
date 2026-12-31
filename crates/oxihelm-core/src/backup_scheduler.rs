@@ -473,9 +473,12 @@ impl OxiHelmCore {
         })
     }
 
-    /// 共享执行链（手动「立即备份」与调度器共用）：执行前预写退避栅栏（写失败 fail-closed 不转储），
-    /// 成功后清除栅栏；中途锁库清理成功时清除栅栏并返回错误；其它失败持久化退避栅栏后再返回错误。
+    /// 共享执行链（手动「立即备份」与调度器共用）：先校验任务存在、获取任务级互斥，再预写退避栅栏
+    /// （写失败 fail-closed 不转储），成功后清除栅栏；中途锁库清理成功时清除栅栏并返回错误；
+    /// 其它失败持久化退避栅栏后再返回错误。
     async fn run_backup_job_guarded(&self, job_id: &str) -> OxiResult<DbBackupRunResult> {
+        self.ensure_backup_job_exists(job_id)?;
+        let _inflight = self.try_begin_backup_inflight(job_id)?;
         self.arm_backup_guard(job_id)?;
         match self.run_backup_job_inner(job_id).await {
             Ok(result) => {

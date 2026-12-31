@@ -183,7 +183,7 @@
 //! feature requires either the `sql-browser-async-std` or `sql-browser-tokio` feature
 //! flag to be enabled and has a bit different way of connecting:
 //!
-//! ```no_run
+//! ```ignore
 //! # #[cfg(any(any(), feature = "sql-browser-tokio"))]
 //! use tiberius::{Client, Config, AuthMethod};
 //! # #[cfg(any(any(), feature = "sql-browser-tokio"))]

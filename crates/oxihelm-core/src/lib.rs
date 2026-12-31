@@ -95,6 +95,20 @@ impl Drop for ActiveBatchTxGuard {
     }
 }
 
+/// 备份任务执行中 RAII 守卫：同一备份任务同时只允许一个转储（定时与手动、两次手动互斥）。
+pub(crate) struct BackupInflightGuard {
+    set: Arc<Mutex<HashSet<String>>>,
+    job_id: String,
+}
+
+impl Drop for BackupInflightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.set.lock() {
+            guard.remove(&self.job_id);
+        }
+    }
+}
+
 /// OxiHelm 应用核心实例，持有受互斥锁保护的本地加密保险库、SSH 交互会话池、压测取消通道、MITM 抓包代理与本地托管服务管理器。
 pub struct OxiHelmCore {
     data_dir: PathBuf,
@@ -102,6 +116,7 @@ pub struct OxiHelmCore {
     ssh_sessions: SshSessionManager,
     load_test_cancel: Arc<Mutex<Option<tokio::sync::watch::Sender<bool>>>>,
     active_batch_tx: Arc<Mutex<HashSet<String>>>,
+    backup_inflight: Arc<Mutex<HashSet<String>>>,
     sql_io_cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     mitm_proxy: MitmProxyManager,
     runtime_manager: RuntimeServiceManager,
@@ -129,6 +144,7 @@ impl OxiHelmCore {
             ssh_sessions: SshSessionManager::new(),
             load_test_cancel: Arc::new(Mutex::new(None)),
             active_batch_tx: Arc::new(Mutex::new(HashSet::new())),
+            backup_inflight: Arc::new(Mutex::new(HashSet::new())),
             sql_io_cancels: Arc::new(Mutex::new(HashMap::new())),
             mitm_proxy: MitmProxyManager::new(dir_buf.clone()),
             runtime_manager: RuntimeServiceManager::new(dir_buf.clone()),

@@ -551,3 +551,65 @@ async fn manual_run_failure_persists_guard_and_blocks_followup_schedule_duplicat
     core.vault_lock().unwrap();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn invalid_job_id_is_rejected_before_arming_retry_guard() {
+    let dir = std::env::temp_dir().join(format!("oxihelm_invalid_job_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let (core, _job) = setup_sqlite_backup_core(&dir, "InvalidJob#2026").await;
+    let guard_path = dir.join("backup_retry_guard.json");
+    let err = core.run_backup_job_now("no-such-job-id").await.unwrap_err();
+    assert!(
+        err.to_string().contains("备份任务不存在"),
+        "无效任务 ID 应返回校验错误: {err}"
+    );
+    assert!(
+        !guard_path.exists(),
+        "无效任务 ID 不得在预写栅栏中留下污染记录"
+    );
+    core.vault_lock().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn inflight_mutex_blocks_concurrent_manual_and_scheduled_runs() {
+    let dir = std::env::temp_dir().join(format!("oxihelm_inflight_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let (core, job) = setup_sqlite_backup_core(&dir, "Inflight#2026").await;
+    let job_dir = std::path::PathBuf::from(&job.output_dir).join(backup_job_dir_name(&job.id));
+    let count_sql = || {
+        fs::read_dir(&job_dir)
+            .map(|it| {
+                it.filter_map(|e| e.ok())
+                    .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("sql"))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    let guard = core.try_begin_backup_inflight(&job.id).unwrap();
+    // 任务执行中：手动立即备份被互斥拦截，且不写栅栏不生成文件
+    let manual_err = core.run_backup_job_now(&job.id).await.unwrap_err();
+    assert!(
+        manual_err.to_string().contains("正在执行中"),
+        "并发手动备份必须被拒绝: {manual_err}"
+    );
+    // 任务执行中：调度器对同一任务同样被互斥拦截
+    let due_err = core.run_due_backup_jobs().await.unwrap_err();
+    assert!(
+        due_err.to_string().contains("正在执行中"),
+        "调度器并发执行同一任务必须被拒绝: {due_err}"
+    );
+    assert_eq!(count_sql(), 0);
+    assert!(
+        !dir.join("backup_retry_guard.json").exists(),
+        "互斥拒绝发生在预写栅栏之前，不得污染栅栏"
+    );
+    // 释放执行中守卫后可正常执行 1 次
+    drop(guard);
+    assert_eq!(core.run_due_backup_jobs().await.unwrap(), 1);
+    assert_eq!(count_sql(), 1);
+    core.vault_lock().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
