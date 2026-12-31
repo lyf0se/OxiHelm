@@ -1,7 +1,7 @@
 #[cfg(any(
-    feature = "rustls",
+    any(),
     feature = "native-tls",
-    feature = "vendored-openssl"
+    any()
 ))]
 use crate::client::{tls::TlsPreloginWrapper, tls_stream::create_tls_stream};
 use crate::{
@@ -18,13 +18,13 @@ use crate::{
 };
 use asynchronous_codec::Framed;
 use bytes::BytesMut;
-#[cfg(any(windows, feature = "integrated-auth-gssapi"))]
+#[cfg(any(windows, any()))]
 use codec::TokenSspi;
 use futures_util::io::{AsyncRead, AsyncWrite};
 use futures_util::ready;
 use futures_util::sink::SinkExt;
 use futures_util::stream::{Stream, TryStream, TryStreamExt};
-#[cfg(all(unix, feature = "integrated-auth-gssapi"))]
+#[cfg(all(unix, any()))]
 use libgssapi::{
     context::{ClientCtx, CtxFlags},
     credential::{Cred, CredUsage},
@@ -32,12 +32,12 @@ use libgssapi::{
     oid::{OidSet, GSS_MECH_KRB5, GSS_NT_KRB5_PRINCIPAL},
 };
 use pretty_hex::*;
-#[cfg(all(unix, feature = "integrated-auth-gssapi"))]
+#[cfg(all(unix, any()))]
 use std::ops::Deref;
 use std::{cmp, fmt::Debug, io, pin::Pin, task};
 use task::Poll;
 use tracing::{event, Level};
-#[cfg(all(windows, feature = "winauth"))]
+#[cfg(all(windows, any()))]
 use winauth::{windows::NtlmSspiBuilder, NextBytes};
 
 /// A `Connection` is an abstraction between the [`Client`] and the server. It
@@ -120,16 +120,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
         TokenStream::new(self).flush_done().await
     }
 
-    #[cfg(any(windows, feature = "integrated-auth-gssapi"))]
+    #[cfg(any(windows, any()))]
     /// Flush the incoming token stream until receiving `SSPI` token.
     async fn flush_sspi(&mut self) -> crate::Result<TokenSspi> {
         TokenStream::new(self).flush_sspi().await
     }
 
     #[cfg(any(
-        feature = "rustls",
+        any(),
         feature = "native-tls",
-        feature = "vendored-openssl"
+        any()
     ))]
     fn post_login_encryption(mut self, encryption: EncryptionLevel) -> Self {
         if let EncryptionLevel::Off = encryption {
@@ -147,9 +147,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
     }
 
     #[cfg(not(any(
-        feature = "rustls",
+        any(),
         feature = "native-tls",
-        feature = "vendored-openssl"
+        any()
     )))]
     fn post_login_encryption(self, _: EncryptionLevel) -> Self {
         self
@@ -312,7 +312,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
         login_message.readonly(readonly);
 
         match auth {
-            #[cfg(all(windows, feature = "winauth"))]
+            #[cfg(all(windows, any()))]
             AuthMethod::Integrated => {
                 let mut client = NtlmSspiBuilder::new()
                     .target_spn(self.context.spn())
@@ -340,7 +340,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
                     None => unreachable!(),
                 }
             }
-            #[cfg(all(unix, feature = "integrated-auth-gssapi"))]
+            #[cfg(all(unix, any()))]
             AuthMethod::Integrated => {
                 let mut s = OidSet::new()?;
                 s.add(&GSS_MECH_KRB5)?;
@@ -381,7 +381,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
 
                 self.send(header, next_token).await?;
             }
-            #[cfg(all(windows, feature = "winauth"))]
+            #[cfg(all(windows, any()))]
             AuthMethod::Windows(auth) => {
                 let spn = self.context.spn().to_string();
                 let builder = winauth::NtlmV2ClientBuilder::new().target_spn(spn);
@@ -435,9 +435,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
 
     /// Implements the TLS handshake with the SQL Server.
     #[cfg(any(
-        feature = "rustls",
+        any(),
         feature = "native-tls",
-        feature = "vendored-openssl"
+        any()
     ))]
     async fn tls_handshake(
         self,
@@ -480,9 +480,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
 
     /// Implements the TLS handshake with the SQL Server.
     #[cfg(not(any(
-        feature = "rustls",
+        any(),
         feature = "native-tls",
-        feature = "vendored-openssl"
+        any()
     )))]
     async fn tls_handshake(self, _: &Config, _: EncryptionLevel) -> crate::Result<Self> {
         event!(

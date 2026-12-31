@@ -2,13 +2,13 @@
 
 use super::codec::Encode;
 use crate::{sql_read_bytes::SqlReadBytes, Error};
-#[cfg(feature = "bigdecimal")]
-#[cfg_attr(feature = "docs", doc(cfg(feature = "bigdecimal")))]
+#[cfg(any())]
+#[cfg_attr(any(), doc(cfg(any())))]
 pub use bigdecimal::{num_bigint::BigInt, BigDecimal};
 use byteorder::{ByteOrder, LittleEndian};
 use bytes::{BufMut, BytesMut};
 #[cfg(feature = "rust_decimal")]
-#[cfg_attr(feature = "docs", doc(cfg(feature = "rust_decimal")))]
+#[cfg_attr(any(), doc(cfg(feature = "rust_decimal")))]
 pub use rust_decimal::Decimal;
 use std::cmp::{Ordering, PartialEq};
 use std::fmt::{self, Debug, Display, Formatter};
@@ -265,7 +265,7 @@ mod decimal {
     );
 }
 
-#[cfg(feature = "bigdecimal")]
+#[cfg(any())]
 mod bigdecimal_ {
     use super::{BigDecimal, BigInt, Numeric};
     use crate::ColumnData;
@@ -375,7 +375,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "bigdecimal")]
+    #[cfg(any())]
     fn no_overflowing_pow() {
         use crate::{ColumnData, ToSql};
         use bigdecimal::FromPrimitive;

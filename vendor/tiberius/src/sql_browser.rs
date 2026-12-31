@@ -1,10 +1,10 @@
 #[cfg(feature = "sql-browser-tokio")]
 mod tokio;
 
-#[cfg(feature = "sql-browser-async-std")]
+#[cfg(any())]
 mod async_std;
 
-#[cfg(feature = "sql-browser-smol")]
+#[cfg(any())]
 mod smol;
 
 use crate::client::Config;
@@ -28,9 +28,9 @@ pub trait SqlBrowser {
 }
 
 #[cfg(any(
-    feature = "sql-browser-async-std",
+    any(),
     feature = "sql-browser-tokio",
-    feature = "sql-browser-smol"
+    any()
 ))]
 fn get_port_from_sql_browser_reply(
     mut buf: Vec<u8>,

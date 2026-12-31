@@ -19,6 +19,7 @@ use oxihelm_types::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::backup_retry::backup_backoff_secs;
 use crate::OxiHelmCore;
 
 /// 保险库 `sealed_configs` 表中的任务清单键名。
@@ -26,10 +27,6 @@ const BACKUP_JOBS_CONFIG_KEY: &str = "db_backup_jobs";
 /// 旧版独立密封文件（`db_backup_jobs.json`）的 AAD 与密文头标识（仅用于一次性迁移）。
 const BACKUP_JOBS_AAD: &str = "oxihelm:backup-jobs:v1";
 const BACKUP_JOBS_SEALED_PREFIX: &str = "OXIHELM_SEALED_V1:";
-/// 失败退避基数与上限：失败后 next_run_at 持久化推进为 now + 120s * 2^(连续失败数-1)，上限 6 小时。
-const BACKUP_FAILURE_BACKOFF_BASE_SECS: i64 = 120;
-const BACKUP_FAILURE_BACKOFF_MAX_SECS: i64 = 6 * 3600;
-
 /// 支持 SQL 转储 / 导入的引擎白名单（与 `sql_dump_conn` / `sql_io` 能力保持单一真相）。
 pub fn backup_supported_kind(kind: ConnectionKind) -> bool {
     matches!(
@@ -263,46 +260,38 @@ impl OxiHelmCore {
                 (now + Duration::hours(slot.interval_hours as i64)).to_rfc3339()
             } else {
                 let consecutive = slot.recent_runs.iter().take_while(|r| !r.success).count() as u32;
-                let exp = consecutive.saturating_sub(1).min(8);
-                let backoff_secs = BACKUP_FAILURE_BACKOFF_BASE_SECS
-                    .saturating_mul(1i64 << exp)
-                    .min(BACKUP_FAILURE_BACKOFF_MAX_SECS);
+                let backoff_secs = backup_backoff_secs(consecutive);
                 (now + Duration::seconds(backoff_secs)).to_rfc3339()
             };
         }
         self.write_backup_store(&fresh)
     }
 
-    /// 状态写回失败（如 sealed_configs 被阻断/不可写）时的进程内指数退避兜底：
-    /// 返回 `(下次允许重试时刻, 连续失败次数)`，防止真实 ticker 每分钟热重试或重复生成备份。
-    fn backup_cooldown_active(&self, job_id: &str) -> bool {
-        self.backup_failure_cooldowns
-            .lock()
-            .map(|map| {
-                map.get(job_id)
-                    .is_some_and(|(until, _)| std::time::Instant::now() < *until)
-            })
-            .unwrap_or(false)
-    }
-
-    fn mark_backup_failure(&self, job_id: &str) {
-        if let Ok(mut map) = self.backup_failure_cooldowns.lock() {
-            let count = map
-                .get(job_id)
-                .map(|(_, count)| count.saturating_add(1))
-                .unwrap_or(1);
-            let exp = count.saturating_sub(1).min(8);
-            let secs = BACKUP_FAILURE_BACKOFF_BASE_SECS
-                .saturating_mul(1i64 << exp)
-                .min(BACKUP_FAILURE_BACKOFF_MAX_SECS);
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(secs as u64);
-            map.insert(job_id.to_string(), (until, count));
-        }
-    }
-
-    fn clear_backup_failure(&self, job_id: &str) {
-        if let Ok(mut map) = self.backup_failure_cooldowns.lock() {
-            map.remove(job_id);
+    /// 转储成功后的状态登记：若写回失败且属于中途锁库（VaultLocked/VaultNotInitialized），
+    /// 清理尚未登记到任何任务记录的备份文件，避免解锁后再次调度时出现重复备份/孤儿文件。
+    pub(crate) fn record_success_with_cleanup(
+        &self,
+        job_id: &str,
+        file_path: &Path,
+        message: String,
+        elapsed_ms: u64,
+    ) -> OxiResult<()> {
+        match self.record_backup_run(
+            job_id,
+            true,
+            message,
+            &file_path.display().to_string(),
+            elapsed_ms,
+        ) {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                if matches!(err, OxiError::VaultLocked | OxiError::VaultNotInitialized)
+                    && file_path.is_file()
+                {
+                    let _ = fs::remove_file(file_path);
+                }
+                Err(err)
+            }
         }
     }
 
@@ -485,13 +474,17 @@ impl OxiHelmCore {
             }
         };
 
-        self.record_backup_run(
-            job_id,
-            success,
-            message.clone(),
-            &file_path.display().to_string(),
-            elapsed_ms,
-        )?;
+        if success {
+            self.record_success_with_cleanup(job_id, &file_path, message.clone(), elapsed_ms)?;
+        } else {
+            self.record_backup_run(
+                job_id,
+                false,
+                message.clone(),
+                &file_path.display().to_string(),
+                elapsed_ms,
+            )?;
+        }
 
         dump_result?;
         Ok(DbBackupRunResult {
@@ -532,8 +525,11 @@ impl OxiHelmCore {
                     self.clear_backup_failure(&id);
                     count += 1;
                 }
-                // 处理途中保险库被锁定：安静停止剩余任务，不当作故障
-                Err(OxiError::VaultLocked | OxiError::VaultNotInitialized) => return Ok(count),
+                // 处理途中保险库被锁定：不写入退避栅栏（解锁后应可重跑），但向上传播错误，
+                // 且不得吞掉此前已有任务的错误
+                Err(err @ (OxiError::VaultLocked | OxiError::VaultNotInitialized)) => {
+                    return Err(first_error.unwrap_or(err));
+                }
                 Err(err) => {
                     // 失败（含状态落盘失败）不再被静默吞掉：返回错误；next_run_at 成功写入时按指数退避
                     // 持久化，写回失败时由进程内冷却兜底，避免下一 tick 热重试或重复生成备份

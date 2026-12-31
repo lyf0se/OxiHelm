@@ -40,7 +40,6 @@ async-native-tls = { version = "0.4", features = ["runtime-async-std"], optional
 chrono = { version = "0.4", default-features = false, optional = true }
 rust_decimal = { version = "1.6", optional = true }
 tokio = { version = "1.0", features = ["net", "time"], optional = true }
-tokio-util = { version = "0.7", features = ["compat"], optional = true }
 
 [dev-dependencies]
 tokio = { version = "1.0", features = ["macros", "rt", "sync", "time", "io-util", "net"] }
@@ -53,15 +52,4 @@ native-tls = ["async-native-tls"]
 chrono = ["dep:chrono"]
 rust_decimal = ["dep:rust_decimal"]
 tokio = ["dep:tokio"]
-tokio-util = ["dep:tokio-util"]
-sql-browser-tokio = ["tokio", "tokio-util"]
-# 以下特性对应的可选依赖已从本精简副本中裁剪（OxiHelm 不使用）；保留空特性名以抑制 cfg 告警。
-docs = []
-sql-browser-async-std = []
-sql-browser-smol = []
-bigdecimal = []
-integrated-auth-gssapi = []
-rustls = []
-time = []
-vendored-openssl = []
-winauth = []
+sql-browser-tokio = ["tokio"]

@@ -379,7 +379,7 @@ fn tracker_handles_ddl_compound_keywords_privileges_and_dynamic_control_flow() {
     );
     assert_eq!(
         statement_kinds("WHILE 1=0 INSERT INTO t VALUES (1); SELECT * FROM t"),
-        vec![RowQuery]
+        vec![Write, RowQuery]
     );
 
     // CREATE OR ALTER VIEW ...; SELECT 2：DDL Done(0) 计入 0，SELECT 的 Done 行数忽略 → affected=0
@@ -423,13 +423,10 @@ fn tracker_handles_ddl_compound_keywords_privileges_and_dynamic_control_flow() {
     assert_eq!(affected, 0);
     assert_eq!(rows.len(), 1);
 
-    // WHILE 1=0 INSERT ...; SELECT * FROM t：未执行分支不进入队列 → affected=0 且保留查询行
+    // WHILE 1=0 INSERT ...; SELECT * FROM t：真实事件只有随后的 SELECT（循环体未执行）→ affected=0 且保留查询行
     let (_, rows, affected) = run_tracker(
         "WHILE 1=0 INSERT INTO t VALUES (1); SELECT * FROM t",
         &[
-            Event::Meta(&["id"]),
-            Event::Row(vec![json!(1)]),
-            Event::Done(1),
             Event::Meta(&["id"]),
             Event::Row(vec![json!(2)]),
             Event::Done(1),
@@ -438,7 +435,7 @@ fn tracker_handles_ddl_compound_keywords_privileges_and_dynamic_control_flow() {
     assert_eq!(affected, 0);
     assert_eq!(rows, vec![vec![json!(2)]]);
 
-    // 动态路径导致观测类别与静态期望不一致时不得伪造受影响行数（循环体真实执行写入时保守返回 0）
+    // WHILE 1=1 INSERT ...; SELECT * FROM t：循环体执行 1 次时写语句 Done 正确计 1，后续 SELECT 行数忽略
     let (_, rows, affected) = run_tracker(
         "WHILE 1=1 INSERT INTO t VALUES (1); SELECT * FROM t",
         &[
@@ -448,6 +445,66 @@ fn tracker_handles_ddl_compound_keywords_privileges_and_dynamic_control_flow() {
             Event::Done(1),
         ],
     );
-    assert_eq!(affected, 0, "动态循环真实执行时不得合成错误 affected_rows");
+    assert_eq!(affected, 1);
     assert_eq!(rows, vec![vec![json!(1)]]);
+}
+
+#[test]
+fn tracker_fixes_review4_probes_queue_advance_case_whiles_and_ddl_without_semicolon() {
+    use StmtKind::*;
+    // EXEC sp_rename 不返回结果集：Done 无元数据时推进队首 RowQuery 而不阻塞后续 INSERT 写入
+    assert_eq!(
+        statement_kinds("EXEC sp_rename 'old','new'; INSERT INTO t VALUES (1)"),
+        vec![RowQuery, Write]
+    );
+    let (_, rows, affected) = run_tracker(
+        "EXEC sp_rename 'old','new'; INSERT INTO t VALUES (1)",
+        &[Event::Done(0), Event::Done(1)],
+    );
+    assert_eq!(affected, 1);
+    assert!(rows.is_empty());
+
+    // CASE ... WHEN ... ELSE ... END 内的 ELSE 不是控制流分支，不得吞掉 OUTPUT 子句
+    let sql_case =
+        "UPDATE t SET a = CASE WHEN 1=1 THEN 2 ELSE 3 END OUTPUT inserted.id WHERE id = 1";
+    assert_eq!(statement_kinds(sql_case), vec![OutputDml]);
+    let (_, rows, affected) = run_tracker(
+        sql_case,
+        &[
+            Event::Meta(&["id"]),
+            Event::Row(vec![json!(1)]),
+            Event::Done(1),
+        ],
+    );
+    assert_eq!(affected, 1);
+    assert_eq!(rows, vec![vec![json!(1)]]);
+
+    // WHILE 循环体（BEGIN...END）内 SELECT + SET 与循环后 INSERT ... OUTPUT 精确对齐：循环查询行数不计为 affected
+    let sql_while = "DECLARE @i INT=0; WHILE @i<1 BEGIN SELECT 1 UNION SELECT 2; SET @i=1; END; INSERT INTO t OUTPUT inserted.id VALUES (1)";
+    assert_eq!(
+        statement_kinds(sql_while),
+        vec![NoCount, RowQuery, NoCount, OutputDml]
+    );
+    let (_, rows, affected) = run_tracker(
+        sql_while,
+        &[
+            Event::Done(0),
+            Event::Meta(&["n"]),
+            Event::Row(vec![json!(1)]),
+            Event::Row(vec![json!(2)]),
+            Event::Done(2),
+            Event::Done(1),
+            Event::Meta(&["id"]),
+            Event::Row(vec![json!(7)]),
+            Event::Done(1),
+        ],
+    );
+    assert_eq!(affected, 1);
+    assert_eq!(rows, vec![vec![json!(7)]]);
+
+    // CREATE TABLE (...) 后无分号紧跟 INSERT：DDL 括号闭合后应恢复识别新语句
+    let sql_ddl_then_insert = "CREATE TABLE t(a int)\nINSERT INTO t VALUES (1)";
+    assert_eq!(statement_kinds(sql_ddl_then_insert), vec![Write, Write]);
+    let (_, _, affected) = run_tracker(sql_ddl_then_insert, &[Event::Done(0), Event::Done(1)]);
+    assert_eq!(affected, 1);
 }

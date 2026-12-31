@@ -12,6 +12,7 @@ use oxihelm_ai::{
 use oxihelm_ops::{SshSessionManager, TunnelManager, WebMonitorManager};
 use oxihelm_runtime::{RuntimeServiceManager, SoftwareInstallManager};
 use oxihelm_test::MitmProxyManager;
+mod backup_retry;
 mod backup_scheduler;
 #[cfg(test)]
 #[path = "tests/backup_scheduler_tests.rs"]

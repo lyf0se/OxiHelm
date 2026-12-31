@@ -180,6 +180,10 @@ struct StmtScan {
     pending_begin: bool,
     pending_end: bool,
     skip_body: Option<SkipBody>,
+    /// CASE ... WHEN ... THEN ... ELSE ... END 表达式嵌套深度（其中的 ELSE 不是控制流分支）
+    case_depth: u32,
+    /// DDL 主体括号是否已闭合（用于识别 `CREATE TABLE t(a int)` 后无分号的下一语句）
+    ddl_closed: bool,
 }
 
 impl StmtScan {
@@ -201,6 +205,8 @@ impl StmtScan {
         self.at_start = true;
         self.pending_begin = false;
         self.pending_end = false;
+        self.case_depth = 0;
+        self.ddl_closed = false;
     }
 
     fn start_new(&mut self, head: Head) {
@@ -208,6 +214,38 @@ impl StmtScan {
         self.head = head;
         self.at_start = false;
     }
+}
+
+/// DDL 括号闭合后可以无分号直接开始的新语句关键字（避免把后续语句当作 DDL 语句体吞掉）。
+fn resumes_after_ddl(w: &str) -> bool {
+    matches!(
+        w,
+        "INSERT"
+            | "UPDATE"
+            | "DELETE"
+            | "MERGE"
+            | "SELECT"
+            | "WITH"
+            | "EXEC"
+            | "EXECUTE"
+            | "DBCC"
+            | "CREATE"
+            | "ALTER"
+            | "DROP"
+            | "TRUNCATE"
+            | "GRANT"
+            | "REVOKE"
+            | "DENY"
+            | "DECLARE"
+            | "SET"
+            | "PRINT"
+            | "BEGIN"
+            | "IF"
+            | "WHILE"
+            | "USE"
+            | "COMMIT"
+            | "ROLLBACK"
+    )
 }
 
 fn record_stmt(out: &mut Vec<StmtKind>, scan: &mut StmtScan, kind: StmtKind) {
@@ -256,17 +294,37 @@ pub(crate) fn statement_kinds(sql: &str) -> Vec<StmtKind> {
         match &tok.kind {
             TokKind::Semicolon => scan.reset_statement(),
             TokKind::Other(t) => {
-                if scan.at_start && (t == "(" || t.starts_with('[') || t.starts_with('"')) {
+                if scan.head == Head::Ddl && t == ")" {
+                    scan.ddl_closed = true;
+                } else if scan.at_start && (t == "(" || t.starts_with('[') || t.starts_with('"')) {
                     scan.start_new(Head::Select);
                     record_stmt(&mut out, &mut scan, StmtKind::RowQuery);
                 }
                 scan.at_start = false;
             }
             TokKind::Word(w) => {
-                // DDL 语句体内部的 INSERT/UPDATE/SELECT/ALTER 等关键字（如 CREATE OR ALTER VIEW、
-                // CREATE TRIGGER ... FOR INSERT）不是独立语句，忽略到分号/GO 为止
-                if scan.head == Head::Ddl && w != "GO" {
+                // CASE 表达式内的 WHEN/THEN/ELSE/END 不是控制流语句关键字
+                if w == "CASE" {
+                    scan.case_depth = scan.case_depth.saturating_add(1);
+                    scan.at_start = false;
                     continue;
+                }
+                if scan.case_depth > 0 {
+                    if w == "END" {
+                        scan.case_depth = scan.case_depth.saturating_sub(1);
+                    }
+                    scan.at_start = false;
+                    continue;
+                }
+                // DDL 语句体内部的 INSERT/UPDATE/SELECT/ALTER 等关键字（如 CREATE OR ALTER VIEW、
+                // CREATE TRIGGER ... FOR INSERT）不是独立语句，忽略到分号/GO 或 DDL 主体括号闭合后的新语句为止
+                if scan.head == Head::Ddl && w != "GO" {
+                    if scan.ddl_closed && resumes_after_ddl(w) {
+                        scan.head = Head::None;
+                        scan.ddl_closed = false;
+                    } else {
+                        continue;
+                    }
                 }
                 // TRY / CATCH 分支边界（BEGIN TRY / END TRY / BEGIN CATCH / END CATCH）
                 if scan.pending_end && w == "CATCH" {
@@ -408,12 +466,12 @@ pub(crate) fn statement_kinds(sql: &str) -> Vec<StmtKind> {
                         scan.start_new(Head::Other);
                         scan.pending_end = true;
                     }
-                    "ELSE" | "WHILE" => {
-                        // ELSE 分支与 WHILE 循环体是否执行取决于运行时，跳过不登记
+                    "ELSE" => {
+                        // ELSE 控制流分支是否执行取决于运行时，跳过不登记（CASE 内的 ELSE 已在上面拦截）
                         scan.start_new(Head::Other);
                         scan.skip_body = Some(SkipBody::new());
                     }
-                    "IF" | "TRY" | "CATCH" | "GOTO" | "GO" => {
+                    "IF" | "WHILE" | "TRY" | "CATCH" | "GOTO" | "GO" => {
                         scan.start_new(Head::Other);
                     }
                     _ => {
@@ -468,14 +526,14 @@ impl MssqlResultTracker {
     pub(crate) fn on_rows_affected(&mut self, rows: u64) {
         let produced_result = self.saw_result_since_done;
         self.saw_result_since_done = false;
-        let Some(kind) = self.kinds.front().copied() else {
+        // 队列不匹配时推进队首（不阻塞后续语句），但本事件不计数，避免伪造受影响行数
+        let Some(kind) = self.kinds.pop_front() else {
             return;
         };
         let expects_result = matches!(kind, StmtKind::RowQuery | StmtKind::OutputDml);
         if expects_result != produced_result {
             return;
         }
-        self.kinds.pop_front();
         if matches!(kind, StmtKind::Write | StmtKind::OutputDml) {
             self.affected_rows = self.affected_rows.saturating_add(rows);
         }

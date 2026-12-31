@@ -292,7 +292,55 @@ async fn state_write_failure_uses_memory_cooldown_and_prevents_duplicate_backups
     // 写回失败时由进程内冷却兜底：下一次立即调度必须跳过，避免热重试与重复生成备份
     assert_eq!(core.run_due_backup_jobs().await.unwrap(), 0);
     assert_eq!(count_sql(), 1, "冷却期内不得重复生成备份文件");
+    // 重新打开核心并解锁：独立持久重试栅栏（backup_retry_guard.json）必须跨重启生效，
+    // 不得立即再次转储并在现有未登记备份之外再生成第二份文件
+    drop(core);
+    assert!(dir.join("backup_retry_guard.json").is_file());
+    let restarted = OxiHelmCore::open_at(&dir).unwrap();
+    restarted.vault_unlock("WriteFail#2026").unwrap();
+    assert_eq!(restarted.run_due_backup_jobs().await.unwrap(), 0);
+    assert_eq!(count_sql(), 1, "重启后栅栏仍生效，不得重复生成备份文件");
+    drop(restarted);
     drop(blocker);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn lock_during_backup_cleans_unregistered_file_and_unlock_rerun_produces_single_backup() {
+    let dir = std::env::temp_dir().join(format!("oxihelm_due_midlock_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let (core, job) = setup_sqlite_backup_core(&dir, "MidLock#2026").await;
+    let job_dir = std::path::PathBuf::from(&job.output_dir).join(backup_job_dir_name(&job.id));
+    fs::create_dir_all(&job_dir).unwrap();
+    let unregistered = job_dir.join("mid-lock-unregistered.sql");
+    fs::write(&unregistered, "-- dump").unwrap();
+
+    // 模拟转储成功后、状态登记前保险库被锁定：必须报错并清理未登记备份文件
+    core.vault_lock().unwrap();
+    let err = core
+        .record_success_with_cleanup(&job.id, &unregistered, "备份成功".into(), 5)
+        .unwrap_err();
+    assert!(matches!(err, oxihelm_types::OxiError::VaultLocked));
+    assert!(!unregistered.exists(), "中途锁库不得留下未登记备份文件");
+
+    // 解锁后再次调度：任务仍到期可执行，且最终只有 1 份成功备份
+    core.vault_unlock("MidLock#2026").unwrap();
+    assert_eq!(core.run_due_backup_jobs().await.unwrap(), 1);
+    let count_sql = || {
+        fs::read_dir(&job_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("sql"))
+            .count()
+    };
+    assert_eq!(
+        count_sql(),
+        1,
+        "解锁后再次调度应只生成 1 份备份，不得出现重复"
+    );
+    let jobs = core.list_backup_jobs().unwrap();
+    assert_eq!(jobs[0].last_status, "ok");
     core.vault_lock().unwrap();
     let _ = fs::remove_dir_all(&dir);
 }

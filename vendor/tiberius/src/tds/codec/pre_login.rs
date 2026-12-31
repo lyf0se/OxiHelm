@@ -58,9 +58,9 @@ impl PreloginMessage {
     }
 
     #[cfg(any(
-        feature = "rustls",
+        any(),
         feature = "native-tls",
-        feature = "vendored-openssl"
+        any()
     ))]
     pub fn negotiated_encryption(&self, expected: EncryptionLevel) -> EncryptionLevel {
         match (expected, self.encryption) {
@@ -77,9 +77,9 @@ impl PreloginMessage {
     }
 
     #[cfg(not(any(
-        feature = "rustls",
+        any(),
         feature = "native-tls",
-        feature = "vendored-openssl"
+        any()
     )))]
     pub fn negotiated_encryption(&self, _: EncryptionLevel) -> EncryptionLevel {
         EncryptionLevel::NotSupported

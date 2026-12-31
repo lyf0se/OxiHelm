@@ -184,18 +184,18 @@
 //! flag to be enabled and has a bit different way of connecting:
 //!
 //! ```no_run
-//! # #[cfg(any(feature = "sql-browser-async-std", feature = "sql-browser-tokio"))]
+//! # #[cfg(any(any(), feature = "sql-browser-tokio"))]
 //! use tiberius::{Client, Config, AuthMethod};
-//! # #[cfg(any(feature = "sql-browser-async-std", feature = "sql-browser-tokio"))]
+//! # #[cfg(any(any(), feature = "sql-browser-tokio"))]
 //! use async_std::net::TcpStream;
 //!
 //! // An extra trait that allows connecting to a named instance with the given
 //! // `TcpStream`.
-//! # #[cfg(any(feature = "sql-browser-async-std", feature = "sql-browser-tokio"))]
+//! # #[cfg(any(any(), feature = "sql-browser-tokio"))]
 //! use tiberius::SqlBrowser;
 //!
 //! #[async_std::main]
-//! # #[cfg(any(feature = "sql-browser-async-std", feature = "sql-browser-tokio"))]
+//! # #[cfg(any(any(), feature = "sql-browser-tokio"))]
 //! async fn main() -> anyhow::Result<()> {
 //!     let mut config = Config::new();
 //!
@@ -220,7 +220,7 @@
 //!     # client.query("SELECT @P1", &[&-4i32]).await?;
 //!     Ok(())
 //! }
-//! # #[cfg(any(not(feature = "sql-browser-async-std"), not(feature = "sql-browser-tokio")))]
+//! # #[cfg(any(not(any()), not(feature = "sql-browser-tokio")))]
 //! # fn main() {}
 //! ```
 //!
@@ -244,14 +244,14 @@
 //! [ways of authentication]: enum.AuthMethod.html
 //! [ADO.NET connection string]: https://docs.microsoft.com/en-us/dotnet/framework/data/adonet/connection-strings
 #![allow(dead_code, deprecated)]
-#![cfg_attr(feature = "docs", feature(doc_cfg))]
+#![cfg_attr(any(), feature(doc_cfg))]
 #![recursion_limit = "512"]
 #![warn(missing_docs)]
 #![warn(missing_debug_implementations, rust_2018_idioms)]
 #![doc(test(attr(deny(rust_2018_idioms, warnings))))]
 #![doc(test(attr(allow(unused_extern_crates, unused_variables))))]
 
-#[cfg(feature = "bigdecimal")]
+#[cfg(any())]
 pub(crate) extern crate bigdecimal_ as bigdecimal;
 
 #[macro_use]

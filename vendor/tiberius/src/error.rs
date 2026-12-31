@@ -40,10 +40,10 @@ pub enum Error {
     #[error("Error forming TLS connection: {}", _0)]
     /// An error in the TLS handshake.
     Tls(String),
-    #[cfg(any(all(unix, feature = "integrated-auth-gssapi"), doc))]
+    #[cfg(any(all(unix, any()), doc))]
     #[cfg_attr(
-        feature = "docs",
-        doc(cfg(all(unix, feature = "integrated-auth-gssapi")))
+        any(),
+        doc(cfg(all(unix, any())))
     )]
     /// An error from the GSSAPI library.
     #[error("GSSAPI Error: {}", _0)]
@@ -94,7 +94,7 @@ impl From<async_native_tls::Error> for Error {
     }
 }
 
-#[cfg(feature = "vendored-openssl")]
+#[cfg(any())]
 impl From<opentls::Error> for Error {
     fn from(v: opentls::Error) -> Self {
         Error::Tls(format!("{}", v))
@@ -147,10 +147,10 @@ impl From<connection_string::Error> for Error {
     }
 }
 
-#[cfg(all(unix, feature = "integrated-auth-gssapi"))]
+#[cfg(all(unix, any()))]
 #[cfg_attr(
-    feature = "docs",
-    doc(cfg(all(unix, feature = "integrated-auth-gssapi")))
+    any(),
+    doc(cfg(all(unix, any())))
 )]
 impl From<libgssapi::error::Error> for Error {
     fn from(err: libgssapi::error::Error) -> Error {

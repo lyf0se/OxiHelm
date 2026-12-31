@@ -24,10 +24,14 @@
   `rust_decimal`、`sql-browser-tokio`）；上游集成测试（依赖真实 SQL Server 与 `names`/`runtimes-macro` 等
   额外依赖）及其 `[[test]]` 声明与 `tests/` 目录未随精简副本保留，只保留可离线运行的补丁单测
   （`autotests = false`，无额外测试目标）。
+- 不支持的可选特性（`docs` / `bigdecimal` / `rustls` / `vendored-openssl` / `winauth` /
+  `integrated-auth-gssapi` / `time` / `sql-browser-async-std` / `sql-browser-smol`）已从清单删除，
+  源码中对应 `cfg` 谓词统一中和为恒假 `any()`，不再有空壳特性导致 `--features <name>` 或 `--all-features` 失败。
 - 补丁回归测试与编译检查（离线可跑，**77 passed**，无告警）：
 
   ```bash
   cargo test --manifest-path vendor/tiberius/Cargo.toml --offline --no-run
+  cargo test --manifest-path vendor/tiberius/Cargo.toml --all-features --offline --no-run
   cargo test --manifest-path vendor/tiberius/Cargo.toml --lib --offline
   ```
 

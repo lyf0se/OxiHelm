@@ -71,15 +71,15 @@ impl ConfigString for AdoNetConfig {
     }
 }
 
-#[cfg(all(test, any(feature = "winauth", feature = "integrated-auth-gssapi")))]
+#[cfg(all(test, any(any(), any())))]
 mod tests {
     use super::*;
     use crate::client::AuthMethod;
 
     #[cfg(any(
-        feature = "rustls",
+        any(),
         feature = "native-tls",
-        feature = "vendored-openssl"
+        any()
     ))]
     use crate::EncryptionLevel;
 
@@ -350,7 +350,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "integrated-auth-gssapi", unix))]
+    #[cfg(all(any(), unix))]
     fn parsing_sspi_authentication() -> crate::Result<()> {
         let test_str = "IntegratedSecurity=true;";
         let ado: AdoNetConfig = test_str.parse()?;
@@ -412,9 +412,9 @@ mod tests {
 
     #[test]
     #[cfg(any(
-        feature = "rustls",
+        any(),
         feature = "native-tls",
-        feature = "vendored-openssl"
+        any()
     ))]
     fn encryption_parsing_on() -> crate::Result<()> {
         let test_str = "encrypt=true";
@@ -427,9 +427,9 @@ mod tests {
 
     #[test]
     #[cfg(any(
-        feature = "rustls",
+        any(),
         feature = "native-tls",
-        feature = "vendored-openssl"
+        any()
     ))]
     fn encryption_parsing_off() -> crate::Result<()> {
         let test_str = "encrypt=false";
@@ -442,9 +442,9 @@ mod tests {
 
     #[test]
     #[cfg(any(
-        feature = "rustls",
+        any(),
         feature = "native-tls",
-        feature = "vendored-openssl"
+        any()
     ))]
     fn encryption_parsing_plaintext() -> crate::Result<()> {
         let test_str = "encrypt=DANGER_PLAINTEXT";
@@ -457,9 +457,9 @@ mod tests {
 
     #[test]
     #[cfg(any(
-        feature = "rustls",
+        any(),
         feature = "native-tls",
-        feature = "vendored-openssl"
+        any()
     ))]
     fn encryption_parsing_missing() -> crate::Result<()> {
         let test_str = "";

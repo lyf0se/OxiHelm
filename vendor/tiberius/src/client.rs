@@ -4,9 +4,9 @@ mod connection;
 
 mod tls;
 #[cfg(any(
-    feature = "rustls",
+    any(),
     feature = "native-tls",
-    feature = "vendored-openssl"
+    any()
 ))]
 mod tls_stream;
 

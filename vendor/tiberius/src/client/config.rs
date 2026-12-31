@@ -51,15 +51,15 @@ impl Default for Config {
             instance_name: None,
             application_name: None,
             #[cfg(any(
-                feature = "rustls",
+                any(),
                 feature = "native-tls",
-                feature = "vendored-openssl"
+                any()
             ))]
             encryption: EncryptionLevel::Required,
             #[cfg(not(any(
-                feature = "rustls",
+                any(),
                 feature = "native-tls",
-                feature = "vendored-openssl"
+                any()
             )))]
             encryption: EncryptionLevel::NotSupported,
             trust: TrustConfig::Default,
@@ -304,13 +304,13 @@ pub(crate) trait ConfigString {
             .get("integratedsecurity")
             .or_else(|| self.dict().get("integrated security"))
         {
-            #[cfg(all(windows, feature = "winauth"))]
+            #[cfg(all(windows, any()))]
             Some(val) if val.to_lowercase() == "sspi" || Self::parse_bool(val)? => match (user, pw)
             {
                 (None, None) => Ok(AuthMethod::Integrated),
                 _ => Ok(AuthMethod::windows(user.unwrap_or(""), pw.unwrap_or(""))),
             },
-            #[cfg(feature = "integrated-auth-gssapi")]
+            #[cfg(any())]
             Some(val) if val.to_lowercase() == "sspi" || Self::parse_bool(val)? => {
                 Ok(AuthMethod::Integrated)
             }
@@ -347,9 +347,9 @@ pub(crate) trait ConfigString {
     }
 
     #[cfg(any(
-        feature = "rustls",
+        any(),
         feature = "native-tls",
-        feature = "vendored-openssl"
+        any()
     ))]
     fn encrypt(&self) -> crate::Result<EncryptionLevel> {
         self.dict()
@@ -364,9 +364,9 @@ pub(crate) trait ConfigString {
     }
 
     #[cfg(not(any(
-        feature = "rustls",
+        any(),
         feature = "native-tls",
-        feature = "vendored-openssl"
+        any()
     )))]
     fn encrypt(&self) -> crate::Result<EncryptionLevel> {
         Ok(EncryptionLevel::NotSupported)
