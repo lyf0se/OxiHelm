@@ -32,8 +32,11 @@
   ```bash
   cargo test --manifest-path vendor/tiberius/Cargo.toml --offline --no-run
   cargo test --manifest-path vendor/tiberius/Cargo.toml --all-features --offline --no-run
-  cargo test --manifest-path vendor/tiberius/Cargo.toml --lib --offline
+  cargo test --manifest-path vendor/tiberius/Cargo.toml --lib --offline --locked
+  cargo test --manifest-path vendor/tiberius/Cargo.toml --doc --offline --locked
   ```
+
+  （文档示例已统一标记为 `ignore`：示例依赖真实 SQL Server 连接与上游 `async_std`/`anyhow` 等已裁剪依赖，仅作为源码说明保留；`cargo test --doc` 正常通过为 0 failed / 21 ignored。）
 
 升级 tiberius 时请先确认上游是否已提供等价的「结果集 + DONE 行数同流」API，再决定是否移除本目录与根
 `Cargo.toml` 中的 `[patch.crates-io]`。

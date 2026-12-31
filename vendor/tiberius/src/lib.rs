@@ -6,7 +6,7 @@
 //! Being not bound to any single runtime, a `TcpStream` must be created
 //! separately and injected to the [`Client`].
 //!
-//! ```no_run
+//! ```ignore
 //! use tiberius::{Client, Config, Query, AuthMethod};
 //! use async_std::net::TcpStream;
 //!
@@ -63,7 +63,7 @@
 //! meaning that when wanting to use Tiberius with Tokio, their `TcpStream`
 //! needs to be wrapped in Tokio's `Compat` module.
 //!
-//! ```no_run
+//! ```ignore
 //! use tiberius::{Client, Config, AuthMethod};
 //! use tokio::net::TcpStream;
 //! use tokio_util::compat::TokioAsyncWriteCompatExt;
@@ -101,7 +101,7 @@
 //! When the query parameters are known when writing the code, the client methods
 //! are easy to use.
 //!
-//! ```no_run
+//! ```ignore
 //! # use tiberius::{Client, Config, AuthMethod};
 //! # use tokio::net::TcpStream;
 //! # use tokio_util::compat::TokioAsyncWriteCompatExt;
@@ -125,7 +125,7 @@
 //! In case of needing to pass the parameters from a dynamic collection, or if
 //! wanting to pass them by-value, use the [`Query`] object.
 //!
-//! ```no_run
+//! ```ignore
 //! # use tiberius::{Client, Query, Config, AuthMethod};
 //! # use tokio::net::TcpStream;
 //! # use tokio_util::compat::TokioAsyncWriteCompatExt;
@@ -183,7 +183,7 @@
 //! feature requires either the `sql-browser-async-std` or `sql-browser-tokio` feature
 //! flag to be enabled and has a bit different way of connecting:
 //!
-//! ```no_run
+//! ```ignore
 //! # #[cfg(any(any(), feature = "sql-browser-tokio"))]
 //! use tiberius::{Client, Config, AuthMethod};
 //! # #[cfg(any(any(), feature = "sql-browser-tokio"))]

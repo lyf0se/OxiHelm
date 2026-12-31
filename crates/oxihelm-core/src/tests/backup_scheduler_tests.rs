@@ -344,3 +344,169 @@ async fn lock_during_backup_cleans_unregistered_file_and_unlock_rerun_produces_s
     core.vault_lock().unwrap();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn retention_runs_only_after_registration_and_lock_failure_keeps_old_backup() {
+    let dir = std::env::temp_dir().join(format!("oxihelm_retention_lock_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let (core, job) = setup_sqlite_backup_core(&dir, "Retain#2026").await;
+    let job_dir = std::path::PathBuf::from(&job.output_dir).join(backup_job_dir_name(&job.id));
+    fs::create_dir_all(&job_dir).unwrap();
+    let prefix = format!(
+        "main_{}",
+        job.connection_id.chars().take(8).collect::<String>()
+    );
+    let old_backup = job_dir.join(format!("{prefix}_20260101_000000_000.sql"));
+    let new_backup = job_dir.join(format!("{prefix}_20261231_235959_000.sql"));
+    fs::write(&old_backup, "-- old backup").unwrap();
+    fs::write(&new_backup, "-- new backup").unwrap();
+
+    // 状态登记前中途锁库：只清理本次新文件，旧备份不得被保留策略提前删除
+    core.vault_lock().unwrap();
+    let err = core
+        .register_successful_backup(
+            &job.id,
+            &job_dir,
+            &prefix,
+            1,
+            &new_backup,
+            "备份成功".into(),
+            3,
+        )
+        .unwrap_err();
+    assert!(matches!(err, oxihelm_types::OxiError::VaultLocked));
+    assert!(old_backup.is_file(), "登记失败时旧备份必须保留");
+    assert!(!new_backup.exists(), "仅清理本次未登记的新文件");
+
+    // 解锁后登记成功，此时才执行保留策略：retention=1 删除旧备份、保留新备份
+    core.vault_unlock("Retain#2026").unwrap();
+    fs::write(&new_backup, "-- new backup").unwrap();
+    core.register_successful_backup(
+        &job.id,
+        &job_dir,
+        &prefix,
+        1,
+        &new_backup,
+        "备份成功".into(),
+        3,
+    )
+    .unwrap();
+    assert!(new_backup.is_file(), "新备份应保留");
+    assert!(
+        !old_backup.exists(),
+        "保留策略在登记成功后执行，旧的超额备份被清理"
+    );
+    core.vault_lock().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn corrupted_retry_guard_fails_closed_and_quarantines() {
+    let dir = std::env::temp_dir().join(format!("oxihelm_guard_corrupt_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let (core, job) = setup_sqlite_backup_core(&dir, "Corrupt#2026").await;
+    let job_dir = std::path::PathBuf::from(&job.output_dir).join(backup_job_dir_name(&job.id));
+    let count_sql = || {
+        fs::read_dir(&job_dir)
+            .map(|it| {
+                it.filter_map(|e| e.ok())
+                    .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("sql"))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    let guard_path = dir.join("backup_retry_guard.json");
+    fs::write(&guard_path, "{broken-json").unwrap();
+
+    // 损坏栅栏：隔离为 .corrupt 哨兵并 fail-closed，不允许继续转储
+    assert!(core.run_due_backup_jobs().await.is_err());
+    assert!(dir.join("backup_retry_guard.json.corrupt").is_file());
+    assert!(!guard_path.exists());
+    assert_eq!(count_sql(), 0, "损坏栅栏时不得生成备份");
+    // 再次调度仍被 .corrupt 哨兵阻塞（fail-closed），不会重复转储
+    assert!(core.run_due_backup_jobs().await.is_err());
+    assert_eq!(count_sql(), 0);
+    // 人工清理哨兵后恢复正常调度，仅生成 1 份备份
+    fs::remove_file(dir.join("backup_retry_guard.json.corrupt")).unwrap();
+    assert_eq!(core.run_due_backup_jobs().await.unwrap(), 1);
+    assert_eq!(count_sql(), 1);
+    core.vault_lock().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn retry_guard_write_failure_aborts_before_dump_and_blocks_duplicates_across_restart() {
+    let dir = std::env::temp_dir().join(format!("oxihelm_guard_write_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let (core, job) = setup_sqlite_backup_core(&dir, "GuardWrite#2026").await;
+    let job_dir = std::path::PathBuf::from(&job.output_dir).join(backup_job_dir_name(&job.id));
+    let count_sql = || {
+        fs::read_dir(&job_dir)
+            .map(|it| {
+                it.filter_map(|e| e.ok())
+                    .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("sql"))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    // 用同名目录占用 .json.tmp 路径，使栅栏写入必然失败
+    let blocked_tmp = dir.join("backup_retry_guard.json.tmp");
+    fs::create_dir_all(&blocked_tmp).unwrap();
+
+    // 栅栏写失败必须传播错误并 fail-closed：执行前中止，不生成任何未受保护的备份
+    assert!(core.run_due_backup_jobs().await.is_err());
+    assert_eq!(count_sql(), 0, "栅栏写失败不得先生成备份");
+    drop(core);
+    // 重启后同样写栅栏失败，不会重复转储
+    let restarted = OxiHelmCore::open_at(&dir).unwrap();
+    restarted.vault_unlock("GuardWrite#2026").unwrap();
+    assert!(restarted.run_due_backup_jobs().await.is_err());
+    assert_eq!(count_sql(), 0);
+    fs::remove_dir_all(&blocked_tmp).unwrap();
+    assert_eq!(restarted.run_due_backup_jobs().await.unwrap(), 1);
+    assert_eq!(count_sql(), 1);
+    restarted.vault_lock().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn unregistered_cleanup_failure_is_reported_and_keeps_file_visible() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = std::env::temp_dir().join(format!("oxihelm_cleanup_fail_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let (core, job) = setup_sqlite_backup_core(&dir, "CleanFail#2026").await;
+    let job_dir = std::path::PathBuf::from(&job.output_dir).join(backup_job_dir_name(&job.id));
+    fs::create_dir_all(&job_dir).unwrap();
+    let new_file = job_dir.join("unregistered.sql");
+    fs::write(&new_file, "-- dump").unwrap();
+    // 独占打开使删除失败（Windows 共享冲突）
+    let hold = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&new_file)
+        .unwrap();
+
+    core.vault_lock().unwrap();
+    let err = core
+        .record_success_with_cleanup(&job.id, &new_file, "备份成功".into(), 4)
+        .unwrap_err();
+    let message = err.to_string();
+    assert!(
+        message.contains("清理未登记备份文件失败"),
+        "清理失败必须上报而非静默忽略: {message}"
+    );
+    assert!(
+        new_file.exists(),
+        "清理失败时文件仍在，错误信息保留人工处理线索"
+    );
+    drop(hold);
+    core.vault_unlock("CleanFail#2026").unwrap();
+    fs::remove_file(&new_file).unwrap();
+    core.vault_lock().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}

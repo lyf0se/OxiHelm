@@ -14,7 +14,7 @@ use std::fmt::Debug;
 ///
 /// # Example
 ///
-/// ```no_run
+/// ```ignore
 /// # use tiberius::Config;
 /// # use tokio_util::compat::TokioAsyncWriteCompatExt;
 /// # use std::env;
@@ -77,7 +77,7 @@ impl<'a> ExecuteResult {
     ///
     /// # Example
     ///
-    /// ```no_run
+    /// ```ignore
     /// # use tiberius::Config;
     /// # use tokio_util::compat::TokioAsyncWriteCompatExt;
     /// # use std::env;

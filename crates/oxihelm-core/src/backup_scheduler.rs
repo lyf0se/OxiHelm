@@ -230,7 +230,7 @@ impl OxiHelmCore {
     }
 
     /// 将一次任务执行结果（成功或失败）写入任务清单并推进 next_run_at；落盘失败必须向上传播。
-    fn record_backup_run(
+    pub(crate) fn record_backup_run(
         &self,
         job_id: &str,
         success: bool,
@@ -265,34 +265,6 @@ impl OxiHelmCore {
             };
         }
         self.write_backup_store(&fresh)
-    }
-
-    /// 转储成功后的状态登记：若写回失败且属于中途锁库（VaultLocked/VaultNotInitialized），
-    /// 清理尚未登记到任何任务记录的备份文件，避免解锁后再次调度时出现重复备份/孤儿文件。
-    pub(crate) fn record_success_with_cleanup(
-        &self,
-        job_id: &str,
-        file_path: &Path,
-        message: String,
-        elapsed_ms: u64,
-    ) -> OxiResult<()> {
-        match self.record_backup_run(
-            job_id,
-            true,
-            message,
-            &file_path.display().to_string(),
-            elapsed_ms,
-        ) {
-            Ok(()) => Ok(()),
-            Err(err) => {
-                if matches!(err, OxiError::VaultLocked | OxiError::VaultNotInitialized)
-                    && file_path.is_file()
-                {
-                    let _ = fs::remove_file(file_path);
-                }
-                Err(err)
-            }
-        }
     }
 
     /// 校验目标连接存在且其引擎支持 SQL 转储 / 导入。
@@ -457,14 +429,11 @@ impl OxiHelmCore {
 
         let elapsed_ms = start.elapsed().as_millis() as u64;
         let (success, message, size_bytes) = match &dump_result {
-            Ok(res) => {
-                apply_retention(&job_dir, &prefix, job.retention_count);
-                (
-                    true,
-                    format!("备份成功（{} 字节）", res.bytes_written),
-                    res.bytes_written,
-                )
-            }
+            Ok(res) => (
+                true,
+                format!("备份成功（{} 字节）", res.bytes_written),
+                res.bytes_written,
+            ),
             Err(e) => {
                 // 清理失败任务可能遗留的半成品，避免被保留策略误当成功备份计数
                 if file_path.is_file() {
@@ -475,7 +444,15 @@ impl OxiHelmCore {
         };
 
         if success {
-            self.record_success_with_cleanup(job_id, &file_path, message.clone(), elapsed_ms)?;
+            self.register_successful_backup(
+                job_id,
+                &job_dir,
+                &prefix,
+                job.retention_count,
+                &file_path,
+                message.clone(),
+                elapsed_ms,
+            )?;
         } else {
             self.record_backup_run(
                 job_id,
@@ -517,25 +494,30 @@ impl OxiHelmCore {
         let mut count = 0usize;
         let mut first_error: Option<OxiError> = None;
         for id in due {
-            if self.backup_cooldown_active(&id) {
+            if self.backup_cooldown_active(&id)? {
                 continue;
             }
+            // 执行前预写栅栏：写失败则 fail-closed 直接返回错误，不生成任何未受保护的备份
+            self.arm_backup_guard(&id)?;
             match self.run_backup_job_now(&id).await {
                 Ok(_) => {
-                    self.clear_backup_failure(&id);
+                    self.clear_backup_failure(&id)?;
                     count += 1;
                 }
-                // 处理途中保险库被锁定：不写入退避栅栏（解锁后应可重跑），但向上传播错误，
-                // 且不得吞掉此前已有任务的错误
+                // 处理途中保险库被锁定：清理成功时清除预写栅栏（解锁后立即可重跑）；
+                // 清理失败时返回清理错误且保留栅栏。无论哪种都不得吞掉此前任务的错误
                 Err(err @ (OxiError::VaultLocked | OxiError::VaultNotInitialized)) => {
-                    return Err(first_error.unwrap_or(err));
+                    let clear_err = self.clear_backup_failure(&id).err();
+                    let report = first_error.or(clear_err).unwrap_or(err);
+                    return Err(report);
                 }
                 Err(err) => {
-                    // 失败（含状态落盘失败）不再被静默吞掉：返回错误；next_run_at 成功写入时按指数退避
-                    // 持久化，写回失败时由进程内冷却兜底，避免下一 tick 热重试或重复生成备份
-                    self.mark_backup_failure(&id);
+                    // 失败（含状态落盘失败）不再被静默吞掉：返回错误；预写栅栏 + mark 持久退避
+                    // 避免下一 tick、重启后热重试或重复生成备份
+                    let mark_err = self.mark_backup_failure(&id).err();
+                    let report = mark_err.unwrap_or(err);
                     if first_error.is_none() {
-                        first_error = Some(err);
+                        first_error = Some(report);
                     }
                 }
             }

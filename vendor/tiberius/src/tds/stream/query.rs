@@ -34,7 +34,7 @@ use std::{
 ///
 /// # Example
 ///
-/// ```
+/// ```ignore
 /// # use tiberius::{Config, QueryItem};
 /// # use tokio_util::compat::TokioAsyncWriteCompatExt;
 /// # use std::env;
@@ -168,7 +168,7 @@ impl<'a> QueryStream<'a> {
     ///
     /// # Example
     ///
-    /// ```
+    /// ```ignore
     /// # use tiberius::Config;
     /// # use tokio_util::compat::TokioAsyncWriteCompatExt;
     /// # use std::env;
