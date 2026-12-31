@@ -182,9 +182,8 @@ fn assess_sql(sql: &str, env: EnvironmentTag, target_name: &str) -> RiskAssessme
             if upper.starts_with("KILL QUERY ") {
                 actions.push("CANCEL_QUERY".to_string());
                 bump(&mut level, RiskLevel::L1WriteChange);
-                reasons.push(
-                    "会话控制操作：KILL QUERY 将中断目标会话当前正在执行的查询".to_string(),
-                );
+                reasons
+                    .push("会话控制操作：KILL QUERY 将中断目标会话当前正在执行的查询".to_string());
             } else if upper.starts_with("KILL ") {
                 actions.push("KILL_SESSION".to_string());
                 bump(&mut level, RiskLevel::L2Destructive);

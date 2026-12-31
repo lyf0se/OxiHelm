@@ -51,9 +51,10 @@ pub async fn explain_sql(
                 Err(json_err) => {
                     // 极少数旧版或受限兼容网关不支持 FORMAT=JSON 时降级传统 EXPLAIN
                     let fallback_sql = format!("EXPLAIN {target_sql}");
-                    let res = crate::mysql::execute_query(conn_info, secret, database, &fallback_sql)
-                        .await
-                        .map_err(|_| json_err)?;
+                    let res =
+                        crate::mysql::execute_query(conn_info, secret, database, &fallback_sql)
+                            .await
+                            .map_err(|_| json_err)?;
                     let elapsed_ms = start.elapsed().as_millis() as u64;
                     Ok(parse_mysql_explain_table(&res, &fallback_sql, elapsed_ms))
                 }
@@ -61,16 +62,16 @@ pub async fn explain_sql(
         }
         ConnectionKind::Postgres => {
             let explain_stmt = format!("EXPLAIN (FORMAT JSON, COSTS TRUE) {target_sql}");
-            let res = crate::postgres::execute_query(conn_info, secret, database, &explain_stmt)
-                .await?;
+            let res =
+                crate::postgres::execute_query(conn_info, secret, database, &explain_stmt).await?;
             let elapsed_ms = start.elapsed().as_millis() as u64;
             let raw_val = extract_pg_explain_json(&res)?;
             parse_postgres_explain_json(&raw_val, &explain_stmt, elapsed_ms)
         }
         ConnectionKind::Sqlite => {
             let explain_stmt = format!("EXPLAIN QUERY PLAN {target_sql}");
-            let res = crate::sqlite::execute_query(conn_info.host.clone(), explain_stmt.clone())
-                .await?;
+            let res =
+                crate::sqlite::execute_query(conn_info.host.clone(), explain_stmt.clone()).await?;
             let elapsed_ms = start.elapsed().as_millis() as u64;
             Ok(parse_sqlite_explain_rows(&res, &explain_stmt, elapsed_ms))
         }
@@ -91,7 +92,9 @@ pub fn sanitize_explain_target_sql(raw_sql: &str) -> OxiResult<String> {
         trimmed = stripped.trim_end();
     }
     if trimmed.is_empty() {
-        return Err(OxiError::Validation("请输入需要分析执行计划的 SQL 查询".to_string()));
+        return Err(OxiError::Validation(
+            "请输入需要分析执行计划的 SQL 查询".to_string(),
+        ));
     }
 
     if contains_top_level_semicolon(trimmed) {
@@ -116,7 +119,9 @@ pub fn sanitize_explain_target_sql(raw_sql: &str) -> OxiResult<String> {
 
     let effective_clean = strip_leading_comments(effective).trim();
     if effective_clean.is_empty() {
-        return Err(OxiError::Validation("EXPLAIN 后缺少待分析的查询语句".to_string()));
+        return Err(OxiError::Validation(
+            "EXPLAIN 后缺少待分析的查询语句".to_string(),
+        ));
     }
 
     let first_word = effective_clean
@@ -151,7 +156,8 @@ fn strip_explain_prefix(sql: &str) -> OxiResult<&str> {
             let opts = &rest[1..close_idx].to_uppercase();
             if opts.contains("ANALYZE") {
                 return Err(OxiError::Validation(
-                    "执行计划可视化采用无副作用估算模式，请移除 EXPLAIN 选项中的 ANALYZE".to_string(),
+                    "执行计划可视化采用无副作用估算模式，请移除 EXPLAIN 选项中的 ANALYZE"
+                        .to_string(),
                 ));
             }
             rest = rest[close_idx + 1..].trim_start();
@@ -425,7 +431,9 @@ fn collect_mysql_children(obj: &JsonValue, out: &mut Vec<DbExplainNode>, id_seq:
                 .unwrap_or(false)
             {
                 extra.push("Using filesort".to_string());
-                warnings.push("触发文件排序（Using filesort），可考虑建立覆盖排序列的联合索引".to_string());
+                warnings.push(
+                    "触发文件排序（Using filesort），可考虑建立覆盖排序列的联合索引".to_string(),
+                );
             }
             if sub
                 .get("using_temporary_table")
@@ -433,7 +441,8 @@ fn collect_mysql_children(obj: &JsonValue, out: &mut Vec<DbExplainNode>, id_seq:
                 .unwrap_or(false)
             {
                 extra.push("Using temporary".to_string());
-                warnings.push("使用临时表（Using temporary），大结果集可能落盘影响性能".to_string());
+                warnings
+                    .push("使用临时表（Using temporary），大结果集可能落盘影响性能".to_string());
             }
             let cost = sub
                 .get("cost_info")
@@ -501,7 +510,10 @@ fn collect_mysql_children(obj: &JsonValue, out: &mut Vec<DbExplainNode>, id_seq:
 
     if let Some(union_res) = obj.get("union_result") {
         let mut union_children = Vec::new();
-        if let Some(specs) = union_res.get("query_specifications").and_then(|v| v.as_array()) {
+        if let Some(specs) = union_res
+            .get("query_specifications")
+            .and_then(|v| v.as_array())
+        {
             for spec in specs {
                 if let Some(inner_qb) = spec.get("query_block") {
                     union_children.push(build_mysql_query_block_node(inner_qb, id_seq));
@@ -669,9 +681,7 @@ fn build_mysql_table_node(table: &JsonValue, id_seq: &mut usize) -> DbExplainNod
     }
     collect_mysql_children(table, &mut children, id_seq);
 
-    let op_label = access_type
-        .clone()
-        .unwrap_or_else(|| "TABLE".to_string());
+    let op_label = access_type.clone().unwrap_or_else(|| "TABLE".to_string());
     let title = match (&table_name, &index_name) {
         (Some(t), Some(idx)) => format!("{op_label} · {t} (索引 {idx})"),
         (Some(t), None) if is_full_table_scan => format!("全表扫描 · {t}"),
@@ -1035,7 +1045,10 @@ pub fn parse_sqlite_explain_rows(
     let mut root_indices = Vec::new();
 
     for (idx, item) in parsed_rows.iter().enumerate() {
-        if item.parent_id == 0 || !existing_ids.contains(&item.parent_id) || item.parent_id == item.row_id {
+        if item.parent_id == 0
+            || !existing_ids.contains(&item.parent_id)
+            || item.parent_id == item.row_id
+        {
             root_indices.push(idx);
         } else {
             children_map.entry(item.parent_id).or_default().push(idx);
@@ -1094,7 +1107,8 @@ fn parse_sqlite_detail_node(id: String, detail: &str) -> DbExplainNode {
         "SEARCH".to_string()
     } else if upper.contains("USE TEMP B-TREE") {
         extra.push(detail.to_string());
-        warnings.push("使用临时 B-Tree 排序或分组，可考虑为 ORDER BY / GROUP BY 列建索引".to_string());
+        warnings
+            .push("使用临时 B-Tree 排序或分组，可考虑为 ORDER BY / GROUP BY 列建索引".to_string());
         "TEMP B-TREE".to_string()
     } else if upper.starts_with("CO-ROUTINE") || upper.starts_with("MATERIALIZE") {
         "MATERIALIZE".to_string()
@@ -1261,11 +1275,13 @@ fn json_to_u64(v: &JsonValue) -> Option<u64> {
         JsonValue::Number(n) => n
             .as_u64()
             .or_else(|| n.as_f64().filter(|f| *f >= 0.0).map(|f| f.round() as u64)),
-        JsonValue::String(s) => s
-            .trim()
-            .parse::<u64>()
-            .ok()
-            .or_else(|| s.trim().parse::<f64>().ok().filter(|f| *f >= 0.0).map(|f| f.round() as u64)),
+        JsonValue::String(s) => s.trim().parse::<u64>().ok().or_else(|| {
+            s.trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|f| *f >= 0.0)
+                .map(|f| f.round() as u64)
+        }),
         _ => None,
     }
 }
@@ -1324,7 +1340,8 @@ pub async fn list_active_sessions(
                 let is_active = !command.eq_ignore_ascii_case("Sleep")
                     && !command.eq_ignore_ascii_case("Daemon")
                     && !command.eq_ignore_ascii_case("Binlog Dump");
-                let is_slow = is_active && !is_current && duration_secs >= SLOW_QUERY_THRESHOLD_SECS;
+                let is_slow =
+                    is_active && !is_current && duration_secs >= SLOW_QUERY_THRESHOLD_SECS;
 
                 sessions.push(DbActiveSession {
                     session_id: id_str,
@@ -1386,7 +1403,11 @@ pub async fn list_active_sessions(
                 let user = get_str(1);
                 let host = get_str(2);
                 let db_raw = get_str(3);
-                let database = if db_raw.is_empty() { None } else { Some(db_raw) };
+                let database = if db_raw.is_empty() {
+                    None
+                } else {
+                    Some(db_raw)
+                };
                 let command = get_str(4);
                 let state = get_str(5);
                 let duration_secs = row.get(6).and_then(json_to_u64).unwrap_or(0);
@@ -1396,12 +1417,10 @@ pub async fn list_active_sessions(
                 } else {
                     Some(q_raw)
                 };
-                let is_current = row
-                    .get(8)
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
+                let is_current = row.get(8).and_then(|v| v.as_bool()).unwrap_or(false);
                 let is_active = state.to_lowercase().starts_with("active");
-                let is_slow = is_active && !is_current && duration_secs >= SLOW_QUERY_THRESHOLD_SECS;
+                let is_slow =
+                    is_active && !is_current && duration_secs >= SLOW_QUERY_THRESHOLD_SECS;
 
                 sessions.push(DbActiveSession {
                     session_id,
@@ -1463,11 +1482,13 @@ pub fn build_kill_session_sql(
             }
         }
         ConnectionKind::Postgres => {
-            let pid: i32 = cleaned
-                .parse()
-                .map_err(|_| OxiError::Validation(format!("PostgreSQL PID 超出范围：`{cleaned}`")))?;
+            let pid: i32 = cleaned.parse().map_err(|_| {
+                OxiError::Validation(format!("PostgreSQL PID 超出范围：`{cleaned}`"))
+            })?;
             if pid <= 0 {
-                return Err(OxiError::Validation("PostgreSQL PID 必须大于 0".to_string()));
+                return Err(OxiError::Validation(
+                    "PostgreSQL PID 必须大于 0".to_string(),
+                ));
             }
             if query_only {
                 Ok(format!("SELECT pg_cancel_backend({pid})"))
@@ -1498,7 +1519,11 @@ pub async fn kill_session(
         ConnectionKind::Mysql | ConnectionKind::Mariadb => {
             let _ = crate::mysql::execute_query(conn_info, secret, None, &sql).await?;
             let elapsed_ms = start.elapsed().as_millis() as u64;
-            let action = if query_only { "中止查询" } else { "断开会话" };
+            let action = if query_only {
+                "中止查询"
+            } else {
+                "断开会话"
+            };
             Ok(DbKillSessionResult {
                 session_id: session_id.trim().to_string(),
                 query_only,
@@ -1516,7 +1541,11 @@ pub async fn kill_session(
                 .and_then(|r| r.first())
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
-            let action = if query_only { "取消查询" } else { "终止连接" };
+            let action = if query_only {
+                "取消查询"
+            } else {
+                "终止连接"
+            };
             let message = if ok {
                 format!("已对 PostgreSQL PID {} 执行{action}", session_id.trim())
             } else {
@@ -1533,7 +1562,9 @@ pub async fn kill_session(
                 message,
             })
         }
-        _ => Err(OxiError::Validation("当前连接类型不支持终止会话".to_string())),
+        _ => Err(OxiError::Validation(
+            "当前连接类型不支持终止会话".to_string(),
+        )),
     }
 }
 
@@ -1573,8 +1604,10 @@ mod tests {
             "SELECT id FROM orders"
         );
         assert_eq!(
-            sanitize_explain_target_sql("EXPLAIN (FORMAT JSON) WITH cte AS (SELECT 1) SELECT * FROM cte")
-                .unwrap(),
+            sanitize_explain_target_sql(
+                "EXPLAIN (FORMAT JSON) WITH cte AS (SELECT 1) SELECT * FROM cte"
+            )
+            .unwrap(),
             "WITH cte AS (SELECT 1) SELECT * FROM cte"
         );
         // 禁止 EXPLAIN ANALYZE
@@ -1587,9 +1620,7 @@ mod tests {
         assert!(sanitize_explain_target_sql("DELETE FROM users WHERE id = 1").is_err());
         assert!(sanitize_explain_target_sql("SELECT 1; DROP TABLE users").is_err());
         // 引号内的分号必须允许
-        assert!(
-            sanitize_explain_target_sql("SELECT * FROM users WHERE tag = 'a;b'").is_ok()
-        );
+        assert!(sanitize_explain_target_sql("SELECT * FROM users WHERE tag = 'a;b'").is_ok());
     }
 
     #[test]

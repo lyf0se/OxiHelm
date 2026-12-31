@@ -38,7 +38,9 @@ const MAX_RECORDED_ERRORS: usize = 50;
 pub fn preview_data_file(input: &DbDataPreviewInput) -> OxiResult<DbDataPreviewResult> {
     let path_str = input.file_path.trim();
     if path_str.is_empty() {
-        return Err(OxiError::Validation("待预览的数据文件路径不能为空".to_string()));
+        return Err(OxiError::Validation(
+            "待预览的数据文件路径不能为空".to_string(),
+        ));
     }
     let path = Path::new(path_str);
     if !path.is_file() {
@@ -75,9 +77,7 @@ pub fn preview_data_file(input: &DbDataPreviewInput) -> OxiResult<DbDataPreviewR
         DbDataFileFormat::Json => {
             preview_json_array_file(path, file_size_bytes, encoding, max_rows)
         }
-        DbDataFileFormat::Ndjson => {
-            preview_ndjson_file(path, file_size_bytes, encoding, max_rows)
-        }
+        DbDataFileFormat::Ndjson => preview_ndjson_file(path, file_size_bytes, encoding, max_rows),
     }
 }
 
@@ -95,7 +95,9 @@ where
 {
     let path_str = input.file_path.trim();
     if path_str.is_empty() {
-        return Err(OxiError::Validation("待导入的数据文件路径不能为空".to_string()));
+        return Err(OxiError::Validation(
+            "待导入的数据文件路径不能为空".to_string(),
+        ));
     }
     let path = Path::new(path_str);
     if !path.is_file() {
@@ -210,7 +212,10 @@ where
         let row_values: Vec<JsonValue> = active_mappings
             .iter()
             .map(|m| {
-                let raw = rec.get(m.source_column.trim()).cloned().unwrap_or(JsonValue::Null);
+                let raw = rec
+                    .get(m.source_column.trim())
+                    .cloned()
+                    .unwrap_or(JsonValue::Null);
                 if m.empty_as_null {
                     if let JsonValue::String(ref s) = raw {
                         if s.is_empty() {
@@ -290,9 +295,7 @@ where
             "导入完成：成功 {imported_rows} 行，跳过 {skipped_rows} 行，失败 {failed_rows} 行（{elapsed_ms} ms）"
         )
     } else if skipped_rows > 0 {
-        format!(
-            "导入完成：成功 {imported_rows} 行，忽略冲突 {skipped_rows} 行（{elapsed_ms} ms）"
-        )
+        format!("导入完成：成功 {imported_rows} 行，忽略冲突 {skipped_rows} 行（{elapsed_ms} ms）")
     } else {
         format!("导入成功：共写入 {imported_rows} 行到 {table_name}（{elapsed_ms} ms）")
     };
@@ -624,8 +627,8 @@ fn looks_like_number(s: &str) -> bool {
 // ===========================================================================
 
 fn read_head_bytes(path: &Path, limit: usize) -> OxiResult<(String, Vec<u8>)> {
-    let mut file = File::open(path)
-        .map_err(|e| OxiError::Execution(format!("打开数据文件失败: {e}")))?;
+    let mut file =
+        File::open(path).map_err(|e| OxiError::Execution(format!("打开数据文件失败: {e}")))?;
     let mut buf = vec![0u8; limit];
     let n = file
         .read(&mut buf)
@@ -832,8 +835,8 @@ fn preview_ndjson_file(
     encoding: String,
     max_rows: usize,
 ) -> OxiResult<DbDataPreviewResult> {
-    let file = File::open(path)
-        .map_err(|e| OxiError::Execution(format!("打开 NDJSON 文件失败: {e}")))?;
+    let file =
+        File::open(path).map_err(|e| OxiError::Execution(format!("打开 NDJSON 文件失败: {e}")))?;
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut buf = Vec::new();
     let mut objs: Vec<JsonMap<String, JsonValue>> = Vec::with_capacity(max_rows);
@@ -857,9 +860,10 @@ fn preview_ndjson_file(
         }
         let val: JsonValue = serde_json::from_str(trimmed)
             .map_err(|e| OxiError::Validation(format!("NDJSON 第 {line_no} 行解析失败: {e}")))?;
-        let obj = val.as_object().cloned().ok_or_else(|| {
-            OxiError::Validation(format!("NDJSON 第 {line_no} 行不是 JSON 对象"))
-        })?;
+        let obj = val
+            .as_object()
+            .cloned()
+            .ok_or_else(|| OxiError::Validation(format!("NDJSON 第 {line_no} 行不是 JSON 对象")))?;
         objs.push(obj);
     }
 
@@ -1270,8 +1274,8 @@ struct CsvStreamReader {
 
 impl CsvStreamReader {
     fn open(path: &Path, delimiter: char) -> OxiResult<Self> {
-        let file = File::open(path)
-            .map_err(|e| OxiError::Execution(format!("打开 CSV 文件失败: {e}")))?;
+        let file =
+            File::open(path).map_err(|e| OxiError::Execution(format!("打开 CSV 文件失败: {e}")))?;
         Ok(Self {
             reader: BufReader::with_capacity(256 * 1024, file),
             delimiter,
@@ -1437,8 +1441,14 @@ mod tests {
         assert_eq!(res.columns[0].name, "id");
         assert_eq!(res.columns[0].inferred_type, "integer");
         assert_eq!(res.columns[2].inferred_type, "float");
-        assert_eq!(res.rows[0][1], JsonValue::String("Alice, \"A\"".to_string()));
-        assert_eq!(res.rows[0][3], JsonValue::String("line1\nline2".to_string()));
+        assert_eq!(
+            res.rows[0][1],
+            JsonValue::String("Alice, \"A\"".to_string())
+        );
+        assert_eq!(
+            res.rows[0][3],
+            JsonValue::String("line1\nline2".to_string())
+        );
 
         let _ = fs::remove_file(path);
     }

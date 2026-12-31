@@ -790,8 +790,13 @@ impl OxiHelmCore {
     /// 分析单条只读查询的 EXPLAIN 执行计划（MySQL / PostgreSQL / SQLite）。
     pub async fn db_explain_query(&self, input: DbExplainInput) -> OxiResult<DbExplainResult> {
         let (conn, secret) = self.load_db_conn_with_secret(&input.connection_id).await?;
-        oxihelm_db::explain_sql(&conn, secret.as_deref(), input.database.as_deref(), &input.sql)
-            .await
+        oxihelm_db::explain_sql(
+            &conn,
+            secret.as_deref(),
+            input.database.as_deref(),
+            &input.sql,
+        )
+        .await
     }
 
     /// 读取数据库当前活跃会话列表（MySQL `SHOW FULL PROCESSLIST` / PG `pg_stat_activity`）。
@@ -824,8 +829,13 @@ impl OxiHelmCore {
             input.confirm_phrase.as_deref(),
         )?;
         let conn = self.resolve_tunneled_db_conn(raw_conn).await?;
-        oxihelm_db::kill_session(&conn, secret.as_deref(), &input.session_id, input.query_only)
-            .await
+        oxihelm_db::kill_session(
+            &conn,
+            secret.as_deref(),
+            &input.session_id,
+            input.query_only,
+        )
+        .await
     }
 
     /// 流式原子转储单表或整库为 `.sql` 文件（只读操作，支持实时进度与取消）。
