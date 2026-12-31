@@ -199,3 +199,82 @@ fn test_vault_restore_encrypts_ssl_key_without_plaintext_on_disk() {
     let _ = std::fs::remove_dir_all(&src_dir);
     let _ = std::fs::remove_dir_all(&dst_dir);
 }
+
+#[test]
+fn test_unlock_migration_failure_leaves_vault_locked() {
+    let dir = temp_dir("unlock_fail");
+    let db_path = dir.join("oxihelm_vault.db");
+    let mut store = VaultStore::open(&dir).unwrap();
+    store.initialize(MASTER_PW).unwrap();
+    let saved = store.save_connection(save_input(None, None)).unwrap();
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute(
+            "UPDATE connections SET ssl_key_pem = ?1 WHERE id = ?2",
+            rusqlite::params![LEGACY_KEY_PEM, saved.id],
+        )
+        .unwrap();
+        // 注入触发器令解锁迁移写库失败
+        conn.execute_batch(
+            "CREATE TRIGGER block_tls_migration BEFORE UPDATE ON connections
+             BEGIN SELECT RAISE(ABORT, 'migration blocked'); END;",
+        )
+        .unwrap();
+    }
+    store.lock().unwrap();
+    let err = store
+        .unlock(MASTER_PW)
+        .expect_err("迁移失败时解锁必须返回错误");
+    assert!(err.to_string().contains("迁移 mTLS 私钥密文失败"), "{err}");
+    // 关键：解锁失败后保险库必须保持锁定，列表/读取/内部解密均不可用
+    assert!(!store.status().unwrap().unlocked);
+    assert!(store.list_connections().is_err());
+    let list_err = store.list_connections().unwrap_err();
+    assert!(
+        list_err.to_string().contains("锁定"),
+        "解锁失败后应返回保险库已锁定: {list_err}"
+    );
+    assert!(store.get_connection_with_secret(&saved.id).is_err());
+
+    // 解除阻塞后再次解锁成功并完成迁移
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch("DROP TRIGGER block_tls_migration;")
+            .unwrap();
+    }
+    store.unlock(MASTER_PW).unwrap();
+    assert!(store.status().unwrap().unlocked);
+    let stored = stored_ssl_key(&db_path, &saved.id);
+    assert!(stored.starts_with("enc:v1:"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_update_with_explicit_empty_key_clears_saved_mtls_key() {
+    let dir = temp_dir("clear_key");
+    let db_path = dir.join("oxihelm_vault.db");
+    let mut store = VaultStore::open(&dir).unwrap();
+    store.initialize(MASTER_PW).unwrap();
+    let saved = store
+        .save_connection(save_input(None, Some(LEGACY_KEY_PEM)))
+        .unwrap();
+    let (before, _) = store.get_connection_with_secret(&saved.id).unwrap();
+    assert_eq!(before.ssl_key_pem.as_deref(), Some(LEGACY_KEY_PEM));
+
+    // 前端显式清除（提交 sslKeyPem: ""）必须清掉库内密文，而不是被当作“保留旧值”
+    store
+        .save_connection(save_input(Some(saved.id.clone()), Some("")))
+        .unwrap();
+    let (after, _) = store.get_connection_with_secret(&saved.id).unwrap();
+    assert!(after.ssl_key_pem.is_none(), "显式空串必须清除已保存私钥");
+    let conn = Connection::open(&db_path).unwrap();
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT ssl_key_pem FROM connections WHERE id = ?1",
+            [&saved.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(stored.is_none(), "数据库列应为 NULL: {stored:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

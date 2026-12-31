@@ -89,7 +89,6 @@ describe("P0-6 SSL PEM 驱动能力清单：不支持引擎不展示静默忽略
           sslMode: "verify_ca",
           sslCaPem: CA_PEM,
           sslCertPem: CERT_PEM,
-          sslKeyPem: KEY_PEM,
           createdAt: "2026-12-30T00:00:00Z",
           updatedAt: "2026-12-30T00:00:00Z",
         }}
@@ -110,7 +109,7 @@ describe("P0-6 SSL PEM 驱动能力清单：不支持引擎不展示静默忽略
           id: "mongo-1",
           sslCaPem: null,
           sslCertPem: null,
-          sslKeyPem: null,
+          sslKeyPem: "",
         }),
       );
     });
@@ -135,7 +134,6 @@ describe("P0-6 SSL PEM 驱动能力清单：不支持引擎不展示静默忽略
           sslMode: "verify_ca",
           sslCaPem: CA_PEM,
           sslCertPem: CERT_PEM,
-          sslKeyPem: KEY_PEM,
           createdAt: "2026-12-30T00:00:00Z",
           updatedAt: "2026-12-30T00:00:00Z",
         }}
@@ -156,7 +154,7 @@ describe("P0-6 SSL PEM 驱动能力清单：不支持引擎不展示静默忽略
           id: "mysql-ca",
           sslCaPem: CA_PEM,
           sslCertPem: null,
-          sslKeyPem: null,
+          sslKeyPem: "",
         }),
       );
     });
@@ -194,7 +192,7 @@ describe("P0-6 SSL PEM 驱动能力清单：不支持引擎不展示静默忽略
 });
 
 describe("P0-5 / P0-6 只读连接与自定义 SSL PEM 配置", () => {
-  it("编辑连接时回填只读开关与 3 个 PEM 字段，并随保存提交且不打印 PEM 日志", async () => {
+  it("真实编辑流程：后端不返回私钥（输入为空提示留存），填写新私钥可替换且不打印日志", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     const onSave = vi.fn().mockResolvedValue(undefined);
 
@@ -217,7 +215,7 @@ describe("P0-5 / P0-6 只读连接与自定义 SSL PEM 配置", () => {
             sslMode: "verify_ca",
             sslCaPem: CA_PEM,
             sslCertPem: CERT_PEM,
-            sslKeyPem: KEY_PEM,
+            // 后端 ConnectionSummary 跳过私钥序列化：真实编辑页拿不到 sslKeyPem
             createdAt: "2026-12-30T00:00:00Z",
             updatedAt: "2026-12-30T00:00:00Z",
           }}
@@ -233,13 +231,17 @@ describe("P0-5 / P0-6 只读连接与自定义 SSL PEM 配置", () => {
       expect(screen.getByLabelText("客户端证书")).toHaveValue(CERT_PEM);
       const keyInput = screen.getByLabelText("客户端私钥") as HTMLInputElement;
       expect(keyInput).toHaveAttribute("type", "password");
-      expect(keyInput).toHaveValue(KEY_PEM);
+      expect(keyInput).toHaveValue("");
+      expect(keyInput.placeholder).toContain("留空保留已保存私钥");
+      expect(screen.getByLabelText("清除已保存的客户端私钥")).toBeInTheDocument();
 
       fireEvent.click(screen.getByRole("button", { name: "显示客户端私钥" }));
       expect(keyInput).toHaveAttribute("type", "text");
       fireEvent.click(screen.getByRole("button", { name: "隐藏客户端私钥" }));
       expect(keyInput).toHaveAttribute("type", "password");
 
+      // 填写新私钥 → 保存载荷提交新私钥替换
+      fireEvent.change(keyInput, { target: { value: KEY_PEM } });
       fireEvent.click(screen.getByRole("button", { name: "加密保存连接" }));
 
       await waitFor(() => {
@@ -258,6 +260,84 @@ describe("P0-5 / P0-6 只读连接与自定义 SSL PEM 配置", () => {
     } finally {
       logSpy.mockRestore();
     }
+  });
+
+  it("编辑已有 PostgreSQL 连接可显式勾选清除已保存私钥并提交空串清除信号", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    render(
+      <ConnectionModal
+        initial={{
+          id: "pg-clear-key",
+          name: "待清除私钥库",
+          kind: "postgres",
+          env: "dev",
+          host: "127.0.0.1",
+          port: 5432,
+          username: "postgres",
+          database: "app",
+          color: "#336791",
+          notes: null,
+          hasSecret: true,
+          sslMode: "verify_ca",
+          sslCaPem: CA_PEM,
+          sslCertPem: CERT_PEM,
+          createdAt: "2026-12-30T00:00:00Z",
+          updatedAt: "2026-12-30T00:00:00Z",
+        }}
+        onClose={vi.fn()}
+        onSave={onSave}
+      />,
+    );
+    const clearBox = screen.getByLabelText("清除已保存的客户端私钥") as HTMLInputElement;
+    expect(clearBox.checked).toBe(false);
+    fireEvent.click(clearBox);
+    expect(screen.getByLabelText("客户端私钥")).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "加密保存连接" }));
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "pg-clear-key",
+          sslKeyPem: "",
+        }),
+      );
+    });
+  });
+
+  it("编辑不支持 mTLS 的引擎（MySQL）时显式提交空串清除历史残留私钥", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    render(
+      <ConnectionModal
+        initial={{
+          id: "mysql-clear",
+          name: "旧版 MySQL",
+          kind: "mysql",
+          env: "dev",
+          host: "127.0.0.1",
+          port: 3306,
+          username: "root",
+          database: "app",
+          color: "#00618A",
+          notes: null,
+          hasSecret: true,
+          sslMode: "verify_ca",
+          sslCaPem: CA_PEM,
+          createdAt: "2026-12-30T00:00:00Z",
+          updatedAt: "2026-12-30T00:00:00Z",
+        }}
+        onClose={vi.fn()}
+        onSave={onSave}
+      />,
+    );
+    expect(screen.queryByLabelText("客户端私钥")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "加密保存连接" }));
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "mysql-clear",
+          sslKeyPem: "",
+        }),
+      );
+    });
   });
 
   it("新建连接时可开启只读开关并填写 3 个 PEM 字段随保存提交", async () => {
@@ -296,7 +376,6 @@ describe("P0-5 / P0-6 只读连接与自定义 SSL PEM 配置", () => {
           readOnly: true,
           sslCaPem: CA_PEM,
           sslCertPem: CERT_PEM,
-          sslKeyPem: KEY_PEM,
         }),
       );
     });

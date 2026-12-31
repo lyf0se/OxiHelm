@@ -187,8 +187,15 @@ async fn stream_mysql_export<S: ExportSink>(
     if !batch.is_empty() {
         sink.on_rows(&batch)?;
     }
-    let _ = result.drop_result().await;
-    drop(conn);
+    if truncated {
+        // 达到上限后不得调用 drop_result()（它会排空服务端剩余全部结果包）；
+        // 直接丢弃结果句柄并断开连接，避免百万行剩余数据被继续读取。
+        drop(result);
+        let _ = conn.disconnect().await;
+    } else {
+        let _ = result.drop_result().await;
+        drop(conn);
+    }
     Ok(ExportSummary {
         row_count: total,
         truncated,
@@ -345,71 +352,7 @@ async fn stream_mssql_export<S: ExportSink>(
     })
 }
 
-/// ClickHouse 流式行事件。
-#[derive(Debug, PartialEq)]
-pub(crate) enum ChStreamEvent {
-    Columns(Vec<String>),
-    Row(Vec<JsonValue>),
-}
-
-/// ClickHouse `JSONCompactEachRowWithNames` 增量行解析器（支持任意字节分块与 UTF-8 跨块）。
-pub(crate) struct ClickHouseLineStream {
-    buf: Vec<u8>,
-    saw_header: bool,
-}
-
-impl ClickHouseLineStream {
-    pub(crate) fn new() -> Self {
-        Self {
-            buf: Vec::new(),
-            saw_header: false,
-        }
-    }
-
-    fn parse_line(&mut self, line: &str) -> OxiResult<ChStreamEvent> {
-        if !self.saw_header {
-            let cols: Vec<String> = serde_json::from_str(line)
-                .map_err(|e| OxiError::Execution(format!("解析 ClickHouse 列名行失败: {e}")))?;
-            self.saw_header = true;
-            return Ok(ChStreamEvent::Columns(cols));
-        }
-        let cells: Vec<JsonValue> = serde_json::from_str(line)
-            .map_err(|e| OxiError::Execution(format!("解析 ClickHouse 数据行失败: {e}")))?;
-        Ok(ChStreamEvent::Row(cells))
-    }
-
-    pub(crate) fn feed(&mut self, chunk: &[u8]) -> OxiResult<Vec<ChStreamEvent>> {
-        self.buf.extend_from_slice(chunk);
-        self.drain_lines()
-    }
-
-    pub(crate) fn finish(&mut self) -> OxiResult<Vec<ChStreamEvent>> {
-        self.drain_lines()
-    }
-
-    fn drain_lines(&mut self) -> OxiResult<Vec<ChStreamEvent>> {
-        let mut events = Vec::new();
-        while let Some(pos) = self.buf.iter().position(|b| *b == b'\n') {
-            let line_bytes: Vec<u8> = self.buf.drain(..=pos).collect();
-            let line = String::from_utf8_lossy(&line_bytes);
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            events.push(self.parse_line(trimmed)?);
-        }
-        if !self.buf.is_empty() {
-            let line = String::from_utf8_lossy(&self.buf);
-            let trimmed = line.trim();
-            if !trimmed.is_empty() && trimmed.ends_with(']') {
-                let owned = trimmed.to_string();
-                events.push(self.parse_line(&owned)?);
-                self.buf.clear();
-            }
-        }
-        Ok(events)
-    }
-}
+pub(crate) use crate::ch_export_stream::{ChStreamEvent, ClickHouseLineStream};
 
 #[allow(clippy::too_many_arguments)]
 fn apply_ch_event<S: ExportSink>(
@@ -531,6 +474,19 @@ async fn stream_clickhouse_export<S: ExportSink>(
     })
 }
 
+/// Oracle 导出分页大小：每页最多读取该行数，避免一次性把百万行读入内存。
+const ORACLE_EXPORT_PAGE_SIZE: usize = 1000;
+/// Oracle 分页包装追加的行号列别名（输出时剔除）。
+const ORACLE_RN_ALIAS: &str = "OXHELM_EXPORT_RN_9F3A";
+
+/// 构造 Oracle ROWNUM 分页查询（保留内层 SQL 顺序，仅取 `offset+1 ..= offset+fetch` 行）。
+pub(crate) fn build_oracle_export_page_sql(sql: &str, offset: usize, fetch: usize) -> String {
+    let upper = offset + fetch;
+    format!(
+        "SELECT * FROM (SELECT OXHELM_INNER.*, ROWNUM AS {ORACLE_RN_ALIAS} FROM ({sql}) OXHELM_INNER WHERE ROWNUM <= {upper}) WHERE {ORACLE_RN_ALIAS} > {offset}"
+    )
+}
+
 async fn stream_oracle_export<S: ExportSink>(
     conn_info: &ConnectionSummary,
     password: Option<&str>,
@@ -539,37 +495,99 @@ async fn stream_oracle_export<S: ExportSink>(
     sink: &mut S,
 ) -> OxiResult<ExportSummary> {
     let conn = crate::oracle_driver::open_conn(conn_info, password).await?;
-    // 在服务端通过 ROWNUM 限制最多返回 limit + 1 行（多取 1 行判断截断），避免先读全量结果
-    let wrapped = format!("SELECT * FROM ({sql}) WHERE ROWNUM <= {}", limit as u64 + 1);
-    let res = conn
-        .query(&wrapped, &[])
-        .await
-        .map_err(|e| OxiError::Execution(format!("Oracle 导出查询失败: {e}")))?;
+    let target = limit as u64 + 1; // 多读 1 行用于判断是否截断
+    let mut offset = 0usize;
+    let mut total = 0u64;
+    let mut truncated = false;
+    let mut columns_emitted = false;
+    let mut out_indices: Vec<usize> = Vec::new();
+    let mut batch: Vec<Vec<JsonValue>> = Vec::with_capacity(BATCH_SIZE);
+    let mut query_res: OxiResult<()> = Ok(());
+    while total < target {
+        let remaining = (target - total) as usize;
+        let fetch = remaining.min(ORACLE_EXPORT_PAGE_SIZE);
+        let page_sql = build_oracle_export_page_sql(sql, offset, fetch);
+        let res = match conn.query(&page_sql, &[]).await {
+            Ok(res) => res,
+            Err(e) => {
+                query_res = Err(OxiError::Execution(format!("Oracle 导出查询失败: {e}")));
+                break;
+            }
+        };
+        if res.columns.is_empty() {
+            query_res = Err(OxiError::Validation(
+                "导出 SQL 必须是返回结果集的只读查询".into(),
+            ));
+            break;
+        }
+        if !columns_emitted {
+            let rn_idx = res
+                .columns
+                .iter()
+                .position(|c| c.name.eq_ignore_ascii_case(ORACLE_RN_ALIAS));
+            let mut out_columns = Vec::new();
+            for (idx, col) in res.columns.iter().enumerate() {
+                if Some(idx) == rn_idx {
+                    continue;
+                }
+                out_indices.push(idx);
+                out_columns.push(col.name.clone());
+            }
+            if out_columns.is_empty() {
+                query_res = Err(OxiError::Validation(
+                    "导出 SQL 必须是返回结果集的只读查询".into(),
+                ));
+                break;
+            }
+            if let Err(e) = sink.on_columns(&out_columns) {
+                query_res = Err(e);
+                break;
+            }
+            columns_emitted = true;
+        }
+        let page_len = res.rows.len();
+        if page_len == 0 {
+            break;
+        }
+        let mut sink_err: Option<OxiError> = None;
+        for row in &res.rows {
+            if total >= limit as u64 {
+                truncated = true;
+                break;
+            }
+            let vals: Vec<JsonValue> = out_indices
+                .iter()
+                .map(|&idx| {
+                    row.get(idx)
+                        .map(crate::oracle_driver::oracle_value_to_json)
+                        .unwrap_or(JsonValue::Null)
+                })
+                .collect();
+            total += 1;
+            batch.push(vals);
+            if batch.len() >= BATCH_SIZE {
+                if let Err(e) = sink.on_rows(&batch) {
+                    sink_err = Some(e);
+                    break;
+                }
+                batch.clear();
+            }
+        }
+        if let Some(e) = sink_err {
+            query_res = Err(e);
+            break;
+        }
+        if truncated || page_len < fetch {
+            break;
+        }
+        offset += page_len;
+    }
     let _ = conn.close().await;
-    let columns: Vec<String> = res.columns.iter().map(|c| c.name.clone()).collect();
-    if columns.is_empty() {
+    query_res?;
+    if !columns_emitted {
         return Err(OxiError::Validation(
             "导出 SQL 必须是返回结果集的只读查询".into(),
         ));
-    }
-    sink.on_columns(&columns)?;
-    let truncated = res.rows.len() > limit;
-    let mut total = 0u64;
-    let mut batch: Vec<Vec<JsonValue>> = Vec::with_capacity(BATCH_SIZE);
-    for row in res.rows.iter().take(limit) {
-        let vals: Vec<JsonValue> = (0..columns.len())
-            .map(|i| {
-                row.get(i)
-                    .map(crate::oracle_driver::oracle_value_to_json)
-                    .unwrap_or(JsonValue::Null)
-            })
-            .collect();
-        total += 1;
-        batch.push(vals);
-        if batch.len() >= BATCH_SIZE {
-            sink.on_rows(&batch)?;
-            batch.clear();
-        }
     }
     if !batch.is_empty() {
         sink.on_rows(&batch)?;

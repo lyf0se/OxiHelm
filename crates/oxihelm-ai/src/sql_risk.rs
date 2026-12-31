@@ -202,19 +202,7 @@ fn assess_inner(sql: &str, dialect_hint: Option<&str>, depth: usize) -> Verdict 
     let mut verdict = Verdict::new();
     let matched_function = detect_functions(&scans, &mut verdict);
 
-    // 1. 双语义词法高危关键词检测：任何一套语义下出现破坏性关键词均按 L2 拦截
-    for scan in &scans {
-        if let Some(kw) = scan.any_hazard_word() {
-            verdict.add_action(&kw.to_uppercase());
-            verdict.bump(RiskLevel::L2Destructive);
-            verdict.add_reason(format!(
-                "词法扫描检测到高危破坏性关键词（{}）",
-                kw.to_uppercase()
-            ));
-        }
-    }
-
-    // 2. 可执行注释（MySQL /*! ... */ 与 MariaDB /*M! ... */）内部语句按真实执行语义复评
+    // 1. 可执行注释（MySQL /*! ... */ 与 MariaDB /*M! ... */）内部语句按真实执行语义复评
     if depth < MAX_RECURSION_DEPTH {
         let mut seen: HashSet<String> = HashSet::new();
         for scan in &scans {
@@ -249,7 +237,8 @@ fn assess_inner(sql: &str, dialect_hint: Option<&str>, depth: usize) -> Verdict 
         }
     }
 
-    // 3. 词法归一化后的二次 AST 解析：兜底注释/转义歧义下被解析器忽略的写操作
+    // 2. 词法归一化后的二次 AST 解析：兜底注释/转义歧义下被解析器忽略的写操作
+    //    （不再对完整词法流无条件匹配关键词，避免误杀 `SELECT drop FROM users` 等合法标识符）
     let normalized = scans[0].to_normalized_sql();
     if !normalized.is_empty() {
         if let Ok(statements) = Parser::parse_sql(dialect.as_ref(), &normalized) {
@@ -266,7 +255,7 @@ fn assess_inner(sql: &str, dialect_hint: Option<&str>, depth: usize) -> Verdict 
         }
     }
 
-    // 4. 原始 SQL 无法解析时走 KILL / 高危关键词保守兜底
+    // 3. 原始 SQL 无法解析时走 KILL / 高危关键词保守兜底
     if !raw_ok {
         classify_unparsed(&scans[0], &mut verdict, matched_function);
     }
@@ -304,10 +293,13 @@ fn classify_statement(
             classify_query(query, verdict, matched_function, dialect_hint, depth);
         }
         Statement::Explain {
-            analyze, statement, ..
+            analyze,
+            statement,
+            options,
+            ..
         } => {
             verdict.add_action("EXPLAIN");
-            if *analyze {
+            if explain_analyze_enabled(*analyze, options) {
                 verdict.add_reason("EXPLAIN ANALYZE 会真实执行内部语句，按内部语句风险定级");
                 classify_statement(statement, verdict, matched_function, dialect_hint, depth);
             }
@@ -394,6 +386,39 @@ fn classify_statement(
                 verdict.add_reason("非只读 SQL 语句，按安全保守原则要求二次确认");
             }
         }
+    }
+}
+
+/// 判定 `EXPLAIN` 是否实际执行内部语句：支持 `EXPLAIN ANALYZE ...` 与
+/// PostgreSQL 括号形式 `EXPLAIN (ANALYZE true/1/on) ...` / `EXPLAIN (ANALYZE) ...`。
+fn explain_analyze_enabled(
+    analyze: bool,
+    options: &Option<Vec<sqlparser::ast::UtilityOption>>,
+) -> bool {
+    if analyze {
+        return true;
+    }
+    options.as_ref().is_some_and(|opts| {
+        opts.iter().any(|opt| {
+            opt.name.value.eq_ignore_ascii_case("analyze") && utility_arg_truthy(opt.arg.as_ref())
+        })
+    })
+}
+
+fn utility_arg_truthy(arg: Option<&sqlparser::ast::Expr>) -> bool {
+    use sqlparser::ast::{Expr, Value};
+    match arg {
+        None => true,
+        Some(Expr::Value(value)) => match value {
+            Value::Boolean(flag) => *flag,
+            Value::Number(n, _) => n.trim() != "0",
+            Value::SingleQuotedString(s) | Value::DoubleQuotedString(s) => {
+                let low = s.trim().to_ascii_lowercase();
+                !matches!(low.as_str(), "false" | "off" | "0" | "no")
+            }
+            _ => true,
+        },
+        Some(_) => true,
     }
 }
 

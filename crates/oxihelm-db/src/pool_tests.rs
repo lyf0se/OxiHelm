@@ -1,6 +1,9 @@
 //! 连接池指纹与 TLS 策略矩阵回归测试。
 
-use crate::pool::{compute_conn_fingerprint, effective_ssl_plan, mysql_ssl_opts, SslPlan};
+use crate::pool::{
+    compute_conn_fingerprint, effective_ssl_plan, mysql_ssl_opts, should_fallback_to_plaintext,
+    SslPlan,
+};
 use chrono::Utc;
 use oxihelm_types::{ConnectionKind, ConnectionSummary, DbSslMode, EnvironmentTag};
 
@@ -146,4 +149,45 @@ fn test_mysql_ssl_opts_respects_plan() {
     .unwrap();
     assert!(!verify_ca.accept_invalid_certs());
     assert_eq!(verify_ca.root_certs().len(), 1);
+}
+
+#[test]
+fn test_mysql_preferred_fallback_only_on_tls_unsupported_without_ca() {
+    let no_ca = effective_ssl_plan(Some(DbSslMode::Preferred), false);
+    let with_ca = effective_ssl_plan(Some(DbSslMode::Preferred), true);
+    // 服务端明确不支持 SSL 且未配置 CA：允许降级明文
+    assert!(should_fallback_to_plaintext(
+        no_ca,
+        "Client asked for SSL but server does not have this capability"
+    ));
+    assert!(should_fallback_to_plaintext(
+        no_ca,
+        "Server does not support TLS"
+    ));
+    // 证书/主机名/认证/握手/超时类错误绝不降级明文重发密码
+    for err in [
+        "certificate verify failed",
+        "certificate has expired",
+        "hostname mismatch",
+        "Access denied for user 'root'@'%' (using password: YES)",
+        "TLS handshake failed: certificate signature failure",
+        "server does not support ssl: certificate verify error",
+        "error communicating with server: timed out",
+    ] {
+        assert!(!should_fallback_to_plaintext(no_ca, err), "不得降级: {err}");
+    }
+    // 配置自定义 CA：即便服务端不支持 SSL 也不得降级（避免绕过严格 CA 校验）
+    assert!(!should_fallback_to_plaintext(
+        with_ca,
+        "Client asked for SSL but server does not have this capability"
+    ));
+    // 强制 TLS 模式永不降级
+    assert!(!should_fallback_to_plaintext(
+        effective_ssl_plan(Some(DbSslMode::Required), false),
+        "server does not support tls"
+    ));
+    assert!(!should_fallback_to_plaintext(
+        effective_ssl_plan(Some(DbSslMode::VerifyCa), false),
+        "server does not support tls"
+    ));
 }

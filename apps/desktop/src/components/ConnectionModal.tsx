@@ -337,6 +337,7 @@ export function ConnectionModal({
   const [sslCaPem, setSslCaPem] = useState(initial?.sslCaPem ?? "");
   const [sslCertPem, setSslCertPem] = useState(initial?.sslCertPem ?? "");
   const [sslKeyPem, setSslKeyPem] = useState(initial?.sslKeyPem ?? "");
+  const [clearSavedKey, setClearSavedKey] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testingConn, setTestingConn] = useState(false);
   const [testResult, setTestResult] = useState<DbTestResult | null>(null);
@@ -369,6 +370,7 @@ export function ConnectionModal({
 
   const applyKindDefaults = (nextKind: ConnectionKind) => {
     setKind(nextKind);
+    setClearSavedKey(false);
     setKeyError(null);
     if (!initial) {
       setPort(DEFAULT_PORTS[nextKind]);
@@ -569,6 +571,18 @@ export function ConnectionModal({
       });
     }
     const sslCaps = getSslPemCapabilities(kind);
+    const isEditing = Boolean(initial?.id);
+    let sslKeyPayload: string | null = null;
+    if (supportsNetworkDbSecurity) {
+      if (!sslCaps.clientCertPem) {
+        // 切换到不支持 mTLS 的引擎：显式清空历史上可能保存的私钥（"" 为清除信号）
+        sslKeyPayload = isEditing ? "" : null;
+      } else if (clearSavedKey) {
+        sslKeyPayload = "";
+      } else {
+        sslKeyPayload = sslKeyPem.trim() || null;
+      }
+    }
     return {
       id: initial?.id ?? null,
       name: name.trim() || `${activeMeta.shortLabel} (${host})`,
@@ -590,8 +604,7 @@ export function ConnectionModal({
       sslCaPem: supportsNetworkDbSecurity && sslCaps.caPem ? sslCaPem.trim() || null : null,
       sslCertPem:
         supportsNetworkDbSecurity && sslCaps.clientCertPem ? sslCertPem.trim() || null : null,
-      sslKeyPem:
-        supportsNetworkDbSecurity && sslCaps.clientCertPem ? sslKeyPem.trim() || null : null,
+      sslKeyPem: sslKeyPayload,
       secretPayload: finalSecret,
     };
   };
@@ -1124,6 +1137,12 @@ export function ConnectionModal({
                       sslKeyPem={sslKeyPem}
                       onSslKeyPemChange={(value) => {
                         setSslKeyPem(value);
+                        clearTestState();
+                      }}
+                      hasSavedConnection={Boolean(initial?.id)}
+                      clearSavedKey={clearSavedKey}
+                      onClearSavedKeyChange={(checked) => {
+                        setClearSavedKey(checked);
                         clearTestState();
                       }}
                     />

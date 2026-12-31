@@ -124,28 +124,71 @@ fn format_text_literal(kind: ConnectionKind, text: &str) -> String {
     }
 }
 
-/// 构造稳定排序子句：优先主键列；无主键时按全部列排序，确保 OFFSET 分页不重复/漏行。
-pub fn build_order_by(
-    kind: ConnectionKind,
-    pk_columns: &[String],
-    all_columns: &[String],
-) -> String {
-    let chosen: &[String] = if !pk_columns.is_empty() {
-        pk_columns
+/// 判断列类型是否可用于 `ORDER BY`（排除 PostgreSQL JSON/XML、SQL Server text/ntext/image/xml、
+/// Oracle LOB/LONG/XMLType 等不可排序类型，避免无主键表兜底全列排序时导出失败）。
+pub fn is_sortable_dump_column(kind: ConnectionKind, data_type: &str) -> bool {
+    let dt = data_type.trim().to_ascii_lowercase();
+    match kind {
+        ConnectionKind::Postgres => {
+            let unsortable_json = dt.starts_with("json") && !dt.starts_with("jsonb");
+            !(unsortable_json || dt.starts_with("xml"))
+        }
+        ConnectionKind::Sqlserver => {
+            let base = dt.split('(').next().unwrap_or("").trim();
+            !matches!(base, "text" | "ntext" | "image" | "xml")
+        }
+        ConnectionKind::Oracle => {
+            let base = dt.split('(').next().unwrap_or("").trim();
+            !matches!(
+                base,
+                "clob" | "nclob" | "blob" | "bfile" | "long" | "long raw" | "xmltype"
+            )
+        }
+        ConnectionKind::Mysql | ConnectionKind::Mariadb => {
+            let base = dt.split('(').next().unwrap_or("").trim();
+            !matches!(
+                base,
+                "geometry"
+                    | "point"
+                    | "linestring"
+                    | "polygon"
+                    | "multipoint"
+                    | "multilinestring"
+                    | "multipolygon"
+                    | "geometrycollection"
+                    | "json"
+            )
+        }
+        _ => true,
+    }
+}
+
+/// 构造稳定排序子句：优先可排序的主键列；无主键时按全部可排序列排序；
+/// 若表内没有任何可排序列则返回空串（分页 SQL 将省略 ORDER BY 以避免导出失败）。
+pub fn build_order_by(kind: ConnectionKind, columns: &[oxihelm_types::DbColumnMeta]) -> String {
+    let pk: Vec<&oxihelm_types::DbColumnMeta> = columns
+        .iter()
+        .filter(|c| c.is_primary_key && is_sortable_dump_column(kind, &c.data_type))
+        .collect();
+    let chosen: Vec<&oxihelm_types::DbColumnMeta> = if !pk.is_empty() {
+        pk
     } else {
-        all_columns
+        columns
+            .iter()
+            .filter(|c| is_sortable_dump_column(kind, &c.data_type))
+            .collect()
     };
     if chosen.is_empty() {
-        return "1".to_string();
+        return String::new();
     }
     chosen
         .iter()
-        .map(|c| quote_ident(kind, c))
+        .map(|c| quote_ident(kind, &c.name))
         .collect::<Vec<_>>()
         .join(", ")
 }
 
-/// 按方言分派分页查询 SQL（全方言统一带稳定 `ORDER BY`；MSSQL / Oracle 使用 `OFFSET … FETCH`）。
+/// 按方言分派分页查询 SQL（可排序时统一带稳定 `ORDER BY`；MSSQL / Oracle 使用 `OFFSET … FETCH`）。
 pub fn build_page_select(
     kind: ConnectionKind,
     quoted_table: &str,
@@ -153,20 +196,20 @@ pub fn build_page_select(
     offset: usize,
     page_size: usize,
 ) -> String {
-    let order = if order_by.trim().is_empty() {
-        "1"
+    let order_clause = if order_by.trim().is_empty() {
+        String::new()
     } else {
-        order_by.trim()
+        format!(" ORDER BY {}", order_by.trim())
     };
     match kind {
         ConnectionKind::Sqlserver => format!(
-            "SELECT * FROM {quoted_table} ORDER BY {order} OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY"
+            "SELECT * FROM {quoted_table}{order_clause} OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY"
         ),
         ConnectionKind::Oracle => format!(
-            "SELECT * FROM {quoted_table} ORDER BY {order} OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY"
+            "SELECT * FROM {quoted_table}{order_clause} OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY"
         ),
         _ => format!(
-            "SELECT * FROM {quoted_table} ORDER BY {order} LIMIT {page_size} OFFSET {offset}"
+            "SELECT * FROM {quoted_table}{order_clause} LIMIT {page_size} OFFSET {offset}"
         ),
     }
 }
@@ -337,15 +380,7 @@ where
                     .map_err(|e| OxiError::Execution(format!("写入 DDL 失败: {e}")))?;
                 }
             }
-            let pk_columns: Vec<String> = structure
-                .columns
-                .iter()
-                .filter(|c| c.is_primary_key)
-                .map(|c| c.name.clone())
-                .collect();
-            let all_columns: Vec<String> =
-                structure.columns.iter().map(|c| c.name.clone()).collect();
-            let order_by = build_order_by(conn_info.kind, &pk_columns, &all_columns);
+            let order_by = build_order_by(conn_info.kind, &structure.columns);
             let identity_insert = table_uses_identity_insert(conn_info.kind, &structure.columns);
 
             if let Some(conn) = dump_conn.as_mut() {

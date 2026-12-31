@@ -1,4 +1,5 @@
 //! OxiHelm 数据库与缓存真实驱动引擎（SQLite / MySQL / PostgreSQL / Redis）。
+pub mod ch_export_stream;
 pub mod clickhouse;
 pub mod data_import;
 pub mod diagnostics;

@@ -15,7 +15,6 @@ use oxihelm_types::{ConnectionSummary, DbSslMode, OxiError, OxiResult};
 use redis::aio::MultiplexedConnection;
 use redis::{Client, ConnectionAddr, ConnectionInfo, IntoConnectionInfo, RedisConnectionInfo};
 use sha2::{Digest, Sha256};
-
 /// 最大缓存连接池/复用连接数量，防止多实例长期驻留占用过多描述符。
 const MAX_POOLS: usize = 32;
 /// 建连超时。
@@ -49,7 +48,6 @@ fn mysql_map() -> &'static Mutex<HashMap<String, CachedMysqlPool>> {
 fn redis_map() -> &'static Mutex<HashMap<String, CachedRedisConn>> {
     REDIS_CONNS.get_or_init(|| Mutex::new(HashMap::new()))
 }
-
 /// 计算连接目标与密文的不可逆 SHA-256 指纹（用于缓存一致性校验，不留明文密码）。
 pub(crate) fn compute_conn_fingerprint(
     conn_info: &ConnectionSummary,
@@ -101,7 +99,6 @@ pub(crate) fn compute_conn_fingerprint(
     }
     hex
 }
-
 /// 归一化后的 TLS 决策（MySQL / Redis 共用，便于单测穷举全部模式 × 自定义 CA 组合）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SslPlan {
@@ -115,7 +112,6 @@ pub(crate) enum SslPlan {
         use_custom_ca: bool,
     },
 }
-
 /// 依据 `DbSslMode` 与是否配置自定义 CA 计算 TLS 策略。
 pub(crate) fn effective_ssl_plan(mode: Option<DbSslMode>, has_custom_ca: bool) -> SslPlan {
     match mode.unwrap_or(DbSslMode::Preferred) {
@@ -133,7 +129,6 @@ pub(crate) fn effective_ssl_plan(mode: Option<DbSslMode>, has_custom_ca: bool) -
         },
     }
 }
-
 /// 将归一化策略转换为 MySQL `SslOpts`（Plaintext 返回 None）。
 pub(crate) fn mysql_ssl_opts(plan: SslPlan, custom_ca: Option<&str>) -> Option<SslOpts> {
     let mut opts = SslOpts::default();
@@ -199,7 +194,6 @@ fn build_mysql_pool(
     }
     Pool::new(builder)
 }
-
 /// 获取（或按指纹创建）MySQL 复用连接；若复用池首次取连失败则自动淘汰并重连一次。
 pub(crate) async fn acquire_mysql_conn(
     conn_info: &ConnectionSummary,
@@ -292,44 +286,89 @@ pub(crate) async fn acquire_mysql_conn(
             CONNECT_TIMEOUT.as_secs()
         ))
     };
-    let first_attempt = tokio::time::timeout(CONNECT_TIMEOUT, pool.get_conn()).await;
-    let opportunistic = matches!(plan, SslPlan::Opportunistic { .. });
-    let should_retry = was_cached || opportunistic;
-    match first_attempt {
-        Ok(Ok(conn)) => return Ok(conn),
-        Ok(Err(e)) if !should_retry => {
-            return Err(OxiError::Execution(format!("连接 MySQL 失败: {e}")));
+    let replace_cached_pool = |new_pool: Pool| {
+        if let Ok(mut guard) = mysql_map().lock() {
+            if let Some(old) = guard.insert(
+                cache_key.clone(),
+                CachedMysqlPool {
+                    conn_id: conn_info.id.clone(),
+                    fingerprint: fingerprint.clone(),
+                    pool: new_pool.clone(),
+                    last_used: Instant::now(),
+                },
+            ) {
+                tokio::spawn(async move {
+                    let _ = old.pool.disconnect().await;
+                });
+            }
         }
-        Err(_) if !should_retry => return Err(timeout_err()),
-        _ => {}
+    };
+
+    // `None` 表示超时，`Some(msg)` 表示连接/握手/认证错误文本
+    let mut last_error: Option<String> =
+        match tokio::time::timeout(CONNECT_TIMEOUT, pool.get_conn()).await {
+            Ok(Ok(conn)) => return Ok(conn),
+            Ok(Err(e)) => Some(e.to_string()),
+            Err(_) => None,
+        };
+
+    // 复用池失效（服务端重启/断连）：按同一 TLS 计划重建并重试一次
+    if was_cached {
+        let fresh_pool = build_mysql_pool(conn_info, password, effective_db, plan);
+        replace_cached_pool(fresh_pool.clone());
+        match tokio::time::timeout(CONNECT_TIMEOUT, fresh_pool.get_conn()).await {
+            Ok(Ok(conn)) => return Ok(conn),
+            Ok(Err(e)) => last_error = Some(e.to_string()),
+            Err(_) => last_error = None,
+        }
     }
 
-    // 复用池失效（服务端重启/断连）或 Preferred 模式下尝试 TLS 失败：按降级策略重建一次
-    let retry_plan = if opportunistic {
-        SslPlan::Plaintext
-    } else {
-        plan
-    };
-    let fresh_pool = build_mysql_pool(conn_info, password, effective_db, retry_plan);
-    if let Ok(mut guard) = mysql_map().lock() {
-        if let Some(old) = guard.insert(
-            cache_key,
-            CachedMysqlPool {
-                conn_id: conn_info.id.clone(),
-                fingerprint,
-                pool: fresh_pool.clone(),
-                last_used: Instant::now(),
-            },
-        ) {
-            tokio::spawn(async move {
-                let _ = old.pool.disconnect().await;
-            });
+    // Preferred 降级仅限「未配置自定义 CA 且错误明确为服务端不支持 SSL」：
+    // 证书校验失败、主机名不匹配、认证失败、超时一律不得降级明文重发密码。
+    if let Some(err_text) = last_error.as_deref() {
+        if should_fallback_to_plaintext(plan, err_text) {
+            let plain_pool =
+                build_mysql_pool(conn_info, password, effective_db, SslPlan::Plaintext);
+            replace_cached_pool(plain_pool.clone());
+            return tokio::time::timeout(CONNECT_TIMEOUT, plain_pool.get_conn())
+                .await
+                .map_err(|_| timeout_err())?
+                .map_err(|e| OxiError::Execution(format!("连接 MySQL 失败: {e}")));
         }
     }
-    tokio::time::timeout(CONNECT_TIMEOUT, fresh_pool.get_conn())
-        .await
-        .map_err(|_| timeout_err())?
-        .map_err(|e| OxiError::Execution(format!("连接 MySQL 失败: {e}")))
+    match last_error {
+        Some(msg) => Err(OxiError::Execution(format!("连接 MySQL 失败: {msg}"))),
+        None => Err(timeout_err()),
+    }
+}
+/// Preferred 模式是否允许降级明文：仅限未配置自定义 CA 且服务端明确不支持 SSL 能力。
+pub(crate) fn should_fallback_to_plaintext(plan: SslPlan, error_text: &str) -> bool {
+    let SslPlan::Opportunistic {
+        use_custom_ca: false,
+    } = plan
+    else {
+        return false;
+    };
+    let lower = error_text.to_ascii_lowercase();
+    let server_lacks_tls = lower.contains("server does not have this capability")
+        || lower.contains("does not support ssl")
+        || lower.contains("does not support tls")
+        || lower.contains("ssl is not supported")
+        || lower.contains("tls is not supported");
+    if !server_lacks_tls {
+        return false;
+    }
+    // 双重防护：任何证书/认证/握手错误即使文案相似也绝不降级
+    let deny_markers = [
+        "certificate",
+        "access denied",
+        "authentication",
+        "password",
+        "hostname",
+        "handshake",
+        "verify",
+    ];
+    !deny_markers.iter().any(|marker| lower.contains(marker))
 }
 
 fn build_redis_client(
@@ -445,7 +484,6 @@ async fn connect_redis_fresh(
     // Preferred/None：TLS 握手或协商失败时自动降级明文
     try_connect_redis(conn_info, &rci, port, false, false, None).await
 }
-
 /// 获取（或按指纹复用）Redis 多路复用异步连接，复用前执行 `PING` 探活并在断线时透明重连。
 pub(crate) async fn acquire_redis_conn(
     conn_info: &ConnectionSummary,
@@ -517,7 +555,6 @@ pub(crate) async fn acquire_redis_conn(
     }
     Ok(fresh)
 }
-
 /// 按连接 ID 立即失效对应的 MySQL 池与 Redis 复用连接（编辑或删除连接时调用）。
 pub fn invalidate_connection(conn_id: &str) {
     if let Ok(mut guard) = mysql_map().lock() {
@@ -540,7 +577,6 @@ pub fn invalidate_connection(conn_id: &str) {
         guard.retain(|_, v| v.conn_id != conn_id);
     }
 }
-
 /// 清空全部数据库与 Redis 复用连接池（锁定保险库或退出应用时调用）。
 pub fn clear_all_pools() {
     if let Ok(mut guard) = mysql_map().lock() {

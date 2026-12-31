@@ -10,6 +10,8 @@ use oxihelm_types::{
 
 use crate::OxiHelmCore;
 
+static CORE_SESSION_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn temp_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "oxihelm_core_{tag}_{}_{}",
@@ -62,6 +64,7 @@ async fn exec_ok(core: &OxiHelmCore, conn_id: &str, sql: &str) {
 
 #[tokio::test]
 async fn test_import_sql_file_pre_scans_content_and_classifies_levels() {
+    let _serial = CORE_SESSION_TEST_LOCK.lock().await;
     let dir = temp_dir("import_sql_scan");
     let core = OxiHelmCore::open_at(&dir).unwrap();
     core.vault_initialize("ImportScan#2026").unwrap();
@@ -202,6 +205,7 @@ async fn test_import_sql_file_pre_scans_content_and_classifies_levels() {
 
 #[tokio::test]
 async fn test_import_data_file_replace_escalates_to_l2() {
+    let _serial = CORE_SESSION_TEST_LOCK.lock().await;
     let dir = temp_dir("import_replace");
     let core = OxiHelmCore::open_at(&dir).unwrap();
     core.vault_initialize("ImportReplace#2026").unwrap();
@@ -302,6 +306,7 @@ async fn test_import_data_file_replace_escalates_to_l2() {
 
 #[tokio::test]
 async fn test_readonly_connection_begin_tx_rejected_and_vault_lock_reclaims_sessions() {
+    let _serial = CORE_SESSION_TEST_LOCK.lock().await;
     let dir = temp_dir("tx_guard");
     let core = OxiHelmCore::open_at(&dir).unwrap();
     core.vault_initialize("TxGuard#2026").unwrap();
@@ -364,6 +369,7 @@ async fn test_readonly_connection_begin_tx_rejected_and_vault_lock_reclaims_sess
 
 #[tokio::test]
 async fn test_excel_export_5000_rows_not_truncated_and_bigint_exact() {
+    let _serial = CORE_SESSION_TEST_LOCK.lock().await;
     let dir = temp_dir("excel_export");
     let core = OxiHelmCore::open_at(&dir).unwrap();
     core.vault_initialize("ExcelExport#2026").unwrap();
@@ -446,6 +452,7 @@ async fn test_excel_export_5000_rows_not_truncated_and_bigint_exact() {
 
 #[tokio::test]
 async fn test_tx_execute_returns_all_result_sets_and_dialect_guard_applies() {
+    let _serial = CORE_SESSION_TEST_LOCK.lock().await;
     let dir = temp_dir("tx_multi");
     let core = OxiHelmCore::open_at(&dir).unwrap();
     core.vault_initialize("TxMulti#2026").unwrap();

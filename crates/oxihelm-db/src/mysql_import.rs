@@ -1,10 +1,13 @@
-//! MySQL / MariaDB `.sql` 文件两阶段导入（DDL 隐式提交与 DML 事务分离）。
+//! MySQL / MariaDB `.sql` 文件顺序导入（单连接、保持语句顺序与会话上下文）。
 //!
-//! MySQL 的 `DROP/CREATE/ALTER/TRUNCATE` 等 DDL 会隐式提交当前事务，
-//! 若把整份转储文件塞进单个事务，后续失败无法回滚任何数据。本模块改为：
-//! 1. 第一阶段流式扫描：仅执行隐式提交语句（DDL / 事务控制等）于事务之外；
-//! 2. 第二阶段流式扫描：把所有 DML 语句放进同一个事务会话执行，失败时整批回滚数据；
-//! 3. `continue_on_error` 模式下 DML 使用 `SAVEPOINT` 仅回滚失败语句，并携带精确行号。
+//! MySQL 的 `DROP/CREATE/ALTER/TRUNCATE/SET/LOCK/USE` 等语句会隐式提交当前事务，
+//! 不能用“先把所有 DDL 跑完再跑所有 DML”的两阶段方案替代文件语义。本模块：
+//! - 全程复用**同一条 MySQL 连接**按原始顺序执行语句，保证 `SET FOREIGN_KEY_CHECKS`、
+//!   `LOCK/UNLOCK TABLES`、`USE` 等会话状态上下文完全保真；
+//! - 显式管理事务边界：遇到隐式提交语句前先 `COMMIT` 当前 DML 事务，语句本身在事务外
+//!   按原顺序执行；后续 DML 再开启新事务；文件结束自动提交剩余事务；
+//! - 失败且 `continue_on_error=false` 时回滚当前 DML 事务并报告精确行号；若此前已有
+//!   隐式提交语句执行，在错误信息中明确提示这部分变更无法回滚（MySQL 固有语义）。
 
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
@@ -13,20 +16,115 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
+use mysql_async::prelude::Queryable;
 use oxihelm_types::{
     ConnectionSummary, DbImportSqlInput, DbImportSqlResult, DbSqlIoProgress, OxiError, OxiResult,
 };
 
-use crate::execute_sql;
 use crate::sql_io::SqlStreamSplitter;
 
-/// 语句在两个导入阶段的归属。
+/// MySQL 语句的会话与事务语义分类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ImportPhase {
-    /// MySQL 会隐式提交事务的语句（DDL / 事务控制 / SET 等），在事务外先行执行。
+pub(crate) enum StatementKind {
+    /// DDL / SET / LOCK / USE / 保存点等会隐式提交当前事务并依赖会话上下文的语句。
     ImplicitCommit,
-    /// 事务型 DML / 查询语句，放入同一事务会话执行。
+    /// 显式开启事务（BEGIN / START TRANSACTION）。
+    TxBegin,
+    /// 显式结束事务（COMMIT / ROLLBACK）。
+    TxEnd,
+    /// 事务型 DML / 只读查询。
     Transactional,
+}
+
+/// 事务控制动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TxAction {
+    Begin,
+    Commit,
+}
+
+/// 单条语句的执行计划（由 [`MysqlImportPlanner`] 按原始顺序计算）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PlannedStep {
+    /// 执行该语句前需发送的事务控制指令。
+    pub tx_before: Option<TxAction>,
+    /// 该语句是否运行在我们为 DML 管理的显式事务内（用于 SAVEPOINT 与失败回滚判断）。
+    pub in_transaction: bool,
+}
+
+/// 按原始顺序规划事务边界的状态机（可离线单测执行语义）。
+#[derive(Debug, Default)]
+pub(crate) struct MysqlImportPlanner {
+    tx_active: bool,
+}
+
+impl MysqlImportPlanner {
+    pub(crate) fn is_tx_active(&self) -> bool {
+        self.tx_active
+    }
+
+    /// 为下一条语句计算事务动作，并推进内部事务状态（不重排任何语句）。
+    pub(crate) fn plan(&mut self, stmt: &str) -> PlannedStep {
+        match classify_statement_kind(stmt) {
+            StatementKind::ImplicitCommit => {
+                let tx_before = if self.tx_active {
+                    self.tx_active = false;
+                    Some(TxAction::Commit)
+                } else {
+                    None
+                };
+                PlannedStep {
+                    tx_before,
+                    in_transaction: false,
+                }
+            }
+            StatementKind::TxBegin => {
+                // 语句自身会开启事务；若我们持有活跃事务则先提交（等价于 MySQL 隐式提交）
+                let tx_before = if self.tx_active {
+                    Some(TxAction::Commit)
+                } else {
+                    None
+                };
+                self.tx_active = true;
+                PlannedStep {
+                    tx_before,
+                    in_transaction: false,
+                }
+            }
+            StatementKind::TxEnd => {
+                // 不预提交：让脚本自身的 COMMIT/ROLLBACK 在既有事务上执行
+                self.tx_active = false;
+                PlannedStep {
+                    tx_before: None,
+                    in_transaction: false,
+                }
+            }
+            StatementKind::Transactional => {
+                if self.tx_active {
+                    PlannedStep {
+                        tx_before: None,
+                        in_transaction: true,
+                    }
+                } else {
+                    self.tx_active = true;
+                    PlannedStep {
+                        tx_before: Some(TxAction::Begin),
+                        in_transaction: true,
+                    }
+                }
+            }
+        }
+    }
+
+    /// 文件结束时是否需要提交剩余事务。
+    pub(crate) fn finish_action(&mut self) -> Option<TxAction> {
+        if self.tx_active {
+            self.tx_active = false;
+            Some(TxAction::Commit)
+        } else {
+            None
+        }
+    }
 }
 
 /// 去掉开头空白与注释后提取首个关键词。
@@ -53,45 +151,23 @@ fn first_keyword(stmt: &str) -> String {
         }
         break;
     }
-    let rest = &stmt[i..];
+    let rest = &stmt[i.min(stmt.len())..];
     rest.chars()
         .take_while(|c| c.is_ascii_alphabetic() || *c == '_')
         .collect::<String>()
         .to_ascii_lowercase()
 }
 
-/// 判断语句是否属于 MySQL 隐式提交语句（必须在事务外执行）。
-pub(crate) fn classify_import_phase(stmt: &str) -> ImportPhase {
+/// 判断语句语义分类（保持原始顺序执行的依据）。
+pub(crate) fn classify_statement_kind(stmt: &str) -> StatementKind {
     let keyword = first_keyword(stmt);
-    let implicit_commit = matches!(
-        keyword.as_str(),
-        "create"
-            | "alter"
-            | "drop"
-            | "truncate"
-            | "rename"
-            | "grant"
-            | "revoke"
-            | "lock"
-            | "unlock"
-            | "install"
-            | "uninstall"
-            | "analyze"
-            | "optimize"
-            | "repair"
-            | "flush"
-            | "begin"
-            | "start"
-            | "commit"
-            | "rollback"
-            | "savepoint"
-            | "release"
-            | "set"
-    );
-    if implicit_commit {
-        ImportPhase::ImplicitCommit
-    } else {
-        ImportPhase::Transactional
+    match keyword.as_str() {
+        "begin" | "start" => StatementKind::TxBegin,
+        "commit" | "rollback" => StatementKind::TxEnd,
+        "create" | "alter" | "drop" | "truncate" | "rename" | "grant" | "revoke" | "lock"
+        | "unlock" | "install" | "uninstall" | "analyze" | "optimize" | "repair" | "flush"
+        | "set" | "use" | "savepoint" | "release" => StatementKind::ImplicitCommit,
+        _ => StatementKind::Transactional,
     }
 }
 
@@ -101,104 +177,143 @@ struct ImportStats {
     failed_count: usize,
     total_affected_rows: u64,
     errors: Vec<String>,
+    implicit_committed: usize,
     seq: usize,
 }
 
+async fn exec_tx_control(conn: &mut mysql_async::Conn, action: TxAction) -> OxiResult<()> {
+    let sql = match action {
+        TxAction::Begin => "START TRANSACTION",
+        TxAction::Commit => "COMMIT",
+    };
+    conn.query_drop(sql)
+        .await
+        .map_err(|e| OxiError::Execution(format!("MySQL 事务控制 `{sql}` 失败: {e}")))
+}
+
+/// 在同一连接上执行单条 MySQL 语句，返回影响行数（结果集直接丢弃不累积）。
+async fn execute_mysql_statement(conn: &mut mysql_async::Conn, stmt: &str) -> OxiResult<u64> {
+    let result = conn
+        .query_iter(stmt)
+        .await
+        .map_err(|e| OxiError::Execution(format!("MySQL 执行失败: {e}")))?;
+    let affected = result.affected_rows();
+    let _ = result.drop_result().await;
+    Ok(affected)
+}
+
 #[allow(clippy::too_many_arguments)]
-async fn run_one_statement(
-    tx_id: Option<&str>,
-    conn_info: &ConnectionSummary,
-    secret: Option<&str>,
-    db_opt: Option<&str>,
+async fn run_statement_on_conn(
+    conn: &mut mysql_async::Conn,
+    planner: &mut MysqlImportPlanner,
+    input: &DbImportSqlInput,
+    stats: &mut ImportStats,
     stmt: &str,
-    continue_on_error: bool,
-    seq: usize,
-) -> (bool, u64, Option<String>) {
-    if let Some(tx) = tx_id {
-        let savepoint = format!("oxh_imp_{seq}");
-        if continue_on_error {
-            if let Err(e) =
-                crate::multi_query::exec_in_session(tx, &format!("SAVEPOINT {savepoint}")).await
-            {
-                return (false, 0, Some(format!("创建保存点失败: {e}")));
+    line: usize,
+) -> OxiResult<()> {
+    let step = planner.plan(stmt);
+    if let Some(action) = step.tx_before {
+        exec_tx_control(conn, action).await?;
+    }
+    stats.seq += 1;
+    let savepoint = format!("oxh_imp_{}", stats.seq);
+    let use_savepoint = input.continue_on_error && step.in_transaction;
+    if use_savepoint {
+        conn.query_drop(format!("SAVEPOINT {savepoint}"))
+            .await
+            .map_err(|e| OxiError::Execution(format!("创建保存点失败: {e}")))?;
+    }
+    let exec_res = execute_mysql_statement(conn, stmt).await;
+    match exec_res {
+        Ok(affected) => {
+            if use_savepoint {
+                let _ = conn
+                    .query_drop(format!("RELEASE SAVEPOINT {savepoint}"))
+                    .await;
             }
+            if classify_statement_kind(stmt) == StatementKind::ImplicitCommit {
+                stats.implicit_committed += 1;
+            }
+            stats.executed_count += 1;
+            stats.total_affected_rows += affected;
+            Ok(())
         }
-        match crate::multi_query::exec_in_session(tx, stmt).await {
-            Ok(sets) => {
-                let affected: u64 = sets
-                    .iter()
-                    .filter(|s| s.columns.is_empty())
-                    .map(|s| s.affected_rows)
-                    .sum();
-                if continue_on_error {
-                    let _ = crate::multi_query::exec_in_session(
-                        tx,
-                        &format!("RELEASE SAVEPOINT {savepoint}"),
-                    )
+        Err(err) => {
+            if use_savepoint {
+                let _ = conn
+                    .query_drop(format!("ROLLBACK TO SAVEPOINT {savepoint}"))
                     .await;
-                }
-                (true, affected, None)
+                let _ = conn
+                    .query_drop(format!("RELEASE SAVEPOINT {savepoint}"))
+                    .await;
             }
-            Err(e) => {
-                if continue_on_error {
-                    let _ = crate::multi_query::exec_in_session(
-                        tx,
-                        &format!("ROLLBACK TO SAVEPOINT {savepoint}"),
-                    )
-                    .await;
-                    let _ = crate::multi_query::exec_in_session(
-                        tx,
-                        &format!("RELEASE SAVEPOINT {savepoint}"),
-                    )
-                    .await;
+            stats.failed_count += 1;
+            let snippet: String = stmt.chars().take(60).collect();
+            let mut detail = format!(
+                "第 {line} 行语句 #{}: {err}（{snippet}...）",
+                stats.executed_count + stats.failed_count
+            );
+            if !input.continue_on_error {
+                if stats.implicit_committed > 0 {
+                    detail.push_str(
+                        "（注意：此前已执行的 MySQL DDL/SET/LOCK 等隐式提交语句无法回滚）",
+                    );
                 }
-                (false, 0, Some(format!("{e}")))
+                return Err(OxiError::Execution(detail));
             }
-        }
-    } else {
-        match execute_sql(conn_info, secret, db_opt, stmt).await {
-            Ok(res) => (true, res.affected_rows, None),
-            Err(e) => (false, 0, Some(format!("{e}"))),
+            if stats.errors.len() < 20 {
+                stats.errors.push(detail);
+            }
+            Ok(())
         }
     }
 }
 
-/// 流式读取 `.sql` 文件，仅处理指定阶段的语句。
-#[allow(clippy::too_many_arguments)]
-async fn run_phase<F>(
+/// MySQL / MariaDB 顺序导入入口：单连接保序执行 + 事务边界管理 + 行号定位。
+pub(crate) async fn import_mysql_sql_file<F>(
     conn_info: &ConnectionSummary,
     secret: Option<&str>,
-    db_opt: Option<&str>,
     input: &DbImportSqlInput,
     task_id: &str,
-    cancel_flag: &Arc<AtomicBool>,
-    target_phase: ImportPhase,
-    phase_index: u8,
-    stats: &mut ImportStats,
-    start: Instant,
-    total_bytes: u64,
-    on_progress: &mut F,
-) -> OxiResult<()>
+    cancel_flag: Arc<AtomicBool>,
+    mut on_progress: F,
+) -> OxiResult<DbImportSqlResult>
 where
     F: FnMut(DbSqlIoProgress),
 {
     let file_path = Path::new(input.file_path.trim());
+    if !file_path.is_file() {
+        return Err(OxiError::Validation(format!(
+            "SQL 文件不存在：{}",
+            file_path.display()
+        )));
+    }
+    let total_bytes = fs::metadata(file_path).map(|m| m.len()).unwrap_or(0);
     let file = File::open(file_path)
         .map_err(|e| OxiError::Execution(format!("打开 SQL 文件失败: {e}")))?;
     let mut reader = BufReader::with_capacity(256 * 1024, file);
-    let mut splitter = SqlStreamSplitter::new(true);
-    let tx_id = if target_phase == ImportPhase::Transactional && phase_index == 2 {
-        Some(crate::multi_query::begin_session(conn_info, secret, db_opt).await?)
-    } else {
-        None
-    };
+    let db_opt = input
+        .database
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            conn_info
+                .database
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
 
+    let start = Instant::now();
+    let mut conn = crate::mysql::open_conn(conn_info, secret, db_opt).await?;
+    let mut splitter = SqlStreamSplitter::new(true);
+    let mut planner = MysqlImportPlanner::default();
+    let mut stats = ImportStats::default();
     let mut bytes_read = 0u64;
     let mut line_no = 0usize;
-    let mut raw_buf = Vec::new();
-    let mut current_line = 0usize;
-    let mut current_stmt = String::new();
     let mut last_report = Instant::now();
+    let mut raw_buf = Vec::new();
 
     let run_res: OxiResult<()> = async {
         loop {
@@ -219,204 +334,55 @@ where
             line_no += 1;
             let line = String::from_utf8_lossy(&raw_buf);
             for (stmt_line, stmt) in splitter.push_line_numbered(&line, line_no) {
-                current_line = stmt_line;
-                current_stmt = stmt;
-                handle_statement(
-                    conn_info,
-                    secret,
-                    db_opt,
-                    input,
-                    tx_id.as_deref(),
-                    target_phase,
-                    stats,
-                    &current_stmt,
-                    current_line,
-                )
-                .await?;
-                emit_progress_if_due(
-                    on_progress,
-                    task_id,
-                    stats,
-                    bytes_read,
-                    total_bytes,
-                    &mut last_report,
-                );
+                run_statement_on_conn(&mut conn, &mut planner, input, &mut stats, &stmt, stmt_line)
+                    .await?;
+                if last_report.elapsed().as_millis() >= 250 {
+                    last_report = Instant::now();
+                    on_progress(DbSqlIoProgress {
+                        task_id: task_id.to_string(),
+                        phase: "import".to_string(),
+                        current: bytes_read,
+                        total: total_bytes.max(1),
+                        current_item: format!("已执行 {} 条", stats.executed_count),
+                        message: format!(
+                            "正在导入 SQL（已执行 {} 条，失败 {} 条）...",
+                            stats.executed_count, stats.failed_count
+                        ),
+                    });
+                }
             }
         }
         if let Some((stmt_line, last_stmt)) = splitter.finish_numbered() {
-            current_line = stmt_line;
-            current_stmt = last_stmt;
-            handle_statement(
-                conn_info,
-                secret,
-                db_opt,
+            run_statement_on_conn(
+                &mut conn,
+                &mut planner,
                 input,
-                tx_id.as_deref(),
-                target_phase,
-                stats,
-                &current_stmt,
-                current_line,
+                &mut stats,
+                &last_stmt,
+                stmt_line,
             )
             .await?;
+        }
+        if let Some(action) = planner.finish_action() {
+            exec_tx_control(&mut conn, action).await?;
         }
         Ok(())
     }
     .await;
 
-    if let Some(tx) = tx_id.as_deref() {
-        match &run_res {
-            Ok(()) => {
-                crate::multi_query::end_session(tx, true).await?;
+    match run_res {
+        Ok(()) => {
+            let _ = conn.disconnect().await;
+        }
+        Err(err) => {
+            // 仅回滚仍未提交的 DML 事务；此前隐式提交的 DDL 变更无法回滚（MySQL 固有语义）
+            if planner.is_tx_active() {
+                let _ = conn.query_drop("ROLLBACK").await;
             }
-            Err(_) => {
-                let _ = crate::multi_query::end_session(tx, false).await;
-            }
+            let _ = conn.disconnect().await;
+            return Err(err);
         }
     }
-    run_res?;
-    let _ = start;
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn handle_statement(
-    conn_info: &ConnectionSummary,
-    secret: Option<&str>,
-    db_opt: Option<&str>,
-    input: &DbImportSqlInput,
-    tx_id: Option<&str>,
-    target_phase: ImportPhase,
-    stats: &mut ImportStats,
-    stmt: &str,
-    line: usize,
-) -> OxiResult<()> {
-    if classify_import_phase(stmt) != target_phase {
-        return Ok(());
-    }
-    stats.seq += 1;
-    let (ok, affected, err) = run_one_statement(
-        tx_id,
-        conn_info,
-        secret,
-        db_opt,
-        stmt,
-        input.continue_on_error,
-        stats.seq,
-    )
-    .await;
-    if ok {
-        stats.executed_count += 1;
-        stats.total_affected_rows += affected;
-        return Ok(());
-    }
-    stats.failed_count += 1;
-    let snippet: String = stmt.chars().take(60).collect();
-    let detail = format!(
-        "第 {line} 行语句 #{}: {}（{snippet}...）",
-        stats.executed_count + stats.failed_count,
-        err.unwrap_or_default()
-    );
-    if !input.continue_on_error {
-        return Err(OxiError::Execution(detail));
-    }
-    if stats.errors.len() < 20 {
-        stats.errors.push(detail);
-    }
-    Ok(())
-}
-
-fn emit_progress_if_due<F>(
-    on_progress: &mut F,
-    task_id: &str,
-    stats: &ImportStats,
-    bytes_read: u64,
-    total_bytes: u64,
-    last_report: &mut Instant,
-) where
-    F: FnMut(DbSqlIoProgress),
-{
-    if last_report.elapsed().as_millis() >= 250 {
-        *last_report = Instant::now();
-        on_progress(DbSqlIoProgress {
-            task_id: task_id.to_string(),
-            phase: "import".to_string(),
-            current: bytes_read,
-            total: total_bytes.max(1),
-            current_item: format!("已执行 {} 条", stats.executed_count),
-            message: format!(
-                "正在导入 SQL（已执行 {} 条，失败 {} 条）...",
-                stats.executed_count, stats.failed_count
-            ),
-        });
-    }
-}
-
-/// MySQL / MariaDB 两阶段导入入口。
-pub(crate) async fn import_mysql_sql_file<F>(
-    conn_info: &ConnectionSummary,
-    secret: Option<&str>,
-    input: &DbImportSqlInput,
-    task_id: &str,
-    cancel_flag: Arc<AtomicBool>,
-    mut on_progress: F,
-) -> OxiResult<DbImportSqlResult>
-where
-    F: FnMut(DbSqlIoProgress),
-{
-    let file_path = Path::new(input.file_path.trim());
-    if !file_path.is_file() {
-        return Err(OxiError::Validation(format!(
-            "SQL 文件不存在：{}",
-            file_path.display()
-        )));
-    }
-    let total_bytes = fs::metadata(file_path).map(|m| m.len()).unwrap_or(0);
-    let db_opt = input
-        .database
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            conn_info
-                .database
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        });
-    let start = Instant::now();
-    let mut stats = ImportStats::default();
-    // 阶段 1：DDL 等隐式提交语句（事务外执行）
-    run_phase(
-        conn_info,
-        secret,
-        db_opt,
-        input,
-        task_id,
-        &cancel_flag,
-        ImportPhase::ImplicitCommit,
-        1,
-        &mut stats,
-        start,
-        total_bytes,
-        &mut on_progress,
-    )
-    .await?;
-    // 阶段 2：DML 单事务执行（失败整批回滚）
-    run_phase(
-        conn_info,
-        secret,
-        db_opt,
-        input,
-        task_id,
-        &cancel_flag,
-        ImportPhase::Transactional,
-        2,
-        &mut stats,
-        start,
-        total_bytes,
-        &mut on_progress,
-    )
-    .await?;
 
     let elapsed_ms = start.elapsed().as_millis() as u64;
     on_progress(DbSqlIoProgress {
@@ -447,24 +413,54 @@ where
 mod tests {
     use super::*;
 
+    #[derive(Debug, PartialEq, Eq)]
+    enum TraceEvent {
+        Tx(TxAction),
+        Exec(String, bool),
+    }
+
+    fn simulate(statements: &[&str]) -> Vec<TraceEvent> {
+        let mut planner = MysqlImportPlanner::default();
+        let mut trace = Vec::new();
+        for stmt in statements {
+            let step = planner.plan(stmt);
+            if let Some(action) = step.tx_before {
+                trace.push(TraceEvent::Tx(action));
+            }
+            trace.push(TraceEvent::Exec(stmt.to_string(), step.in_transaction));
+        }
+        if let Some(action) = planner.finish_action() {
+            trace.push(TraceEvent::Tx(action));
+        }
+        trace
+    }
+
     #[test]
-    fn test_mysql_dump_statements_phase_classification() {
-        // 典型转储的 DDL 必须归入事务外阶段
+    fn test_statement_kind_classification() {
         for stmt in [
             "DROP TABLE IF EXISTS `users`",
             "CREATE TABLE `users` (`id` INT PRIMARY KEY)",
             "-- comment\nALTER TABLE `users` ADD COLUMN `x` INT",
             "/* block */ TRUNCATE TABLE `orders`",
-            "SET NAMES utf8mb4",
+            "SET FOREIGN_KEY_CHECKS=0",
+            "SET FOREIGN_KEY_CHECKS=1",
             "LOCK TABLES `users` WRITE",
+            "UNLOCK TABLES",
+            "USE `shop`",
         ] {
             assert_eq!(
-                classify_import_phase(stmt),
-                ImportPhase::ImplicitCommit,
-                "应归为 DDL/隐式提交: {stmt}"
+                classify_statement_kind(stmt),
+                StatementKind::ImplicitCommit,
+                "{stmt}"
             );
         }
-        // 数据写入与查询归入单事务阶段
+        assert_eq!(
+            classify_statement_kind("START TRANSACTION"),
+            StatementKind::TxBegin
+        );
+        assert_eq!(classify_statement_kind("BEGIN"), StatementKind::TxBegin);
+        assert_eq!(classify_statement_kind("COMMIT"), StatementKind::TxEnd);
+        assert_eq!(classify_statement_kind("ROLLBACK"), StatementKind::TxEnd);
         for stmt in [
             "INSERT INTO `users` VALUES (1, 'a')",
             "UPDATE `users` SET `x` = 1 WHERE `id` = 1",
@@ -473,34 +469,115 @@ mod tests {
             "SELECT 1",
         ] {
             assert_eq!(
-                classify_import_phase(stmt),
-                ImportPhase::Transactional,
-                "应归为事务型 DML: {stmt}"
+                classify_statement_kind(stmt),
+                StatementKind::Transactional,
+                "{stmt}"
             );
         }
     }
 
     #[test]
-    fn test_typical_dump_split_into_ddl_and_dml_phases() {
-        let dump = "-- OxiHelm\nDROP TABLE IF EXISTS `users`;\nCREATE TABLE `users` (`id` INT PRIMARY KEY, `name` TEXT);\nINSERT INTO `users` (`id`, `name`) VALUES (1, 'a'), (2, 'b');\nDROP TABLE IF EXISTS `orders`;\nCREATE TABLE `orders` (`id` INT PRIMARY KEY);\nINSERT INTO `orders` (`id`) VALUES (10);\n";
-        let mut splitter = SqlStreamSplitter::new(true);
-        let mut ddl = 0usize;
-        let mut dml = 0usize;
-        for (idx, line) in dump.lines().enumerate() {
-            for (_, stmt) in splitter.push_line_numbered(&format!("{line}\n"), idx + 1) {
-                match classify_import_phase(&stmt) {
-                    ImportPhase::ImplicitCommit => ddl += 1,
-                    ImportPhase::Transactional => dml += 1,
-                }
-            }
-        }
-        if let Some((_, tail)) = splitter.finish_numbered() {
-            match classify_import_phase(&tail) {
-                ImportPhase::ImplicitCommit => ddl += 1,
-                ImportPhase::Transactional => dml += 1,
-            }
-        }
-        assert_eq!(ddl, 4, "2 张表各 DROP + CREATE");
-        assert_eq!(dml, 2, "2 条 INSERT 进入单事务阶段");
+    fn test_planner_preserves_order_and_session_context_set_lock_use() {
+        let statements = [
+            "SET FOREIGN_KEY_CHECKS=0",
+            "INSERT INTO t VALUES (1)",
+            "INSERT INTO t VALUES (2)",
+            "SET FOREIGN_KEY_CHECKS=1",
+            "LOCK TABLES t WRITE",
+            "INSERT INTO t VALUES (3)",
+            "UNLOCK TABLES",
+            "USE shop2",
+            "CREATE TABLE x (id INT)",
+            "INSERT INTO x VALUES (9)",
+        ];
+        let trace = simulate(&statements);
+        // 语句执行顺序必须与脚本原始顺序 100% 一致（不重排 DDL/DML）
+        let executed: Vec<&str> = trace
+            .iter()
+            .filter_map(|e| match e {
+                TraceEvent::Exec(stmt, _) => Some(stmt.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(executed, statements);
+        assert_eq!(
+            trace,
+            vec![
+                TraceEvent::Exec("SET FOREIGN_KEY_CHECKS=0".into(), false),
+                TraceEvent::Tx(TxAction::Begin),
+                TraceEvent::Exec("INSERT INTO t VALUES (1)".into(), true),
+                TraceEvent::Exec("INSERT INTO t VALUES (2)".into(), true),
+                TraceEvent::Tx(TxAction::Commit),
+                TraceEvent::Exec("SET FOREIGN_KEY_CHECKS=1".into(), false),
+                TraceEvent::Exec("LOCK TABLES t WRITE".into(), false),
+                TraceEvent::Tx(TxAction::Begin),
+                TraceEvent::Exec("INSERT INTO t VALUES (3)".into(), true),
+                TraceEvent::Tx(TxAction::Commit),
+                TraceEvent::Exec("UNLOCK TABLES".into(), false),
+                TraceEvent::Exec("USE shop2".into(), false),
+                TraceEvent::Exec("CREATE TABLE x (id INT)".into(), false),
+                TraceEvent::Tx(TxAction::Begin),
+                TraceEvent::Exec("INSERT INTO x VALUES (9)".into(), true),
+                TraceEvent::Tx(TxAction::Commit),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_planner_typical_dump_commits_before_each_ddl_and_at_end() {
+        let statements = [
+            "DROP TABLE IF EXISTS `a`",
+            "CREATE TABLE `a` (`id` INT)",
+            "INSERT INTO `a` VALUES (1)",
+            "DROP TABLE IF EXISTS `b`",
+            "CREATE TABLE `b` (`id` INT)",
+            "INSERT INTO `b` VALUES (2)",
+        ];
+        let trace = simulate(&statements);
+        let executed: Vec<&str> = trace
+            .iter()
+            .filter_map(|e| match e {
+                TraceEvent::Exec(s, _) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(executed, statements);
+        let tx_events: Vec<TxAction> = trace
+            .iter()
+            .filter_map(|e| match e {
+                TraceEvent::Tx(a) => Some(*a),
+                _ => None,
+            })
+            .collect();
+        // INSERT a 开启事务；遇到下一张表 DDL 前提交；INSERT b 开启事务；文件结束提交
+        assert_eq!(
+            tx_events,
+            vec![
+                TxAction::Begin,
+                TxAction::Commit,
+                TxAction::Begin,
+                TxAction::Commit
+            ]
+        );
+    }
+
+    #[test]
+    fn test_planner_respects_explicit_transaction_control_and_ddl_only_files() {
+        // 纯 DDL / 会话脚本：不额外开启或提交事务
+        let ddl_only = simulate(&["USE shop", "CREATE TABLE t (id INT)", "SET NAMES utf8mb4"]);
+        assert!(ddl_only
+            .iter()
+            .all(|e| matches!(e, TraceEvent::Exec(_, false))));
+
+        // 脚本自带 BEGIN/COMMIT：不重排且不重复 COMMIT
+        let explicit = simulate(&["BEGIN", "INSERT INTO t VALUES (1)", "COMMIT"]);
+        assert_eq!(
+            explicit,
+            vec![
+                TraceEvent::Exec("BEGIN".into(), false),
+                TraceEvent::Exec("INSERT INTO t VALUES (1)".into(), true),
+                TraceEvent::Exec("COMMIT".into(), false),
+            ]
+        );
     }
 }

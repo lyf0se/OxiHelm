@@ -106,46 +106,93 @@ fn test_dialect_pagination_and_snapshot_sql() {
 
 #[test]
 fn test_order_by_prefers_primary_key_and_identity_detection() {
-    let pk = vec!["id".to_string(), "tenant_id".to_string()];
-    let all = vec![
-        "id".to_string(),
-        "tenant_id".to_string(),
-        "name".to_string(),
+    let col =
+        |name: &str, data_type: &str, pk: bool, extra: Option<&str>| oxihelm_types::DbColumnMeta {
+            name: name.into(),
+            data_type: data_type.into(),
+            nullable: false,
+            is_primary_key: pk,
+            default_value: None,
+            extra: extra.map(str::to_string),
+            comment: None,
+        };
+    let pk_cols = vec![
+        col("id", "BIGINT", true, None),
+        col("tenant_id", "BIGINT", true, None),
+        col("name", "TEXT", false, None),
     ];
     assert_eq!(
-        build_order_by(ConnectionKind::Postgres, &pk, &all),
+        build_order_by(ConnectionKind::Postgres, &pk_cols),
         "\"id\", \"tenant_id\""
     );
     assert_eq!(
-        build_order_by(ConnectionKind::Sqlserver, &pk, &all),
+        build_order_by(ConnectionKind::Sqlserver, &pk_cols),
         "[id], [tenant_id]"
     );
+    let no_pk = vec![
+        col("id", "INT", false, None),
+        col("tenant_id", "INT", false, None),
+        col("name", "VARCHAR(50)", false, None),
+    ];
     assert_eq!(
-        build_order_by(ConnectionKind::Mysql, &[], &all),
+        build_order_by(ConnectionKind::Mysql, &no_pk),
         "`id`, `tenant_id`, `name`"
     );
-    assert_eq!(build_order_by(ConnectionKind::Sqlite, &[], &[]), "1");
+    assert_eq!(build_order_by(ConnectionKind::Sqlite, &[]), "");
 
-    let col = |name: &str, extra: Option<&str>| oxihelm_types::DbColumnMeta {
-        name: name.into(),
-        data_type: "BIGINT".into(),
-        nullable: false,
-        is_primary_key: true,
-        default_value: None,
-        extra: extra.map(str::to_string),
-        comment: None,
-    };
+    // 不可排序类型（JSON/XML/LOB/text 等）必须从兜底排序中剔除
+    let pg_mixed = vec![
+        col("payload", "json", false, None),
+        col("id", "integer", false, None),
+        col("doc", "xml", false, None),
+    ];
+    assert_eq!(
+        build_order_by(ConnectionKind::Postgres, &pg_mixed),
+        "\"id\""
+    );
+    let oracle_mixed = vec![
+        col("body", "CLOB", false, None),
+        col("rawdoc", "BLOB", false, None),
+        col("id", "NUMBER(10)", false, None),
+    ];
+    assert_eq!(
+        build_order_by(ConnectionKind::Oracle, &oracle_mixed),
+        "\"id\""
+    );
+    let mssql_mixed = vec![
+        col("note", "ntext", false, None),
+        col("doc", "xml", false, None),
+        col("id", "int", false, None),
+    ];
+    assert_eq!(
+        build_order_by(ConnectionKind::Sqlserver, &mssql_mixed),
+        "[id]"
+    );
+
+    // 全部不可排序：不生成 ORDER BY，分页 SQL 不再因 ORDER BY 不可排序列而失败
+    let only_unsortable = vec![
+        col("payload", "json", false, None),
+        col("doc", "xml", false, None),
+    ];
+    assert_eq!(
+        build_order_by(ConnectionKind::Postgres, &only_unsortable),
+        ""
+    );
+    let sql = build_page_select(ConnectionKind::Postgres, "\"t\"", "", 0, 500);
+    assert!(!sql.contains("ORDER BY"));
+    assert!(sql.contains("LIMIT 500 OFFSET 0"));
+
     assert!(table_uses_identity_insert(
         ConnectionKind::Sqlserver,
-        &[col("id", Some("IDENTITY"))]
+        &[col("id", "BIGINT", true, Some("IDENTITY"))]
     ));
     assert!(!table_uses_identity_insert(
         ConnectionKind::Sqlserver,
-        &[col("id", None)]
+        &[col("id", "BIGINT", true, None)]
     ));
     assert!(!table_uses_identity_insert(
         ConnectionKind::Postgres,
-        &[col("id", Some("IDENTITY"))]
+        &[col("id", "BIGINT", true, Some("IDENTITY"))]
     ));
 }
 

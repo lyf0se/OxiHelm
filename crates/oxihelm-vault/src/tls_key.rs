@@ -7,7 +7,7 @@
 use oxihelm_types::{OxiError, OxiResult};
 use rusqlite::{params, Connection, Transaction};
 
-use crate::{decrypt_with_aad, encrypt_with_aad, normalize_optional_pem, MasterKey, VaultStore};
+use crate::{decrypt_with_aad, encrypt_with_aad, MasterKey};
 
 const TLS_KEY_PREFIX: &str = "enc:v1:";
 
@@ -51,24 +51,25 @@ pub(crate) fn decrypt_tls_key(
 }
 
 /// 保存连接时解析 ssl_key_pem 的落盘值：
-/// - 输入非空 → 加密新私钥；
-/// - 输入为空且存在旧值 → 保留旧私钥（历史明文会自动重新加密）；
-/// - 输入为空且无旧值 → 保持为空。
+/// - `None`（未提供）→ 保留旧私钥（历史明文自动重新加密）；
+/// - `Some("")` / 纯空白 → 显式清除已保存私钥；
+/// - `Some(非空)` → 加密替换为新私钥。
 pub(crate) fn encrypt_ssl_key_for_save(
     key: &MasterKey,
     connection_id: &str,
     input_pem: Option<&str>,
     old_stored: Option<&str>,
 ) -> OxiResult<Option<String>> {
-    if let Some(plain) = normalize_optional_pem(input_pem) {
-        return Ok(Some(encrypt_tls_key(key, connection_id, &plain)?));
-    }
-    match old_stored.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(stored) => {
-            let plain = decrypt_tls_key(key, connection_id, stored)?;
-            Ok(Some(encrypt_tls_key(key, connection_id, &plain)?))
-        }
-        None => Ok(None),
+    match input_pem {
+        Some(raw) if raw.trim().is_empty() => Ok(None),
+        Some(raw) => Ok(Some(encrypt_tls_key(key, connection_id, raw.trim())?)),
+        None => match old_stored.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(stored) => {
+                let plain = decrypt_tls_key(key, connection_id, stored)?;
+                Ok(Some(encrypt_tls_key(key, connection_id, &plain)?))
+            }
+            None => Ok(None),
+        },
     }
 }
 
@@ -84,13 +85,11 @@ pub(crate) fn decrypt_stored_ssl_key(
     }
 }
 
-/// 解锁后自动把历史明文 `ssl_key_pem` 迁移为密文（幂等）。
-pub(crate) fn migrate_after_unlock(store: &VaultStore) -> OxiResult<usize> {
-    let Some(key) = store.master_key.as_ref() else {
-        return Ok(0);
-    };
-    let mut stmt = store
-        .conn
+/// 解锁流程中把历史明文 `ssl_key_pem` 迁移为密文（幂等）。
+///
+/// 必须在把主密钥写入 `VaultStore.master_key` 之前调用：若迁移失败，解锁整体失败且保险库保持锁定态。
+pub(crate) fn migrate_legacy_tls_keys(conn: &Connection, key: &MasterKey) -> OxiResult<usize> {
+    let mut stmt = conn
         .prepare("SELECT id, ssl_key_pem FROM connections WHERE ssl_key_pem IS NOT NULL")
         .map_err(|e| OxiError::Storage(format!("读取待迁移 mTLS 私钥失败: {e}")))?;
     let rows: Vec<(String, String)> = stmt
@@ -105,13 +104,11 @@ pub(crate) fn migrate_after_unlock(store: &VaultStore) -> OxiResult<usize> {
             continue;
         }
         let cipher = encrypt_tls_key(key, &id, stored.trim())?;
-        store
-            .conn
-            .execute(
-                "UPDATE connections SET ssl_key_pem = ?1 WHERE id = ?2",
-                params![cipher, id],
-            )
-            .map_err(|e| OxiError::Storage(format!("迁移 mTLS 私钥密文失败: {e}")))?;
+        conn.execute(
+            "UPDATE connections SET ssl_key_pem = ?1 WHERE id = ?2",
+            params![cipher, id],
+        )
+        .map_err(|e| OxiError::Storage(format!("迁移 mTLS 私钥密文失败: {e}")))?;
         migrated += 1;
     }
     Ok(migrated)
@@ -182,7 +179,7 @@ mod tests {
     }
 
     #[test]
-    fn test_save_preserves_existing_key_and_encrypts_legacy() {
+    fn test_save_preserves_existing_key_encrypts_legacy_and_explicit_clear() {
         let key = MasterKey([9u8; 32]);
         // 新建：加密输入
         let saved = encrypt_ssl_key_for_save(&key, "c1", Some("  KEY-PEM  "), None)
@@ -190,13 +187,13 @@ mod tests {
             .unwrap();
         assert!(is_encrypted_tls_key(&saved));
         assert!(!saved.contains("KEY-PEM"));
-        // 更新留空：保留旧密钥（重新加密）
+        // 更新未提供私钥（None）：保留旧密钥（重新加密）
         let preserved = encrypt_ssl_key_for_save(&key, "c1", None, Some(&saved))
             .unwrap()
             .unwrap();
         assert_eq!(decrypt_tls_key(&key, "c1", &preserved).unwrap(), "KEY-PEM");
-        // 更新留空且旧值为历史明文：自动转为密文
-        let upgraded = encrypt_ssl_key_for_save(&key, "c1", Some(""), Some("LEGACY-PLAIN"))
+        // 更新未提供私钥且旧值为历史明文：自动转为密文
+        let upgraded = encrypt_ssl_key_for_save(&key, "c1", None, Some("LEGACY-PLAIN"))
             .unwrap()
             .unwrap();
         assert!(is_encrypted_tls_key(&upgraded));
@@ -205,7 +202,16 @@ mod tests {
             decrypt_tls_key(&key, "c1", &upgraded).unwrap(),
             "LEGACY-PLAIN"
         );
-        // 无旧值则保持 None
+        // 显式空字符串：清除已保存私钥
+        assert!(encrypt_ssl_key_for_save(&key, "c1", Some(""), Some(&saved))
+            .unwrap()
+            .is_none());
+        assert!(
+            encrypt_ssl_key_for_save(&key, "c1", Some("   "), Some(&saved))
+                .unwrap()
+                .is_none()
+        );
+        // 无旧值且未提供则保持 None
         assert!(encrypt_ssl_key_for_save(&key, "c1", None, None)
             .unwrap()
             .is_none());

@@ -49,12 +49,15 @@ export function MultiResultAndTxPanel({
   const [error, setError] = useState<string | null>(null);
   const [pendingRisk, setPendingRisk] = useState<PendingRiskConfirm | null>(null);
   const txIdRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
   const notifyRef = useRef(onNotify);
   notifyRef.current = onNotify;
 
   // 事务状态绑定当前连接：组件卸载（切换连接/关闭面板）时自动回滚未提交事务，避免隐藏泄漏
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       const active = txIdRef.current;
       txIdRef.current = null;
       if (active) {
@@ -144,6 +147,12 @@ export function MultiResultAndTxPanel({
     setError(null);
     try {
       const info = await oxiBridge.dbBeginTransaction(connectionId, database || null);
+      if (!mountedRef.current) {
+        // BEGIN 请求在面板卸载（切换连接）后才返回：立即回滚服务端会话，杜绝无人回收的泄漏事务
+        void Promise.resolve(oxiBridge.dbRollbackTransaction(info.txId)).catch(() => {});
+        notifyRef.current?.(`面板已关闭，已自动回滚刚开启的事务 ${info.txId}`);
+        return;
+      }
       if (info.connectionId !== connectionId) {
         // 极少数交叉竞态下立刻回滚，绝不复用其他连接的会话
         void Promise.resolve(oxiBridge.dbRollbackTransaction(info.txId)).catch(() => {});
@@ -154,11 +163,14 @@ export function MultiResultAndTxPanel({
       setTxFeedback(`已开启手动事务 ${info.txId}（15 分钟无操作自动回滚）`);
       onNotify?.("已开启手动事务会话");
     } catch (e) {
+      if (!mountedRef.current) return;
       const msg = e instanceof Error ? e.message : String(e);
       setError(msg);
       onNotify?.(`开启事务失败：${msg}`);
     } finally {
-      setBusy(false);
+      if (mountedRef.current) {
+        setBusy(false);
+      }
     }
   };
 

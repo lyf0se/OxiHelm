@@ -1,6 +1,9 @@
 //! 流式导出通道回归测试（批次回调、截断标记、ClickHouse 分块解析）。
 
-use crate::query_export::{stream_query_export, ChStreamEvent, ClickHouseLineStream, ExportSink};
+use crate::query_export::{
+    build_oracle_export_page_sql, stream_query_export, ChStreamEvent, ClickHouseLineStream,
+    ExportSink,
+};
 use chrono::Utc;
 use oxihelm_types::{ConnectionKind, ConnectionSummary, OxiResult};
 use serde_json::Value as JsonValue;
@@ -130,4 +133,48 @@ fn test_clickhouse_line_stream_handles_chunk_boundaries_and_utf8() {
         ChStreamEvent::Row(vec![serde_json::json!(2), serde_json::json!("李四")])
     );
     assert_eq!(events.len(), 3);
+}
+
+#[test]
+fn test_clickhouse_line_stream_nested_arrays_and_bracket_strings_across_chunks() {
+    // 复现：分块恰好落在嵌套数组/含 ] 字符串的 `]` 后，旧实现会提前解析未完成行
+    let payload = "[\"id\",\"meta\"]\n[1,[2,3],{\"k\":[4]}]\n[2,\"a]b\"]\n";
+    let mut parser = ClickHouseLineStream::new();
+    let mut events = Vec::new();
+    // 逐字节喂入，覆盖所有可能的块边界
+    for byte in payload.as_bytes() {
+        events.extend(parser.feed(std::slice::from_ref(byte)).unwrap());
+    }
+    events.extend(parser.finish().unwrap());
+    assert_eq!(
+        events[0],
+        ChStreamEvent::Columns(vec!["id".into(), "meta".into()])
+    );
+    assert_eq!(
+        events[1],
+        ChStreamEvent::Row(vec![
+            serde_json::json!(1),
+            serde_json::json!([2, 3]),
+            serde_json::json!({"k": [4]})
+        ])
+    );
+    assert_eq!(
+        events[2],
+        ChStreamEvent::Row(vec![serde_json::json!(2), serde_json::json!("a]b")])
+    );
+    assert_eq!(events.len(), 3);
+}
+
+#[test]
+fn test_oracle_export_pages_apply_rownum_bounds_and_offset() {
+    let page0 = build_oracle_export_page_sql("SELECT id FROM t ORDER BY id", 0, 1000);
+    assert!(page0.contains("FROM (SELECT id FROM t ORDER BY id) OXHELM_INNER"));
+    assert!(page0.contains("WHERE ROWNUM <= 1000"));
+    assert!(page0.contains("WHERE OXHELM_EXPORT_RN_9F3A > 0"));
+    let page2 = build_oracle_export_page_sql("SELECT id FROM t", 2000, 1);
+    assert!(page2.contains("WHERE ROWNUM <= 2001"));
+    assert!(page2.contains("WHERE OXHELM_EXPORT_RN_9F3A > 2000"));
+    // 每页不再一次性请求全量行（分页大小 << 1_048_000）
+    let page = build_oracle_export_page_sql("SELECT 1 FROM dual", 0, 1000);
+    assert!(!page.contains("ROWNUM <= 1048000"));
 }

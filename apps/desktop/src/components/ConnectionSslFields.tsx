@@ -16,6 +16,11 @@ export interface ConnectionSslFieldsProps {
   onSslCertPemChange: (value: string) => void;
   sslKeyPem: string;
   onSslKeyPemChange: (value: string) => void;
+  /** 是否为编辑已有连接（决定是否展示「清除已保存私钥」入口）。 */
+  hasSavedConnection: boolean;
+  /** 是否显式清除已保存的客户端私钥。 */
+  clearSavedKey: boolean;
+  onClearSavedKeyChange: (checked: boolean) => void;
 }
 
 /**
@@ -31,6 +36,9 @@ export function ConnectionSslFields({
   onSslCertPemChange,
   sslKeyPem,
   onSslKeyPemChange,
+  hasSavedConnection,
+  clearSavedKey,
+  onClearSavedKeyChange,
 }: ConnectionSslFieldsProps) {
   const [showSslKey, setShowSslKey] = useState(false);
   const caps = getSslPemCapabilities(kind);
@@ -82,9 +90,10 @@ export function ConnectionSslFields({
               id="conn-ssl-cert-pem"
               rows={2}
               value={sslCertPem}
+              disabled={clearSavedKey}
               onChange={(e) => onSslCertPemChange(e.target.value)}
-              placeholder="客户端证书 PEM（可选，mTLS 需与客户端私钥同时配置）"
-              className="w-full rounded-lg border border-slate-700 bg-panel p-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+              placeholder="客户端证书 PEM（可选，填写新私钥时需与新证书同时配置）"
+              className="w-full rounded-lg border border-slate-700 bg-panel p-2 font-mono text-xs text-slate-100 outline-none focus:border-accent disabled:opacity-50"
             />
           </div>
           <div>
@@ -96,6 +105,7 @@ export function ConnectionSslFields({
                 id="conn-ssl-key-pem"
                 type={showSslKey ? "text" : "password"}
                 value={sslKeyPem}
+                disabled={clearSavedKey}
                 onChange={(e) => onSslKeyPemChange(e.target.value)}
                 onPaste={(e) => {
                   const text = e.clipboardData.getData("text");
@@ -104,8 +114,8 @@ export function ConnectionSslFields({
                     onSslKeyPemChange(text);
                   }
                 }}
-                placeholder="客户端证书支持 PKCS#8 PEM（PostgreSQL / ClickHouse）；留空则不使用 mTLS"
-                className="w-full rounded-lg border border-slate-700 bg-panel py-2 pl-3 pr-9 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                placeholder="客户端证书支持 PKCS#8 PEM（PostgreSQL / ClickHouse）；留空保留已保存私钥，填写新私钥将替换"
+                className="w-full rounded-lg border border-slate-700 bg-panel py-2 pl-3 pr-9 font-mono text-xs text-slate-100 outline-none focus:border-accent disabled:opacity-50"
                 autoComplete="off"
               />
               <button
@@ -122,6 +132,23 @@ export function ConnectionSslFields({
               </button>
             </div>
           </div>
+          {hasSavedConnection && (
+            <label className="flex cursor-pointer items-start gap-2 text-xs text-slate-300">
+              <input
+                type="checkbox"
+                aria-label="清除已保存的客户端私钥"
+                checked={clearSavedKey}
+                onChange={(e) => onClearSavedKeyChange(e.target.checked)}
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-red-500"
+              />
+              <span className="leading-tight">
+                <span className="block font-medium">清除已保存的客户端私钥</span>
+                <span className="block text-2xs text-slate-500">
+                  勾选后保存将删除库内既有私钥，连接不再使用 mTLS 客户端身份
+                </span>
+              </span>
+            </label>
+          )}
         </>
       )}
 

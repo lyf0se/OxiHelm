@@ -9,7 +9,10 @@
 /// 归一化后的词法单元（注释与空白已剥离，标识符内容为小写）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LexToken {
+    /// 未加引号的关键词 / 标识符。
     Word(String),
+    /// 引号或方括号包围的标识符（不参与破坏性关键词匹配，避免误杀合法列名）。
+    Ident(String),
     Punct(char),
     Literal,
 }
@@ -137,7 +140,7 @@ impl LexScan {
                     word.push(chars[i]);
                     i += 1;
                 }
-                tokens.push(LexToken::Word(word.to_lowercase()));
+                tokens.push(LexToken::Ident(word.to_lowercase()));
                 continue;
             }
             if c == '[' {
@@ -150,7 +153,7 @@ impl LexScan {
                 if i < len {
                     i += 1;
                 }
-                tokens.push(LexToken::Word(word.to_lowercase()));
+                tokens.push(LexToken::Ident(word.to_lowercase()));
                 continue;
             }
             // PostgreSQL 美元引号 $tag$ ... $tag$
@@ -188,10 +191,10 @@ impl LexScan {
         }
     }
 
-    /// 是否出现指定函数调用（忽略空白/注释，允许 `schema.fn(` 前缀）。
+    /// 是否出现指定函数调用（忽略空白/注释，允许 `schema.fn(` 与 `"fn"(` 前缀）。
     pub(crate) fn has_function_call(&self, name: &str) -> bool {
         self.tokens.windows(2).any(|w| {
-            matches!(&w[0], LexToken::Word(word) if word == name)
+            matches!(&w[0], LexToken::Word(word) | LexToken::Ident(word) if word == name)
                 && matches!(w[1], LexToken::Punct('('))
         })
     }
@@ -241,6 +244,11 @@ impl LexScan {
             }
             match token {
                 LexToken::Word(w) => out.push_str(w),
+                LexToken::Ident(name) => {
+                    out.push('"');
+                    out.push_str(&name.replace('"', "\"\""));
+                    out.push('"');
+                }
                 LexToken::Punct(c) => out.push(*c),
                 LexToken::Literal => out.push_str("'x'"),
             }

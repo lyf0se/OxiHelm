@@ -202,4 +202,44 @@ describe("P0-3 MultiResultAndTxPanel 风控上下文透传与多结果集", () =
     expect(screen.getByRole("button", { name: "开启事务 BEGIN" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "在事务中执行" })).not.toBeInTheDocument();
   });
+
+  it("BEGIN 请求未返回时卸载面板：异步返回后立即回滚，避免事务会话泄漏", async () => {
+    vi.mocked(oxiBridge.assessCommandRisk).mockResolvedValue(l0Assessment);
+    type BeginInfo = { txId: string; connectionId: string; database: null };
+    let resolveBegin: (value: BeginInfo) => void = () => {};
+    vi.mocked(oxiBridge.dbBeginTransaction).mockImplementation(
+      () =>
+        new Promise<BeginInfo>((resolve) => {
+          resolveBegin = resolve;
+        }),
+    );
+    vi.mocked(oxiBridge.dbRollbackTransaction).mockResolvedValue({
+      txId: "tx_pending",
+      action: "rollback",
+      message: "已回滚",
+    });
+
+    const view = render(
+      <MultiResultAndTxPanel
+        connectionId="conn-A"
+        defaultSql="SELECT 1"
+        connectionEnv="dev"
+        connectionName="dev_a"
+        connectionKind="sqlite"
+      />,
+    );
+    fireEvent.click(screen.getByText("原生多结果集 / 手动事务"));
+    fireEvent.click(screen.getByRole("button", { name: "开启事务 BEGIN" }));
+    await waitFor(() => {
+      expect(oxiBridge.dbBeginTransaction).toHaveBeenCalledWith("conn-A", null);
+    });
+
+    // 请求仍在途时卸载（切换到连接 B），随后服务端才返回 txId
+    view.unmount();
+    resolveBegin({ txId: "tx_pending", connectionId: "conn-A", database: null });
+
+    await waitFor(() => {
+      expect(oxiBridge.dbRollbackTransaction).toHaveBeenCalledWith("tx_pending");
+    });
+  });
 });

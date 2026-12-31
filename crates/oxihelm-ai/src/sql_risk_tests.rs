@@ -113,6 +113,28 @@ fn test_cte_dml_and_explain_analyze_are_not_readonly() {
     ));
     assert_eq!(explain_update.level, RiskLevel::L1WriteChange);
 
+    // PostgreSQL 括号形式 EXPLAIN (ANALYZE true/1) 同样会真实执行内部语句
+    for cmd in [
+        "EXPLAIN (ANALYZE true) DELETE FROM users",
+        "EXPLAIN (ANALYZE) DELETE FROM users",
+        "EXPLAIN (ANALYZE 1) DELETE FROM users",
+        "EXPLAIN (ANALYZE on) DELETE FROM users",
+        "EXPLAIN (VERBOSE true, ANALYZE true) UPDATE users SET name = 'x' WHERE id = 1",
+    ] {
+        let r = assess_command_risk(&sql_req(cmd).with_dialect("postgres"));
+        assert_ne!(
+            r.level,
+            RiskLevel::L0ReadOnly,
+            "括号形式 EXPLAIN ANALYZE 不得判为只读: {cmd}"
+        );
+        if cmd.contains("DELETE") {
+            assert_eq!(r.level, RiskLevel::L2Destructive, "{cmd}");
+        }
+    }
+    let explain_analyze_false =
+        assess_command_risk(&sql_req("EXPLAIN (ANALYZE false) DELETE FROM users"));
+    assert_eq!(explain_analyze_false.level, RiskLevel::L0ReadOnly);
+
     // 不实际执行的普通 EXPLAIN 与纯只读 CTE 仍为 L0
     let explain_plain = assess_command_risk(&sql_req("EXPLAIN DELETE FROM users"));
     assert_eq!(explain_plain.level, RiskLevel::L0ReadOnly);
@@ -148,4 +170,24 @@ fn test_lexical_semantics_mismatch_bypasses_are_blocked() {
     // 无害可执行注释（内部仅为只读查询）仍为 L0
     let harmless = assess_command_risk(&sql_req("SELECT 1 /*!50000 SELECT 1 */"));
     assert_eq!(harmless.level, RiskLevel::L0ReadOnly);
+}
+
+#[test]
+fn test_keyword_identifiers_and_alias_are_not_false_positive() {
+    for cmd in [
+        "SELECT drop FROM users",
+        "SELECT 1 AS drop",
+        "SELECT \"drop\" FROM users",
+        "SELECT `delete` FROM users",
+        "SELECT [alter] FROM users",
+        "SELECT 1 AS \"delete\"",
+    ] {
+        let r = assess_command_risk(&sql_req(cmd));
+        assert_eq!(
+            r.level,
+            RiskLevel::L0ReadOnly,
+            "合法标识符/别名不得被误判为破坏性 SQL: {cmd} -> {:?}",
+            r.level
+        );
+    }
 }

@@ -279,8 +279,9 @@ impl VaultStore {
             return Err(OxiError::InvalidMasterPassword);
         }
 
+        // 先完成历史明文私钥迁移再写入内存主密钥：迁移失败时解锁整体失败且保持锁定态
+        tls_key::migrate_legacy_tls_keys(&self.conn, &key)?;
         self.master_key = Some(key);
-        tls_key::migrate_after_unlock(self)?;
         self.status()
     }
     /// 锁定保险库：立即丢弃并擦除内存中的主密钥。
