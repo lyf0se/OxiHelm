@@ -15,6 +15,9 @@ mod multi_query_tests;
 pub mod mysql;
 pub(crate) mod mysql_import;
 #[cfg(test)]
+mod mysql_import_splitter_tests;
+pub(crate) mod mysql_import_syntax;
+#[cfg(test)]
 mod mysql_import_tests;
 pub mod oracle_driver;
 pub(crate) mod oracle_export;
@@ -49,7 +52,6 @@ use oxihelm_types::{
     RedisKeyEntry,
 };
 use std::collections::HashMap;
-
 /// 当前已支持的数据库与缓存引擎清单。
 pub fn supported_engines() -> &'static [ConnectionKind] {
     &[
@@ -64,7 +66,6 @@ pub fn supported_engines() -> &'static [ConnectionKind] {
         ConnectionKind::Oracle,
     ]
 }
-
 /// 按连接类型统一测试连通性。
 pub async fn test_connection(
     conn_info: &ConnectionSummary,
@@ -86,7 +87,6 @@ pub async fn test_connection(
         ))),
     }
 }
-
 /// 按连接类型获取数据库 Schema 对象树。
 pub async fn fetch_schema_tree(
     conn_info: &ConnectionSummary,

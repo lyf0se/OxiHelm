@@ -1,4 +1,6 @@
-//! 常数内存流式 SQL 语句切分器（兼容 MySQL `DELIMITER`、可执行注释与 PostgreSQL `$$`）。
+//! 常数内存流式 SQL 语句切分器（兼容 MySQL `DELIMITER`、可执行注释与 PostgreSQL `$`）。
+
+use oxihelm_types::ConnectionKind;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SplitState {
@@ -20,6 +22,8 @@ pub struct SqlStreamSplitter {
     at_line_start: bool,
     stripped_bom: bool,
     mysql_backslash_escape: bool,
+    /// 是否启用 MariaDB 专属 `/*M! ... */` 可执行注释语义（MySQL 视为普通注释忽略）。
+    mariadb_executable_comments: bool,
     stmt_start_line: usize,
 }
 
@@ -33,8 +37,19 @@ impl SqlStreamSplitter {
             at_line_start: true,
             stripped_bom: false,
             mysql_backslash_escape,
+            mariadb_executable_comments: false,
             stmt_start_line: 1,
         }
+    }
+
+    /// 按数据库引擎创建切分器：仅 MariaDB 启用 `/*M! ... */` 可执行注释语义。
+    pub fn for_kind(kind: ConnectionKind) -> Self {
+        let mut splitter = Self::new(matches!(
+            kind,
+            ConnectionKind::Mysql | ConnectionKind::Mariadb
+        ));
+        splitter.mariadb_executable_comments = kind == ConnectionKind::Mariadb;
+        splitter
     }
     /// 推入一行文本，返回本行内完整闭合的 SQL 语句列表。
     pub fn push_line(&mut self, raw_line: &str) -> Vec<String> {
@@ -111,7 +126,9 @@ impl SqlStreamSplitter {
                     // 识别块注释：MySQL/MariaDB 可执行注释 `/*!...*/` 与 `/*M!...*/`
                     // 会被服务端真实执行，必须原样保留到分类与执行链路中。
                     if self.mysql_backslash_escape {
-                        if let Some(marker) = executable_comment_marker(rest) {
+                        if let Some(marker) =
+                            executable_comment_marker(rest, self.mariadb_executable_comments)
+                        {
                             self.buf.push_str(marker);
                             i += marker.len();
                             self.state = SplitState::ExecutableComment;
@@ -256,13 +273,14 @@ impl SqlStreamSplitter {
         }
     }
 }
-/// 识别 MySQL `/*!` 与 MariaDB `/*M!` 可执行注释起始标记。
-fn executable_comment_marker(rest: &str) -> Option<&'static str> {
+/// 识别 MySQL `/*!` 与 MariaDB `/*M!` 可执行注释起始标记；
+/// MySQL 引擎下 `/*M! ... */` 只是普通注释，不得按可执行注释保留。
+fn executable_comment_marker(rest: &str, mariadb: bool) -> Option<&'static str> {
     if rest.starts_with("/*!") {
         Some("/*!")
-    } else if rest.starts_with("/*M!") {
+    } else if mariadb && rest.starts_with("/*M!") {
         Some("/*M!")
-    } else if rest.starts_with("/*m!") {
+    } else if mariadb && rest.starts_with("/*m!") {
         Some("/*m!")
     } else {
         None
