@@ -42,7 +42,7 @@ impl<'a> Query<'a> {
     ///
     /// # Example
     ///
-    /// ```ignore
+    /// ```no_run
     /// # use tiberius::{Config, Query};
     /// # use tokio_util::compat::TokioAsyncWriteCompatExt;
     /// # use std::env;
@@ -90,7 +90,7 @@ impl<'a> Query<'a> {
     ///
     /// # Example
     ///
-    /// ```ignore
+    /// ```no_run
     /// # use tiberius::{Config, Query};
     /// # use tokio_util::compat::TokioAsyncWriteCompatExt;
     /// # use std::env;

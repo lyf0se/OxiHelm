@@ -37,7 +37,7 @@ use std::{borrow::Cow, fmt::Debug};
 ///
 /// # Example
 ///
-/// ```ignore
+/// ```no_run
 /// # use tiberius::{Config, AuthMethod};
 /// use tokio_util::compat::TokioAsyncWriteCompatExt;
 ///
@@ -91,7 +91,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Client<S> {
     ///
     /// # Example
     ///
-    /// ```ignore
+    /// ```no_run
     /// # use tiberius::Config;
     /// # use tokio_util::compat::TokioAsyncWriteCompatExt;
     /// # use std::env;
@@ -150,7 +150,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Client<S> {
     ///
     /// # Example
     ///
-    /// ```ignore
+    /// ```no_run
     /// # use tiberius::Config;
     /// # use tokio_util::compat::TokioAsyncWriteCompatExt;
     /// # use std::env;
@@ -204,7 +204,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Client<S> {
     ///
     /// # Example
     ///
-    /// ```ignore
+    /// ```no_run
     /// # use tiberius::Config;
     /// # use tokio_util::compat::TokioAsyncWriteCompatExt;
     /// # use std::env;
@@ -257,7 +257,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Client<S> {
     ///
     /// # Example
     ///
-    /// ```ignore
+    /// ```no_run
     /// # use tiberius::{Config, IntoRow};
     /// # use tokio_util::compat::TokioAsyncWriteCompatExt;
     /// # use std::env;

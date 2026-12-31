@@ -510,3 +510,44 @@ async fn unregistered_cleanup_failure_is_reported_and_keeps_file_visible() {
     core.vault_lock().unwrap();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn manual_run_failure_persists_guard_and_blocks_followup_schedule_duplicate() {
+    let dir = std::env::temp_dir().join(format!("oxihelm_manual_guard_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let (core, job) = setup_sqlite_backup_core(&dir, "ManualGuard#2026").await;
+    let job_dir = std::path::PathBuf::from(&job.output_dir).join(backup_job_dir_name(&job.id));
+    let count_sql = || {
+        fs::read_dir(&job_dir)
+            .map(|it| {
+                it.filter_map(|e| e.ok())
+                    .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("sql"))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    // 触发器阻断 sealed_configs 写回：手动立即备份转储成功后登记失败
+    let blocker = rusqlite::Connection::open(dir.join("oxihelm_vault.db")).unwrap();
+    blocker
+        .execute_batch(
+            "CREATE TRIGGER block_sealed_update BEFORE UPDATE ON sealed_configs
+             BEGIN SELECT RAISE(ABORT, 'blocked'); END;
+             CREATE TRIGGER block_sealed_insert BEFORE INSERT ON sealed_configs
+             BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
+        )
+        .unwrap();
+
+    assert!(core.run_backup_job_now(&job.id).await.is_err());
+    assert_eq!(count_sql(), 1, "手动备份已生成 1 份未登记备份");
+    // 手动「立即备份」失败也必须持久化预写栅栏，调度器随后不得再生成第 2 份
+    let guard_path = dir.join("backup_retry_guard.json");
+    assert!(guard_path.is_file(), "手动失败必须留下持久重试栅栏");
+    let guard_text = fs::read_to_string(&guard_path).unwrap();
+    assert!(guard_text.contains(&job.id));
+    assert_eq!(core.run_due_backup_jobs().await.unwrap(), 0);
+    assert_eq!(count_sql(), 1, "栅栏生效，后续调度不得重复转储");
+    drop(blocker);
+    core.vault_lock().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}

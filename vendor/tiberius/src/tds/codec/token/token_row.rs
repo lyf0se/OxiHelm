@@ -150,7 +150,7 @@ impl TokenRow<'static> {
 ///
 /// If our row has eight columns, and our byte in bits is:
 ///
-/// ```ignore
+/// ```text
 /// 1 0 0 1 0 1 0 0
 /// ```
 ///

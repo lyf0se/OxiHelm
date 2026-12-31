@@ -348,7 +348,7 @@ impl OxiHelmCore {
         Ok(removed)
     }
 
-    pub async fn run_backup_job_now(&self, job_id: &str) -> OxiResult<DbBackupRunResult> {
+    async fn run_backup_job_inner(&self, job_id: &str) -> OxiResult<DbBackupRunResult> {
         let job = self
             .read_backup_store()?
             .jobs
@@ -473,6 +473,32 @@ impl OxiHelmCore {
         })
     }
 
+    /// 共享执行链（手动「立即备份」与调度器共用）：执行前预写退避栅栏（写失败 fail-closed 不转储），
+    /// 成功后清除栅栏；中途锁库清理成功时清除栅栏并返回错误；其它失败持久化退避栅栏后再返回错误。
+    async fn run_backup_job_guarded(&self, job_id: &str) -> OxiResult<DbBackupRunResult> {
+        self.arm_backup_guard(job_id)?;
+        match self.run_backup_job_inner(job_id).await {
+            Ok(result) => {
+                self.clear_backup_failure(job_id)?;
+                Ok(result)
+            }
+            Err(err @ (OxiError::VaultLocked | OxiError::VaultNotInitialized)) => {
+                let clear_err = self.clear_backup_failure(job_id).err();
+                Err(clear_err.unwrap_or(err))
+            }
+            Err(err) => {
+                let mark_err = self.mark_backup_failure(job_id).err();
+                Err(mark_err.unwrap_or(err))
+            }
+        }
+    }
+
+    /// 手动「立即备份」：同样经过共享预写栅栏链（失败会持久化退避栅栏），
+    /// 但允许用户显式重试，不检查调度冷却期。
+    pub async fn run_backup_job_now(&self, job_id: &str) -> OxiResult<DbBackupRunResult> {
+        self.run_backup_job_guarded(job_id).await
+    }
+
     pub async fn run_due_backup_jobs(&self) -> OxiResult<usize> {
         // 保险库处于锁定 / 未初始化属于正常状态：安静跳过，不当作调度故障上报
         let jobs = match self.list_backup_jobs() {
@@ -497,27 +523,16 @@ impl OxiHelmCore {
             if self.backup_cooldown_active(&id)? {
                 continue;
             }
-            // 执行前预写栅栏：写失败则 fail-closed 直接返回错误，不生成任何未受保护的备份
-            self.arm_backup_guard(&id)?;
-            match self.run_backup_job_now(&id).await {
-                Ok(_) => {
-                    self.clear_backup_failure(&id)?;
-                    count += 1;
-                }
-                // 处理途中保险库被锁定：清理成功时清除预写栅栏（解锁后立即可重跑）；
-                // 清理失败时返回清理错误且保留栅栏。无论哪种都不得吞掉此前任务的错误
+            // 共享执行链内部完成预写栅栏 / 成功清除 / 失败持久退避
+            match self.run_backup_job_guarded(&id).await {
+                Ok(_) => count += 1,
+                // 中途锁库：不吞掉此前任务的错误，向上传播
                 Err(err @ (OxiError::VaultLocked | OxiError::VaultNotInitialized)) => {
-                    let clear_err = self.clear_backup_failure(&id).err();
-                    let report = first_error.or(clear_err).unwrap_or(err);
-                    return Err(report);
+                    return Err(first_error.unwrap_or(err));
                 }
                 Err(err) => {
-                    // 失败（含状态落盘失败）不再被静默吞掉：返回错误；预写栅栏 + mark 持久退避
-                    // 避免下一 tick、重启后热重试或重复生成备份
-                    let mark_err = self.mark_backup_failure(&id).err();
-                    let report = mark_err.unwrap_or(err);
                     if first_error.is_none() {
-                        first_error = Some(report);
+                        first_error = Some(err);
                     }
                 }
             }

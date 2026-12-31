@@ -36,7 +36,7 @@
   cargo test --manifest-path vendor/tiberius/Cargo.toml --doc --offline --locked
   ```
 
-  （文档示例已统一标记为 `ignore`：示例依赖真实 SQL Server 连接与上游 `async_std`/`anyhow` 等已裁剪依赖，仅作为源码说明保留；`cargo test --doc` 正常通过为 0 failed / 21 ignored。）
+  （文档示例恢复为 `no_run` 编译检查并补齐 `QueryItem::RowsAffected` 分支：`cargo test --doc --offline --locked` 为 19 passed / 1 ignored；仅 async-std 连接示例因上游 `async-std` 依赖已裁剪而保留 `ignore`，非 Rust 位图示例改用 ```text。`anyhow`/`tokio-util` 已加入 dev-dependencies。）
 
 升级 tiberius 时请先确认上游是否已提供等价的「结果集 + DONE 行数同流」API，再决定是否移除本目录与根
 `Cargo.toml` 中的 `[patch.crates-io]`。

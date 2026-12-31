@@ -201,7 +201,7 @@ impl From<&TypeInfo> for ColumnType {
 /// Data can be accessed either by copying through [`get`] or [`try_get`]
 /// methods, or moving by value using the [`IntoIterator`] implementation.
 ///
-/// ```ignore
+/// ```no_run
 /// # use tiberius::{Config, FromSqlOwned};
 /// # use tokio_util::compat::TokioAsyncWriteCompatExt;
 /// # use std::env;
@@ -277,7 +277,7 @@ impl Row {
     ///
     /// # Example
     ///
-    /// ```ignore
+    /// ```no_run
     /// # use tiberius::Config;
     /// # use tokio_util::compat::TokioAsyncWriteCompatExt;
     /// # use std::env;
@@ -321,7 +321,7 @@ impl Row {
     ///
     /// # Example
     ///
-    /// ```ignore
+    /// ```no_run
     /// # use tiberius::Config;
     /// # use tokio_util::compat::TokioAsyncWriteCompatExt;
     /// # use std::env;
@@ -355,7 +355,7 @@ impl Row {
     ///
     /// # Example
     ///
-    /// ```ignore
+    /// ```no_run
     /// # use tiberius::Config;
     /// # use tokio_util::compat::TokioAsyncWriteCompatExt;
     /// # use std::env;

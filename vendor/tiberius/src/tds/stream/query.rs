@@ -34,7 +34,7 @@ use std::{
 ///
 /// # Example
 ///
-/// ```ignore
+/// ```no_run
 /// # use tiberius::{Config, QueryItem};
 /// # use tokio_util::compat::TokioAsyncWriteCompatExt;
 /// # use std::env;
@@ -78,6 +78,8 @@ use std::{
 ///         QueryItem::Row(row) => {
 ///             assert_eq!(Some(2), row.get(0));
 ///         }
+///         // DONE row counts emitted for write statements (or as extra token stream events)
+///         QueryItem::RowsAffected(_) => {}
 ///     }
 /// }
 /// # Ok(())
@@ -168,7 +170,7 @@ impl<'a> QueryStream<'a> {
     ///
     /// # Example
     ///
-    /// ```ignore
+    /// ```no_run
     /// # use tiberius::Config;
     /// # use tokio_util::compat::TokioAsyncWriteCompatExt;
     /// # use std::env;

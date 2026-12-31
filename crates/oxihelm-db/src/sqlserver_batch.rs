@@ -233,7 +233,72 @@ fn scan_dml(top: &[&Tok], start: usize) -> Outcome {
     Outcome::ok(kind(output_seen), top.len())
 }
 
-/// DDL（CREATE/ALTER/DROP/TRUNCATE）：识别 `CREATE TABLE (...)` 括号闭合与 `DROP/TRUNCATE` 后的无分号后继语句。
+/// 非括号型 DDL（ALTER TABLE ... ADD、ALTER DATABASE ... SET、CREATE ROLE 等）之后出现的
+/// 明确新语句关键字：这些词不会作为无 AS 定义体 DDL 的语法出现在顶层，可安全切分后继语句。
+fn is_ddl_successor(top: &[&Tok], i: usize) -> bool {
+    let Some(w) = word(top[i]) else {
+        return false;
+    };
+    match w {
+        "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "GRANT" | "REVOKE" | "DENY"
+        | "DECLARE" | "PRINT" | "EXEC" | "EXECUTE" | "DBCC" | "BEGIN" | "COMMIT" | "ROLLBACK"
+        | "USE" | "IF" | "WHILE" | "CREATE" | "TRUNCATE" => true,
+        "ALTER" => {
+            // CREATE OR ALTER 中的 ALTER 属于 DDL 语法本身
+            i.checked_sub(1).and_then(|p| word(top[p])) != Some("OR")
+        }
+        "DROP" => {
+            // ALTER TABLE ... DROP COLUMN/CONSTRAINT 属语法；DROP TABLE/VIEW/... 才是后继语句
+            matches!(
+                top.get(i + 1).and_then(|t| word(t)),
+                Some(
+                    "TABLE"
+                        | "VIEW"
+                        | "DATABASE"
+                        | "PROCEDURE"
+                        | "PROC"
+                        | "FUNCTION"
+                        | "USER"
+                        | "ROLE"
+                        | "LOGIN"
+                        | "SCHEMA"
+                        | "TRIGGER"
+                )
+            )
+        }
+        _ => false,
+    }
+}
+
+/// `AS` 后是否紧接定义体语句（CREATE VIEW ... AS SELECT / CREATE PROC ... AS BEGIN 等），
+/// 区别于计算列 `AS (...)` 表达式。
+fn as_starts_body(top: &[&Tok], i: usize) -> bool {
+    matches!(
+        top.get(i + 1).and_then(|t| word(t)),
+        Some(
+            "SELECT"
+                | "WITH"
+                | "BEGIN"
+                | "DECLARE"
+                | "SET"
+                | "INSERT"
+                | "UPDATE"
+                | "DELETE"
+                | "MERGE"
+                | "EXEC"
+                | "EXECUTE"
+                | "IF"
+                | "WHILE"
+        )
+    )
+}
+
+/// DDL（CREATE/ALTER/DROP/TRUNCATE）：
+/// - DROP/TRUNCATE 与括号闭合的 CREATE/ALTER TABLE 后可按关键字恢复无分号后继语句；
+/// - 非括号型 CREATE/ALTER（ALTER TABLE ... ADD、ALTER DATABASE ... SET、CREATE ROLE 等）
+///   遇到明确的语句起始关键字（INSERT/UPDATE/SELECT/CREATE/...）即切分后继语句；
+/// - CREATE VIEW/PROC/TRIGGER 的 AS 定义体包含真实语句且可能无分号，若定义体内再出现语句起始关键字
+///   则无法可靠划定边界，整批判 dynamic（不得输出错误 exact 值）。
 fn scan_ddl(top: &[&Tok], start: usize) -> Outcome {
     let first = word(top[start]).unwrap_or("");
     let drop_like = matches!(first, "DROP" | "TRUNCATE");
@@ -243,14 +308,20 @@ fn scan_ddl(top: &[&Tok], start: usize) -> Outcome {
         match &top[i].kind {
             TokKind::Other(t) if t == ")" => body_closed = true,
             TokKind::Word(w) => {
-                // CREATE VIEW/PROC/TRIGGER 等 AS 之后为定义体，整个剩余段都属于该 DDL
-                if w == "AS" {
+                if !drop_like && w == "AS" && as_starts_body(top, i) {
+                    let has_later_stmt = (i + 2..top.len()).any(|j| is_ddl_successor(top, j));
+                    if has_later_stmt {
+                        return Outcome::dynamic_from(top.len(), Some(StmtKind::Write));
+                    }
                     return Outcome::ok(StmtKind::Write, top.len());
                 }
                 if drop_like && i > start + 1 && resumes_after_ddl(w) {
                     return Outcome::ok(StmtKind::Write, i);
                 }
                 if !drop_like && body_closed && resumes_after_ddl(w) {
+                    return Outcome::ok(StmtKind::Write, i);
+                }
+                if !drop_like && i > start + 1 && is_ddl_successor(top, i) {
                     return Outcome::ok(StmtKind::Write, i);
                 }
             }
@@ -262,24 +333,33 @@ fn scan_ddl(top: &[&Tok], start: usize) -> Outcome {
 }
 
 /// 权限语句（GRANT/REVOKE/DENY）：权限词（INSERT/SELECT 等）不是独立语句；TO/FROM 主体列表后遇到
-/// 新语句关键字时恢复识别无分号后继语句。
+/// 新语句关键字时恢复识别无分号后继语句。主体可以是普通标识符，也可以是方括号/双引号标识符。
 fn scan_privilege(top: &[&Tok], start: usize) -> Outcome {
     let mut seen_to = false;
     let mut seen_principal = false;
     let mut i = start + 1;
     while i < top.len() {
-        if let Some(w) = word(top[i]) {
-            if !seen_to {
-                if matches!(w, "TO" | "FROM") {
-                    seen_to = true;
+        match &top[i].kind {
+            TokKind::Word(w) => {
+                if !seen_to {
+                    if matches!(w.as_str(), "TO" | "FROM") {
+                        seen_to = true;
+                    }
+                } else if !seen_principal {
+                    seen_principal = true;
+                } else if matches!(w.as_str(), "WITH" | "ADMIN" | "OPTION" | "GRANT") {
+                    // WITH GRANT OPTION / WITH ADMIN OPTION 属于权限语句尾部
+                } else if resumes_after_ddl(w) {
+                    return Outcome::ok(StmtKind::NoCount, i);
                 }
-            } else if !seen_principal {
-                seen_principal = true;
-            } else if matches!(w, "WITH" | "ADMIN" | "OPTION" | "GRANT") {
-                // WITH GRANT OPTION / WITH ADMIN OPTION 属于权限语句尾部
-            } else if resumes_after_ddl(w) {
-                return Outcome::ok(StmtKind::NoCount, i);
             }
+            TokKind::Other(t)
+                if seen_to && !seen_principal && (t.starts_with('[') || t.starts_with('"')) =>
+            {
+                // [webapp] / "webapp" 等引用标识符主体
+                seen_principal = true;
+            }
+            _ => {}
         }
         i += 1;
     }

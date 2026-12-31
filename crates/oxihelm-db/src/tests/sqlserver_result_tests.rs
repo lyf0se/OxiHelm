@@ -398,3 +398,53 @@ fn dynamic_batches_abandon_affected_rows_but_keep_result_sets() {
     assert_eq!(affected, 0);
     assert_eq!(rows, vec![vec![json!(7)]]);
 }
+
+#[test]
+fn non_parenthesized_ddl_successors_and_bracketed_privilege_principals_stay_exact() {
+    // 非括号型 DDL 换行后无分号后继 DML：应识别后继语句并精确累计（或至少不得输出错误 exact）
+    for sql in [
+        "ALTER TABLE t ADD c INT\nINSERT INTO t VALUES (1)",
+        "ALTER DATABASE app SET RECOVERY FULL\nINSERT INTO t VALUES (1)",
+        "ALTER INDEX idx ON t REBUILD\nINSERT INTO t VALUES (1)",
+        "CREATE ROLE r\nINSERT INTO t VALUES (1)",
+    ] {
+        let analysis = analyze_batch(sql);
+        assert!(!analysis.dynamic, "DDL + 明确后继 DML 应可静态解析: {sql}");
+        assert_eq!(
+            analysis.kinds,
+            vec![StmtKind::Write, StmtKind::Write],
+            "{sql}"
+        );
+        let (_, _, affected) = run_tracker(sql, &[Event::Done(0), Event::Done(1)]);
+        assert_eq!(affected, 1, "{sql}");
+    }
+    // 带分号的非括号型 DDL 批同样保持精确
+    let (_, _, affected) = run_tracker(
+        "ALTER TABLE t ADD c INT; INSERT INTO t VALUES (1)",
+        &[Event::Done(0), Event::Done(1)],
+    );
+    assert_eq!(affected, 1);
+
+    // 方括号 / 双引号主体后无分号后继 DML
+    for sql in [
+        "GRANT SELECT ON t TO [webapp]\nINSERT INTO t VALUES (1)",
+        "REVOKE SELECT ON t FROM [webapp]\nINSERT INTO t VALUES (1)",
+        "GRANT SELECT ON t TO \"webapp\"\nINSERT INTO t VALUES (1)",
+    ] {
+        let analysis = analyze_batch(sql);
+        assert!(!analysis.dynamic, "引用标识符主体后应恢复后继语句: {sql}");
+        assert_eq!(
+            analysis.kinds,
+            vec![StmtKind::NoCount, StmtKind::Write],
+            "{sql}"
+        );
+        let (_, _, affected) = run_tracker(sql, &[Event::Done(0), Event::Done(1)]);
+        assert_eq!(affected, 1, "{sql}");
+    }
+
+    // AS 定义体后出现无分号新语句无法可靠划界 → 判 dynamic，不得伪造 exact
+    let sql = "CREATE VIEW v AS SELECT 1\nINSERT INTO t VALUES (1)";
+    assert!(analyze_batch(sql).dynamic);
+    let (_, _, affected) = run_tracker(sql, &[Event::Done(0), Event::Done(1)]);
+    assert_eq!(affected, 0);
+}
