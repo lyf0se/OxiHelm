@@ -4165,7 +4165,7 @@ dependencies = [
 
 [[package]]
 name = "oxihelm-ai"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "oxihelm-types",
  "reqwest",
@@ -4178,7 +4178,7 @@ dependencies = [
 
 [[package]]
 name = "oxihelm-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "oxihelm-core",
@@ -4190,7 +4190,7 @@ dependencies = [
 
 [[package]]
 name = "oxihelm-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -4211,7 +4211,7 @@ dependencies = [
 
 [[package]]
 name = "oxihelm-db"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "calamine",
  "chrono",
@@ -4240,7 +4240,7 @@ dependencies = [
 
 [[package]]
 name = "oxihelm-desktop"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "oxihelm-core",
@@ -4260,7 +4260,7 @@ dependencies = [
 
 [[package]]
 name = "oxihelm-mcp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "oxihelm-core",
@@ -4272,7 +4272,7 @@ dependencies = [
 
 [[package]]
 name = "oxihelm-ops"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "bollard",
  "chrono",
@@ -4294,7 +4294,7 @@ dependencies = [
 
 [[package]]
 name = "oxihelm-runtime"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
@@ -4308,7 +4308,7 @@ dependencies = [
 
 [[package]]
 name = "oxihelm-test"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -4331,7 +4331,7 @@ dependencies = [
 
 [[package]]
 name = "oxihelm-toolbox"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4349,7 +4349,7 @@ dependencies = [
 
 [[package]]
 name = "oxihelm-types"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "serde",
@@ -4359,7 +4359,7 @@ dependencies = [
 
 [[package]]
 name = "oxihelm-vault"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2 0.5.3",
