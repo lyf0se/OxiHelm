@@ -210,6 +210,11 @@ export interface DbTableStructure {
   ddl?: string | null;
 }
 
+export interface DbBulkColumnsResult {
+  database: string;
+  columnsByTable: Record<string, DbColumnMeta[]>;
+}
+
 export interface DbQueryInput {
   connectionId: string;
   database?: string | null;

@@ -164,4 +164,4 @@
 | **Phase 3** | **M3.2** | ER 关系图（SVG）与 Schema Diff 结构对比 | ✅ 已完成 | `a1341d2` |
 | **Phase 3** | **M3.3** | 本地 CSV / JSON / Parquet 文件拖拽即查 | ✅ 已完成 | `3b742b4` |
 
-> 对标开源 DBX 的全量差距盘点与后续 P1/P2 优化路线见 [docs/DBX_GAP_ANALYSIS.md](DBX_GAP_ANALYSIS.md)。其中「虚拟滚动与突破 500 行硬截断」仍为 P1 待办，其余 P0 承诺项已在本轮补齐。
+> 对标开源 DBX 的全量差距盘点与后续优化路线见 [docs/DBX_GAP_ANALYSIS.md](DBX_GAP_ANALYSIS.md)。P0 承诺项与 P1 高频项（虚拟滚动 / 2000 行上限、全库列目录补全、数据库文档、字段血缘、ClickHouse Kill）已全部补齐。

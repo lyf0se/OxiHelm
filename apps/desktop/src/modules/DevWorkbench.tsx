@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FileSpreadsheet, Sparkles, X } from "lucide-react";
+import { FileSpreadsheet, FileText, GitBranch, Sparkles, X } from "lucide-react";
+import type { Completion } from "@codemirror/autocomplete";
 import type { SQLNamespace } from "@codemirror/lang-sql";
 import { isTauriRuntime, oxiBridge } from "../lib/bridge";
 import { createImeGate } from "../lib/ime";
@@ -55,6 +56,8 @@ import { TableDesignerModal } from "./dev/TableDesignerModal";
 import { DataImportModal } from "./dev/DataImportModal";
 import { ErDiagramModal } from "./dev/ErDiagramModal";
 import { SchemaDiffModal } from "./dev/SchemaDiffModal";
+import { DatabaseDocsModal } from "./dev/DatabaseDocsModal";
+import { FieldLineageLoader } from "./dev/FieldLineageLoader";
 import {
   buildExplainAiPrompt,
   extractSqlSuggestionsFromAiReply,
@@ -105,6 +108,70 @@ import type {
 
 export { formatCompactServerVersion, parseRedisKeyspace };
 
+/** 构造 CodeMirror SQL 字段补全项，附带数据库原生类型与注释提示。 */
+function columnCompletion(col: DbColumnMeta): Completion {
+  return {
+    label: col.name,
+    type: "property",
+    detail: col.dataType || undefined,
+    ...(col.comment ? { info: col.comment } : {}),
+  };
+}
+
+/** 合并已打开表结构与全库批量列目录，保证任意表输入表名加点后都可补全字段。 */
+export function buildCmSchema(
+  schema: DbSchemaTree | null,
+  tabs: DevTab[],
+  activeDatabase: string,
+  bulkColumnsByDb: Record<string, Record<string, DbColumnMeta[]>>,
+): SQLNamespace {
+  const openedColumns = new Map<string, Completion[]>();
+  for (const tab of tabs) {
+    if (tab.kind === "table" && tab.structure?.columns.length) {
+      const cols = tab.structure.columns.map(columnCompletion);
+      openedColumns.set(`${tab.database}.${tab.tableName}`, cols);
+      openedColumns.set(tab.tableName, cols);
+    }
+  }
+
+  const bulkColumns = new Map<string, Completion[]>();
+  for (const [dbName, columnsByTable] of Object.entries(bulkColumnsByDb)) {
+    for (const [tableName, columns] of Object.entries(columnsByTable ?? {})) {
+      if (!columns?.length) continue;
+      const cols = columns.map(columnCompletion);
+      bulkColumns.set(`${dbName}.${tableName}`, cols);
+      bulkColumns.set(tableName, cols);
+    }
+  }
+
+  const mergeColumns = (preferred: Completion[], fallback: Completion[]): Completion[] => {
+    if (!preferred.length) return fallback;
+    const labels = new Set(preferred.map((c) => c.label));
+    return [...preferred, ...fallback.filter((c) => !labels.has(c.label))];
+  };
+
+  const ns: Record<string, SQLNamespace> = {};
+  if (schema) {
+    for (const db of schema.databases) {
+      const dbTables: Record<string, SQLNamespace> = {};
+      for (const tbl of db.tables) {
+        const qualified = `${db.name}.${tbl.name}`;
+        const cols = mergeColumns(
+          openedColumns.get(qualified) ?? openedColumns.get(tbl.name) ?? [],
+          bulkColumns.get(qualified) ?? bulkColumns.get(tbl.name) ?? [],
+        );
+        dbTables[tbl.name] = cols;
+        // 同时把当前活跃库的表提升到顶层，便于未写库前缀时直接补全表与字段
+        if (!activeDatabase || db.name === activeDatabase) {
+          ns[tbl.name] = cols;
+        }
+      }
+      ns[db.name] = dbTables;
+    }
+  }
+  return ns;
+}
+
 interface DevWorkbenchProps {
   connections: ConnectionSummary[];
   selectedConnId: string | null;
@@ -141,6 +208,11 @@ export function DevWorkbench({
   const [openConns, setOpenConns] = useState<Record<string, boolean>>({});
   const [connectingConns, setConnectingConns] = useState<Record<string, boolean>>({});
   const [schemasByConn, setSchemasByConn] = useState<Record<string, DbSchemaTree>>({});
+  /** 全库列目录懒加载缓存，键为 `${conn.id}::${database}`。 */
+  const [bulkColumnsByDb, setBulkColumnsByDb] = useState<
+    Record<string, Record<string, DbColumnMeta[]>>
+  >({});
+  const bulkLoadingRef = useRef<Set<string>>(new Set());
   const [loadedDbs, setLoadedDbs] = useState<Record<string, boolean>>({});
   const [loadingDbs, setLoadingDbs] = useState<Record<string, boolean>>({});
   const [expandedDbs, setExpandedDbs] = useState<Record<string, boolean>>({});
@@ -178,6 +250,15 @@ export function DevWorkbench({
   const [schemaDiffTarget, setSchemaDiffTarget] = useState<{
     conn: ConnectionSummary;
     database: string;
+  } | null>(null);
+  const [databaseDocsTarget, setDatabaseDocsTarget] = useState<{
+    conn: ConnectionSummary;
+    database: string;
+  } | null>(null);
+  const [fieldLineageTarget, setFieldLineageTarget] = useState<{
+    conn: ConnectionSummary;
+    database: string;
+    focusTable?: string;
   } | null>(null);
   const [objectDefinitionTarget, setObjectDefinitionTarget] = useState<{
     conn: ConnectionSummary;
@@ -497,6 +578,30 @@ export function DevWorkbench({
   const activeDatabase = connection
     ? activeDbByConn[connection.id] ?? connection.database ?? ""
     : "";
+
+  // 当前连接选定数据库或库表列表加载完成后，懒加载全库列目录并缓存（切换库/连接复用，失败静默降级）
+  useEffect(() => {
+    if (!connection || !activeDatabase || connection.kind === "redis") return;
+    const dbKey = `${connection.id}::${activeDatabase}`;
+    if (!loadedDbs[dbKey]) return;
+    if (!currentSchema?.databases.some((db) => db.name === activeDatabase)) return;
+    if (bulkColumnsByDb[dbKey] || bulkLoadingRef.current.has(dbKey)) return;
+    bulkLoadingRef.current.add(dbKey);
+    void Promise.resolve()
+      .then(() => oxiBridge.dbTableColumnsBulk(connection.id, activeDatabase))
+      .then((res) => {
+        setBulkColumnsByDb((prev) =>
+          prev[dbKey] ? prev : { ...prev, [dbKey]: res.columnsByTable ?? {} },
+        );
+      })
+      .catch(() => {
+        // 列目录获取失败不影响已打开表结构的补全
+      })
+      .finally(() => {
+        bulkLoadingRef.current.delete(dbKey);
+      });
+  }, [connection, activeDatabase, loadedDbs, currentSchema, bulkColumnsByDb]);
+
   const queryResults = connection ? queryResultsByConn[connection.id] ?? [] : [];
   const activeResultIdx = connection ? activeResultIdxByConn[connection.id] ?? 0 : 0;
   const activeResultViewMode = connection
@@ -2812,35 +2917,19 @@ export function DevWorkbench({
     [onNotify],
   );
 
-  /** 聚合当前连接的库/表对象树与已加载表字段，供 CodeMirror 6 提供表名与字段自动补全。 */
+  /** 聚合当前连接的库/表对象树、已打开表结构与全库列目录，供 CodeMirror 6 提供表名与字段补全。 */
   const cmSchema = useMemo<SQLNamespace>(() => {
-    const colCache = new Map<string, string[]>();
-    for (const tab of currentTabs) {
-      if (tab.kind === "table" && tab.structure?.columns.length) {
-        const cols = tab.structure.columns.map((c) => c.name);
-        colCache.set(`${tab.database}.${tab.tableName}`, cols);
-        colCache.set(tab.tableName, cols);
-      }
-    }
-
-    const ns: Record<string, SQLNamespace> = {};
-    if (currentSchema) {
-      for (const db of currentSchema.databases) {
-        const dbTables: Record<string, string[]> = {};
-        for (const tbl of db.tables) {
-          const cols =
-            colCache.get(`${db.name}.${tbl.name}`) ?? colCache.get(tbl.name) ?? [];
-          dbTables[tbl.name] = cols;
-          // 同时把当前活跃库的表提升到顶层，便于未写库前缀时直接补全表与字段
-          if (!activeDatabase || db.name === activeDatabase) {
-            ns[tbl.name] = cols;
-          }
+    const bulkColumnsForConn: Record<string, Record<string, DbColumnMeta[]>> = {};
+    if (connection) {
+      const prefix = `${connection.id}::`;
+      for (const [dbKey, columnsByTable] of Object.entries(bulkColumnsByDb)) {
+        if (dbKey.startsWith(prefix)) {
+          bulkColumnsForConn[dbKey.slice(prefix.length)] = columnsByTable;
         }
-        ns[db.name] = dbTables;
       }
     }
-    return ns;
-  }, [currentSchema, currentTabs, activeDatabase]);
+    return buildCmSchema(currentSchema, currentTabs, activeDatabase, bulkColumnsForConn);
+  }, [connection, currentSchema, currentTabs, activeDatabase, bulkColumnsByDb]);
 
   const firstDbConn = dbConnections[0] ?? null;
 
@@ -3057,28 +3146,56 @@ export function DevWorkbench({
           ) : (
             /* ===================== SQL 查询与表查看器多标签工作台 ===================== */
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-              {/* 第 1 层：多标签页栏（查询 / 表查看器） + 连接上下文 */}
-              <SqlTabBar
-                setActiveDbByConn={setActiveDbByConn}
-                setActiveTabByConn={setActiveTabByConn}
-                connection={connection}
-                currentSchema={currentSchema}
-                currentTabs={currentTabs}
-                activeTab={activeTab}
-                activeDatabase={activeDatabase}
-                testInfo={testInfo}
-                testing={testing}
-                openConnection={openConnection}
-                handleNewQueryTab={handleNewQueryTab}
-                handleCloseTab={handleCloseTab}
-                onOpenSessionMonitor={() => setSessionMonitorOpen(true)}
-                onOpenErDiagram={() =>
-                  setErDiagramTarget({ conn: connection, database: activeDatabase })
-                }
-                onOpenSchemaDiff={() =>
-                  setSchemaDiffTarget({ conn: connection, database: activeDatabase })
-                }
-              />
+              {/* 第 1 层：多标签页栏（查询 / 表查看器） + 连接上下文与只读工具入口 */}
+              <div className="flex shrink-0 items-stretch border-b border-slate-800 bg-elevated/40 [&>div]:flex-1 [&>div]:border-b-0">
+                <SqlTabBar
+                  setActiveDbByConn={setActiveDbByConn}
+                  setActiveTabByConn={setActiveTabByConn}
+                  connection={connection}
+                  currentSchema={currentSchema}
+                  currentTabs={currentTabs}
+                  activeTab={activeTab}
+                  activeDatabase={activeDatabase}
+                  testInfo={testInfo}
+                  testing={testing}
+                  openConnection={openConnection}
+                  handleNewQueryTab={handleNewQueryTab}
+                  handleCloseTab={handleCloseTab}
+                  onOpenSessionMonitor={() => setSessionMonitorOpen(true)}
+                  onOpenErDiagram={() =>
+                    setErDiagramTarget({ conn: connection, database: activeDatabase })
+                  }
+                  onOpenSchemaDiff={() =>
+                    setSchemaDiffTarget({ conn: connection, database: activeDatabase })
+                  }
+                />
+                <button
+                  type="button"
+                  title="按当前库表结构一键生成数据字典文档（Markdown / HTML / DBML，只读）"
+                  onClick={() =>
+                    setDatabaseDocsTarget({ conn: connection, database: activeDatabase })
+                  }
+                  className="inline-flex shrink-0 items-center gap-1 self-center rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs font-medium text-slate-300 transition hover:border-accent/50 hover:bg-elevated hover:text-accent"
+                >
+                  <FileText className="h-3 w-3 text-accent" />
+                  <span>数据库文档</span>
+                </button>
+                <button
+                  type="button"
+                  title="查看字段血缘与表依赖影响（只读）"
+                  onClick={() =>
+                    setFieldLineageTarget({
+                      conn: connection,
+                      database: activeDatabase,
+                      focusTable: activeTab?.kind === "table" ? activeTab.tableName : undefined,
+                    })
+                  }
+                  className="inline-flex shrink-0 items-center gap-1 self-center rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs font-medium text-slate-300 transition hover:border-accent/50 hover:bg-elevated hover:text-accent"
+                >
+                  <GitBranch className="h-3 w-3 text-accent" />
+                  <span>字段血缘</span>
+                </button>
+              </div>
 
               {activeTab?.kind === "table" ? (
                 <TableViewer
@@ -3262,6 +3379,28 @@ export function DevWorkbench({
             handleNewQueryInDatabase(targetConn, targetDb, sql)
           }
           onRequestRisk={(req, assessment, run) => setPendingRisk({ req, assessment, run })}
+        />
+      )}
+
+      {databaseDocsTarget && (
+        <DatabaseDocsModal
+          connection={databaseDocsTarget.conn}
+          database={databaseDocsTarget.database}
+          onClose={() => setDatabaseDocsTarget(null)}
+          onNotify={onNotify}
+        />
+      )}
+
+      {fieldLineageTarget && (
+        <FieldLineageLoader
+          connection={fieldLineageTarget.conn}
+          database={fieldLineageTarget.database}
+          focusTable={fieldLineageTarget.focusTable}
+          onClose={() => setFieldLineageTarget(null)}
+          onJumpToTable={(tableName) => {
+            setFieldLineageTarget(null);
+            openTableViewer(fieldLineageTarget.conn, fieldLineageTarget.database, tableName);
+          }}
         />
       )}
 

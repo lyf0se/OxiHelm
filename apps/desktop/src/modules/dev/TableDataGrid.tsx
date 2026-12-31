@@ -11,10 +11,20 @@ import type { TableViewerTab } from "./helpers";
 import type { DbPreferences } from "../../lib/theme";
 import type { ConnectionSummary, DbColumnMeta } from "../../types/oxihelm";
 import type { ActiveInlineCell, ColumnFilterState, TableContextMenuState } from "./types";
+import { useEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 
+/** 虚拟滚动固定行高（px），与单元格样式配合保证行高一致。 */
+const VIRTUAL_ROW_HEIGHT = 34;
+/** 可视区上下缓冲行数。 */
+const VIRTUAL_OVERSCAN = 12;
+/** 固定高度滚动视口（px）。 */
+const VIRTUAL_VIEWPORT_HEIGHT = 460;
+/** 粘性表头近似高度（px），用于保守估算可视起始行。 */
+const VIRTUAL_HEADER_HEIGHT = 48;
+
 /**
- * 表查看器数据网格：表头排序/筛选、行选中、行内新增与双击编辑单元格。
+ * 表查看器数据网格：表头排序/筛选、行选中、行内新增与双击编辑单元格，当前页采用轻量虚拟滚动。
  *
  * 由 DevWorkbench 拆分出的子组件，状态与副作用仍由 DevWorkbench 统一编排。
  */
@@ -85,8 +95,90 @@ export function TableDataGrid({
   activeColFilterEntries,
   indexedRows,
 }: TableDataGridProps) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+
+  const totalRows = indexedRows.length;
+  const startIndex = Math.max(
+    0,
+    Math.min(
+      totalRows,
+      Math.floor(Math.max(0, scrollTop - VIRTUAL_HEADER_HEIGHT) / VIRTUAL_ROW_HEIGHT) -
+        VIRTUAL_OVERSCAN,
+    ),
+  );
+  const endIndex = Math.max(
+    startIndex,
+    Math.min(
+      totalRows,
+      Math.ceil((scrollTop + VIRTUAL_VIEWPORT_HEIGHT) / VIRTUAL_ROW_HEIGHT) +
+        VIRTUAL_OVERSCAN,
+    ),
+  );
+  const visibleIndexedRows = indexedRows.slice(startIndex, endIndex);
+  const topSpacerHeight = startIndex * VIRTUAL_ROW_HEIGHT;
+  const bottomSpacerHeight = (totalRows - endIndex) * VIRTUAL_ROW_HEIGHT;
+
+  // 切换表或分页时归零滚动位置，虚拟窗口始终对应当前已加载结果页。
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+    }
+    setScrollTop(0);
+  }, [tab.id, tab.page, tab.pageSize]);
+
+  // 结果行数收缩（筛选/重载）时把滚动位置夹紧到合法范围。
+  useEffect(() => {
+    const maxScroll = Math.max(
+      0,
+      VIRTUAL_HEADER_HEIGHT + totalRows * VIRTUAL_ROW_HEIGHT - VIRTUAL_VIEWPORT_HEIGHT,
+    );
+    if (scrollTop > maxScroll) {
+      if (scrollRef.current) {
+        scrollRef.current.scrollTop = maxScroll;
+      }
+      setScrollTop(maxScroll);
+    }
+  }, [totalRows, scrollTop]);
+
+  // 键盘导航/选中行落在可视区外时自动滚动到该行，避免虚拟滚动隐藏选中行。
+  const selectedRowSignature = Array.from(selectedKeySet)
+    .filter((key) => key.startsWith("row:"))
+    .join(",");
+  const activeRowIndex =
+    activeCellInTab && activeCellInTab.kind === "existing" && activeCellInTab.tabId === tab.id
+      ? activeCellInTab.rowIndex
+      : null;
+  useEffect(() => {
+    const firstSelected = selectedRowSignature.split(",")[0];
+    const focusIndex =
+      activeRowIndex ??
+      (firstSelected?.startsWith("row:") ? Number(firstSelected.slice(4)) : null);
+    if (focusIndex === null || !Number.isFinite(focusIndex)) {
+      return;
+    }
+    const el = scrollRef.current;
+    if (!el) {
+      return;
+    }
+    const rowTop = VIRTUAL_HEADER_HEIGHT + focusIndex * VIRTUAL_ROW_HEIGHT;
+    const viewTop = el.scrollTop + VIRTUAL_HEADER_HEIGHT;
+    const viewBottom = el.scrollTop + VIRTUAL_VIEWPORT_HEIGHT;
+    if (rowTop < viewTop || rowTop + VIRTUAL_ROW_HEIGHT > viewBottom) {
+      const nextScroll = Math.max(0, rowTop - VIRTUAL_HEADER_HEIGHT - VIRTUAL_ROW_HEIGHT * 2);
+      el.scrollTop = nextScroll;
+      setScrollTop(nextScroll);
+    }
+  }, [selectedRowSignature, activeRowIndex, tab.id, tab.page]);
+
   return (
-    <div className="flex-1 overflow-auto">
+    <div
+      ref={scrollRef}
+      data-virtual-scroll="table-grid"
+      onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+      className="min-h-0 overflow-auto"
+      style={{ height: VIRTUAL_VIEWPORT_HEIGHT }}
+    >
       {tab.loading && !tab.result && gridColumns.length === 0 ? (
         <div className="flex h-full items-center justify-center gap-2 text-xs text-slate-500">
           <RefreshCw className="h-4 w-4 animate-spin text-accent" />
@@ -486,7 +578,17 @@ export function TableDataGrid({
               );
             })}
 
-            {indexedRows.length === 0 && effectiveInserts.length === 0 ? (
+            {topSpacerHeight > 0 && (
+              <tr data-virtual-spacer="top">
+                <td
+                  colSpan={gridColumns.length + 1}
+                  style={{ height: topSpacerHeight }}
+                  className="border-0 p-0"
+                />
+              </tr>
+            )}
+
+            {totalRows === 0 && effectiveInserts.length === 0 ? (
               <tr>
                 <td
                   colSpan={gridColumns.length + 1}
@@ -512,7 +614,7 @@ export function TableDataGrid({
                 </td>
               </tr>
             ) : (
-              indexedRows.map(({ row, rIdx }) => {
+              visibleIndexedRows.map(({ row, rIdx }) => {
                 const rowNo = (tab.page - 1) * tab.pageSize + rIdx + 1;
                 const rowKey = `row:${rIdx}`;
                 const isRowSelected = selectedKeySet.has(rowKey);
@@ -523,6 +625,8 @@ export function TableDataGrid({
                 return (
                   <tr
                     key={rIdx}
+                    data-row-index={rIdx}
+                    style={{ height: VIRTUAL_ROW_HEIGHT }}
                     className={`group transition ${
                       isRowSelected
                         ? "bg-accent-soft/55"
@@ -845,6 +949,16 @@ export function TableDataGrid({
                   </tr>
                 );
               })
+            )}
+
+            {bottomSpacerHeight > 0 && (
+              <tr data-virtual-spacer="bottom">
+                <td
+                  colSpan={gridColumns.length + 1}
+                  style={{ height: bottomSpacerHeight }}
+                  className="border-0 p-0"
+                />
+              </tr>
             )}
           </tbody>
         </table>

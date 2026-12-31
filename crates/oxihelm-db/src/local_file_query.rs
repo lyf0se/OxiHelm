@@ -26,7 +26,7 @@ use serde_json::Value as JsonValue;
 /// 内存临时表最大装载行数（兼顾分析能力与桌面内存安全）。
 const MAX_IN_MEMORY_ROWS: usize = 200_000;
 /// 单次 SQL 查询预览最大返回行数。
-const MAX_QUERY_PREVIEW_ROWS: usize = 500;
+const MAX_QUERY_PREVIEW_ROWS: usize = 2000;
 /// 默认首屏预览行数。
 const DEFAULT_PREVIEW_LIMIT: usize = 100;
 /// 全局最多同时保留的本地文件会话数（超出按最久未访问淘汰）。

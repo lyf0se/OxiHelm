@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { formatCompactServerVersion, parseRedisKeyspace } from "./DevWorkbench";
+import {
+  buildCmSchema,
+  formatCompactServerVersion,
+  parseRedisKeyspace,
+} from "./DevWorkbench";
+import type { DbSchemaTree } from "../types/oxihelm";
 import {
   buildBatchRowInsertStatements,
   buildBatchRowUpdateStatements,
@@ -329,5 +334,105 @@ describe("devSqlMutation 多方言表数据增删改 SQL 构造器", () => {
       `INSERT INTO "users" ("name", "note") VALUES ('alice', NULL);`,
       `INSERT INTO "users" ("id", "name", "note") VALUES (99, 'bob', 'vip');`,
     ]);
+  });
+});
+
+describe("DevWorkbench CodeMirror Schema 合并全库列目录", () => {
+  const mkCol = (overrides: Partial<DbColumnMeta> & { name: string }): DbColumnMeta => ({
+    dataType: "TEXT",
+    nullable: true,
+    isPrimaryKey: false,
+    defaultValue: null,
+    extra: null,
+    comment: null,
+    ...overrides,
+  });
+
+  const schema: DbSchemaTree = {
+    databases: [
+      {
+        name: "main",
+        tables: [
+          { name: "users", tableType: "TABLE", rowEstimate: null, comment: null },
+          { name: "orders", tableType: "TABLE", rowEstimate: null, comment: null },
+        ],
+      },
+      {
+        name: "analytics",
+        tables: [{ name: "events", tableType: "VIEW", rowEstimate: null, comment: null }],
+      },
+    ],
+  };
+
+  it("未打开的表也能通过批量列目录补全字段并携带类型提示", () => {
+    const ns = buildCmSchema(
+      schema,
+      [],
+      "main",
+      {
+        main: {
+          users: [mkCol({ name: "id", dataType: "INTEGER" })],
+          orders: [
+            mkCol({ name: "order_id", dataType: "BIGINT", isPrimaryKey: true }),
+            mkCol({ name: "amount", dataType: "DECIMAL(10,2)", comment: "金额" }),
+          ],
+        },
+        analytics: { events: [mkCol({ name: "event_type", dataType: "VARCHAR(32)" })] },
+      },
+    );
+
+    const root = ns as Record<
+      string,
+      Record<string, { label: string; detail?: string; info?: string }[]>
+    >;
+    const main = root.main;
+    expect(main.orders.map((c) => c.label)).toEqual(["order_id", "amount"]);
+    expect(main.orders[1].detail).toBe("DECIMAL(10,2)");
+    expect(main.orders[1].info).toBe("金额");
+    expect(root.orders).toEqual(main.orders);
+    expect(root.users).toEqual(main.users);
+    expect(root.events).toBeUndefined();
+    expect(root.analytics.events.map((c) => c.label)).toEqual(["event_type"]);
+  });
+
+  it("已打开表结构优先，并合并批量列目录中新增字段", () => {
+    const tabs = [
+      {
+        id: "t-users",
+        kind: "table" as const,
+        title: "users",
+        database: "main",
+        tableName: "users",
+        whereClause: "",
+        orderByClause: "",
+        page: 1,
+        pageSize: 100,
+        viewMode: "data" as const,
+        result: null,
+        structure: {
+          database: "main",
+          table: "users",
+          columns: [mkCol({ name: "id", dataType: "INTEGER", isPrimaryKey: true })],
+          ddl: null,
+        },
+        loading: false,
+        loadingStructure: false,
+        lastSql: "",
+      },
+    ];
+    const ns = buildCmSchema(schema, tabs, "main", {
+      main: {
+        users: [
+          mkCol({ name: "id", dataType: "TEXT" }),
+          mkCol({ name: "email", dataType: "VARCHAR(255)" }),
+        ],
+      },
+    });
+    const root = ns as Record<string, Record<string, { label: string; detail?: string }[]>>;
+    const main = root.main;
+    expect(main.users.map((c) => c.label)).toEqual(["id", "email"]);
+    expect(main.users[0].detail).toBe("INTEGER");
+    expect(main.users[1].detail).toBe("VARCHAR(255)");
+    expect(main.orders).toEqual([]);
   });
 });

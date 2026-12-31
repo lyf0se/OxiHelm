@@ -3,6 +3,7 @@
 //! 支持：
 //! - MySQL / MariaDB：`EXPLAIN FORMAT=JSON`（老版本自动降级传统 `EXPLAIN`）、`SHOW FULL PROCESSLIST`、`KILL [QUERY]`；
 //! - PostgreSQL：`EXPLAIN (FORMAT JSON, COSTS TRUE)`、`pg_stat_activity`、`pg_cancel_backend` / `pg_terminate_backend`；
+//! - ClickHouse：`system.processes`、`KILL QUERY WHERE query_id = '...'`；
 //! - SQLite：`EXPLAIN QUERY PLAN` 树形重建与全表扫描/临时 B-Tree 告警。
 
 use std::collections::{BTreeSet, HashMap};
@@ -22,6 +23,8 @@ use crate::pool::acquire_mysql_conn;
 pub const HIGH_ROWS_THRESHOLD: u64 = 10_000;
 /// 后端标记慢查询会话的默认持续秒数阈值。
 pub const SLOW_QUERY_THRESHOLD_SECS: u64 = 5;
+/// ClickHouse `max_query_id_size` 默认值，作为 query_id 长度上限。
+pub const MAX_CLICKHOUSE_QUERY_ID_LEN: usize = 255;
 
 // ===========================================================================
 // 一、EXPLAIN 执行计划公共入口与 SQL 合法性守卫
@@ -1512,6 +1515,21 @@ pub fn build_kill_session_sql(
     session_id: &str,
     query_only: bool,
 ) -> OxiResult<String> {
+    if kind == ConnectionKind::Clickhouse {
+        // ClickHouse `system.processes.query_id` 仅允许安全字符集，严防引号/分号/空白/注释注入。
+        if session_id.is_empty()
+            || session_id.len() > MAX_CLICKHOUSE_QUERY_ID_LEN
+            || !session_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            return Err(OxiError::Validation(format!(
+                "非法 ClickHouse query_id：`{session_id}`，仅允许 1-255 位 ASCII 字母、数字、下划线与连字符"
+            )));
+        }
+        return Ok(format!("KILL QUERY WHERE query_id = '{session_id}'"));
+    }
+
     let cleaned = session_id.trim();
     if cleaned.is_empty() || !cleaned.chars().all(|c| c.is_ascii_digit()) {
         return Err(OxiError::Validation(format!(
@@ -1623,6 +1641,20 @@ pub async fn kill_session(
                 executed_sql: sql,
                 elapsed_ms,
                 message,
+            })
+        }
+        ConnectionKind::Clickhouse => {
+            let _ = crate::clickhouse::execute_query(conn_info, secret, None, &sql).await?;
+            let elapsed_ms = start.elapsed().as_millis() as u64;
+            Ok(DbKillSessionResult {
+                session_id: session_id.trim().to_string(),
+                query_only: true,
+                executed_sql: sql,
+                elapsed_ms,
+                message: format!(
+                    "已对 ClickHouse query_id {} 下发 KILL QUERY 指令",
+                    session_id.trim()
+                ),
             })
         }
         ConnectionKind::Sqlserver => {
@@ -1849,6 +1881,114 @@ mod tests {
         assert!(build_kill_session_sql(ConnectionKind::Mysql, "42; DROP TABLE a", false).is_err());
         assert!(build_kill_session_sql(ConnectionKind::Postgres, "-1", false).is_err());
         assert!(build_kill_session_sql(ConnectionKind::Sqlite, "1", false).is_err());
+    }
+
+    #[test]
+    fn test_build_kill_session_sql_clickhouse_query_id() {
+        let valid_ids = [
+            "oxihelm_1a2b3c4d",
+            "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+            "QUERY_123-abc",
+        ];
+        for id in valid_ids {
+            let expected = format!("KILL QUERY WHERE query_id = '{id}'");
+            assert_eq!(
+                build_kill_session_sql(ConnectionKind::Clickhouse, id, true).unwrap(),
+                expected
+            );
+            assert_eq!(
+                build_kill_session_sql(ConnectionKind::Clickhouse, id, false).unwrap(),
+                expected
+            );
+        }
+
+        let invalid_ids = [
+            "",
+            "   ",
+            " oxihelm_1",
+            "oxihelm_1 ",
+            "oxihelm_1; DROP TABLE users",
+            "oxihelm_1' OR '1' = '1",
+            "oxihelm_1\\' OR 1=1",
+            "oxihelm_1\nKILL QUERY WHERE 1=1",
+            "oxihelm_1/* comment */",
+            "oxihelm_1 --",
+            "中文query_id",
+        ];
+        for id in invalid_ids {
+            assert!(
+                matches!(
+                    build_kill_session_sql(ConnectionKind::Clickhouse, id, true),
+                    Err(OxiError::Validation(_))
+                ),
+                "非法 query_id 应被 Validation 拒绝：`{id}`"
+            );
+        }
+        let too_long = "a".repeat(MAX_CLICKHOUSE_QUERY_ID_LEN + 1);
+        assert!(matches!(
+            build_kill_session_sql(ConnectionKind::Clickhouse, &too_long, true),
+            Err(OxiError::Validation(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_clickhouse_kill_session_dispatch() {
+        use oxihelm_types::{DbSslMode, EnvironmentTag};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let body = req
+                .split_once("\r\n\r\n")
+                .map(|(_, body)| body.to_string())
+                .unwrap_or_default();
+            let resp = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(resp.as_bytes()).await;
+            body
+        });
+
+        let conn = ConnectionSummary {
+            id: "ch-kill-test".to_string(),
+            name: "local_ch".to_string(),
+            kind: ConnectionKind::Clickhouse,
+            env: EnvironmentTag::Dev,
+            host: "127.0.0.1".to_string(),
+            port,
+            username: Some("default".to_string()),
+            database: Some("analytics".to_string()),
+            color: None,
+            notes: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
+            has_secret: false,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: Some(DbSslMode::Disabled),
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        };
+
+        let res = kill_session(&conn, None, "oxihelm_1a2b3c4d", false)
+            .await
+            .unwrap();
+        assert_eq!(res.session_id, "oxihelm_1a2b3c4d");
+        assert!(res.query_only);
+        assert_eq!(
+            res.executed_sql,
+            "KILL QUERY WHERE query_id = 'oxihelm_1a2b3c4d'"
+        );
+        assert!(res.message.contains("KILL QUERY"));
+        assert_eq!(
+            server.await.unwrap(),
+            "KILL QUERY WHERE query_id = 'oxihelm_1a2b3c4d'"
+        );
     }
 
     #[tokio::test]

@@ -16,28 +16,29 @@ use oxihelm_runtime::{RuntimeServiceManager, SoftwareInstallManager};
 use oxihelm_test::MitmProxyManager;
 use oxihelm_types::{
     ActionDomain, AiChatInput, AiChatReply, AiConfigView, AppOverview, AuditLogEntry,
-    CapturedHttpDetail, CapturedHttpSummary, ConnectionSummary, DbBatchTxInput, DbBatchTxResult,
-    DbDataPreviewInput, DbDataPreviewResult, DbDatabaseNode, DbDumpSqlInput, DbDumpSqlResult,
-    DbExplainInput, DbExplainResult, DbImportDataInput, DbImportDataResult, DbImportSqlInput,
-    DbImportSqlResult, DbKillSessionInput, DbKillSessionResult, DbQueryInput, DbQueryResult,
-    DbSchemaTree, DbSessionListResult, DbSqlIoProgress, DbTableNode, DbTableStructure,
-    DbTestResult, DeploySiteInput, DeploySiteResult, DockerContainerAction,
-    DockerContainerActionInput, DockerContainerLogsInput, DockerContainerLogsResult,
-    DockerContainerSummary, DockerImageSummary, DockerOverview, DockerRemoveImageInput,
-    EnvironmentTag, GenerateTestCasesInput, GenerateTestCasesResult, HashDigestResult,
-    HostMetricsSnapshot, HttpRequestInput, HttpResponseResult, HttpSpeedTestResult,
-    IntranetTunnelOverview, IssueSslCertInput, IssueSslCertResult, JwtDecodeResult,
-    KillProcessInput, KillProcessResult, LoadTestInput, LoadTestResult, LocalDataQueryInput,
-    LocalDataSessionInfo, LocalRuntimeInfo, ManagedServiceConfig, ManagedServiceStatus,
-    McpClientConfigInfo, McpToolBrief, MitmCaInfo, MitmListFilter, MitmProxyStatus, MitmStartInput,
-    ModuleCapability, MongoDeleteDocInput, MongoInsertDocInput, MongoMutationResult,
-    MongoQueryInput, MongoQueryResult, MongoUpdateDocInput, NetworkDiagnoseResult,
-    NetworkEgressInfo, OxiError, OxiResult, ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo,
-    RedisCommandInput, RedisCommandResult, RedisDeleteKeyInput, RedisKeyDetail, RedisKeyEntry,
-    RedisSaveKeyInput, RedisScanInput, RegisterServiceConnectionInput, RemoteSitesOverview,
-    RiskAssessInput, RiskAssessment, RiskLevel, RunTestSuiteInput, RuntimeDeleteServiceInput,
-    RuntimeServiceAction, RuntimeServiceActionInput, RuntimeServiceLogsResult, SaveAiConfigInput,
-    SaveConnectionInput, SaveHttpRequestInput, SaveIntranetTunnelInput, SaveManagedServiceInput,
+    CapturedHttpDetail, CapturedHttpSummary, ConnectionKind, ConnectionSummary, DbBatchTxInput,
+    DbBatchTxResult, DbBulkColumnsResult, DbDataPreviewInput, DbDataPreviewResult, DbDatabaseNode,
+    DbDumpSqlInput, DbDumpSqlResult, DbExplainInput, DbExplainResult, DbImportDataInput,
+    DbImportDataResult, DbImportSqlInput, DbImportSqlResult, DbKillSessionInput,
+    DbKillSessionResult, DbQueryInput, DbQueryResult, DbSchemaTree, DbSessionListResult,
+    DbSqlIoProgress, DbTableNode, DbTableStructure, DbTestResult, DeploySiteInput,
+    DeploySiteResult, DockerContainerAction, DockerContainerActionInput, DockerContainerLogsInput,
+    DockerContainerLogsResult, DockerContainerSummary, DockerImageSummary, DockerOverview,
+    DockerRemoveImageInput, EnvironmentTag, GenerateTestCasesInput, GenerateTestCasesResult,
+    HashDigestResult, HostMetricsSnapshot, HttpRequestInput, HttpResponseResult,
+    HttpSpeedTestResult, IntranetTunnelOverview, IssueSslCertInput, IssueSslCertResult,
+    JwtDecodeResult, KillProcessInput, KillProcessResult, LoadTestInput, LoadTestResult,
+    LocalDataQueryInput, LocalDataSessionInfo, LocalRuntimeInfo, ManagedServiceConfig,
+    ManagedServiceStatus, McpClientConfigInfo, McpToolBrief, MitmCaInfo, MitmListFilter,
+    MitmProxyStatus, MitmStartInput, ModuleCapability, MongoDeleteDocInput, MongoInsertDocInput,
+    MongoMutationResult, MongoQueryInput, MongoQueryResult, MongoUpdateDocInput,
+    NetworkDiagnoseResult, NetworkEgressInfo, OxiError, OxiResult, ParsedOtpAuthUri,
+    PasswordGenOptions, PortProcessInfo, RedisCommandInput, RedisCommandResult,
+    RedisDeleteKeyInput, RedisKeyDetail, RedisKeyEntry, RedisSaveKeyInput, RedisScanInput,
+    RegisterServiceConnectionInput, RemoteSitesOverview, RiskAssessInput, RiskAssessment,
+    RiskLevel, RunTestSuiteInput, RuntimeDeleteServiceInput, RuntimeServiceAction,
+    RuntimeServiceActionInput, RuntimeServiceLogsResult, SaveAiConfigInput, SaveConnectionInput,
+    SaveHttpRequestInput, SaveIntranetTunnelInput, SaveManagedServiceInput,
     SaveMonitorChannelInput, SaveTotpInput, SaveWebMonitorInput, SavedHttpRequest,
     ServiceTemplateItem, SftpChmodInput, SftpDeleteInput, SftpListResult, SftpRenameInput,
     SftpWriteTextInput, SoftwareCatalogItem, SoftwareConfigFile, SoftwareInstallDirInfo,
@@ -799,6 +800,21 @@ impl OxiHelmCore {
         oxihelm_db::fetch_table_structure(&conn, secret.as_deref(), database, table).await
     }
 
+    /// 批量懒加载指定数据库的表/视图列目录（供 SQL 编辑器全库补全）。
+    pub async fn db_table_columns_bulk(
+        &self,
+        connection_id: &str,
+        database: &str,
+    ) -> OxiResult<DbBulkColumnsResult> {
+        let (conn, secret) = self.load_db_conn_with_secret(connection_id).await?;
+        let columns_by_table =
+            oxihelm_db::fetch_database_columns_bulk(&conn, secret.as_deref(), database).await?;
+        Ok(DbBulkColumnsResult {
+            database: database.to_string(),
+            columns_by_table,
+        })
+    }
+
     /// 执行 SQL 语句（强制经 Rust 服务端风控校验）。
     pub async fn db_execute_query(&self, input: DbQueryInput) -> OxiResult<DbQueryResult> {
         self.db_execute_query_with_id(input, None).await
@@ -864,10 +880,16 @@ impl OxiHelmCore {
         input: DbKillSessionInput,
     ) -> OxiResult<DbKillSessionResult> {
         let (raw_conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        // ClickHouse 仅支持按 query_id 取消查询，无长连接会话终止语义，统一走 query_only 风控链路。
+        let query_only = if raw_conn.kind == ConnectionKind::Clickhouse {
+            true
+        } else {
+            input.query_only
+        };
         let sql = oxihelm_db::diagnostics::build_kill_session_sql(
             raw_conn.kind,
             &input.session_id,
-            input.query_only,
+            query_only,
         )?;
         self.enforce_risk_guard(
             ActionDomain::Sql,
@@ -879,13 +901,7 @@ impl OxiHelmCore {
             input.confirm_phrase.as_deref(),
         )?;
         let conn = self.resolve_tunneled_db_conn(raw_conn).await?;
-        oxihelm_db::kill_session(
-            &conn,
-            secret.as_deref(),
-            &input.session_id,
-            input.query_only,
-        )
-        .await
+        oxihelm_db::kill_session(&conn, secret.as_deref(), &input.session_id, query_only).await
     }
 
     /// 分页查询 MongoDB 集合文档（只读 L0）。

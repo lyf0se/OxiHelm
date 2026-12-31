@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import type {
   DbBatchTxInput,
   DbBatchTxResult,
+  DbBulkColumnsResult,
   DbDataPreviewInput,
   DbDataPreviewResult,
   DbDatabaseNode,
@@ -81,6 +82,19 @@ export const devBridge = {
       connectionId,
       database,
       table,
+    });
+  },
+
+  async dbTableColumnsBulk(
+    connectionId: string,
+    database: string,
+  ): Promise<DbBulkColumnsResult> {
+    if (!isTauriRuntime()) {
+      return { database, columnsByTable: {} };
+    }
+    return invoke<DbBulkColumnsResult>("db_table_columns_bulk", {
+      connectionId,
+      database,
     });
   },
 

@@ -13,7 +13,7 @@ use rusqlite::Connection;
 use serde_json::Value as JsonValue;
 
 /// 单次查询最大预览行数，避免大表直接拖垮界面内存。
-const MAX_PREVIEW_ROWS: usize = 500;
+const MAX_PREVIEW_ROWS: usize = 2000;
 
 /// 测试 SQLite 本地文件连通性并读取版本。
 pub async fn test_connection(path: String) -> OxiResult<DbTestResult> {

@@ -1,9 +1,9 @@
 //! 关系型数据库连接、查询、结构巡检与 SQL 导入导出 IPC 命令。
 
 use oxihelm_types::{
-    DbBatchTxInput, DbBatchTxResult, DbDataPreviewInput, DbDataPreviewResult, DbDatabaseNode,
-    DbDumpSqlInput, DbDumpSqlResult, DbExplainInput, DbExplainResult, DbImportDataInput,
-    DbImportDataResult, DbImportSqlInput, DbImportSqlResult, DbKillSessionInput,
+    DbBatchTxInput, DbBatchTxResult, DbBulkColumnsResult, DbDataPreviewInput, DbDataPreviewResult,
+    DbDatabaseNode, DbDumpSqlInput, DbDumpSqlResult, DbExplainInput, DbExplainResult,
+    DbImportDataInput, DbImportDataResult, DbImportSqlInput, DbImportSqlResult, DbKillSessionInput,
     DbKillSessionResult, DbQueryInput, DbQueryResult, DbSchemaTree, DbSessionListResult,
     DbTableNode, DbTableStructure, DbTestResult, LocalDataQueryInput, LocalDataSessionInfo,
     MongoDeleteDocInput, MongoInsertDocInput, MongoMutationResult, MongoQueryInput,
@@ -73,6 +73,19 @@ pub(crate) async fn db_table_structure(
     state
         .core
         .db_table_structure(&connection_id, database.as_deref(), &table)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn db_table_columns_bulk(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: String,
+) -> Result<DbBulkColumnsResult, String> {
+    state
+        .core
+        .db_table_columns_bulk(&connection_id, &database)
         .await
         .map_err(|e| e.to_string())
 }

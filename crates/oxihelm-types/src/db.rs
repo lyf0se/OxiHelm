@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 // ===========================================================================
@@ -141,6 +143,17 @@ pub struct DbTableStructure {
     pub foreign_keys: Vec<DbForeignKeyMeta>,
     /// 建表或建视图 DDL 文本（可选）。
     pub ddl: Option<String>,
+}
+
+/// 全库表/视图列目录批量结果（供 SQL 编辑器补全 Schema 懒加载）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbBulkColumnsResult {
+    /// 目标数据库名。
+    pub database: String,
+    /// 表名到字段元数据列表的映射（结构读取失败的表自动跳过）。
+    #[serde(default)]
+    pub columns_by_table: HashMap<String, Vec<DbColumnMeta>>,
 }
 
 /// 执行 SQL 查询输入参数（带服务端强制风控确认字段）。

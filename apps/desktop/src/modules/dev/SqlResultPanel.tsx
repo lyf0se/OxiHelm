@@ -2,8 +2,18 @@ import { AlertTriangle, Download, Gauge, Table2 } from "lucide-react";
 import { ExplainPlanPanel } from "./ExplainPlanPanel";
 import type { ExplainPanelState } from "./ExplainPlanPanel";
 import { exportResultCsv, exportResultJson, formatCellValue, inferColumnType } from "./helpers";
+import { useEffect, useRef, useState } from "react";
 import type { DbPreferences } from "../../lib/theme";
 import type { DbQueryResult } from "../../types/oxihelm";
+
+/** 虚拟滚动固定行高（px）。 */
+const VIRTUAL_ROW_HEIGHT = 34;
+/** 可视区上下缓冲行数。 */
+const VIRTUAL_OVERSCAN = 12;
+/** 固定高度滚动视口（px）。 */
+const VIRTUAL_VIEWPORT_HEIGHT = 460;
+/** 粘性表头近似高度（px），用于保守估算可视起始行。 */
+const VIRTUAL_HEADER_HEIGHT = 36;
 
 /** 单条语句对应的查询结果条目（用于多语句多结果集切换）。 */
 export interface SqlResultEntry {
@@ -52,6 +62,50 @@ export function SqlResultPanel({
     explainState && (explainState.loading || explainState.result || explainState.error),
   );
   const showingExplain = activeView === "explain" && hasExplain && explainState;
+
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const totalRows = queryResult?.rows.length ?? 0;
+  const startIndex = Math.max(
+    0,
+    Math.min(
+      totalRows,
+      Math.floor(Math.max(0, scrollTop - VIRTUAL_HEADER_HEIGHT) / VIRTUAL_ROW_HEIGHT) -
+        VIRTUAL_OVERSCAN,
+    ),
+  );
+  const endIndex = Math.max(
+    startIndex,
+    Math.min(
+      totalRows,
+      Math.ceil((scrollTop + VIRTUAL_VIEWPORT_HEIGHT) / VIRTUAL_ROW_HEIGHT) +
+        VIRTUAL_OVERSCAN,
+    ),
+  );
+  const visibleRows = queryResult?.rows.slice(startIndex, endIndex) ?? [];
+  const topSpacerHeight = startIndex * VIRTUAL_ROW_HEIGHT;
+  const bottomSpacerHeight = (totalRows - endIndex) * VIRTUAL_ROW_HEIGHT;
+
+  // 切换结果集或行数收缩时重置/夹紧滚动位置，保证虚拟窗口对应当前结果集。
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+    }
+    setScrollTop(0);
+  }, [activeEntry?.id, safeIdx]);
+
+  useEffect(() => {
+    const maxScroll = Math.max(
+      0,
+      VIRTUAL_HEADER_HEIGHT + totalRows * VIRTUAL_ROW_HEIGHT - VIRTUAL_VIEWPORT_HEIGHT,
+    );
+    if (scrollTop > maxScroll) {
+      if (scrollRef.current) {
+        scrollRef.current.scrollTop = maxScroll;
+      }
+      setScrollTop(maxScroll);
+    }
+  }, [totalRows, scrollTop]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-panel">
@@ -220,7 +274,13 @@ export function SqlResultPanel({
               </div>
             </div>
           ) : (
-            <div className="flex-1 overflow-auto">
+            <div
+              ref={scrollRef}
+              data-virtual-scroll="sql-result"
+              onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+              className="min-h-0 overflow-auto"
+              style={{ height: VIRTUAL_VIEWPORT_HEIGHT }}
+            >
               <table className="w-full border-collapse text-left font-mono text-xs">
                 <thead className="sticky top-0 bg-elevated/85 text-2xs text-slate-200">
                   <tr>
@@ -249,36 +309,59 @@ export function SqlResultPanel({
                   </tr>
                 </thead>
                 <tbody>
-                  {queryResult.rows.map((row, rIdx) => (
-                    <tr
-                      key={rIdx}
-                      className="border-b border-slate-800/70 transition hover:bg-accent-soft/35"
-                    >
-                      <td className="border-r border-slate-800/70 bg-elevated/30 px-2 py-1.5 text-center text-2xs text-slate-500">
-                        {rIdx + 1}
-                      </td>
-                      {row.map((cell, cIdx) => {
-                        const isNull = cell === null || cell === undefined;
-                        return (
-                          <td
-                            key={cIdx}
-                            className="max-w-xs truncate whitespace-nowrap border-r border-slate-800/70 px-3 py-1.5"
-                            title={isNull ? "NULL" : formatCellValue(cell)}
-                          >
-                            {isNull ? (
-                              <span className="rounded bg-elevated px-1.5 py-0.5 text-2xs italic text-slate-500">
-                                NULL
-                              </span>
-                            ) : (
-                              <span className="text-slate-100">
-                                {formatCellValue(cell)}
-                              </span>
-                            )}
-                          </td>
-                        );
-                      })}
+                  {topSpacerHeight > 0 && (
+                    <tr data-virtual-spacer="top">
+                      <td
+                        colSpan={queryResult.columns.length + 1}
+                        style={{ height: topSpacerHeight }}
+                        className="border-0 p-0"
+                      />
                     </tr>
-                  ))}
+                  )}
+                  {visibleRows.map((row, offset) => {
+                    const rIdx = startIndex + offset;
+                    return (
+                      <tr
+                        key={rIdx}
+                        data-row-index={rIdx}
+                        style={{ height: VIRTUAL_ROW_HEIGHT }}
+                        className="border-b border-slate-800/70 transition hover:bg-accent-soft/35"
+                      >
+                        <td className="border-r border-slate-800/70 bg-elevated/30 px-2 py-1.5 text-center text-2xs text-slate-500">
+                          {rIdx + 1}
+                        </td>
+                        {row.map((cell, cIdx) => {
+                          const isNull = cell === null || cell === undefined;
+                          return (
+                            <td
+                              key={cIdx}
+                              className="max-w-xs truncate whitespace-nowrap border-r border-slate-800/70 px-3 py-1.5"
+                              title={isNull ? "NULL" : formatCellValue(cell)}
+                            >
+                              {isNull ? (
+                                <span className="rounded bg-elevated px-1.5 py-0.5 text-2xs italic text-slate-500">
+                                  NULL
+                                </span>
+                              ) : (
+                                <span className="text-slate-100">
+                                  {formatCellValue(cell)}
+                                </span>
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })}
+                  {bottomSpacerHeight > 0 && (
+                    <tr data-virtual-spacer="bottom">
+                      <td
+                        colSpan={queryResult.columns.length + 1}
+                        style={{ height: bottomSpacerHeight }}
+                        className="border-0 p-0"
+                      />
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -286,7 +369,7 @@ export function SqlResultPanel({
         </>
       ) : (
         <div className="flex flex-1 items-center justify-center text-xs text-slate-500">
-          执行查询后，结果将显示在这里（上限 500 行）
+          执行查询后，结果将显示在这里（上限 2000 行）
         </div>
       )}
         </>

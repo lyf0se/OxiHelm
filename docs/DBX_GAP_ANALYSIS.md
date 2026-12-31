@@ -152,4 +152,16 @@ OxiHelm 的 `L0/L1/L2` 静态解析（`sqlparser` AST）+ PROD 目标名口令 +
 
 验证结果：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --exclude oxihelm-desktop`、`cargo test -p oxihelm-desktop`、`pnpm --filter @oxihelm/desktop run typecheck / lint / test`（37 文件 / 133 用例）、`pnpm build` 全绿。新增端到端用例覆盖只读连接服务端拦截与 SQLite 触发器对象元数据。
 
-**后续（P1/P2）**：数据网格虚拟滚动突破 500 行上限、全库列目录懒加载升级补全、对象浏览器批量操作、数据库文档/字段血缘/DBML 导出、跨连接数据传输、Excel 导入导出、定时备份、多结果集后端原生支持。
+## 七、P1 深度优化落地记录（本轮已完成）
+
+| 项 | 落地内容 | 关键位置 |
+| :--- | :--- | :--- |
+| P1-7 全库列目录懒加载 | 新增 `dbTableColumnsBulk`（并发 8、最多 200 表、单表失败跳过），`buildCmSchema` 合并全库列目录与已打开表结构；未打开的表也能获得带类型/注释的字段补全 | `crates/oxihelm-db/src/lib.rs`、`oxihelm-core/src/lib.rs`、`apps/desktop/src/modules/DevWorkbench.tsx` |
+| P1-8 虚拟滚动 + 2000 行上限 | 各驱动 `MAX_PREVIEW_ROWS` 500 → 2000；`TableDataGrid` 与 `SqlResultPanel` 零依赖虚拟滚动（460px 容器 / 34px 行高 / 12 行缓冲），保留行编辑、选中、右键与分页语义 | `crates/oxihelm-db/src/*.rs`、`TableDataGrid.tsx`、`SqlResultPanel.tsx` |
+| P1-10 数据库文档 / 数据字典 | 一键生成 Markdown / 自包含 HTML（含目录与 XSS 转义）/ DBML（含 `Ref` 推导），预览、复制与下载 | `databaseDocs.ts`、`DatabaseDocsModal.tsx`、`DevWorkbench.tsx` |
+| P1-11 字段血缘 / 表依赖影响 | 外键精确血缘 + 同名类型兼容推测、上下游递归影响与防环、置信度筛选、点击跳表 | `fieldLineage.ts`、`FieldLineageModal.tsx`、`FieldLineageLoader.tsx`、`DevWorkbench.tsx` |
+| P1-14 ClickHouse 会话 Kill | `KILL QUERY WHERE query_id = ...` 白名单严格校验（1–255 位 `[A-Za-z0-9_-]`），会话列表 `query_id → sessionId` 全链路与 L1/L2 风控 | `crates/oxihelm-db/src/diagnostics.rs`、`clickhouse.rs`、`oxihelm-core/src/lib.rs` |
+
+验证结果：Rust `fmt` / `clippy -D warnings` / 全量测试（含 2020 行 2000 行截断、ClickHouse Kill 端到端、SQLite 批量列目录）、前端 `typecheck` / `lint` / **40 文件 154 用例** / `pnpm build` 全绿。
+
+**后续（P2 / 剩余 P1）**：对象浏览器批量操作、跨连接数据传输向导、Excel(.xlsx) 导入导出、定时数据库备份与恢复调度、多结果集后端原生支持、MongoDB 聚合管道/索引管理。

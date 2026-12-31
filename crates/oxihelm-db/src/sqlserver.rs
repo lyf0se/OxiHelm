@@ -25,7 +25,7 @@ use crate::diagnostics::SLOW_QUERY_THRESHOLD_SECS;
 /// 默认建连超时时间。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 单次查询最大预览行数。
-const MAX_PREVIEW_ROWS: usize = 500;
+const MAX_PREVIEW_ROWS: usize = 2000;
 /// 对象树自动展开表信息的非系统库数量上限。
 const MAX_SCHEMA_DBS: usize = 8;
 /// JavaScript 安全整数上限。

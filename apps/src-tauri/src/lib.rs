@@ -228,6 +228,7 @@ pub fn run() {
             commands::db::db_list_database_tables,
             commands::db::db_list_database_objects,
             commands::db::db_table_structure,
+            commands::db::db_table_columns_bulk,
             commands::db::db_execute_query,
             commands::db::db_cancel_query,
             commands::db::db_explain_query,

@@ -2,7 +2,7 @@
 //!
 //! 覆盖：
 //! 1. 加密保险库全生命周期与 3 类敏感明文零落盘验证；
-//! 2. SQLite 真实建表、520 行 500 行截断、NULL 保真与 PROD 环境 L2 红线拦截；
+//! 2. SQLite 真实建表、2020 行 2000 行截断、NULL 保真与 PROD 环境 L2 红线拦截；
 //! 3. RESP 协议本地真实 TCP 回环服务端下的 Redis 探测、SCAN、GET/SET/FLUSHALL 与风控；
 //! 4. HTTP API 真实发包、cURL 双向转换、加密请求集合与 PROD POST 红线拦截；
 //! 5. 真实 `russh::server`（密码 + Ed25519 私钥双认证）下的 SSH 探测、命令执行、指标采集与交互 PTY 终端全生命周期；
@@ -15,9 +15,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use oxihelm_core::OxiHelmCore;
 use oxihelm_types::{
-    ActionDomain, AiChatInput, AiChatMessage, AiProviderKind, ConnectionKind, DbQueryInput,
-    EnvironmentTag, GenerateTestCasesInput, HttpHeader, HttpRequestInput, LoadTestInput,
-    LoadTestMode, MitmStartInput, RedisCommandInput, RedisScanInput,
+    ActionDomain, AiChatInput, AiChatMessage, AiProviderKind, ConnectionKind, DbKillSessionInput,
+    DbQueryInput, EnvironmentTag, GenerateTestCasesInput, HttpHeader, HttpRequestInput,
+    LoadTestInput, LoadTestMode, MitmStartInput, OxiError, RedisCommandInput, RedisScanInput,
     RegisterServiceConnectionInput, RiskLevel, RunTestSuiteInput, RuntimeDeleteServiceInput,
     RuntimeServiceAction, RuntimeServiceActionInput, SaveAiConfigInput, SaveConnectionInput,
     SaveHttpRequestInput, SaveManagedServiceInput, SshExecInput, VaultChangePasswordInput,
@@ -160,7 +160,7 @@ fn e2e_vault_lifecycle_and_zero_plaintext_disk() {
 }
 
 // ===========================================================================
-// 2. SQLite 完整工作台（500 行截断 + NULL + PROD 红线）
+// 2. SQLite 完整工作台（2000 行截断 + NULL + PROD 红线）
 // ===========================================================================
 
 #[tokio::test]
@@ -231,9 +231,9 @@ async fn e2e_sqlite_full_workbench_and_prod_guard() {
         .await
         .is_err());
 
-    // 3. 确认后建表并插入 520 行（含 NULL）
+    // 3. 确认后建表并插入 2020 行（含 NULL）
     let mut batch = String::from("CREATE TABLE orders (id INTEGER PRIMARY KEY, note TEXT); BEGIN;");
-    for i in 1..=520 {
+    for i in 1..=2020 {
         if i == 1 {
             batch.push_str("INSERT INTO orders (id, note) VALUES (1, NULL);");
         } else {
@@ -257,7 +257,7 @@ async fn e2e_sqlite_full_workbench_and_prod_guard() {
     let tree = core.db_schema_tree(&dev_conn.id).await.unwrap();
     assert_eq!(tree.databases[0].tables[0].name, "orders");
 
-    // 5. 只读 SELECT 免确认直出，验证 500 行截断与 NULL 保真
+    // 5. 只读 SELECT 免确认直出，验证 2000 行截断与 NULL 保真
     let select_res = core
         .db_execute_query(DbQueryInput {
             connection_id: dev_conn.id.clone(),
@@ -268,7 +268,7 @@ async fn e2e_sqlite_full_workbench_and_prod_guard() {
         })
         .await
         .unwrap();
-    assert_eq!(select_res.rows.len(), 500);
+    assert_eq!(select_res.rows.len(), 2000);
     assert!(select_res.truncated);
     assert!(select_res.rows[0][1].is_null());
     assert_eq!(select_res.rows[1][1], serde_json::json!("row-2"));
@@ -2363,6 +2363,127 @@ async fn e2e_read_only_connection_blocks_write_even_with_confirmation() {
         .await
         .unwrap();
     assert_eq!(rows.rows[0][0], serde_json::json!(1));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ===========================================================================
+// P1-14: ClickHouse 会话 Kill 全链路（system.processes -> KILL QUERY）
+// ===========================================================================
+
+#[tokio::test]
+async fn e2e_clickhouse_kill_session_dispatch() {
+    let dir = unique_temp_dir("ch_kill");
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("ChKill#2026").unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let mut received = Vec::new();
+        for _ in 0..2 {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = vec![0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let body = req
+                .split_once("\r\n\r\n")
+                .map(|(_, body)| body.to_string())
+                .unwrap_or_default();
+            received.push(body.clone());
+            let payload = if body.contains("FROM system.processes") {
+                r#"{"meta":[{"name":"query_id","type":"String"},{"name":"user","type":"String"},{"name":"address","type":"String"},{"name":"current_database","type":"String"},{"name":"elapsed","type":"Float64"},{"name":"query","type":"String"}],"data":[["oxihelm_abcdef_123","default","127.0.0.1:54321","analytics",8.0,"SELECT sleep(30)"]],"rows":1}"#
+            } else {
+                ""
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                payload.len(),
+                payload
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        }
+        received
+    });
+
+    let conn = core
+        .save_connection(SaveConnectionInput {
+            id: None,
+            name: "local_ch".to_string(),
+            kind: ConnectionKind::Clickhouse,
+            env: EnvironmentTag::Dev,
+            host: "127.0.0.1".to_string(),
+            port,
+            username: Some("default".to_string()),
+            database: Some("analytics".to_string()),
+            color: None,
+            notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
+            secret_payload: None,
+        })
+        .unwrap();
+
+    let sessions = core.db_list_sessions(&conn.id, None).await.unwrap();
+    assert_eq!(sessions.sessions.len(), 1);
+    let query_id = sessions.sessions[0].session_id.clone();
+    assert_eq!(query_id, "oxihelm_abcdef_123");
+
+    // 非法 query_id 必须被服务端 Validation 拒绝，不会下发任何 HTTP 请求
+    let err = core
+        .db_kill_session(DbKillSessionInput {
+            connection_id: conn.id.clone(),
+            session_id: "oxihelm_abcdef_123'; DROP TABLE users; --".to_string(),
+            query_only: true,
+            confirmed: true,
+            confirm_phrase: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err, OxiError::Validation(_)));
+
+    // 未确认必须被风控拦截
+    assert!(core
+        .db_kill_session(DbKillSessionInput {
+            connection_id: conn.id.clone(),
+            session_id: query_id.clone(),
+            query_only: false,
+            confirmed: false,
+            confirm_phrase: None,
+        })
+        .await
+        .is_err());
+
+    let res = core
+        .db_kill_session(DbKillSessionInput {
+            connection_id: conn.id.clone(),
+            session_id: query_id.clone(),
+            query_only: false,
+            confirmed: true,
+            confirm_phrase: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(res.session_id, query_id);
+    assert!(res.query_only);
+    assert_eq!(
+        res.executed_sql,
+        "KILL QUERY WHERE query_id = 'oxihelm_abcdef_123'"
+    );
+
+    let received = server.await.unwrap();
+    assert_eq!(received.len(), 2);
+    assert!(received[0].contains("FROM system.processes"));
+    assert_eq!(
+        received[1],
+        "KILL QUERY WHERE query_id = 'oxihelm_abcdef_123'"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

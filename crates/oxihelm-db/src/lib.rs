@@ -15,12 +15,16 @@ pub mod sql_io;
 pub mod sqlite;
 pub mod sqlserver;
 
+use std::collections::HashMap;
+
+use futures_util::stream::{self, StreamExt};
 use oxihelm_types::{
-    ConnectionKind, ConnectionSummary, DbBatchTxResult, DbDatabaseNode, DbExplainResult,
-    DbKillSessionResult, DbQueryResult, DbSchemaTree, DbSessionListResult, DbTableNode,
-    DbTableStructure, DbTestResult, LocalDataQueryInput, LocalDataSessionInfo, MongoDeleteDocInput,
-    MongoInsertDocInput, MongoMutationResult, MongoQueryInput, MongoQueryResult,
-    MongoUpdateDocInput, OxiError, OxiResult, RedisCommandResult, RedisKeyDetail, RedisKeyEntry,
+    ConnectionKind, ConnectionSummary, DbBatchTxResult, DbColumnMeta, DbDatabaseNode,
+    DbExplainResult, DbKillSessionResult, DbQueryResult, DbSchemaTree, DbSessionListResult,
+    DbTableNode, DbTableStructure, DbTestResult, LocalDataQueryInput, LocalDataSessionInfo,
+    MongoDeleteDocInput, MongoInsertDocInput, MongoMutationResult, MongoQueryInput,
+    MongoQueryResult, MongoUpdateDocInput, OxiError, OxiResult, RedisCommandResult, RedisKeyDetail,
+    RedisKeyEntry,
 };
 
 /// 当前已支持的数据库与缓存引擎清单。
@@ -206,6 +210,36 @@ pub async fn fetch_table_structure(
             "{other:?} 不支持读取表结构"
         ))),
     }
+}
+
+/// 批量懒加载指定数据库全部表/视图的列目录（限并发 8，最多 200 张表；单表失败自动跳过）。
+pub async fn fetch_database_columns_bulk(
+    conn_info: &ConnectionSummary,
+    secret: Option<&str>,
+    database: &str,
+) -> OxiResult<HashMap<String, Vec<DbColumnMeta>>> {
+    const MAX_CONCURRENCY: usize = 8;
+    const MAX_TABLES: usize = 200;
+
+    let tables = list_database_tables(conn_info, secret, database).await?;
+    let fetched: Vec<Option<(String, Vec<DbColumnMeta>)>> =
+        stream::iter(tables.into_iter().take(MAX_TABLES))
+            .map(|table| async move {
+                let structure =
+                    fetch_table_structure(conn_info, secret, Some(database), &table.name)
+                        .await
+                        .ok()?;
+                Some((table.name, structure.columns))
+            })
+            .buffer_unordered(MAX_CONCURRENCY)
+            .collect()
+            .await;
+
+    let mut columns_by_table = HashMap::with_capacity(fetched.len());
+    for entry in fetched.into_iter().flatten() {
+        columns_by_table.insert(entry.0, entry.1);
+    }
+    Ok(columns_by_table)
 }
 
 /// 按连接类型执行 SQL 语句。
@@ -630,6 +664,70 @@ mod tests {
         let tree = fetch_schema_tree(&conn_info, None).await.unwrap();
         assert_eq!(tree.databases[0].objects.len(), 1);
         assert_eq!(tree.databases[0].objects[0].name, "trg_users_audit");
+
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[tokio::test]
+    async fn test_sqlite_fetch_database_columns_bulk() {
+        let db_path = std::env::temp_dir().join(format!(
+            "oxihelm_sqlite_bulk_cols_{}_{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path_str = db_path.to_string_lossy().to_string();
+
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, score REAL);
+                 CREATE TABLE orders (order_id INTEGER PRIMARY KEY, user_id INTEGER, amount DECIMAL(10,2));",
+            )
+            .unwrap();
+        }
+
+        let conn_info = ConnectionSummary {
+            id: "sqlite-bulk-cols".into(),
+            name: "SQLite Bulk Columns".into(),
+            kind: ConnectionKind::Sqlite,
+            env: oxihelm_types::EnvironmentTag::Dev,
+            host: path_str,
+            port: 0,
+            username: None,
+            database: None,
+            color: None,
+            notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
+            has_secret: false,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        };
+
+        let columns = fetch_database_columns_bulk(&conn_info, None, "main")
+            .await
+            .unwrap();
+        assert_eq!(columns.len(), 2);
+        let users = columns.get("users").expect("users 列目录应存在");
+        assert_eq!(
+            users.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            vec!["id", "name", "score"]
+        );
+        assert!(users[0].is_primary_key);
+        assert_eq!(users[1].data_type, "TEXT");
+        let orders = columns.get("orders").expect("orders 列目录应存在");
+        assert_eq!(
+            orders.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            vec!["order_id", "user_id", "amount"]
+        );
+        assert!(orders[0].is_primary_key);
 
         let _ = std::fs::remove_file(&db_path);
     }

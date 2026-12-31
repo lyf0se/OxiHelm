@@ -21,7 +21,7 @@ use crate::diagnostics::SLOW_QUERY_THRESHOLD_SECS;
 /// 默认建连与查询超时时间。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 单次查询最大预览行数。
-const MAX_PREVIEW_ROWS: usize = 500;
+const MAX_PREVIEW_ROWS: usize = 2000;
 /// 对象树自动展开表信息的非系统库数量上限。
 const MAX_SCHEMA_DBS: usize = 10;
 
@@ -873,6 +873,65 @@ mod tests {
         assert_eq!(res.rows.len(), 2);
         assert!(res.message.contains("150000 行"));
         assert!(res.message.contains("2.00 MB"));
+    }
+
+    #[tokio::test]
+    async fn test_clickhouse_list_active_sessions_exposes_query_id() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let _ = stream.read(&mut buf).await.unwrap_or(0);
+            let payload = r#"{
+              "meta": [
+                {"name": "query_id", "type": "String"},
+                {"name": "user", "type": "String"},
+                {"name": "address", "type": "String"},
+                {"name": "current_database", "type": "String"},
+                {"name": "elapsed", "type": "Float64"},
+                {"name": "query", "type": "String"}
+              ],
+              "data": [["oxihelm_9f8e7d6c", "default", "127.0.0.1:54321", "analytics", 12.4, "SELECT sleep(30)"]],
+              "rows": 1
+            }"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                payload.len(),
+                payload
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        });
+
+        let conn = ConnectionSummary {
+            id: "ch-sessions-test".to_string(),
+            name: "local_ch".to_string(),
+            kind: ConnectionKind::Clickhouse,
+            env: EnvironmentTag::Dev,
+            host: "127.0.0.1".to_string(),
+            port,
+            username: Some("default".to_string()),
+            database: Some("analytics".to_string()),
+            color: None,
+            notes: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
+            has_secret: false,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: Some(DbSslMode::Disabled),
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        };
+
+        let res = list_active_sessions(&conn, None, None).await.unwrap();
+        assert_eq!(res.engine, "clickhouse");
+        assert_eq!(res.sessions.len(), 1);
+        assert_eq!(res.sessions[0].session_id, "oxihelm_9f8e7d6c");
+        assert_eq!(res.sessions[0].query.as_deref(), Some("SELECT sleep(30)"));
+        assert!(res.sessions[0].is_slow);
+        server.await.unwrap();
     }
 
     #[tokio::test]

@@ -25,7 +25,7 @@ use uuid::Uuid;
 /// 默认建连与查询超时时间。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 单次查询最大预览行数。
-const MAX_PREVIEW_ROWS: usize = 500;
+const MAX_PREVIEW_ROWS: usize = 2000;
 /// JavaScript `Number.MAX_SAFE_INTEGER`（2^53 - 1），超出范围的 64 位整数保留字符串避免前端丢精度。
 const MAX_JS_SAFE_INT: i64 = 9_007_199_254_740_991;
 

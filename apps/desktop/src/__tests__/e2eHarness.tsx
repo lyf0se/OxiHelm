@@ -165,6 +165,7 @@ export const mocks = {
   dbListDatabaseTables: vi.fn(),
   dbListDatabaseObjects: vi.fn(),
   dbTableStructure: vi.fn(),
+  dbTableColumnsBulk: vi.fn(),
   dbExecuteQuery: vi.fn(),
   httpSendRequest: vi.fn(),
   sshExecCommand: vi.fn(),
@@ -336,6 +337,7 @@ export const bridgeMock = {
     dbListDatabaseTables: mocks.dbListDatabaseTables,
     dbListDatabaseObjects: mocks.dbListDatabaseObjects,
     dbTableStructure: mocks.dbTableStructure,
+    dbTableColumnsBulk: mocks.dbTableColumnsBulk,
     dbExecuteQuery: mocks.dbExecuteQuery,
     dbCancelQuery: vi.fn(async () => true),
     dbExecuteBatchTx: vi.fn(async (input: { statements: string[] }) => ({
@@ -795,40 +797,45 @@ export function resetE2EState() {
     tables: await mocks.dbListDatabaseTables(connectionId, database),
     objects: [],
   }));
+  const defaultUsersColumns = [
+    {
+      name: "id",
+      dataType: "INTEGER",
+      nullable: false,
+      isPrimaryKey: true,
+      defaultValue: null,
+      extra: "PRIMARY KEY",
+      comment: "主键",
+    },
+    {
+      name: "name",
+      dataType: "TEXT",
+      nullable: false,
+      isPrimaryKey: false,
+      defaultValue: null,
+      extra: null,
+      comment: "用户名",
+    },
+    {
+      name: "bio",
+      dataType: "TEXT",
+      nullable: true,
+      isPrimaryKey: false,
+      defaultValue: null,
+      extra: null,
+      comment: null,
+    },
+  ];
   mocks.dbTableStructure.mockResolvedValue({
     database: "main",
     table: "users",
-    columns: [
-      {
-        name: "id",
-        dataType: "INTEGER",
-        nullable: false,
-        isPrimaryKey: true,
-        defaultValue: null,
-        extra: "PRIMARY KEY",
-        comment: "主键",
-      },
-      {
-        name: "name",
-        dataType: "TEXT",
-        nullable: false,
-        isPrimaryKey: false,
-        defaultValue: null,
-        extra: null,
-        comment: "用户名",
-      },
-      {
-        name: "bio",
-        dataType: "TEXT",
-        nullable: true,
-        isPrimaryKey: false,
-        defaultValue: null,
-        extra: null,
-        comment: null,
-      },
-    ],
+    columns: defaultUsersColumns,
     ddl: "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, bio TEXT);",
   });
+  mocks.dbTableColumnsBulk.mockImplementation(async (_connectionId, database) => ({
+    database,
+    columnsByTable: { users: defaultUsersColumns },
+  }));
   mocks.dbExecuteQuery.mockResolvedValue({
     columns: ["id", "name", "bio"],
     rows: [
