@@ -15,6 +15,8 @@ use std::collections::VecDeque;
 
 use serde_json::Value as JsonValue;
 
+use crate::sqlserver_lex::{tokenize, Tok, TokKind};
+
 /// 单次查询最大预览行数。
 pub(crate) const MAX_PREVIEW_ROWS: usize = 2000;
 
@@ -74,155 +76,6 @@ pub(crate) enum StmtKind {
     Write,
     /// SET / DECLARE / PRINT / 事务控制等无结果集且行数不代表数据变更的语句。
     NoCount,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum TokKind {
-    /// 关键字/标识符（统一大写存储；`@x` / `#t` / `$action` 保留前缀）。
-    Word(String),
-    Semicolon,
-    /// 字符串、引号标识符、方括号标识符、括号、运算符等非单词 token（保留原文）。
-    Other(String),
-}
-
-#[derive(Debug, Clone)]
-struct Tok {
-    kind: TokKind,
-    /// 该 token 所在括号深度（`(` 与 `)` 记为外层深度）。
-    depth: usize,
-}
-
-fn is_word_start(ch: char) -> bool {
-    ch.is_ascii_alphabetic() || matches!(ch, '_' | '@' | '#' | '$')
-}
-
-fn is_word_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || matches!(ch, '_' | '@' | '#' | '$')
-}
-
-fn skip_quoted(chars: &[char], start: usize, quote: char) -> usize {
-    let mut i = start + 1;
-    while i < chars.len() {
-        if chars[i] == quote {
-            if chars.get(i + 1) == Some(&quote) {
-                i += 2;
-                continue;
-            }
-            return i + 1;
-        }
-        i += 1;
-    }
-    i
-}
-
-fn skip_bracket_ident(chars: &[char], start: usize) -> usize {
-    let mut i = start + 1;
-    while i < chars.len() {
-        if chars[i] == ']' {
-            if chars.get(i + 1) == Some(&']') {
-                i += 2;
-                continue;
-            }
-            return i + 1;
-        }
-        i += 1;
-    }
-    i
-}
-
-fn skip_block_comment(chars: &[char], start: usize) -> usize {
-    let mut depth = 1usize;
-    let mut i = start + 2;
-    while i < chars.len() && depth > 0 {
-        if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
-            depth += 1;
-            i += 2;
-        } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
-            depth -= 1;
-            i += 2;
-        } else {
-            i += 1;
-        }
-    }
-    i
-}
-
-/// 词法切分 T-SQL：跳过空白 / 行注释 / 嵌套块注释，字符串与引号标识符整体成 token。
-fn tokenize(sql: &str) -> Vec<Tok> {
-    let chars: Vec<char> = sql.chars().collect();
-    let len = chars.len();
-    let mut toks = Vec::new();
-    let mut depth = 0usize;
-    let mut i = 0usize;
-    while i < len {
-        let ch = chars[i];
-        let next = chars.get(i + 1).copied();
-        if ch.is_whitespace() {
-            i += 1;
-        } else if ch == '-' && next == Some('-') {
-            i += 2;
-            while i < len && chars[i] != '\n' {
-                i += 1;
-            }
-        } else if ch == '/' && next == Some('*') {
-            i = skip_block_comment(&chars, i);
-        } else if ch == '\'' || ch == '"' {
-            let end = skip_quoted(&chars, i, ch).min(len);
-            toks.push(Tok {
-                kind: TokKind::Other(chars[i..end].iter().collect()),
-                depth,
-            });
-            i = end;
-        } else if ch == '[' {
-            let end = skip_bracket_ident(&chars, i).min(len);
-            toks.push(Tok {
-                kind: TokKind::Other(chars[i..end].iter().collect()),
-                depth,
-            });
-            i = end;
-        } else if ch == ';' {
-            toks.push(Tok {
-                kind: TokKind::Semicolon,
-                depth,
-            });
-            i += 1;
-        } else if ch == '(' {
-            toks.push(Tok {
-                kind: TokKind::Other("(".into()),
-                depth,
-            });
-            depth += 1;
-            i += 1;
-        } else if ch == ')' {
-            depth = depth.saturating_sub(1);
-            toks.push(Tok {
-                kind: TokKind::Other(")".into()),
-                depth,
-            });
-            i += 1;
-        } else if is_word_start(ch) {
-            let start = i;
-            i += 1;
-            while i < len && is_word_char(chars[i]) {
-                i += 1;
-            }
-            let text: String = chars[start..i]
-                .iter()
-                .collect::<String>()
-                .to_ascii_uppercase();
-            toks.push(Tok {
-                kind: TokKind::Word(text),
-                depth,
-            });
-        } else {
-            toks.push(Tok {
-                kind: TokKind::Other(chars[i..i + 1].iter().collect()),
-                depth,
-            });
-            i += 1;
-        }
-    }
-    toks
 }
 
 /// `OUTPUT` 之后若为这些操作符/子句关键字，说明它是列名而非 DML 的 OUTPUT 子句。
@@ -294,6 +147,23 @@ enum Head {
     Other,
 }
 
+/// 动态控制流/权限语句自身的语句体（WHILE 循环体、ELSE 分支、GRANT 等）跳过区间：
+/// 这些语句是否执行取决于运行时，不能进入静态语句队列，否则会伪造精确 affected_rows。
+#[derive(Debug, Clone, Copy)]
+struct SkipBody {
+    seen_begin: bool,
+    depth: u32,
+}
+
+impl SkipBody {
+    fn new() -> Self {
+        Self {
+            seen_begin: false,
+            depth: 0,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct StmtScan {
     head: Head,
@@ -309,6 +179,7 @@ struct StmtScan {
     in_catch: bool,
     pending_begin: bool,
     pending_end: bool,
+    skip_body: Option<SkipBody>,
 }
 
 impl StmtScan {
@@ -357,6 +228,31 @@ pub(crate) fn statement_kinds(sql: &str) -> Vec<StmtKind> {
         if tok.depth != 0 {
             continue;
         }
+        // 处于 WHILE 循环体 / ELSE 分支 / GRANT 等跳过区间：只识别区间终点
+        if let Some(mut skip) = scan.skip_body {
+            match &tok.kind {
+                TokKind::Semicolon if !skip.seen_begin => {
+                    scan.skip_body = None;
+                    scan.reset_statement();
+                }
+                TokKind::Word(w) if w == "BEGIN" => {
+                    skip.seen_begin = true;
+                    skip.depth = skip.depth.saturating_add(1);
+                    scan.skip_body = Some(skip);
+                }
+                TokKind::Word(w) if w == "END" && skip.seen_begin => {
+                    skip.depth = skip.depth.saturating_sub(1);
+                    if skip.depth == 0 {
+                        scan.skip_body = None;
+                        scan.reset_statement();
+                    } else {
+                        scan.skip_body = Some(skip);
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
         match &tok.kind {
             TokKind::Semicolon => scan.reset_statement(),
             TokKind::Other(t) => {
@@ -367,6 +263,11 @@ pub(crate) fn statement_kinds(sql: &str) -> Vec<StmtKind> {
                 scan.at_start = false;
             }
             TokKind::Word(w) => {
+                // DDL 语句体内部的 INSERT/UPDATE/SELECT/ALTER 等关键字（如 CREATE OR ALTER VIEW、
+                // CREATE TRIGGER ... FOR INSERT）不是独立语句，忽略到分号/GO 为止
+                if scan.head == Head::Ddl && w != "GO" {
+                    continue;
+                }
                 // TRY / CATCH 分支边界（BEGIN TRY / END TRY / BEGIN CATCH / END CATCH）
                 if scan.pending_end && w == "CATCH" {
                     scan.in_catch = false;
@@ -481,16 +382,21 @@ pub(crate) fn statement_kinds(sql: &str) -> Vec<StmtKind> {
                         scan.start_new(Head::Ddl);
                         record_stmt(&mut out, &mut scan, StmtKind::Write);
                     }
+                    "GRANT" | "REVOKE" | "DENY" => {
+                        scan.start_new(Head::Other);
+                        record_stmt(&mut out, &mut scan, StmtKind::NoCount);
+                        scan.skip_body = Some(SkipBody::new());
+                    }
                     "SET" => {
                         if !matches!(scan.head, Head::Update | Head::Merge) {
                             scan.start_new(Head::Other);
                             record_stmt(&mut out, &mut scan, StmtKind::NoCount);
                         }
                     }
-                    "DECLARE" | "USE" | "GRANT" | "REVOKE" | "DENY" | "COMMIT" | "ROLLBACK"
-                    | "SAVE" | "PRINT" | "WAITFOR" | "BACKUP" | "RESTORE" | "CHECKPOINT"
-                    | "RECONFIGURE" | "KILL" | "SHUTDOWN" | "ENABLE" | "DISABLE" | "BULK"
-                    | "RAISERROR" | "THROW" | "RETURN" | "WRITETEXT" | "UPDATETEXT" => {
+                    "DECLARE" | "USE" | "COMMIT" | "ROLLBACK" | "SAVE" | "PRINT" | "WAITFOR"
+                    | "BACKUP" | "RESTORE" | "CHECKPOINT" | "RECONFIGURE" | "KILL" | "SHUTDOWN"
+                    | "ENABLE" | "DISABLE" | "BULK" | "RAISERROR" | "THROW" | "RETURN"
+                    | "WRITETEXT" | "UPDATETEXT" => {
                         scan.start_new(Head::Other);
                         record_stmt(&mut out, &mut scan, StmtKind::NoCount);
                     }
@@ -502,7 +408,12 @@ pub(crate) fn statement_kinds(sql: &str) -> Vec<StmtKind> {
                         scan.start_new(Head::Other);
                         scan.pending_end = true;
                     }
-                    "IF" | "ELSE" | "WHILE" | "TRY" | "CATCH" | "GOTO" | "GO" => {
+                    "ELSE" | "WHILE" => {
+                        // ELSE 分支与 WHILE 循环体是否执行取决于运行时，跳过不登记
+                        scan.start_new(Head::Other);
+                        scan.skip_body = Some(SkipBody::new());
+                    }
+                    "IF" | "TRY" | "CATCH" | "GOTO" | "GO" => {
                         scan.start_new(Head::Other);
                     }
                     _ => {
@@ -526,6 +437,7 @@ pub(crate) struct MssqlResultTracker {
     collector: MssqlResultCollector,
     affected_rows: u64,
     kinds: VecDeque<StmtKind>,
+    saw_result_since_done: bool,
 }
 
 impl MssqlResultTracker {
@@ -534,21 +446,37 @@ impl MssqlResultTracker {
             collector: MssqlResultCollector::default(),
             affected_rows: 0,
             kinds: statement_kinds(sql).into(),
+            saw_result_since_done: false,
         }
     }
 
     pub(crate) fn on_metadata(&mut self, columns: Vec<String>) {
         self.collector.start_result_set(columns);
+        self.saw_result_since_done = true;
     }
 
     pub(crate) fn on_row(&mut self, row: Vec<JsonValue>) {
         self.collector.push_row(row);
+        self.saw_result_since_done = true;
     }
 
     /// 处理 Done token 报告的行数：按语句类别只累计 Write / OutputDml，
     /// SELECT/SET/DECLARE 等语句的 Done 行数不计入受影响行数。
+    ///
+    /// 同时用「该 Done 之前是否收到过 Metadata/Row」校验观测类别与静态期望是否一致；
+    /// 动态控制流（IF/CATCH/循环）导致错位时宁可不计数，也不伪造精确 affected_rows。
     pub(crate) fn on_rows_affected(&mut self, rows: u64) {
-        if let Some(StmtKind::Write | StmtKind::OutputDml) = self.kinds.pop_front() {
+        let produced_result = self.saw_result_since_done;
+        self.saw_result_since_done = false;
+        let Some(kind) = self.kinds.front().copied() else {
+            return;
+        };
+        let expects_result = matches!(kind, StmtKind::RowQuery | StmtKind::OutputDml);
+        if expects_result != produced_result {
+            return;
+        }
+        self.kinds.pop_front();
+        if matches!(kind, StmtKind::Write | StmtKind::OutputDml) {
             self.affected_rows = self.affected_rows.saturating_add(rows);
         }
     }

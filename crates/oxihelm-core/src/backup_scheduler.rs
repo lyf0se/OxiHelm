@@ -273,6 +273,39 @@ impl OxiHelmCore {
         self.write_backup_store(&fresh)
     }
 
+    /// 状态写回失败（如 sealed_configs 被阻断/不可写）时的进程内指数退避兜底：
+    /// 返回 `(下次允许重试时刻, 连续失败次数)`，防止真实 ticker 每分钟热重试或重复生成备份。
+    fn backup_cooldown_active(&self, job_id: &str) -> bool {
+        self.backup_failure_cooldowns
+            .lock()
+            .map(|map| {
+                map.get(job_id)
+                    .is_some_and(|(until, _)| std::time::Instant::now() < *until)
+            })
+            .unwrap_or(false)
+    }
+
+    fn mark_backup_failure(&self, job_id: &str) {
+        if let Ok(mut map) = self.backup_failure_cooldowns.lock() {
+            let count = map
+                .get(job_id)
+                .map(|(_, count)| count.saturating_add(1))
+                .unwrap_or(1);
+            let exp = count.saturating_sub(1).min(8);
+            let secs = BACKUP_FAILURE_BACKOFF_BASE_SECS
+                .saturating_mul(1i64 << exp)
+                .min(BACKUP_FAILURE_BACKOFF_MAX_SECS);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(secs as u64);
+            map.insert(job_id.to_string(), (until, count));
+        }
+    }
+
+    fn clear_backup_failure(&self, job_id: &str) {
+        if let Ok(mut map) = self.backup_failure_cooldowns.lock() {
+            map.remove(job_id);
+        }
+    }
+
     /// 校验目标连接存在且其引擎支持 SQL 转储 / 导入。
     fn ensure_backup_connection_supported(&self, connection_id: &str) -> OxiResult<()> {
         let guard = self
@@ -471,7 +504,12 @@ impl OxiHelmCore {
     }
 
     pub async fn run_due_backup_jobs(&self) -> OxiResult<usize> {
-        let jobs = self.list_backup_jobs()?;
+        // 保险库处于锁定 / 未初始化属于正常状态：安静跳过，不当作调度故障上报
+        let jobs = match self.list_backup_jobs() {
+            Ok(jobs) => jobs,
+            Err(OxiError::VaultLocked | OxiError::VaultNotInitialized) => return Ok(0),
+            Err(err) => return Err(err),
+        };
         let now = Utc::now();
         let due: Vec<String> = jobs
             .into_iter()
@@ -486,11 +524,20 @@ impl OxiHelmCore {
         let mut count = 0usize;
         let mut first_error: Option<OxiError> = None;
         for id in due {
+            if self.backup_cooldown_active(&id) {
+                continue;
+            }
             match self.run_backup_job_now(&id).await {
-                Ok(_) => count += 1,
+                Ok(_) => {
+                    self.clear_backup_failure(&id);
+                    count += 1;
+                }
+                // 处理途中保险库被锁定：安静停止剩余任务，不当作故障
+                Err(OxiError::VaultLocked | OxiError::VaultNotInitialized) => return Ok(count),
                 Err(err) => {
-                    // 失败（含状态落盘失败）不再被静默吞掉：返回错误；next_run_at 已按指数退避持久化，
-                    // 调度器下一 tick 与重启后都不会热重试该任务
+                    // 失败（含状态落盘失败）不再被静默吞掉：返回错误；next_run_at 成功写入时按指数退避
+                    // 持久化，写回失败时由进程内冷却兜底，避免下一 tick 热重试或重复生成备份
+                    self.mark_backup_failure(&id);
                     if first_error.is_none() {
                         first_error = Some(err);
                     }

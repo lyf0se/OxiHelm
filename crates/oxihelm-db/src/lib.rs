@@ -44,6 +44,7 @@ pub mod sql_split;
 pub mod sql_stream_splitter;
 pub mod sqlite;
 pub mod sqlserver;
+pub(crate) mod sqlserver_lex;
 pub(crate) mod sqlserver_result;
 #[cfg(test)]
 #[path = "tests/sqlserver_result_tests.rs"]

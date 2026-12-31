@@ -972,8 +972,6 @@ dependencies = [
  "encoding_rs",
  "enumflags2",
  "futures-util",
- "num-traits",
- "once_cell",
  "pin-project-lite",
  "pretty-hex",
  "rust_decimal",

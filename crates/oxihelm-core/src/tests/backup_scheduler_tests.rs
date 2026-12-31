@@ -138,7 +138,8 @@ async fn due_job_precheck_failure_marks_error_and_is_not_hot_retried() {
     let mut store = core.read_backup_store().unwrap();
     store.jobs[0].next_run_at = (Utc::now() - Duration::minutes(5)).to_rfc3339();
     core.write_backup_store(&store).unwrap();
-    assert!(core.run_due_backup_jobs().await.is_err());
+    // 直接执行该任务（绕过调度器内存冷却）以验证持久化退避翻倍
+    assert!(core.run_backup_job_now(&job.id).await.is_err());
     let twice = core
         .list_backup_jobs()
         .unwrap()
@@ -168,5 +169,130 @@ async fn due_job_precheck_failure_marks_error_and_is_not_hot_retried() {
         after_restart.next_run_at
     );
     assert_eq!(restarted.run_due_backup_jobs().await.unwrap(), 0);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+async fn setup_sqlite_backup_core(
+    dir: &std::path::Path,
+    password: &str,
+) -> (OxiHelmCore, oxihelm_types::DbBackupJob) {
+    use oxihelm_types::{
+        ConnectionKind, DbQueryInput, EnvironmentTag, SaveConnectionInput, SaveDbBackupJobInput,
+    };
+    let core = OxiHelmCore::open_at(dir).unwrap();
+    core.vault_initialize(password).unwrap();
+    let conn = core
+        .save_connection(SaveConnectionInput {
+            id: None,
+            name: "调度源".to_string(),
+            kind: ConnectionKind::Sqlite,
+            env: EnvironmentTag::Dev,
+            host: dir.join("src.sqlite").to_string_lossy().into_owned(),
+            port: 0,
+            username: None,
+            database: None,
+            color: None,
+            notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
+            secret_payload: None,
+        })
+        .unwrap();
+    core.db_execute_query(DbQueryInput {
+        connection_id: conn.id.clone(),
+        database: None,
+        sql: "CREATE TABLE note (id INTEGER PRIMARY KEY, body TEXT); INSERT INTO note (body) VALUES ('x');".to_string(),
+        confirmed: true,
+        confirm_phrase: None,
+    })
+    .await
+    .unwrap();
+    let job = core
+        .save_backup_job(SaveDbBackupJobInput {
+            id: None,
+            name: "调度任务".to_string(),
+            connection_id: conn.id,
+            database: "main".to_string(),
+            interval_hours: 1,
+            output_dir: dir.join("out").to_string_lossy().into_owned(),
+            retention_count: 3,
+            enabled: true,
+        })
+        .unwrap();
+    let mut store = core.read_backup_store().unwrap();
+    store.jobs[0].next_run_at = (Utc::now() - Duration::minutes(5)).to_rfc3339();
+    core.write_backup_store(&store).unwrap();
+    (core, job)
+}
+
+#[tokio::test]
+async fn locked_or_uninitialized_vault_skips_quietly_and_resumes_after_unlock() {
+    let dir = std::env::temp_dir().join(format!("oxihelm_due_lock_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    // 未初始化：正常状态，安静返回 Ok(0) 而非调度故障
+    let uninitialized = OxiHelmCore::open_at(&dir).unwrap();
+    assert_eq!(uninitialized.run_due_backup_jobs().await.unwrap(), 0);
+    drop(uninitialized);
+
+    let password = "Lock#2026pass";
+    let (core, _job) = setup_sqlite_backup_core(&dir, password).await;
+    // 锁库：安静返回 Ok(0)，不产生错误/告警
+    core.vault_lock().unwrap();
+    assert_eq!(core.run_due_backup_jobs().await.unwrap(), 0);
+    // 解锁后继续调度：到点任务正常执行并记录成功
+    core.vault_unlock(password).unwrap();
+    assert_eq!(core.run_due_backup_jobs().await.unwrap(), 1);
+    let jobs = core.list_backup_jobs().unwrap();
+    assert_eq!(jobs[0].last_status, "ok");
+    assert_eq!(jobs[0].recent_runs.len(), 1);
+    assert!(jobs[0].recent_runs[0].success);
+    core.vault_lock().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn state_write_failure_uses_memory_cooldown_and_prevents_duplicate_backups() {
+    let dir = std::env::temp_dir().join(format!("oxihelm_due_writefail_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let (core, job) = setup_sqlite_backup_core(&dir, "WriteFail#2026").await;
+    // SQLite 触发器阻断 sealed_configs 写回（模拟状态落盘失败）
+    let blocker = rusqlite::Connection::open(dir.join("oxihelm_vault.db")).unwrap();
+    blocker
+        .execute_batch(
+            "CREATE TRIGGER block_sealed_update BEFORE UPDATE ON sealed_configs
+             BEGIN SELECT RAISE(ABORT, 'blocked'); END;
+             CREATE TRIGGER block_sealed_insert BEFORE INSERT ON sealed_configs
+             BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
+        )
+        .unwrap();
+
+    // 转储成功但状态写回失败：必须返回错误，且已生成 1 份备份
+    assert!(core.run_due_backup_jobs().await.is_err());
+    let job_dir = std::path::PathBuf::from(&job.output_dir).join(backup_job_dir_name(&job.id));
+    let count_sql = || {
+        fs::read_dir(&job_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("sql"))
+            .count()
+    };
+    assert_eq!(count_sql(), 1);
+    let jobs = core.list_backup_jobs().unwrap();
+    assert_eq!(
+        jobs[0].last_status, "never",
+        "状态未能写回，next_run_at 仍过期"
+    );
+
+    // 写回失败时由进程内冷却兜底：下一次立即调度必须跳过，避免热重试与重复生成备份
+    assert_eq!(core.run_due_backup_jobs().await.unwrap(), 0);
+    assert_eq!(count_sql(), 1, "冷却期内不得重复生成备份文件");
+    drop(blocker);
+    core.vault_lock().unwrap();
     let _ = fs::remove_dir_all(&dir);
 }

@@ -348,3 +348,106 @@ fn export_metadata_boundary_rejects_second_result_set_after_columns_emitted() {
         MssqlExportMetadataAction::RejectMultiResult
     );
 }
+
+#[test]
+fn tracker_handles_ddl_compound_keywords_privileges_and_dynamic_control_flow() {
+    use StmtKind::*;
+    // CREATE OR ALTER VIEW / CREATE TRIGGER FOR INSERT 等 DDL 复合关键字只登记一条 Write
+    assert_eq!(
+        statement_kinds("CREATE OR ALTER VIEW v AS SELECT 1; SELECT 2"),
+        vec![Write, RowQuery]
+    );
+    assert_eq!(
+        statement_kinds("CREATE TRIGGER tr ON t AFTER INSERT, UPDATE AS SELECT 1; SELECT 2"),
+        vec![Write, RowQuery]
+    );
+    // 权限语句内部的 INSERT/SELECT 关键字不是独立写入/查询
+    assert_eq!(
+        statement_kinds("GRANT INSERT ON t TO u; SELECT 1"),
+        vec![NoCount, RowQuery]
+    );
+    assert_eq!(
+        statement_kinds("GRANT SELECT ON t TO u; REVOKE UPDATE ON t FROM u; SELECT 1"),
+        vec![NoCount, NoCount, RowQuery]
+    );
+    // IF/ELSE：ELSE 分支不登记；WHILE 循环体不登记
+    assert_eq!(
+        statement_kinds(
+            "IF 1=1 SELECT 1 ELSE SELECT 2; INSERT INTO t OUTPUT inserted.id VALUES (1)"
+        ),
+        vec![RowQuery, OutputDml]
+    );
+    assert_eq!(
+        statement_kinds("WHILE 1=0 INSERT INTO t VALUES (1); SELECT * FROM t"),
+        vec![RowQuery]
+    );
+
+    // CREATE OR ALTER VIEW ...; SELECT 2：DDL Done(0) 计入 0，SELECT 的 Done 行数忽略 → affected=0
+    let (_, rows, affected) = run_tracker(
+        "CREATE OR ALTER VIEW v AS SELECT 1; SELECT 2",
+        &[
+            Event::Done(0),
+            Event::Meta(&["v"]),
+            Event::Row(vec![json!(2)]),
+            Event::Done(1),
+        ],
+    );
+    assert_eq!(affected, 0);
+    assert_eq!(rows, vec![vec![json!(2)]]);
+
+    // IF/ELSE 分支后的 INSERT ... OUTPUT：分支不污染队列，OUTPUT 写入准确计 1
+    let (_, rows, affected) = run_tracker(
+        "IF 1=1 SELECT 1 ELSE SELECT 2; INSERT INTO t OUTPUT inserted.id VALUES (1)",
+        &[
+            Event::Meta(&["a"]),
+            Event::Row(vec![json!(1)]),
+            Event::Done(1),
+            Event::Meta(&["id"]),
+            Event::Row(vec![json!(7)]),
+            Event::Done(1),
+        ],
+    );
+    assert_eq!(affected, 1);
+    assert_eq!(rows, vec![vec![json!(7)]]);
+
+    // GRANT ...; SELECT 1：权限词 INSERT 不被误登记为写入 → affected=0
+    let (_, rows, affected) = run_tracker(
+        "GRANT INSERT ON t TO u; SELECT 1",
+        &[
+            Event::Done(0),
+            Event::Meta(&["x"]),
+            Event::Row(vec![json!(1)]),
+            Event::Done(1),
+        ],
+    );
+    assert_eq!(affected, 0);
+    assert_eq!(rows.len(), 1);
+
+    // WHILE 1=0 INSERT ...; SELECT * FROM t：未执行分支不进入队列 → affected=0 且保留查询行
+    let (_, rows, affected) = run_tracker(
+        "WHILE 1=0 INSERT INTO t VALUES (1); SELECT * FROM t",
+        &[
+            Event::Meta(&["id"]),
+            Event::Row(vec![json!(1)]),
+            Event::Done(1),
+            Event::Meta(&["id"]),
+            Event::Row(vec![json!(2)]),
+            Event::Done(1),
+        ],
+    );
+    assert_eq!(affected, 0);
+    assert_eq!(rows, vec![vec![json!(2)]]);
+
+    // 动态路径导致观测类别与静态期望不一致时不得伪造受影响行数（循环体真实执行写入时保守返回 0）
+    let (_, rows, affected) = run_tracker(
+        "WHILE 1=1 INSERT INTO t VALUES (1); SELECT * FROM t",
+        &[
+            Event::Done(1),
+            Event::Meta(&["id"]),
+            Event::Row(vec![json!(1)]),
+            Event::Done(1),
+        ],
+    );
+    assert_eq!(affected, 0, "动态循环真实执行时不得合成错误 affected_rows");
+    assert_eq!(rows, vec![vec![json!(1)]]);
+}

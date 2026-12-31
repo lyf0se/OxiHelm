@@ -21,11 +21,13 @@
 ## 清单与测试
 
 - `Cargo.toml` 精简为 OxiHelm 实际使用且本地可离线解析的特性/依赖（`tds73`、`native-tls`、`chrono`、
-  `rust_decimal`、`sql-browser-tokio`），上游测试文件保留在 `tests/`（依赖真实 SQL Server 与额外测试依赖，
-  默认 `autotests = false` 不自动编译）。
-- 补丁回归测试（离线可跑，**77 passed**）：
+  `rust_decimal`、`sql-browser-tokio`）；上游集成测试（依赖真实 SQL Server 与 `names`/`runtimes-macro` 等
+  额外依赖）及其 `[[test]]` 声明与 `tests/` 目录未随精简副本保留，只保留可离线运行的补丁单测
+  （`autotests = false`，无额外测试目标）。
+- 补丁回归测试与编译检查（离线可跑，**77 passed**，无告警）：
 
   ```bash
+  cargo test --manifest-path vendor/tiberius/Cargo.toml --offline --no-run
   cargo test --manifest-path vendor/tiberius/Cargo.toml --lib --offline
   ```
 

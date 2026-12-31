@@ -107,6 +107,8 @@ pub struct OxiHelmCore {
     software_installer: SoftwareInstallManager,
     web_monitor: WebMonitorManager,
     tunnel_manager: TunnelManager,
+    /// 备份调度状态写回失败时的进程内指数退避（仅兜底，主退避持久化在任务 next_run_at）。
+    backup_failure_cooldowns: Mutex<HashMap<String, (std::time::Instant, u32)>>,
 }
 
 impl OxiHelmCore {
@@ -132,6 +134,7 @@ impl OxiHelmCore {
             software_installer: SoftwareInstallManager::new(),
             web_monitor: WebMonitorManager::new(dir_buf.clone()),
             tunnel_manager: TunnelManager::new(dir_buf),
+            backup_failure_cooldowns: Mutex::new(HashMap::new()),
         })
     }
 

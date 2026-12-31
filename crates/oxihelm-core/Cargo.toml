@@ -26,3 +26,4 @@ serde_json.workspace = true
 [dev-dependencies]
 russh.workspace = true
 reqwest.workspace = true
+rusqlite.workspace = true

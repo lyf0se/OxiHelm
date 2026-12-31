@@ -18,28 +18,9 @@ readme = "README.md"
 keywords = ["tds", "mssql", "sql"]
 license = "MIT/Apache-2.0"
 repository = "https://github.com/prisma/tiberius"
-# 上游集成测试（tests/*.rs）依赖真实 SQL Server 与额外测试依赖，默认不自动发现；
-# 补丁回归测试位于 src/tds/stream/query.rs（cargo test --lib）。
+# 仅保留可离线运行的补丁单测（src/tds/stream/query.rs oxihelm_patch_tests）；
+# 上游集成测试依赖真实 SQL Server 与额外测试依赖，未随精简副本保留。
 autotests = false
-
-[[test]]
-name = "query"
-path = "tests/query.rs"
-
-[[test]]
-name = "named-instance-async"
-path = "tests/named-instance-async.rs"
-required-features = ["sql-browser-async-std"]
-
-[[test]]
-name = "named-instance-tokio"
-path = "tests/named-instance-tokio.rs"
-required-features = ["sql-browser-tokio"]
-
-[[test]]
-name = "named-instance-smol"
-path = "tests/named-instance-smol.rs"
-required-features = ["sql-browser-smol"]
 
 [dependencies]
 async-trait = "0.1"
@@ -50,8 +31,6 @@ connection-string = "0.2"
 encoding_rs = "0.8"
 enumflags2 = "0.7"
 futures-util = { version = "0.3", default-features = false, features = ["io", "sink"] }
-num-traits = "0.2"
-once_cell = "1.3"
 pin-project-lite = "0.2"
 pretty-hex = "0.3"
 thiserror = "1.0"
@@ -76,7 +55,8 @@ rust_decimal = ["dep:rust_decimal"]
 tokio = ["dep:tokio"]
 tokio-util = ["dep:tokio-util"]
 sql-browser-tokio = ["tokio", "tokio-util"]
-# 以下特性对应的可选依赖已从本精简副本中裁剪（OxiHelm 不使用）；保留空特性名以兼容上游测试目标声明。
+# 以下特性对应的可选依赖已从本精简副本中裁剪（OxiHelm 不使用）；保留空特性名以抑制 cfg 告警。
+docs = []
 sql-browser-async-std = []
 sql-browser-smol = []
 bigdecimal = []
