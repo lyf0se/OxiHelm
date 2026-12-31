@@ -37,13 +37,38 @@ export function buildKillSessionPreviewSql(
   return queryOnly ? `KILL QUERY ${cleaned}` : `KILL ${cleaned}`;
 }
 
-/** 判断某条会话是否处于非空闲的活跃执行态。 */
+/** 判断某条会话是否属于数据库常驻系统后台进程（如 PG autovacuum / checkpointer / MySQL Daemon）。 */
+export function isSystemBackgroundSession(session: DbActiveSession): boolean {
+  const cmd = session.command.trim().toLowerCase();
+  if (
+    cmd === "daemon" ||
+    cmd === "binlog dump" ||
+    cmd === "binlog dump gtid" ||
+    cmd === "autovacuum launcher" ||
+    cmd === "checkpointer" ||
+    cmd === "background writer" ||
+    cmd === "walwriter" ||
+    cmd === "walreceiver" ||
+    cmd === "walsender" ||
+    cmd === "archiver" ||
+    cmd === "syslogger" ||
+    cmd === "startup" ||
+    cmd === "io worker" ||
+    cmd === "logical replication launcher" ||
+    cmd === "slotsync worker"
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** 判断某条会话是否处于非空闲的用户活跃执行态。 */
 export function isSessionActive(session: DbActiveSession): boolean {
   const cmd = session.command.trim().toLowerCase();
   const state = session.state.trim().toLowerCase();
-  if (cmd === "sleep" || cmd === "daemon" || cmd === "binlog dump") return false;
+  if (cmd === "sleep" || isSystemBackgroundSession(session)) return false;
   if (state === "idle" || state.startsWith("idle ")) return false;
-  if (cmd === "client backend" && state === "") return false;
+  if (cmd === "client backend" && !state.startsWith("active")) return false;
   return true;
 }
 
@@ -88,8 +113,8 @@ export function filterAndSortSessions(
       if (!Number.isNaN(na) && !Number.isNaN(nb)) return na - nb;
       return a.sessionId.localeCompare(b.sessionId);
     }
-    const aActive = isSessionActive(a) ? 1 : 0;
-    const bActive = isSessionActive(b) ? 1 : 0;
+    const aActive = isSessionActive(a) ? 2 : isSystemBackgroundSession(a) ? 0 : 1;
+    const bActive = isSessionActive(b) ? 2 : isSystemBackgroundSession(b) ? 0 : 1;
     if (aActive !== bActive) return bActive - aActive;
     return b.durationSecs - a.durationSecs;
   });

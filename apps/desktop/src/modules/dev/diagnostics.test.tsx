@@ -287,6 +287,50 @@ describe("M2.4 查询性能诊断（EXPLAIN 可视化 + AI 索引建议 + 活跃
     });
     expect(slowFiltered.map((s) => s.sessionId)).toEqual(["101"]);
 
+    // PG 常驻后台进程（如 autovacuum launcher）不应被误判为慢查询或排在用户查询前
+    const pgSessions: DbActiveSession[] = [
+      {
+        sessionId: "20",
+        user: "",
+        host: "local",
+        database: null,
+        command: "autovacuum launcher",
+        state: " (Activity:AutovacuumMain)",
+        durationSecs: 86400,
+        query: null,
+        isCurrent: false,
+        isSlow: false,
+      },
+      {
+        sessionId: "55",
+        user: "postgres",
+        host: "127.0.0.1:54321",
+        database: "postgres",
+        command: "client backend",
+        state: "active",
+        durationSecs: 3,
+        query: "SELECT 1",
+        isCurrent: false,
+        isSlow: false,
+      },
+    ];
+    const sortedPg = filterAndSortSessions(pgSessions, {
+      keyword: "",
+      slowOnly: false,
+      hideIdle: false,
+      slowThresholdSecs: 5,
+      sortBy: "duration",
+    });
+    expect(sortedPg.map((s) => s.sessionId)).toEqual(["55", "20"]);
+    const slowPg = filterAndSortSessions(pgSessions, {
+      keyword: "",
+      slowOnly: true,
+      hideIdle: false,
+      slowThresholdSecs: 5,
+      sortBy: "duration",
+    });
+    expect(slowPg).toHaveLength(0);
+
     // 2. 组件交互 + 风控闭环校验
     vi.spyOn(oxiBridge, "dbListSessions").mockResolvedValue({
       engine: "mysql",

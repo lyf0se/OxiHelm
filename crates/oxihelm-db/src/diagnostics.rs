@@ -1387,7 +1387,11 @@ pub async fn list_active_sessions(
                 query, \
                 (pid = pg_backend_pid()) AS is_current \
                 FROM pg_stat_activity \
-                ORDER BY CASE WHEN state = 'active' THEN 0 ELSE 1 END, duration_secs DESC \
+                ORDER BY CASE \
+                    WHEN backend_type = 'client backend' AND state = 'active' THEN 0 \
+                    WHEN backend_type = 'client backend' THEN 1 \
+                    ELSE 2 \
+                END, duration_secs DESC \
                 LIMIT 200";
             let res = crate::postgres::execute_query(conn_info, secret, database, sql).await?;
             let mut sessions = Vec::with_capacity(res.rows.len());
@@ -1418,7 +1422,8 @@ pub async fn list_active_sessions(
                     Some(q_raw)
                 };
                 let is_current = row.get(8).and_then(|v| v.as_bool()).unwrap_or(false);
-                let is_active = state.to_lowercase().starts_with("active");
+                let is_client = command.eq_ignore_ascii_case("client backend");
+                let is_active = is_client && state.to_lowercase().starts_with("active");
                 let is_slow =
                     is_active && !is_current && duration_secs >= SLOW_QUERY_THRESHOLD_SECS;
 
