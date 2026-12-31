@@ -21,11 +21,12 @@ use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
 use crate::diagnostics::SLOW_QUERY_THRESHOLD_SECS;
+use crate::sqlserver_result::{
+    batch_returns_rows, normalize_mssql_columns, MssqlResultCollector, MAX_PREVIEW_ROWS,
+};
 pub(crate) type MssqlClient = Client<Compat<TcpStream>>;
 /// 默认建连超时时间。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// 单次查询最大预览行数。
-const MAX_PREVIEW_ROWS: usize = 2000;
 /// 对象树自动展开表信息的非系统库数量上限。
 const MAX_SCHEMA_DBS: usize = 8;
 /// JavaScript 安全整数上限。
@@ -704,57 +705,48 @@ pub async fn execute_query_cancellable(
         crate::query_cancel::QueryCancelGuard::none()
     };
 
-    let mut stream = client
-        .simple_query(trimmed)
-        .await
-        .map_err(|e| OxiError::Execution(format!("SQL Server 执行失败: {e}")))?;
-
-    let mut columns: Vec<String> = Vec::new();
-    let mut rows: Vec<Vec<JsonValue>> = Vec::new();
-    let mut truncated = false;
-
-    while let Some(item) = stream
-        .try_next()
-        .await
-        .map_err(|e| OxiError::Execution(format!("读取 SQL Server 结果集失败: {e}")))?
-    {
-        match item {
-            QueryItem::Metadata(meta) => {
-                if columns.is_empty() {
-                    columns = meta
+    let mut collector = MssqlResultCollector::default();
+    let mut affected_rows: u64 = 0;
+    if batch_returns_rows(trimmed) {
+        let mut stream = client
+            .simple_query(trimmed)
+            .await
+            .map_err(|e| OxiError::Execution(format!("SQL Server 执行失败: {e}")))?;
+        while let Some(item) = stream
+            .try_next()
+            .await
+            .map_err(|e| OxiError::Execution(format!("读取 SQL Server 结果集失败: {e}")))?
+        {
+            match item {
+                QueryItem::Metadata(meta) => {
+                    let raw: Vec<String> = meta
                         .columns()
                         .iter()
-                        .enumerate()
-                        .map(|(i, c)| {
-                            let n = c.name();
-                            if n.is_empty() {
-                                format!("col_{}", i + 1)
-                            } else {
-                                n.to_string()
-                            }
-                        })
+                        .map(|c| c.name().to_string())
                         .collect();
+                    collector.start_result_set(normalize_mssql_columns(&raw));
                 }
-            }
-            QueryItem::Row(row) => {
-                if rows.len() < MAX_PREVIEW_ROWS {
-                    rows.push(row_to_json_vec(row));
-                } else {
-                    truncated = true;
-                }
+                QueryItem::Row(row) => collector.push_row(row_to_json_vec(row)),
             }
         }
+    } else {
+        let res = client
+            .execute(trimmed, &[])
+            .await
+            .map_err(|e| OxiError::Execution(format!("SQL Server 执行失败: {e}")))?;
+        affected_rows = res.total();
     }
 
     let elapsed_ms = start.elapsed().as_millis() as u64;
+    let (columns, rows, truncated) = collector.finish();
     if columns.is_empty() {
         return Ok(DbQueryResult {
             columns: vec![],
             rows: vec![],
-            affected_rows: 0,
+            affected_rows,
             elapsed_ms,
             truncated: false,
-            message: "执行成功".to_string(),
+            message: format!("执行成功，影响 {affected_rows} 行"),
         });
     }
 
@@ -766,7 +758,7 @@ pub async fn execute_query_cancellable(
     Ok(DbQueryResult {
         columns,
         rows,
-        affected_rows: 0,
+        affected_rows,
         elapsed_ms,
         truncated,
         message,

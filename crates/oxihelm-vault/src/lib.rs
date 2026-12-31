@@ -26,6 +26,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+mod config_seal;
 mod tls_key;
 /// 保险库主密码校验魔术字（经主密钥加密后存入元数据表，不存密码原文）。
 const VAULT_VERIFIER_MAGIC: &[u8] = b"OXIHELM_VAULT_VERIFIER_V1";

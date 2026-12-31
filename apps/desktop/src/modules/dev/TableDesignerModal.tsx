@@ -13,13 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { ModalBackdrop } from "../../components/ModalBackdrop";
-import {
-  buildAlterTableDdl,
-  buildCreateTableDdl,
-  commonTypesForKind,
-  defaultInitialColumns,
-  structureToDesignerDraft,
-} from "./ddlBuilder";
+import { buildAlterTableDdl, buildCreateTableDdl, commonTypesForKind, defaultColumnType, defaultInitialColumns, hasBlockingDdlWarning, structureToDesignerDraft } from "./ddlBuilder";
 import type {
   DesignerColumnDraft,
   DesignerForeignKeyDraft,
@@ -112,7 +106,7 @@ export function TableDesignerModal({
   }, [mode, conn.kind, database, tableName, initialStructure, columns, indexes, foreignKeys]);
 
   const previewSql = ddlResult.statements.join("\n\n");
-  const sqliteFkBlocked = ddlResult.warnings.includes(SQLITE_FK_WARNING);
+  const sqliteFkBlocked = hasBlockingDdlWarning(ddlResult.warnings);
 
   const handleAddColumn = () => {
     setColumns((prev) => [
@@ -120,7 +114,7 @@ export function TableDesignerModal({
       {
         id: `col-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         name: "",
-        dataType: conn.kind === "sqlite" ? "TEXT" : "VARCHAR(255)",
+        dataType: defaultColumnType(conn.kind),
         nullable: true,
         isPrimaryKey: false,
         autoIncrement: false,
@@ -705,7 +699,7 @@ export function TableDesignerModal({
             </div>
           )}
 
-          {/* 警告提示（如 SQLite 不支持原地改列 / 修改外键） */}
+          {/* 警告提示（含【阻断】级不支持项，存在时禁止提交保存） */}
           {ddlResult.warnings.length > 0 && (
             <div className="mt-3 space-y-1 rounded-xl border border-amber-500/35 bg-amber-500/10 p-2.5 text-2xs text-amber-300">
               {ddlResult.warnings.map((w) => (

@@ -46,3 +46,16 @@ describe("P0-6 SSL PEM 驱动能力清单单一真相", () => {
     }
   });
 });
+
+describe("P0-8 SQL 定时备份 / 恢复引擎白名单单一真相", () => {
+  it("仅放行支持 SQL 转储与导入的 7 种引擎，Redis / MongoDB / 非数据库连接不可选", async () => {
+    const { supportsSqlBackup, SQL_BACKUP_SUPPORTED_KINDS } = await import("./connectionCapabilities");
+    for (const kind of ["mysql", "mariadb", "postgres", "sqlite", "clickhouse", "sqlserver", "oracle"] as const) {
+      expect(supportsSqlBackup(kind)).toBe(true);
+    }
+    for (const kind of ALL_KINDS) {
+      if ((SQL_BACKUP_SUPPORTED_KINDS as readonly ConnectionKind[]).includes(kind)) continue;
+      expect(supportsSqlBackup(kind)).toBe(false);
+    }
+  });
+});

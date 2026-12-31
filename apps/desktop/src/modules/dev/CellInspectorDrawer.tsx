@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Braces, Check, Clock, Copy, KeyRound, Minimize2, Save, X } from "lucide-react";
 import { isBinaryPlaceholder, isBinarySqlType } from "../devSqlMutation";
 import { detectUnixTimestamp, inspectJsonCell, measureUtf8Size } from "./gridFormatters";
+import { READ_ONLY_TOOLTIP } from "./readOnly";
 import type { InspectedCellState } from "./types";
 
 /**
@@ -14,6 +15,8 @@ import type { InspectedCellState } from "./types";
 export interface CellInspectorDrawerProps {
   cell: InspectedCellState;
   isView: boolean;
+  /** 连接是否处于只读模式（只读连接下禁用「暂存修改」）。 */
+  readOnlyConnection?: boolean;
   onClose: () => void;
   onCopyText: (text: string, label: string) => Promise<void>;
   onStageEdit: (
@@ -29,6 +32,7 @@ export interface CellInspectorDrawerProps {
 export function CellInspectorDrawer({
   cell,
   isView,
+  readOnlyConnection = false,
   onClose,
   onCopyText,
   onStageEdit,
@@ -45,7 +49,7 @@ export function CellInspectorDrawer({
 
   const isBinary =
     isBinaryPlaceholder(cell.originalRaw) || isBinarySqlType(cell.meta?.dataType);
-  const readOnly = isView || isBinary;
+  const readOnly = isView || isBinary || readOnlyConnection;
   const jsonInfo = draftIsNull ? null : inspectJsonCell(draftValue);
   const tsInfo = draftIsNull ? null : detectUnixTimestamp(draftValue);
   const sizeInfo = draftIsNull ? { chars: 0, bytes: 0 } : measureUtf8Size(draftValue);
@@ -217,6 +221,7 @@ export function CellInspectorDrawer({
         ) : (
           <textarea
             aria-label="单元格详情内容"
+            title={readOnlyConnection ? READ_ONLY_TOOLTIP : undefined}
             value={draftValue}
             readOnly={readOnly}
             onChange={(e) => {

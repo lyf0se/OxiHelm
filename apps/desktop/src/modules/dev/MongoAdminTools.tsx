@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Layers, Loader2, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { oxiBridge } from "../../lib/bridge";
 import type { ConnectionSummary, RiskAssessInput, RiskAssessment } from "../../types/oxihelm";
+import { blockReadOnlyWrite, isReadOnlyConnection, READ_ONLY_TOOLTIP } from "./readOnly";
 
 export interface MongoAdminToolsProps {
   connection: ConnectionSummary;
@@ -39,6 +40,7 @@ export function MongoAdminTools({
   const [keysJson, setKeysJson] = useState('{"email": 1}');
   const [unique, setUnique] = useState(false);
   const [indexName, setIndexName] = useState("");
+  const readOnly = isReadOnlyConnection(connection);
 
   const loadIndexes = useCallback(async () => {
     if (!database.trim() || !collection.trim()) return;
@@ -84,6 +86,7 @@ export function MongoAdminTools({
   };
 
   const handleCreateIndex = async () => {
+    if (blockReadOnlyWrite(connection, "创建 MongoDB 索引", onNotify)) return;
     let firstField = "field";
     try {
       const parsed = JSON.parse(keysJson) as Record<string, unknown>;
@@ -132,6 +135,7 @@ export function MongoAdminTools({
   };
 
   const handleDropIndex = async (name: string) => {
+    if (blockReadOnlyWrite(connection, "删除 MongoDB 索引", onNotify)) return;
     const target = `${database.trim()}.${collection.trim()}`;
     const riskSql = `DROP INDEX ${name} ON ${target}`;
     const req: RiskAssessInput = {
@@ -236,8 +240,10 @@ export function MongoAdminTools({
                 {idx.name !== "_id_" && (
                   <button
                     type="button"
+                    disabled={readOnly}
+                    title={readOnly ? READ_ONLY_TOOLTIP : undefined}
                     onClick={() => void handleDropIndex(idx.name)}
-                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-red-400 hover:bg-red-500/10"
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-red-400 hover:bg-red-500/10 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <Trash2 className="h-3 w-3" />
                     删除
@@ -273,8 +279,10 @@ export function MongoAdminTools({
           </label>
           <button
             type="button"
+            disabled={readOnly}
+            title={readOnly ? READ_ONLY_TOOLTIP : undefined}
             onClick={() => void handleCreateIndex()}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-2xs font-medium text-slate-100 hover:border-accent/50"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-2xs font-medium text-slate-100 hover:border-accent/50 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Plus className="h-3 w-3 text-accent" />
             新增索引

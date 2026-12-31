@@ -3,6 +3,7 @@ import type { TableViewerTab } from "./helpers";
 import type { ConnectionSummary } from "../../types/oxihelm";
 import type { BatchRowUpdatePlan } from "../devSqlMutation";
 import type { Dispatch, SetStateAction } from "react";
+import { READ_ONLY_TOOLTIP } from "./readOnly";
 
 /**
  * 表查看器待提交变更条：新增/修改计数、撤销与提交、待执行 SQL 预览。
@@ -25,9 +26,12 @@ export interface TablePendingBarProps {
   previewSqlStatements: string[];
   previewSqlText: string;
   sqlPreviewOpen: boolean;
+  /** 连接是否处于只读模式（只读时禁用「提交变更」）。 */
+  readOnly?: boolean;
 }
 
 export function TablePendingBar({
+  readOnly = false,
   setShowPendingSqlPreview,
   handleDiscardPendingEdits,
   handleCommitPendingEdits,
@@ -102,7 +106,8 @@ export function TablePendingBar({
           </button>
           <button
             type="button"
-            disabled={isCommittingTab}
+            disabled={isCommittingTab || readOnly}
+            title={readOnly ? READ_ONLY_TOOLTIP : undefined}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => void handleCommitPendingEdits(conn, tab)}
             className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1 text-xs font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-45"

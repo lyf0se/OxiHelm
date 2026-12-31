@@ -276,6 +276,7 @@ pub fn run() {
             commands::db::db_cancel_sql_io,
             commands::dialogs::pick_open_file,
             commands::dialogs::pick_save_file,
+            commands::dialogs::pick_directory,
             commands::redis::redis_scan_keys,
             commands::redis::redis_key_detail,
             commands::redis::redis_execute_command,

@@ -29,6 +29,7 @@ import type {
 import type { ImeGate } from "../../lib/ime";
 import type { RedisEditorState, RedisValueViewMode } from "./types";
 import type { Dispatch, SetStateAction, RefObject } from "react";
+import { isReadOnlyConnection, READ_ONLY_TOOLTIP } from "./readOnly";
 
 /**
  * Redis 工作台：键空间扫描、分组树/列表、键值详情与命令终端。
@@ -108,6 +109,7 @@ export function RedisPanel({
   handleSelectRedisKey,
   handleDeleteRedisKey,
 }: RedisPanelProps) {
+  const readOnly = isReadOnlyConnection(connection);
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-panel px-4 py-2">
@@ -147,6 +149,8 @@ export function RedisPanel({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
+            disabled={readOnly}
+            title={readOnly ? READ_ONLY_TOOLTIP : undefined}
             onClick={() => {
               setRedisEditorError(null);
               setRedisEditor({
@@ -498,11 +502,7 @@ export function RedisPanel({
                               <button
                                 type="button"
                                 onClick={() => setRedisViewMode("decoded")}
-                                className={`rounded-md px-2 py-0.5 font-medium transition ${
-                                  effectiveMode === "decoded"
-                                    ? "bg-panel font-semibold text-accent shadow-2xs"
-                                    : "text-slate-400 hover:text-slate-100"
-                                }`}
+                                className={`rounded-md px-2 py-0.5 font-medium transition ${effectiveMode === "decoded" ? "bg-panel font-semibold text-accent shadow-2xs" : "text-slate-400 hover:text-slate-100"}`}
                               >
                                 {selectedRedisKey.valueFormat === "json"
                                   ? "JSON 格式化"
@@ -512,11 +512,7 @@ export function RedisPanel({
                             <button
                               type="button"
                               onClick={() => setRedisViewMode("text")}
-                              className={`rounded-md px-2 py-0.5 font-medium transition ${
-                                effectiveMode === "text"
-                                  ? "bg-panel font-semibold text-accent shadow-2xs"
-                                  : "text-slate-400 hover:text-slate-100"
-                              }`}
+                              className={`rounded-md px-2 py-0.5 font-medium transition ${effectiveMode === "text" ? "bg-panel font-semibold text-accent shadow-2xs" : "text-slate-400 hover:text-slate-100"}`}
                             >
                               原始文本
                             </button>
@@ -524,11 +520,7 @@ export function RedisPanel({
                               <button
                                 type="button"
                                 onClick={() => setRedisViewMode("hex")}
-                                className={`rounded-md px-2 py-0.5 font-medium transition ${
-                                  effectiveMode === "hex"
-                                    ? "bg-panel font-semibold text-accent shadow-2xs"
-                                    : "text-slate-400 hover:text-slate-100"
-                                }`}
+                                className={`rounded-md px-2 py-0.5 font-medium transition ${effectiveMode === "hex" ? "bg-panel font-semibold text-accent shadow-2xs" : "text-slate-400 hover:text-slate-100"}`}
                               >
                                 Hex
                               </button>
@@ -548,6 +540,8 @@ export function RedisPanel({
                         ) && (
                           <button
                             type="button"
+                            disabled={readOnly}
+                            title={readOnly ? READ_ONLY_TOOLTIP : undefined}
                             onClick={() => {
                               setRedisEditorError(null);
                               setRedisEditor({
@@ -565,6 +559,8 @@ export function RedisPanel({
                         )}
                         <button
                           type="button"
+                          disabled={readOnly}
+                          title={readOnly ? READ_ONLY_TOOLTIP : undefined}
                           onClick={() =>
                             void handleDeleteRedisKey(
                               connection,

@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { oxiBridge } from "../../lib/bridge";
+import { ModalBackdrop } from "../../components/ModalBackdrop";
 import { computeSchemaDiff, generateMigrationSql } from "./schemaDiffEngine";
 import type { SchemaDiffItem, SchemaDiffReport } from "./schemaDiffEngine";
 import type {
@@ -305,14 +306,13 @@ export function SchemaDiffModal({
   };
 
   return (
-    <div
+    <ModalBackdrop
+      onClose={onClose}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[1px]"
-      onClick={onClose}
     >
       <div
         role="dialog"
         aria-label="Schema Diff 结构对比"
-        onClick={(e) => e.stopPropagation()}
         className="flex h-[88vh] w-[92vw] max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-800 bg-panel shadow-2xl"
       >
         {/* 顶栏 */}
@@ -699,6 +699,6 @@ export function SchemaDiffModal({
           </>
         )}
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

@@ -22,6 +22,7 @@ import { validateRenameTarget } from "./renameSchemaObject";
 import type { ConnectionSummary } from "../../types/oxihelm";
 import type { SchemaContextMenuState } from "./types";
 import type { Dispatch, SetStateAction } from "react";
+import { isReadOnlyConnection, READ_ONLY_TOOLTIP } from "./readOnly";
 
 /**
  * 左侧对象树右键快捷菜单：覆盖库节点与表/视图节点常用管理动作，
@@ -78,6 +79,8 @@ export function SchemaContextMenu({
   onOpenSchemaDiff,
 }: SchemaContextMenuProps) {
   const { conn, target } = menu;
+  const readOnly = isReadOnlyConnection(conn);
+  const writeCls = readOnly ? " cursor-not-allowed opacity-40" : "";
   const dismiss = () => setMenu(null);
   const [renameMode, setRenameMode] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
@@ -121,11 +124,13 @@ export function SchemaContextMenu({
           <button
             type="button"
             role="menuitem"
+          disabled={readOnly}
+          title={readOnly ? READ_ONLY_TOOLTIP : undefined}
             onClick={() => {
               dismiss();
               onCreateTable(conn, database);
             }}
-            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+            className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-40${writeCls}`}
           >
             <Plus className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
             <span>可视化新建表</span>
@@ -199,11 +204,13 @@ export function SchemaContextMenu({
         <button
           type="button"
           role="menuitem"
+          disabled={readOnly}
+          title={readOnly ? READ_ONLY_TOOLTIP : undefined}
           onClick={() => {
             dismiss();
             onOpenSqlIo("import", conn, database);
           }}
-          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+          className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-40${writeCls}`}
         >
           <Upload className="h-3.5 w-3.5 shrink-0 text-slate-400" />
           <span>导入 SQL 到此库</span>
@@ -214,11 +221,13 @@ export function SchemaContextMenu({
             <button
               type="button"
               role="menuitem"
+          disabled={readOnly}
+          title={readOnly ? READ_ONLY_TOOLTIP : undefined}
               onClick={() => {
                 dismiss();
                 void onRunDangerSql(conn, database, dropDbSql);
               }}
-              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-red-400 hover:bg-red-500/15"
+              className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-red-400 hover:bg-red-500/15 disabled:cursor-not-allowed disabled:opacity-40${writeCls}`}
             >
               <Database className="h-3.5 w-3.5 shrink-0" />
               <span>删除数据库（L2）</span>
@@ -340,11 +349,13 @@ export function SchemaContextMenu({
         <button
           type="button"
           role="menuitem"
+          disabled={readOnly}
+          title={readOnly ? READ_ONLY_TOOLTIP : undefined}
           onClick={() => {
             dismiss();
             void onDesignTable(conn, database, tableName);
           }}
-          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+          className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-40${writeCls}`}
         >
           <Pencil className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
           <span>设计表结构（修改列/索引）</span>
@@ -405,12 +416,14 @@ export function SchemaContextMenu({
         <button
           type="button"
           role="menuitem"
+          disabled={readOnly}
+          title={readOnly ? READ_ONLY_TOOLTIP : undefined}
           onClick={() => {
             setRenameDraft(tableName);
             setRenameError("");
             setRenameMode(true);
           }}
-          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+          className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-40${writeCls}`}
         >
           <Pencil className="h-3.5 w-3.5 shrink-0 text-amber-400" />
           <span>{isView ? "重命名视图（L1）" : "重命名表（L1）"}</span>
@@ -434,11 +447,13 @@ export function SchemaContextMenu({
         <button
           type="button"
           role="menuitem"
+          disabled={readOnly}
+          title={readOnly ? READ_ONLY_TOOLTIP : undefined}
           onClick={() => {
             dismiss();
             onOpenDataImport(conn, database, tableName);
           }}
-          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+          className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-40${writeCls}`}
         >
           <Upload className="h-3.5 w-3.5 shrink-0 text-accent" />
           <span>导入 CSV / JSON 数据</span>
@@ -449,11 +464,13 @@ export function SchemaContextMenu({
         <button
           type="button"
           role="menuitem"
+          disabled={readOnly}
+          title={readOnly ? READ_ONLY_TOOLTIP : undefined}
           onClick={() => {
             dismiss();
             void onRunDangerSql(conn, database, truncateSql);
           }}
-          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-amber-400 hover:bg-amber-500/15"
+          className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-amber-400 hover:bg-amber-500/15 disabled:cursor-not-allowed disabled:opacity-40${writeCls}`}
         >
           <Eraser className="h-3.5 w-3.5 shrink-0" />
           <span>清空表数据（L2）</span>
@@ -462,11 +479,13 @@ export function SchemaContextMenu({
       <button
         type="button"
         role="menuitem"
+          disabled={readOnly}
+          title={readOnly ? READ_ONLY_TOOLTIP : undefined}
         onClick={() => {
           dismiss();
           void onRunDangerSql(conn, database, dropSql);
         }}
-        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-red-400 hover:bg-red-500/15"
+        className={`flex w-full items-center gap-2 px-3 py-1.5 text-left text-red-400 hover:bg-red-500/15 disabled:cursor-not-allowed disabled:opacity-40${writeCls}`}
       >
         <Trash2 className="h-3.5 w-3.5 shrink-0" />
         <span>{isView ? "删除视图（L2）" : "删除表（L2）"}</span>

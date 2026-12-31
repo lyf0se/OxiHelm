@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
-import { Clock, HardDriveDownload, Play, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { AlertTriangle, Clock, HardDriveDownload, Play, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
 import { oxiBridge } from "../../lib/bridge";
+import { supportsSqlBackup } from "../../lib/connectionCapabilities";
 import { ModalBackdrop } from "../../components/ModalBackdrop";
 import type {
   DbBackupJob,
@@ -23,10 +24,17 @@ export function DbBackupModal({
   onNotify,
   onRequestRisk,
 }: DbBackupModalProps) {
-  const dbConns = connections.filter((c) => c.kind !== "redis");
+  const dbConns = useMemo(
+    () => connections.filter((c) => supportsSqlBackup(c.kind)),
+    [connections],
+  );
+  const initialConnId =
+    defaultConnectionId && dbConns.some((c) => c.id === defaultConnectionId)
+      ? defaultConnectionId
+      : (dbConns[0]?.id ?? "");
   const [jobs, setJobs] = useState<DbBackupJob[]>([]);
   const [name, setName] = useState("");
-  const [connId, setConnId] = useState(defaultConnectionId ?? dbConns[0]?.id ?? "");
+  const [connId, setConnId] = useState(initialConnId);
   const [database, setDatabase] = useState("");
   const [intervalHours, setIntervalHours] = useState(24);
   const [outputDir, setOutputDir] = useState("");
@@ -35,8 +43,9 @@ export function DbBackupModal({
   const [error, setError] = useState<string | null>(null);
 
   const [restoreFile, setRestoreFile] = useState("");
-  const [restoreConnId, setRestoreConnId] = useState(dbConns[0]?.id ?? "");
+  const [restoreConnId, setRestoreConnId] = useState(initialConnId);
   const [restoreRunning, setRestoreRunning] = useState(false);
+  const failedJobs = jobs.filter((j) => j.lastStatus === "error");
 
   const load = useCallback(async () => {
     try {
@@ -93,7 +102,9 @@ export function DbBackupModal({
       onNotify(res.message);
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      setError(msg);
+      onNotify(`备份失败：${msg}`);
       await load();
     } finally {
       setRunningId(null);
@@ -106,18 +117,21 @@ export function DbBackupModal({
   };
 
   const pickFolder = async (setter: (p: string) => void) => {
-    const picked = await oxiBridge.pickOpenFile({
+    const picked = await oxiBridge.pickDirectory({
       title: "选择备份保存目录",
-      filterName: "所有文件",
-      filterSpec: "*",
+      initialDir: outputDir.trim() || null,
     });
-    if (picked) setter(picked.replace(/[\\/][^\\/]+$/, ""));
+    if (picked) setter(picked);
   };
 
   const handleRestore = async () => {
     if (!restoreFile.trim() || !restoreConnId) return;
     const targetConn = dbConns.find((c) => c.id === restoreConnId);
     if (!targetConn) return;
+    if (targetConn.readOnly) {
+      setError("恢复目标连接已开启只读模式，无法写入；请选择可写连接作为恢复目标");
+      return;
+    }
     setRestoreRunning(true);
     setError(null);
     const req: RiskAssessInput = {
@@ -183,8 +197,26 @@ export function DbBackupModal({
 
         <div className="flex-1 space-y-4 overflow-auto p-5 text-xs">
           {error && (
-            <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-red-400">
+            <div role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-red-400">
               {error}
+            </div>
+          )}
+          {failedJobs.length > 0 && (
+            <div role="alert" className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-red-300">
+              <div className="flex items-center gap-1.5 font-semibold">
+                <AlertTriangle className="h-3.5 w-3.5" />
+                最近有 {failedJobs.length} 个定时备份任务失败
+              </div>
+              {failedJobs.map((job) => (
+                <div key={job.id} className="mt-1 font-mono text-2xs">
+                  {job.name}：{job.recentRuns[0]?.message ?? "未知错误"}
+                </div>
+              ))}
+            </div>
+          )}
+          {dbConns.length === 0 && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-amber-300">
+              当前没有支持 SQL 备份/恢复的数据库连接（仅支持 MySQL / MariaDB / PostgreSQL / SQLite / ClickHouse / SQL Server / Oracle）。
             </div>
           )}
 

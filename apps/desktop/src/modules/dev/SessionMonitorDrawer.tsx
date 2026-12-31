@@ -15,27 +15,15 @@ import {
 } from "lucide-react";
 import { oxiBridge } from "../../lib/bridge";
 import type {
-  ConnectionKind,
   ConnectionSummary,
   DbActiveSession,
   RiskAssessInput,
   RiskAssessment,
 } from "../../types/oxihelm";
+import { ModalBackdrop } from "../../components/ModalBackdrop";
+import { buildKillSessionPreviewSql, killSessionActionTitle } from "./sessionMonitorSql";
 
-/** 生成与后端 `build_kill_session_sql` 完全一致的预览 SQL，确保前后端风控评估一致。 */
-export function buildKillSessionPreviewSql(
-  kind: ConnectionKind,
-  sessionId: string,
-  queryOnly: boolean,
-): string {
-  const cleaned = sessionId.trim();
-  if (kind === "postgres") {
-    return queryOnly
-      ? `SELECT pg_cancel_backend(${cleaned})`
-      : `SELECT pg_terminate_backend(${cleaned})`;
-  }
-  return queryOnly ? `KILL QUERY ${cleaned}` : `KILL ${cleaned}`;
-}
+export { buildKillSessionPreviewSql } from "./sessionMonitorSql";
 
 /** 判断某条会话是否属于数据库常驻系统后台进程（如 PG autovacuum / checkpointer / MySQL Daemon）。 */
 export function isSystemBackgroundSession(session: DbActiveSession): boolean {
@@ -259,11 +247,13 @@ export function SessionMonitorDrawer({
   };
 
   const handleRequestKill = async (session: DbActiveSession, queryOnly: boolean) => {
-    const previewSql = buildKillSessionPreviewSql(
-      connection.kind,
-      session.sessionId,
-      queryOnly,
-    );
+    let previewSql: string;
+    try {
+      previewSql = buildKillSessionPreviewSql(connection.kind, session.sessionId, queryOnly);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      return;
+    }
     const req: RiskAssessInput = {
       domain: "sql",
       command: previewSql,
@@ -285,9 +275,9 @@ export function SessionMonitorDrawer({
   };
 
   return (
-    <div
+    <ModalBackdrop
+      onClose={onClose}
       className="fixed inset-0 z-40 flex justify-end bg-black/45 backdrop-blur-[1px]"
-      onClick={onClose}
     >
       <div
         role="dialog"
@@ -543,11 +533,7 @@ export function SessionMonitorDrawer({
                                 <button
                                   type="button"
                                   disabled={killingKey === `${s.sessionId}:q`}
-                                  title={
-                                    connection.kind === "postgres"
-                                      ? "取消当前查询（pg_cancel_backend，保留连接，需风控确认）"
-                                      : "中止当前查询（KILL QUERY，保留连接，需风控确认）"
-                                  }
+                                  title={killSessionActionTitle(connection.kind, true)}
                                   onClick={() => void handleRequestKill(s, true)}
                                   className="inline-flex items-center gap-1 rounded-lg border border-amber-500/45 bg-amber-500/15 px-2 py-1 text-2xs font-semibold text-amber-300 hover:bg-amber-500/25 disabled:opacity-50"
                                 >
@@ -558,11 +544,7 @@ export function SessionMonitorDrawer({
                               <button
                                 type="button"
                                 disabled={killingKey === `${s.sessionId}:c`}
-                                title={
-                                  connection.kind === "postgres"
-                                    ? "强制断开会话连接（pg_terminate_backend，L2 高危风控）"
-                                    : "强制断开会话连接（KILL，L2 高危风控）"
-                                }
+                                title={killSessionActionTitle(connection.kind, false)}
                                 onClick={() => void handleRequestKill(s, false)}
                                 className="inline-flex items-center gap-1 rounded-lg border border-red-500/45 bg-red-500/15 px-2 py-1 text-2xs font-semibold text-red-300 hover:bg-red-500/25 disabled:opacity-50"
                               >
@@ -636,6 +618,6 @@ export function SessionMonitorDrawer({
           </>
         )}
       </div>
-    </div>
+    </ModalBackdrop>
   );
 }

@@ -366,3 +366,207 @@ describe("ddlBuilder 多方言建表与改表 DDL 引擎", () => {
     expect(alter.warnings).toContain("SQLite 不支持直接修改外键，请重建表");
   });
 });
+
+import {
+  DDL_DIALECT_BY_KIND,
+  defaultColumnType as defaultColumnTypeFromTypes,
+  hasBlockingDdlWarning,
+  resolveDdlDialect,
+} from "./ddlBuilder";
+
+describe("P0-9 ClickHouse / SQL Server 表设计器 DDL 显式方言分支", () => {
+  const baseOrig = (table: string, columns: DbTableStructure["columns"]): DbTableStructure => ({
+    database: "db",
+    table,
+    columns,
+    indexes: [],
+    foreignKeys: [],
+    ddl: null,
+  });
+
+  it("方言映射穷举全部连接类型，不支持引擎（Oracle 等）显式阻断而非回落 MySQL", () => {
+    expect(resolveDdlDialect("clickhouse")).toBe("clickhouse");
+    expect(resolveDdlDialect("sqlserver")).toBe("sqlserver");
+    for (const kind of ["oracle", "redis", "mongodb", "ssh", "http_env"] as const) {
+      expect(DDL_DIALECT_BY_KIND[kind]).toBeNull();
+      expect(resolveDdlDialect(kind)).toBeNull();
+    }
+    const out = buildCreateTableDdl("oracle", "db", "t", [
+      { id: "1", name: "id", dataType: "NUMBER", nullable: false, isPrimaryKey: true, autoIncrement: false, defaultValue: "", comment: "" },
+    ], []);
+    expect(out.statements).toEqual([]);
+    expect(hasBlockingDdlWarning(out.warnings)).toBe(true);
+    expect(out.warnings[0]).toContain("不支持可视化表设计器");
+    expect(hasBlockingDdlWarning(buildCreateTableDdl("mysql", "shop", "t", [], []).warnings)).toBe(false);
+    expect(defaultColumnTypeFromTypes("clickhouse")).toBe("String");
+    expect(defaultColumnTypeFromTypes("sqlserver")).toBe("NVARCHAR(255)");
+  });
+
+  it("ClickHouse 建表生成双引号标识符、Nullable 包装、MergeTree ORDER BY，绝不出现 MySQL 语法", () => {
+    const cols: DesignerColumnDraft[] = [
+      { id: "1", name: "id", dataType: "UInt64", nullable: false, isPrimaryKey: true, autoIncrement: false, defaultValue: "", comment: "主键" },
+      { id: "2", name: "name", dataType: "String", nullable: true, isPrimaryKey: false, autoIncrement: false, defaultValue: "", comment: "名称" },
+      { id: "3", name: "amount", dataType: "Decimal(18,2)", nullable: false, isPrimaryKey: false, autoIncrement: false, defaultValue: "0", comment: "" },
+    ];
+    const out = buildCreateTableDdl("clickhouse", "analytics", "events", cols, []);
+    expect(out.warnings).toEqual([]);
+    expect(out.statements).toHaveLength(1);
+    const ddl = out.statements[0];
+    expect(ddl).toContain('CREATE TABLE "analytics"."events"');
+    expect(ddl).toContain('"id" UInt64 COMMENT \'主键\'');
+    expect(ddl).toContain('"name" Nullable(String) COMMENT \'名称\'');
+    expect(ddl).toContain('"amount" Decimal(18,2) DEFAULT 0');
+    expect(ddl).toContain("ENGINE = MergeTree() ORDER BY (\"id\");");
+    expect(ddl).not.toContain("`");
+    expect(ddl).not.toContain("AUTO_INCREMENT");
+    expect(ddl).not.toContain("ENGINE=InnoDB");
+    expect(ddl).not.toContain("PRIMARY KEY");
+
+    // 无主键时 ORDER BY tuple()
+    const noPk = buildCreateTableDdl("clickhouse", "analytics", "raw", [
+      { id: "1", name: "v", dataType: "String", nullable: false, isPrimaryKey: false, autoIncrement: false, defaultValue: "", comment: "" },
+    ], []);
+    expect(noPk.statements[0]).toContain("ORDER BY tuple()");
+
+    // 不支持的项显式阻断：自增列 / 可空主键 / 索引 / 外键
+    const autoInc = buildCreateTableDdl("clickhouse", "analytics", "t", [
+      { id: "1", name: "id", dataType: "UInt64", nullable: false, isPrimaryKey: true, autoIncrement: true, defaultValue: "", comment: "" },
+    ], []);
+    expect(hasBlockingDdlWarning(autoInc.warnings)).toBe(true);
+    const nullablePk = buildCreateTableDdl("clickhouse", "analytics", "t", [
+      { id: "1", name: "id", dataType: "String", nullable: true, isPrimaryKey: true, autoIncrement: false, defaultValue: "", comment: "" },
+    ], []);
+    expect(hasBlockingDdlWarning(nullablePk.warnings)).toBe(true);
+    const withIdx = buildCreateTableDdl("clickhouse", "analytics", "t", cols, [
+      { id: "i1", name: "idx_name", columns: ["name"], isUnique: false },
+    ]);
+    expect(withIdx.statements.join("\n")).not.toContain("CREATE INDEX");
+    expect(withIdx.warnings.some((w) => w.startsWith("【阻断】"))).toBe(true);
+    const chFk = buildForeignKeyDdl("clickhouse", "analytics", "t", {
+      id: "fk", name: "fk_x", columns: ["id"], referencedTable: "other", referencedColumns: ["id"], onDelete: "", onUpdate: "",
+    });
+    expect(chFk.statements).toEqual([]);
+    expect(hasBlockingDdlWarning(chFk.warnings)).toBe(true);
+  });
+
+  it("ClickHouse 改表生成 RENAME / MODIFY / ADD / DROP COLUMN，索引变更阻断", () => {
+    const orig = baseOrig("events", [
+      { name: "id", dataType: "UInt64", nullable: false, isPrimaryKey: true, defaultValue: null, extra: null, comment: null },
+      { name: "name", dataType: "String", nullable: true, isPrimaryKey: false, defaultValue: null, extra: null, comment: null },
+      { name: "legacy", dataType: "String", nullable: true, isPrimaryKey: false, defaultValue: null, extra: null, comment: null },
+    ]);
+    const draft = structureToDesignerDraft(orig);
+    // name 改造为 Nullable(String) 并重命名为 title
+    draft.columns[1] = { ...draft.columns[1], name: "title", dataType: "Nullable(String)", nullable: true };
+    draft.columns[2] = { ...draft.columns[2], deleted: true };
+    draft.columns.push({
+      id: "new-1", name: "score", dataType: "Float64", nullable: false, isPrimaryKey: false, autoIncrement: false, defaultValue: "", comment: "分数",
+    });
+    const out = buildAlterTableDdl("clickhouse", "analytics", "events", orig, draft.columns, draft.indexes);
+    expect(out.warnings).toEqual([]);
+    expect(out.statements).toEqual([
+      'ALTER TABLE "analytics"."events" DROP COLUMN "legacy";',
+      'ALTER TABLE "analytics"."events" RENAME COLUMN "name" TO "title";',
+      'ALTER TABLE "analytics"."events" MODIFY COLUMN "title" Nullable(String);',
+      'ALTER TABLE "analytics"."events" ADD COLUMN "score" Float64 COMMENT \'分数\';',
+    ]);
+
+    // 仅注释变化走 COMMENT COLUMN；索引增删显式阻断
+    const commentDraft = structureToDesignerDraft(orig);
+    commentDraft.columns[0] = { ...commentDraft.columns[0], comment: "主键注释" };
+    const commentOut = buildAlterTableDdl("clickhouse", "analytics", "events", orig, commentDraft.columns, commentDraft.indexes);
+    expect(commentOut.statements).toEqual([
+      'ALTER TABLE "analytics"."events" COMMENT COLUMN "id" \'主键注释\';',
+    ]);
+    const idxOut = buildAlterTableDdl("clickhouse", "analytics", "events", orig, structureToDesignerDraft(orig).columns, [
+      { id: "i1", name: "idx_name", columns: ["name"], isUnique: false },
+    ]);
+    expect(idxOut.statements).toEqual([]);
+    expect(hasBlockingDdlWarning(idxOut.warnings)).toBe(true);
+  });
+
+  it("SQL Server 建表使用方括号、IDENTITY、DEFAULT 与索引，且注释/不支持项阻断", () => {
+    const cols: DesignerColumnDraft[] = [
+      { id: "1", name: "id", dataType: "BIGINT", nullable: false, isPrimaryKey: true, autoIncrement: true, defaultValue: "", comment: "" },
+      { id: "2", name: "name", dataType: "NVARCHAR(200)", nullable: true, isPrimaryKey: false, autoIncrement: false, defaultValue: "'anon'", comment: "" },
+    ];
+    const out = buildCreateTableDdl("sqlserver", "app_db", "dbo.orders", cols, [
+      { id: "i1", name: "uk_orders_name", columns: ["name"], isUnique: true },
+    ]);
+    expect(out.warnings).toEqual([]);
+    expect(out.statements).toHaveLength(2);
+    const ddl = out.statements[0];
+    expect(ddl).toContain("CREATE TABLE [dbo].[orders]");
+    expect(ddl).toContain("[id] BIGINT IDENTITY(1,1) NOT NULL");
+    expect(ddl).toContain("[name] NVARCHAR(200) NULL DEFAULT 'anon'");
+    expect(ddl).toContain("PRIMARY KEY ([id])");
+    expect(ddl).not.toContain("AUTO_INCREMENT");
+    expect(ddl).not.toContain("`");
+    expect(out.statements[1]).toBe("CREATE UNIQUE INDEX [uk_orders_name] ON [dbo].[orders] ([name]);");
+
+    const withComment = buildCreateTableDdl("sqlserver", "app_db", "dbo.orders", [
+      { ...cols[0], comment: "主键" },
+    ], []);
+    expect(withComment.warnings.some((w) => w.startsWith("【阻断】") && w.includes("列注释"))).toBe(true);
+    expect(hasBlockingDdlWarning(withComment.warnings)).toBe(true);
+  });
+
+  it("SQL Server 改表使用 sp_rename、ALTER COLUMN、ADD 与 DROP INDEX，修改默认值/自增/注释阻断", () => {
+    const orig = baseOrig("users", [
+      { name: "id", dataType: "bigint", nullable: false, isPrimaryKey: true, defaultValue: null, extra: "IDENTITY", comment: null },
+      { name: "nick", dataType: "varchar(64)", nullable: true, isPrimaryKey: false, defaultValue: "('x')", extra: null, comment: null },
+      { name: "legacy", dataType: "int", nullable: true, isPrimaryKey: false, defaultValue: null, extra: null, comment: null },
+    ]);
+    orig.indexes = [
+      { name: "PRIMARY", columns: ["id"], isUnique: true, isPrimary: true },
+      { name: "idx_old", columns: ["nick"], isUnique: false, isPrimary: false },
+    ];
+    const draft = structureToDesignerDraft(orig);
+    draft.columns[1] = { ...draft.columns[1], name: "nickname", dataType: "nvarchar(128)", nullable: false };
+    draft.columns[2] = { ...draft.columns[2], deleted: true };
+    draft.columns.push({
+      id: "new-1", name: "status", dataType: "int", nullable: false, isPrimaryKey: false, autoIncrement: false, defaultValue: "1", comment: "",
+    });
+    draft.indexes[0] = { ...draft.indexes[0], deleted: true };
+    draft.indexes.push({ id: "new-idx", name: "idx_status", columns: ["status"], isUnique: false });
+    const out = buildAlterTableDdl("sqlserver", "app_db", "users", orig, draft.columns, draft.indexes);
+    expect(out.warnings).toEqual([]);
+    expect(out.statements).toEqual([
+      "ALTER TABLE [users] DROP COLUMN [legacy];",
+      "EXEC sp_rename N'users.nick', N'nickname', N'COLUMN';",
+      "ALTER TABLE [users] ALTER COLUMN [nickname] nvarchar(128) NOT NULL;",
+      "ALTER TABLE [users] ADD [status] int NOT NULL DEFAULT 1;",
+      "DROP INDEX [idx_old] ON [users];",
+      "CREATE INDEX [idx_status] ON [users] ([status]);",
+    ]);
+
+    // 修改默认值必须显式阻断，不得静默丢弃
+    const defDraft = structureToDesignerDraft(orig);
+    defDraft.columns[1] = { ...defDraft.columns[1], defaultValue: "('y')" };
+    const defOut = buildAlterTableDdl("sqlserver", "app_db", "users", orig, defDraft.columns, defDraft.indexes);
+    expect(defOut.statements).toEqual([]);
+    expect(defOut.warnings[0]).toContain("默认值");
+    expect(hasBlockingDdlWarning(defOut.warnings)).toBe(true);
+
+    // 修改 IDENTITY 自增属性必须显式阻断
+    const idDraft = structureToDesignerDraft(orig);
+    idDraft.columns[0] = { ...idDraft.columns[0], autoIncrement: false };
+    const idOut = buildAlterTableDdl("sqlserver", "app_db", "users", orig, idDraft.columns, idDraft.indexes);
+    expect(idOut.statements).toEqual([]);
+    expect(idOut.warnings[0]).toContain("IDENTITY");
+    expect(hasBlockingDdlWarning(idOut.warnings)).toBe(true);
+
+    // 新增列带 IDENTITY 合法；列注释阻断
+    const addIdentity = structureToDesignerDraft(orig);
+    addIdentity.columns.push({
+      id: "new-id", name: "seq", dataType: "bigint", nullable: false, isPrimaryKey: false, autoIncrement: true, defaultValue: "", comment: "",
+    });
+    const addOut = buildAlterTableDdl("sqlserver", "app_db", "users", orig, addIdentity.columns, addIdentity.indexes);
+    expect(addOut.statements).toEqual(["ALTER TABLE [users] ADD [seq] bigint IDENTITY(1,1) NOT NULL;"]);
+    const commentDraft = structureToDesignerDraft(orig);
+    commentDraft.columns[1] = { ...commentDraft.columns[1], comment: "昵称" };
+    const commentOut = buildAlterTableDdl("sqlserver", "app_db", "users", orig, commentDraft.columns, commentDraft.indexes);
+    expect(commentOut.statements).toEqual([]);
+    expect(hasBlockingDdlWarning(commentOut.warnings)).toBe(true);
+  });
+});

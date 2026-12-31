@@ -67,6 +67,7 @@ pub(crate) async fn pick_save_file(
 #[cfg(target_os = "windows")]
 fn pick_directory_win32(
     parent_hwnd: Option<isize>,
+    title: &str,
     initial_dir: Option<&str>,
 ) -> Result<Option<String>, String> {
     use windows::core::HSTRING;
@@ -102,7 +103,7 @@ fn pick_directory_win32(
         unsafe { dialog.GetOptions() }.map_err(|e| format!("读取目录选择框选项失败: {e}"))?;
     unsafe { dialog.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR) }
         .map_err(|e| format!("配置目录选择框选项失败: {e}"))?;
-    unsafe { dialog.SetTitle(&HSTRING::from("选择软件安装目录")) }
+    unsafe { dialog.SetTitle(&HSTRING::from(title)) }
         .map_err(|e| format!("设置目录选择框标题失败: {e}"))?;
 
     if let Some(raw) = initial_dir.map(str::trim).filter(|s| !s.is_empty()) {
@@ -150,10 +151,10 @@ fn pick_directory_win32(
     }
 }
 
-/// 唤起操作系统原生置顶目录选择对话框（Windows 使用 IFileOpenDialog 并绑定主窗口 HWND 作为 owner）。
-#[tauri::command]
-pub(crate) async fn runtime_pick_directory(
+/// 在后台阻塞线程中唤起系统原生目录选择框（Windows STA `IFileOpenDialog` + `FOS_PICKFOLDERS`，可选中空目录）。
+async fn pick_directory_async(
     window: tauri::WebviewWindow,
+    title: String,
     initial_dir: Option<String>,
 ) -> Result<Option<String>, String> {
     #[cfg(target_os = "windows")]
@@ -161,7 +162,7 @@ pub(crate) async fn runtime_pick_directory(
         let parent_hwnd: Option<isize> = window.hwnd().ok().map(|h| h.0 as isize);
         tauri::async_runtime::spawn_blocking(move || {
             let handle = std::thread::spawn(move || {
-                pick_directory_win32(parent_hwnd, initial_dir.as_deref())
+                pick_directory_win32(parent_hwnd, &title, initial_dir.as_deref())
             });
             handle
                 .join()
@@ -172,9 +173,29 @@ pub(crate) async fn runtime_pick_directory(
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (window, initial_dir);
+        let _ = (window, title, initial_dir);
         Ok(None)
     }
+}
+
+/// 唤起操作系统原生置顶目录选择对话框（软件安装目录，标题固定）。
+#[tauri::command]
+pub(crate) async fn runtime_pick_directory(
+    window: tauri::WebviewWindow,
+    initial_dir: Option<String>,
+) -> Result<Option<String>, String> {
+    pick_directory_async(window, "选择软件安装目录".to_string(), initial_dir).await
+}
+
+/// 通用原生目录选择对话框（可自定义标题与初始目录；Windows 使用 `FOS_PICKFOLDERS` 支持选中空目录）。
+#[tauri::command]
+pub(crate) async fn pick_directory(
+    window: tauri::WebviewWindow,
+    title: Option<String>,
+    initial_dir: Option<String>,
+) -> Result<Option<String>, String> {
+    let dialog_title = title.unwrap_or_else(|| "选择目录".to_string());
+    pick_directory_async(window, dialog_title, initial_dir).await
 }
 
 #[cfg(target_os = "windows")]

@@ -10,6 +10,7 @@ import type { TableViewerTab } from "./helpers";
 import type { ConnectionSummary, DbColumnMeta } from "../../types/oxihelm";
 import type { TableContextMenuState } from "./types";
 import type { Dispatch, SetStateAction } from "react";
+import { isReadOnlyConnection, READ_ONLY_TOOLTIP } from "./readOnly";
 
 /**
  * 表数据网格的行/单元格右键菜单。
@@ -90,6 +91,7 @@ export function TableContextMenu({
       ) : (
         (() => {
           const { conn, tab, target } = tableContextMenu;
+          const readOnly = isReadOnlyConnection(conn);
           const curSelected = selectedRowKeysByTab[tab.id] ?? [];
           const targetKey = `row:${target.rowIndex}`;
           const deleteKeys =
@@ -138,7 +140,7 @@ export function TableContextMenu({
                 className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
               >
                 <Braces className="h-3.5 w-3.5 shrink-0 text-accent" />
-                <span>查看 / 编辑详情</span>
+                <span>{readOnly ? "查看详情" : "查看 / 编辑详情"}</span>
               </button>
               <button
                 type="button"
@@ -223,6 +225,8 @@ export function TableContextMenu({
                 <button
                   type="button"
                   role="menuitem"
+                  disabled={readOnly}
+                  title={readOnly ? READ_ONLY_TOOLTIP : undefined}
                   onClick={() => {
                     setTableContextMenu(null);
                     handleStartInlineEdit(
@@ -234,7 +238,7 @@ export function TableContextMenu({
                       target.meta,
                     );
                   }}
-                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <Pencil className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                   <span>编辑此单元格</span>
@@ -244,11 +248,13 @@ export function TableContextMenu({
                 <button
                   type="button"
                   role="menuitem"
+                  disabled={readOnly}
+                  title={readOnly ? READ_ONLY_TOOLTIP : undefined}
                   onClick={() => {
                     setTableContextMenu(null);
                     void handleOpenEditRow(conn, tab, target.row, target.colName);
                   }}
-                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <Table2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                   <span>表单编辑整行</span>
@@ -274,11 +280,13 @@ export function TableContextMenu({
                   <button
                     type="button"
                     role="menuitem"
+                    disabled={readOnly}
+                    title={readOnly ? READ_ONLY_TOOLTIP : undefined}
                     onClick={() => {
                       setTableContextMenu(null);
                       void handleDeleteRowSelection(conn, tab, deleteKeys);
                     }}
-                    className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-red-400 hover:bg-red-500/15"
+                    className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-red-400 hover:bg-red-500/15 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <Trash2 className="h-3.5 w-3.5 shrink-0" />
                     <span>

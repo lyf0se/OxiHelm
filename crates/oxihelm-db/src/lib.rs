@@ -42,6 +42,7 @@ pub mod sql_split;
 pub mod sql_stream_splitter;
 pub mod sqlite;
 pub mod sqlserver;
+pub(crate) mod sqlserver_result;
 use futures_util::stream::{self, StreamExt};
 use oxihelm_types::{
     ConnectionKind, ConnectionSummary, DbBatchTxResult, DbColumnMeta, DbDatabaseNode,

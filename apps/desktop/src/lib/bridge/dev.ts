@@ -291,6 +291,17 @@ export const devBridge = {
     });
   },
 
+  async pickDirectory(options?: {
+    title?: string;
+    initialDir?: string | null;
+  }): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<string | null>("pick_directory", {
+      title: options?.title ?? null,
+      initialDir: options?.initialDir ?? null,
+    });
+  },
+
   async redisScanKeys(input: RedisScanInput): Promise<RedisKeyEntry[]> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
     return invoke<RedisKeyEntry[]>("redis_scan_keys", { input });

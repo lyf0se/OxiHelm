@@ -51,3 +51,19 @@ export function sslPemCapabilityNotice(kind: ConnectionKind): string | null {
   }
   return null;
 }
+
+/** 支持 SQL 转储 / 导入（定时备份与恢复）的引擎白名单，与 Rust 端 `backup_supported_kind` 保持单一真相。 */
+export const SQL_BACKUP_SUPPORTED_KINDS: ReadonlyArray<ConnectionKind> = [
+  "mysql",
+  "mariadb",
+  "postgres",
+  "sqlite",
+  "clickhouse",
+  "sqlserver",
+  "oracle",
+];
+
+/** 判断某连接引擎是否支持定时备份与 SQL 恢复。 */
+export function supportsSqlBackup(kind: ConnectionKind): boolean {
+  return SQL_BACKUP_SUPPORTED_KINDS.includes(kind);
+}

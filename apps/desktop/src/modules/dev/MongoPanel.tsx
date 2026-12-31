@@ -18,6 +18,8 @@ import {
   X,
 } from "lucide-react";
 import { oxiBridge } from "../../lib/bridge";
+import { ModalBackdrop } from "../../components/ModalBackdrop";
+import { blockReadOnlyWrite, isReadOnlyConnection, READ_ONLY_TOOLTIP } from "./readOnly";
 import { formatCompactServerVersion } from "./helpers";
 import { MongoAdminTools } from "./MongoAdminTools";
 import type {
@@ -155,6 +157,7 @@ export function MongoPanel({
   const activeDbNode = databases.find((d) => d.name === activeDb) ?? null;
   const collections = activeDbNode?.tables ?? [];
   const activeColl = selectedTarget?.collection || collections[0]?.name || "";
+  const readOnly = isReadOnlyConnection(connection);
 
   const runQuery = useCallback(
     async (
@@ -231,6 +234,7 @@ export function MongoPanel({
     filterStr: string | undefined,
     exec: (confirmed: boolean, confirmPhrase?: string) => Promise<void>,
   ) => {
+    if (blockReadOnlyWrite(connection, "MongoDB 写入", onNotify)) return;
     const riskCmd = buildMongoRiskCommand(op, activeDb, activeColl, filterStr);
     const req: RiskAssessInput = {
       domain: "sql",
@@ -379,11 +383,7 @@ export function MongoPanel({
             <button
               type="button"
               onClick={() => setViewMode("cards")}
-              className={`inline-flex items-center gap-1 px-2 py-1 text-2xs font-medium ${
-                viewMode === "cards"
-                  ? "bg-accent-soft text-accent"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
+              className={`inline-flex items-center gap-1 px-2 py-1 text-2xs font-medium ${viewMode === "cards" ? "bg-accent-soft text-accent" : "text-slate-400 hover:text-slate-200"}`}
             >
               <FileJson className="h-3 w-3" />
               文档卡片
@@ -391,11 +391,7 @@ export function MongoPanel({
             <button
               type="button"
               onClick={() => setViewMode("table")}
-              className={`inline-flex items-center gap-1 border-l border-slate-700 px-2 py-1 text-2xs font-medium ${
-                viewMode === "table"
-                  ? "bg-accent-soft text-accent"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
+              className={`inline-flex items-center gap-1 border-l border-slate-700 px-2 py-1 text-2xs font-medium ${viewMode === "table" ? "bg-accent-soft text-accent" : "text-slate-400 hover:text-slate-200"}`}
             >
               <Table2 className="h-3 w-3" />
               表格视图
@@ -408,11 +404,7 @@ export function MongoPanel({
                   void loadStructure(activeDb, activeColl);
                 }
               }}
-              className={`inline-flex items-center gap-1 border-l border-slate-700 px-2 py-1 text-2xs font-medium ${
-                viewMode === "structure"
-                  ? "bg-accent-soft text-accent"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
+              className={`inline-flex items-center gap-1 border-l border-slate-700 px-2 py-1 text-2xs font-medium ${viewMode === "structure" ? "bg-accent-soft text-accent" : "text-slate-400 hover:text-slate-200"}`}
             >
               <Database className="h-3 w-3" />
               字段与索引
@@ -421,7 +413,8 @@ export function MongoPanel({
 
           <button
             type="button"
-            disabled={!activeDb || !activeColl}
+            disabled={!activeDb || !activeColl || readOnly}
+            title={readOnly ? READ_ONLY_TOOLTIP : undefined}
             onClick={() => {
               setEditorError(null);
               setEditorModal({
@@ -676,6 +669,8 @@ export function MongoPanel({
                           </button>
                           <button
                             type="button"
+                            disabled={readOnly}
+                            title={readOnly ? READ_ONLY_TOOLTIP : undefined}
                             onClick={() => {
                               setEditorError(null);
                               setEditorModal({
@@ -684,15 +679,17 @@ export function MongoPanel({
                                 jsonText: pretty,
                               });
                             }}
-                            className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs text-slate-200 hover:border-accent/50 hover:text-accent"
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs text-slate-200 hover:border-accent/50 hover:text-accent disabled:cursor-not-allowed disabled:opacity-40"
                           >
                             <Edit3 className="h-3 w-3" />
                             编辑
                           </button>
                           <button
                             type="button"
+                            disabled={readOnly}
+                            title={readOnly ? READ_ONLY_TOOLTIP : undefined}
                             onClick={() => void handleDeleteDoc(doc)}
-                            className="inline-flex items-center gap-1 rounded-md border border-red-500/40 bg-red-500/10 px-2 py-0.5 text-2xs text-red-300 hover:bg-red-500/20"
+                            className="inline-flex items-center gap-1 rounded-md border border-red-500/40 bg-red-500/10 px-2 py-0.5 text-2xs text-red-300 hover:bg-red-500/20 disabled:cursor-not-allowed disabled:opacity-40"
                           >
                             <Trash2 className="h-3 w-3" />
                             删除
@@ -748,6 +745,8 @@ export function MongoPanel({
                         <td className="whitespace-nowrap px-3 py-1.5 text-right">
                           <button
                             type="button"
+                            disabled={readOnly}
+                            title={readOnly ? READ_ONLY_TOOLTIP : undefined}
                             onClick={() => {
                               setEditorError(null);
                               setEditorModal({
@@ -756,14 +755,16 @@ export function MongoPanel({
                                 jsonText: JSON.stringify(doc, null, 2),
                               });
                             }}
-                            className="mr-2 text-2xs text-accent hover:underline"
+                            className="mr-2 text-2xs text-accent hover:underline disabled:cursor-not-allowed disabled:opacity-40"
                           >
                             编辑
                           </button>
                           <button
                             type="button"
+                            disabled={readOnly}
+                            title={readOnly ? READ_ONLY_TOOLTIP : undefined}
                             onClick={() => void handleDeleteDoc(doc)}
-                            className="text-2xs text-red-400 hover:underline"
+                            className="text-2xs text-red-400 hover:underline disabled:cursor-not-allowed disabled:opacity-40"
                           >
                             删除
                           </button>
@@ -820,14 +821,13 @@ export function MongoPanel({
 
       {/* 新增 / 编辑文档 JSON 弹窗 */}
       {editorModal && (
-        <div
+        <ModalBackdrop
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[1px]"
-          onClick={() => !submitting && setEditorModal(null)}
+          onClose={() => !submitting && setEditorModal(null)}
         >
           <div
             role="dialog"
             aria-label={editorModal.mode === "insert" ? "新增 MongoDB 文档" : "编辑 MongoDB 文档"}
-            onClick={(e) => e.stopPropagation()}
             className="flex w-full max-w-2xl flex-col rounded-2xl border border-slate-800 bg-panel shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
@@ -908,7 +908,7 @@ export function MongoPanel({
               </div>
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
     </div>
   );

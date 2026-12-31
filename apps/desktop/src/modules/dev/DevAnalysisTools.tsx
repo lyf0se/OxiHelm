@@ -2,7 +2,7 @@ import { Clock, Database, FileText, GitBranch, ArrowLeftRight } from "lucide-rea
 import type { ConnectionSummary, DbDatabaseNode, RiskAssessment, RiskAssessInput } from "../../types/oxihelm";
 import { DatabaseDocsModal } from "./DatabaseDocsModal";
 import { FieldLineageLoader } from "./FieldLineageLoader";
-import { ObjectBrowserModal } from "./ObjectBrowserModal";
+import { ObjectBrowserLoader } from "./ObjectBrowserLoader";
 import { DataTransferModal } from "./DataTransferModal";
 import { DbBackupModal } from "./DbBackupModal";
 
@@ -111,10 +111,9 @@ export function DevAnalysisModals({
     );
   }
   if (target.kind === "objects") {
-    if (!schema) return null;
     return (
-      <ObjectBrowserModal
-        connName={target.conn.name}
+      <ObjectBrowserLoader
+        connection={target.conn}
         database={target.database}
         schema={schema}
         onClose={onClose}

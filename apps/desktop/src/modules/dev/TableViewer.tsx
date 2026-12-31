@@ -9,6 +9,7 @@ import { TableColumnFilter } from "./TableColumnFilter";
 import { TableDataGrid } from "./TableDataGrid";
 import { TablePaginationBar } from "./TablePaginationBar";
 import { TableStructureView } from "./TableStructureView";
+import { isReadOnlyConnection, READ_ONLY_TOOLTIP } from "./readOnly";
 import type { VisualFilterCombinator, VisualFilterRule } from "./gridFormatters";
 import type { PendingInsertRowSpec, PendingRowEditsMap } from "../devSqlMutation";
 import type { TableViewerTab } from "./helpers";
@@ -171,12 +172,9 @@ export function TableViewer({
   tableTriggers = [],
 }: TableViewerProps) {
   const [visualFilterOpenByTab, setVisualFilterOpenByTab] = useState<Record<string, boolean>>({});
-  const [visualFilterRulesByTab, setVisualFilterRulesByTab] = useState<
-    Record<string, VisualFilterRule[]>
-  >({});
-  const [visualFilterCombByTab, setVisualFilterCombByTab] = useState<
-    Record<string, VisualFilterCombinator>
-  >({});
+  const [visualFilterRulesByTab, setVisualFilterRulesByTab] = useState<Record<string, VisualFilterRule[]>>({});
+  const [visualFilterCombByTab, setVisualFilterCombByTab] = useState<Record<string, VisualFilterCombinator>>({});
+  const readOnly = isReadOnlyConnection(conn);
 
   const visualFilterOpen = Boolean(visualFilterOpenByTab[tab.id]);
   const visualFilterRules = visualFilterRulesByTab[tab.id] ?? [];
@@ -202,11 +200,7 @@ export function TableViewer({
   const tabPendingBase = pendingEditsByTab[tab.id] ?? {};
   const activeCellInTab =
     activeInlineCell && activeInlineCell.tabId === tab.id ? activeInlineCell : null;
-  const effectiveInserts = mergeActiveInlineIntoInserts(
-    tab.id,
-    tabInsertsBase,
-    activeCellInTab,
-  );
+  const effectiveInserts = mergeActiveInlineIntoInserts(tab.id, tabInsertsBase, activeCellInTab);
   const effectivePending = mergeActiveInlineIntoPending(tab.id, tabPendingBase, activeCellInTab);
   const pendingInsertCount = effectiveInserts.length;
   const pendingRowCount = Object.keys(effectivePending).length;
@@ -269,12 +263,12 @@ export function TableViewer({
     <div
       className="flex min-h-0 flex-1 flex-col overflow-hidden bg-panel"
       onKeyDown={(e) => {
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" && totalPendingOps > 0) {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" && totalPendingOps > 0 && !readOnly) {
           e.preventDefault();
           void handleCommitPendingEdits(conn, tab);
           return;
         }
-        if (e.key === "Delete" && !tab.isView && selectedCount > 0) {
+        if (e.key === "Delete" && !tab.isView && !readOnly && selectedCount > 0) {
           const tag = (e.target as HTMLElement | null)?.tagName;
           if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
             e.preventDefault();
@@ -300,6 +294,11 @@ export function TableViewer({
           {tab.isView && (
             <span className="shrink-0 rounded-full bg-purple-500/15 px-2 py-0.5 text-2xs font-medium text-purple-300">
               只读视图
+            </span>
+          )}
+          {readOnly && (
+            <span className="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-2xs font-medium text-amber-300">
+              只读连接
             </span>
           )}
         </div>
@@ -340,8 +339,8 @@ export function TableViewer({
           <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-800 bg-elevated/25 px-4 py-2 text-xs">
             <button
               type="button"
-              disabled={tab.isView || (tab.loading && !tab.structure && !tab.result)}
-              title={tab.isView ? "视图不支持直接新增数据" : "在表顶部直接插入行内新记录"}
+              disabled={readOnly || tab.isView || (tab.loading && !tab.structure && !tab.result)}
+              title={readOnly ? READ_ONLY_TOOLTIP : tab.isView ? "视图不支持直接新增数据" : "在表顶部直接插入行内新记录"}
               onClick={() => void handleOpenInsertRow(conn, tab)}
               className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-45"
             >
@@ -352,12 +351,8 @@ export function TableViewer({
             {!tab.isView && (
               <button
                 type="button"
-                disabled={selectedCount === 0}
-                title={
-                  selectedCount > 0
-                    ? `删除已选中的 ${selectedCount} 行（也可右键任意行删除）`
-                    : "单击选中行（支持 Ctrl / Shift 多选），或右键任意行删除"
-                }
+                disabled={readOnly || selectedCount === 0}
+                title={readOnly ? READ_ONLY_TOOLTIP : selectedCount > 0 ? `删除已选中的 ${selectedCount} 行（也可右键任意行删除）` : "单击选中行（支持 Ctrl / Shift 多选），或右键任意行删除"}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => void handleDeleteRowSelection(conn, tab, selectedKeys)}
                 className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
@@ -539,7 +534,8 @@ export function TableViewer({
               {!tab.isView && onOpenDataImport && (
                 <button
                   type="button"
-                  title="向导式导入 CSV / JSON / NDJSON 数据到此表"
+                  disabled={readOnly}
+                  title={readOnly ? READ_ONLY_TOOLTIP : "向导式导入 CSV / JSON / NDJSON 数据到此表"}
                   onClick={() =>
                     onOpenDataImport(conn, tab.database, tab.tableName, tab.structure)
                   }
@@ -599,6 +595,7 @@ export function TableViewer({
           {/* 待提交行内新增/修改操作条（有未提交变更时自动展示） */}
           {totalPendingOps > 0 && !tab.isView && (
             <TablePendingBar
+              readOnly={readOnly}
               setShowPendingSqlPreview={setShowPendingSqlPreview}
               handleDiscardPendingEdits={handleDiscardPendingEdits}
               handleCommitPendingEdits={handleCommitPendingEdits}
@@ -662,6 +659,7 @@ export function TableViewer({
               <CellInspectorDrawer
                 cell={inspectedCell}
                 isView={Boolean(tab.isView)}
+                readOnlyConnection={readOnly}
                 onClose={() => setInspectedCell(null)}
                 onCopyText={handleCopyText}
                 onStageEdit={handleStageInspectorEdit}

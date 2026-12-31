@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FileSpreadsheet, Sparkles, X } from "lucide-react";
-import type { Completion } from "@codemirror/autocomplete";
 import type { SQLNamespace } from "@codemirror/lang-sql";
 import { isTauriRuntime, oxiBridge } from "../lib/bridge";
 import { createImeGate } from "../lib/ime";
@@ -57,6 +56,8 @@ import { TableDesignerModal } from "./dev/TableDesignerModal";
 import { DataImportModal } from "./dev/DataImportModal";
 import { ErDiagramModal } from "./dev/ErDiagramModal";
 import { SchemaDiffModal } from "./dev/SchemaDiffModal";
+import { buildCmSchema } from "./dev/cmSchema";
+import { blockReadOnlyWrite } from "./dev/readOnly";
 import { useBulkColumns } from "./dev/useBulkColumns";
 import { DevAnalysisModals, DevAnalysisToolbarButtons } from "./dev/DevAnalysisTools";
 import type { DevAnalysisTarget } from "./dev/DevAnalysisTools";
@@ -109,70 +110,7 @@ import type {
 } from "./dev/types";
 
 export { formatCompactServerVersion, parseRedisKeyspace };
-
-/** 构造 CodeMirror SQL 字段补全项，附带数据库原生类型与注释提示。 */
-function columnCompletion(col: DbColumnMeta): Completion {
-  return {
-    label: col.name,
-    type: "property",
-    detail: col.dataType || undefined,
-    ...(col.comment ? { info: col.comment } : {}),
-  };
-}
-
-/** 合并已打开表结构与全库批量列目录，保证任意表输入表名加点后都可补全字段。 */
-export function buildCmSchema(
-  schema: DbSchemaTree | null,
-  tabs: DevTab[],
-  activeDatabase: string,
-  bulkColumnsByDb: Record<string, Record<string, DbColumnMeta[]>>,
-): SQLNamespace {
-  const openedColumns = new Map<string, Completion[]>();
-  for (const tab of tabs) {
-    if (tab.kind === "table" && tab.structure?.columns.length) {
-      const cols = tab.structure.columns.map(columnCompletion);
-      openedColumns.set(`${tab.database}.${tab.tableName}`, cols);
-      openedColumns.set(tab.tableName, cols);
-    }
-  }
-
-  const bulkColumns = new Map<string, Completion[]>();
-  for (const [dbName, columnsByTable] of Object.entries(bulkColumnsByDb)) {
-    for (const [tableName, columns] of Object.entries(columnsByTable ?? {})) {
-      if (!columns?.length) continue;
-      const cols = columns.map(columnCompletion);
-      bulkColumns.set(`${dbName}.${tableName}`, cols);
-      bulkColumns.set(tableName, cols);
-    }
-  }
-
-  const mergeColumns = (preferred: Completion[], fallback: Completion[]): Completion[] => {
-    if (!preferred.length) return fallback;
-    const labels = new Set(preferred.map((c) => c.label));
-    return [...preferred, ...fallback.filter((c) => !labels.has(c.label))];
-  };
-
-  const ns: Record<string, SQLNamespace> = {};
-  if (schema) {
-    for (const db of schema.databases) {
-      const dbTables: Record<string, SQLNamespace> = {};
-      for (const tbl of db.tables) {
-        const qualified = `${db.name}.${tbl.name}`;
-        const cols = mergeColumns(
-          openedColumns.get(qualified) ?? openedColumns.get(tbl.name) ?? [],
-          bulkColumns.get(qualified) ?? bulkColumns.get(tbl.name) ?? [],
-        );
-        dbTables[tbl.name] = cols;
-        // 同时把当前活跃库的表提升到顶层，便于未写库前缀时直接补全表与字段
-        if (!activeDatabase || db.name === activeDatabase) {
-          ns[tbl.name] = cols;
-        }
-      }
-      ns[db.name] = dbTables;
-    }
-  }
-  return ns;
-}
+export { buildCmSchema } from "./dev/cmSchema";
 
 interface DevWorkbenchProps {
   connections: ConnectionSummary[];
@@ -1249,6 +1187,7 @@ export function DevWorkbench({
   /** 在表格顶部直接插入一条行内可编辑新记录（无需弹窗，填写完毕后点击提交）。 */
   const handleOpenInsertRow = useCallback(
     async (conn: ConnectionSummary, tab: TableViewerTab) => {
+      if (blockReadOnlyWrite(conn, "新增记录", onNotify)) return;
       if (tab.isView) {
         onNotify("视图为只读对象，不支持直接新增记录");
         return;
@@ -1322,6 +1261,7 @@ export function DevWorkbench({
       row: unknown[],
       focusColumn?: string | null,
     ) => {
+      if (blockReadOnlyWrite(conn, "编辑记录", onNotify)) return;
       if (tab.isView) {
         onNotify("视图为只读对象，不支持直接修改记录");
         return;
@@ -1360,6 +1300,7 @@ export function DevWorkbench({
     async (sql: string) => {
       if (!rowEditor) return;
       const snapshot = rowEditor;
+      if (blockReadOnlyWrite(snapshot.conn, "保存记录变更", onNotify)) return;
       setRowEditorError(null);
 
       const executeMutation = async (confirmed: boolean, confirmPhrase?: string) => {
@@ -1415,6 +1356,7 @@ export function DevWorkbench({
   /** 批量删除多条表格记录（支持同时移除新增草稿行 + 经一次风控复核逐条 DELETE 既有行）。 */
   const handleDeleteRowSelection = useCallback(
     async (conn: ConnectionSummary, tab: TableViewerTab, keys: string[]) => {
+      if (blockReadOnlyWrite(conn, "删除记录", onNotify)) return;
       if (tab.isView) {
         onNotify("视图为只读对象，不支持直接删除记录");
         return;
@@ -1720,6 +1662,7 @@ export function DevWorkbench({
       nextValue: string,
       nextIsNull: boolean,
     ) => {
+      if (blockReadOnlyWrite(connection, "暂存单元格修改", onNotify)) return;
       const originalDraft = rowCellToInlineDraft(originalRaw);
       const nextDraft: CellEditorDraft = { value: nextValue, isNull: nextIsNull };
       setPendingEditsByTab((prev) => {
@@ -1750,7 +1693,7 @@ export function DevWorkbench({
       );
       onNotify(`已暂存第 ${rowIndex + 1} 行「${colName}」修改，点击上方「提交变更」落库`);
     },
-    [onNotify],
+    [connection, onNotify],
   );
 
   /** 双击既有行单元格进入行内编辑态（跳过只读视图与二进制占位列）。 */
@@ -1763,7 +1706,7 @@ export function DevWorkbench({
       originalCell: unknown,
       meta?: DbColumnMeta,
     ) => {
-      if (tab.isView) return;
+      if (tab.isView || blockReadOnlyWrite(connection, "行内编辑", onNotify)) return;
       if (isBinaryPlaceholder(originalCell) || isBinarySqlType(meta?.dataType)) {
         onNotify("二进制列（bytea / blob）暂不支持行内文本编辑");
         return;
@@ -1782,7 +1725,7 @@ export function DevWorkbench({
         originalDraft,
       });
     },
-    [pendingEditsByTab, onNotify],
+    [pendingEditsByTab, connection, onNotify],
   );
 
   /** 点击或双击新增行单元格进入行内录入态。 */
@@ -1794,7 +1737,7 @@ export function DevWorkbench({
       colName: string,
       meta?: DbColumnMeta,
     ) => {
-      if (tab.isView) return;
+      if (tab.isView || blockReadOnlyWrite(connection, "行内录入", onNotify)) return;
       if (isBinarySqlType(meta?.dataType)) {
         onNotify("二进制列（bytea / blob）暂不支持行内文本录入");
         return;
@@ -1815,7 +1758,7 @@ export function DevWorkbench({
         useDefault: field.useDefault,
       });
     },
-    [onNotify],
+    [connection, onNotify],
   );
 
   /** 移除一条尚未提交的行内新增草稿行。 */
@@ -1880,6 +1823,7 @@ export function DevWorkbench({
   /** 统一提交当前表页全部暂存的行内新增与单元格修改（一次风控复核后依次落库并自动刷新）。 */
   const handleCommitPendingEdits = useCallback(
     async (conn: ConnectionSummary, tab: TableViewerTab) => {
+      if (blockReadOnlyWrite(conn, "提交变更", onNotify)) return;
       if (committingTabId === tab.id) return;
       const activeForTab =
         activeInlineCell && activeInlineCell.tabId === tab.id ? activeInlineCell : null;
@@ -2199,6 +2143,7 @@ export function DevWorkbench({
   /** 对象树右键触发的高危 DDL/清空表操作：强制经服务端风控评估与口令确认弹窗，成功后刷新对象树。 */
   const handleRunSchemaDangerSql = useCallback(
     async (conn: ConnectionSummary, database: string, sql: string) => {
+      if (blockReadOnlyWrite(conn, "执行高危 SQL", onNotify)) return;
       onSelectConnection(conn.id);
       setActiveDbByConn((prev) => ({ ...prev, [conn.id]: database }));
       const req: RiskAssessInput = {
@@ -2222,7 +2167,7 @@ export function DevWorkbench({
       }
       await execConfirmed();
     },
-    [onSelectConnection, loadSchemaForConn],
+    [onSelectConnection, loadSchemaForConn, onNotify],
   );
 
   /** 表/视图重命名（L1）：按方言生成安全 DDL，经 oxihelm-core 风控确认后执行并同步对象树与已打开标签。 */
@@ -2234,6 +2179,7 @@ export function DevWorkbench({
       tableType: string,
       newName: string,
     ) => {
+      if (blockReadOnlyWrite(conn, "重命名对象", onNotify)) return;
       let sql: string;
       try {
         sql = buildRenameObjectSql({
@@ -2296,22 +2242,34 @@ export function DevWorkbench({
       tabsByConn,
       loadTableStructure,
       runTableQuery,
+      onNotify,
     ],
+  );
+
+  /** 打开数据导入向导（只读连接直接拦截并提示）。 */
+  const handleOpenDataImport = useCallback(
+    (conn: ConnectionSummary, database: string, tableName: string, structure?: DbTableStructure | null) => {
+      if (blockReadOnlyWrite(conn, "导入数据", onNotify)) return;
+      setDataImportModal({ conn, database, tableName, structure });
+    },
+    [onNotify],
   );
 
   /** 打开「可视化新建表」设计器。 */
   const handleOpenCreateTable = useCallback(
     (conn: ConnectionSummary, database: string) => {
+      if (blockReadOnlyWrite(conn, "新建表", onNotify)) return;
       onSelectConnection(conn.id);
       setActiveDbByConn((prev) => ({ ...prev, [conn.id]: database }));
       setTableDesigner({ mode: "create", conn, database, structure: null });
     },
-    [onSelectConnection],
+    [onSelectConnection, onNotify],
   );
 
   /** 加载最新表结构并打开「编辑表结构」设计器。 */
   const handleOpenAlterTable = useCallback(
     async (conn: ConnectionSummary, database: string, tableName: string) => {
+      if (blockReadOnlyWrite(conn, "修改表结构", onNotify)) return;
       onSelectConnection(conn.id);
       setActiveDbByConn((prev) => ({ ...prev, [conn.id]: database }));
       try {
@@ -2321,7 +2279,7 @@ export function DevWorkbench({
         setError(err instanceof Error ? err.message : String(err));
       }
     },
-    [onSelectConnection],
+    [onSelectConnection, onNotify],
   );
 
   /** 执行表结构设计器生成的 DDL：逐条评估风险并经风控确认弹窗后顺序执行，刷新对象树与表结构。 */
@@ -2333,6 +2291,7 @@ export function DevWorkbench({
       targetTable: string,
     ) => {
       if (statements.length === 0) return;
+      if (blockReadOnlyWrite(conn, "执行表结构变更", onNotify)) return;
       const riskRank = { l0_read_only: 0, l1_write_change: 1, l2_destructive: 2 } as const;
       let highestReq: RiskAssessInput | null = null;
       let highestAssessment: Awaited<ReturnType<typeof oxiBridge.assessCommandRisk>> | null = null;
@@ -2377,7 +2336,7 @@ export function DevWorkbench({
       }
       await runConfirmed();
     },
-    [handleRefreshDatabaseTables, tabsByConn, loadTableStructure],
+    [handleRefreshDatabaseTables, tabsByConn, loadTableStructure, onNotify],
   );
 
   const handleCloseTab = useCallback(
@@ -2766,6 +2725,7 @@ export function DevWorkbench({
     async (payload: RedisKeyEditorSubmitPayload) => {
       if (!redisEditor) return;
       const snapshot = redisEditor;
+      if (blockReadOnlyWrite(snapshot.conn, "保存 Redis 键", onNotify)) return;
       setRedisEditorError(null);
 
       const cmdSummary =
@@ -2845,6 +2805,7 @@ export function DevWorkbench({
   /** 图形化删除指定 Redis 键（强制经 Rust 服务端风控复核并刷新键列表）。 */
   const handleDeleteRedisKey = useCallback(
     async (conn: ConnectionSummary, dbIndex: number, key: string) => {
+      if (blockReadOnlyWrite(conn, "删除 Redis 键", onNotify)) return;
       const executeDelete = async (confirmed: boolean, confirmPhrase?: string) => {
         try {
           await oxiBridge.redisDeleteKey({
@@ -3179,9 +3140,7 @@ export function DevWorkbench({
                   setInspectedCell={setInspectedCell}
                   handleStageInspectorEdit={handleStageInspectorEdit}
                   onEditTableStructure={(c, db, tbl) => void handleOpenAlterTable(c, db, tbl)}
-                  onOpenDataImport={(c, db, tbl, st) =>
-                    setDataImportModal({ conn: c, database: db, tableName: tbl, structure: st })
-                  }
+                  onOpenDataImport={handleOpenDataImport}
                   tableTriggers={activeTableTriggers}
                 />
               ) : (
@@ -3295,9 +3254,7 @@ export function DevWorkbench({
           onRenameObject={handleRenameSchemaObject}
           onCreateTable={handleOpenCreateTable}
           onDesignTable={handleOpenAlterTable}
-          onOpenDataImport={(c, db, tbl) =>
-            setDataImportModal({ conn: c, database: db, tableName: tbl })
-          }
+          onOpenDataImport={handleOpenDataImport}
           onOpenErDiagram={(c, db) => setErDiagramTarget({ conn: c, database: db })}
           onOpenSchemaDiff={(c, db) => setSchemaDiffTarget({ conn: c, database: db })}
         />

@@ -6,7 +6,8 @@ import { oxiBridge } from "../../lib/bridge";
 import type { ConnectionKind, ConnectionSummary, DbQueryResult, DbSchemaTree, RiskAssessInput, RiskAssessment } from "../../types/oxihelm";
 import {
   MAX_TRANSFER_ROWS, TRANSFER_BATCH_SIZE, TRANSFER_DIALECTS, TRANSFER_PREVIEW_ROWS,
-  buildClearTargetSql, buildSourceSelectSql, buildTransferInsertSql, buildTransferPlanSummary, chunkTransferRows,
+  TRUNCATE_ROLLBACK_WARNING, buildSourceSelectSql, buildTransferBatches, buildTransferPlanSummary,
+  buildTransferRiskCommand,
 } from "./dataTransfer";
 import type { TransferMode } from "./dataTransfer";
 import type { PendingRiskState } from "./types";
@@ -83,11 +84,13 @@ export function DataTransferModal({ connections, onClose, onNotify, onRequestRis
   const [generatedSql, setGeneratedSql] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [running, setRunning] = useState(false);
+  const [assessing, setAssessing] = useState(false);
   const [progress, setProgress] = useState<{ current: number; total: number; affectedRows: number } | null>(null);
   const [localRisk, setLocalRisk] = useState<PendingRiskState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [resultMessage, setResultMessage] = useState<string | null>(null);
   const cancelRequestedRef = useRef(false);
+  const mountedRef = useRef(true);
 
   const sourceConn = sqlConnections.find((c) => c.id === source.connId) ?? null;
   const targetConn = sqlConnections.find((c) => c.id === target.connId) ?? null;
@@ -98,6 +101,11 @@ export function DataTransferModal({ connections, onClose, onNotify, onRequestRis
 
   useEffect(() => {
     cancelRequestedRef.current = true;
+    return () => {
+      // 弹窗卸载时立即触发取消标记，阻止后续批次继续写入
+      mountedRef.current = false;
+      cancelRequestedRef.current = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -167,12 +175,12 @@ export function DataTransferModal({ connections, onClose, onNotify, onRequestRis
       return;
     }
     try {
-      const inserts = chunkTransferRows(preview.rows.slice(0, MAX_TRANSFER_ROWS)).map((rows) =>
-        buildTransferInsertSql(target.table.trim(), preview.columns, { dialect: targetConn.kind, rows }),
+      const batches = buildTransferBatches(
+        target.table.trim(),
+        preview.columns,
+        { dialect: targetConn.kind, rows: preview.rows.slice(0, MAX_TRANSFER_ROWS) },
+        mode,
       );
-      const batches: string[][] = mode === "replace"
-        ? [[buildClearTargetSql(target.table.trim(), targetConn.kind), ...inserts.slice(0, 1)], ...inserts.slice(1).map((sql) => [sql])]
-        : inserts.map((sql) => [sql]);
       setGeneratedBatches(batches);
       setGeneratedSql(`${batches.flat().join(";\n")};`);
       setError(null);
@@ -195,8 +203,8 @@ export function DataTransferModal({ connections, onClose, onNotify, onRequestRis
     }
   };
 
-  const executeBatchAt = async (index: number, affectedRows: number) => {
-    if (cancelRequestedRef.current || !targetConn) {
+  const executeBatchAt = async (index: number, affectedRows: number, confirmPhrase?: string) => {
+    if (cancelRequestedRef.current || !mountedRef.current || !targetConn) {
       setRunning(false);
       return;
     }
@@ -204,60 +212,73 @@ export function DataTransferModal({ connections, onClose, onNotify, onRequestRis
     if (!statements) {
       const total = generatedBatches.length;
       setProgress({ current: total, total, affectedRows });
-      const message = `传输完成：共写入 ${affectedRows} 行（${total} 批），全部经风控确认`;
+      const message = `传输完成：共写入 ${affectedRows} 行（${total} 步），全部经一次性风控确认`;
       setResultMessage(message);
       onNotify(message);
       setRunning(false);
       return;
     }
-    const req: RiskAssessInput = {
-      domain: "sql", command: statements.join("\n"), env: targetConn.env, targetName: targetConn.name,
-    };
-    const runBatch = async (confirmPhrase?: string) => {
-      if (cancelRequestedRef.current || !targetConn) { setRunning(false); return; }
-      try {
-        const res = await oxiBridge.dbExecuteBatchTx({
-          connectionId: targetConn.id, database: target.db.trim() || null,
-          statements, confirmed: true, confirmPhrase: confirmPhrase ?? null,
-        });
-        const nextAffected = affectedRows + res.totalAffectedRows;
-        setProgress({ current: index + 1, total: generatedBatches.length, affectedRows: nextAffected });
-        await executeBatchAt(index + 1, nextAffected);
-      } catch (e) {
-        const message = `第 ${index + 1}/${generatedBatches.length} 批执行失败，已停止：${e instanceof Error ? e.message : String(e)}`;
-        setError(message);
-        onNotify(message);
-        setRunning(false);
-      }
-    };
     try {
-      const assessment = await oxiBridge.assessCommandRisk(req);
-      if (cancelRequestedRef.current) { setRunning(false); return; }
-      if (assessment.requiresConfirmation) {
-        if (onRequestRisk) {
-          onRequestRisk(req, assessment, (phrase) => { void runBatch(phrase); return Promise.resolve(); });
-        } else {
-          setLocalRisk({ req, assessment, run: (phrase) => runBatch(phrase) });
-        }
-        return;
-      }
-      await runBatch();
+      const res = await oxiBridge.dbExecuteBatchTx({
+        connectionId: targetConn.id, database: target.db.trim() || null,
+        statements, confirmed: true, confirmPhrase: confirmPhrase ?? null,
+      });
+      const nextAffected = affectedRows + res.totalAffectedRows;
+      setProgress({ current: index + 1, total: generatedBatches.length, affectedRows: nextAffected });
+      await executeBatchAt(index + 1, nextAffected, confirmPhrase);
     } catch (e) {
-      const message = `第 ${index + 1} 批风控评估失败，已停止：${e instanceof Error ? e.message : String(e)}`;
+      const message = `第 ${index + 1}/${generatedBatches.length} 步执行失败，已停止：${e instanceof Error ? e.message : String(e)}`;
       setError(message);
       onNotify(message);
       setRunning(false);
     }
   };
 
+  /** 启动传输：先对全部步骤（含清空）做一次风控总评估与人工确认，确认后顺序执行不再重复弹窗。 */
   const handleTransfer = async () => {
     if (generatedBatches.length === 0 || !targetConn) { setError("请先生成同步 SQL"); return; }
+    if (targetConn.readOnly) {
+      setError("目标连接已开启只读模式，禁止写入或 DDL 操作（可在连接设置中关闭只读）");
+      return;
+    }
     cancelRequestedRef.current = false;
     setError(null);
     setResultMessage(null);
-    setProgress({ current: 0, total: generatedBatches.length, affectedRows: 0 });
-    setRunning(true);
-    await executeBatchAt(0, 0);
+    setLocalRisk(null);
+    const req: RiskAssessInput = {
+      domain: "sql",
+      command: buildTransferRiskCommand(generatedBatches),
+      env: targetConn.env,
+      targetName: targetConn.name,
+      dialect: targetConn.kind,
+    };
+    const start = async (phrase?: string) => {
+      if (cancelRequestedRef.current || !mountedRef.current) return;
+      setLocalRisk(null);
+      setProgress({ current: 0, total: generatedBatches.length, affectedRows: 0 });
+      setRunning(true);
+      await executeBatchAt(0, 0, phrase);
+    };
+    setAssessing(true);
+    try {
+      const assessment = await oxiBridge.assessCommandRisk(req);
+      if (cancelRequestedRef.current) return;
+      if (assessment.requiresConfirmation) {
+        if (onRequestRisk) {
+          onRequestRisk(req, assessment, (phrase) => { void start(phrase); return Promise.resolve(); });
+        } else {
+          setLocalRisk({ req, assessment, run: (phrase) => start(phrase) });
+        }
+        return;
+      }
+      await start();
+    } catch (e) {
+      const message = `数据传输风控评估失败，已停止：${e instanceof Error ? e.message : String(e)}`;
+      setError(message);
+      onNotify(message);
+    } finally {
+      setAssessing(false);
+    }
   };
 
   const handleCancel = () => {
@@ -354,11 +375,17 @@ export function DataTransferModal({ connections, onClose, onNotify, onRequestRis
                   onChange={(e) => { setMode(e.target.value as TransferMode); resetGenerated(); }}
                   className="w-full rounded-lg border border-slate-700 bg-elevated px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-accent">
                   <option value="append">仅追加（INSERT INTO）</option>
-                  <option value="replace">先清空目标表再写入（清空语句亦走风控）</option>
+                  <option value="replace">先清空目标表再写入（清空语句独立前置、不可回滚）</option>
                 </select>
               </label>
+              {mode === "replace" && (
+                <div role="alert" className="flex items-start gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-2xs text-amber-300">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{TRUNCATE_ROLLBACK_WARNING}</span>
+                </div>
+              )}
               {targetConn?.readOnly && (
-                <div className="flex items-center gap-1.5 text-2xs text-amber-300"><AlertTriangle className="h-3.5 w-3.5" />目标连接为只读，服务端将拒绝写入</div>
+                <div className="flex items-center gap-1.5 text-2xs text-amber-300"><AlertTriangle className="h-3.5 w-3.5" />目标连接为只读，写操作已禁用（可在连接设置中关闭只读）</div>
               )}
             </section>
           </div>
@@ -398,7 +425,7 @@ export function DataTransferModal({ connections, onClose, onNotify, onRequestRis
                 {copied ? <Check className="h-3.5 w-3.5 text-accent" /> : <Copy className="h-3.5 w-3.5" />}Copy SQL
               </button>
               {generatedBatches.length > 0 && (
-                <span className="text-2xs text-slate-400">影响行数：{rowCount} 行 · {generatedBatches.length} 批（每批 ≤{TRANSFER_BATCH_SIZE} 行）</span>
+                <span className="text-2xs text-slate-400">影响行数：{rowCount} 行 · {generatedBatches.length} 个执行步骤（每批写入 ≤{TRANSFER_BATCH_SIZE} 行）</span>
               )}
             </div>
             {planSummary && (
@@ -414,7 +441,7 @@ export function DataTransferModal({ connections, onClose, onNotify, onRequestRis
           {progress && (
             <section className="space-y-2 rounded-xl border border-slate-800 bg-panel/40 p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-medium text-slate-200">传输进度：第 {progress.current} / {progress.total} 批 · 已写入 {progress.affectedRows} 行</span>
+                <span className="font-medium text-slate-200">传输进度：第 {progress.current} / {progress.total} 步 · 已写入 {progress.affectedRows} 行</span>
                 {running && <button type="button" onClick={handleCancel} className={`px-2.5 py-1 text-2xs ${btnBase}`}>取消传输</button>}
               </div>
               <div className="h-1.5 overflow-hidden rounded-full bg-slate-800">
@@ -428,12 +455,14 @@ export function DataTransferModal({ connections, onClose, onNotify, onRequestRis
         </div>
 
         <div className="flex shrink-0 items-center justify-between gap-3 border-t border-slate-800 px-5 py-3.5">
-          <span className="text-2xs text-slate-500">所有 INSERT 与清空语句均先经本地风控评估与人工确认，失败立即停止。</span>
+          <span className="text-2xs text-slate-500">全部语句仅在启动前做一次风控评估与人工确认；清空步骤独立执行且不可回滚，任一步失败立即停止。</span>
           <div className="flex shrink-0 gap-2">
             <button type="button" disabled={running} onClick={onClose} className={`px-4 py-1.5 text-xs ${btnBase}`}>关闭</button>
-            <button type="button" disabled={generatedBatches.length === 0 || !targetConn || running} onClick={() => void handleTransfer()}
+            <button type="button" disabled={generatedBatches.length === 0 || !targetConn || running || assessing || Boolean(targetConn?.readOnly)}
+              title={targetConn?.readOnly ? "当前连接已开启只读模式，写操作已禁用（可在连接设置中关闭只读）" : undefined}
+              onClick={() => void handleTransfer()}
               className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:cursor-not-allowed disabled:opacity-45">
-              <Play className="h-3.5 w-3.5" />传输数据
+              <Play className="h-3.5 w-3.5" />{assessing ? "风控评估中..." : "传输数据"}
             </button>
           </div>
         </div>

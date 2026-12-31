@@ -1,0 +1,158 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DbBackupModal } from "./DbBackupModal";
+import { oxiBridge } from "../../lib/bridge";
+import type { DbBackupJob } from "../../types/backup";
+import type { ConnectionSummary } from "../../types/oxihelm";
+
+vi.mock("../../lib/bridge", () => ({
+  oxiBridge: {
+    dbListBackupJobs: vi.fn(),
+    dbSaveBackupJob: vi.fn(),
+    dbDeleteBackupJob: vi.fn(),
+    dbRunBackupJobNow: vi.fn(),
+    dbRestoreSqlBackup: vi.fn(),
+    assessCommandRisk: vi.fn(),
+    pickDirectory: vi.fn(),
+    pickOpenFile: vi.fn(),
+    pickSaveFile: vi.fn(),
+  },
+}));
+
+function makeConn(
+  overrides: Partial<ConnectionSummary> & { id: string; name: string; kind: ConnectionSummary["kind"] },
+): ConnectionSummary {
+  return {
+    env: "dev",
+    host: "localhost",
+    port: 0,
+    username: null,
+    database: null,
+    color: null,
+    notes: null,
+    hasSecret: false,
+    createdAt: "2026-12-31T00:00:00Z",
+    updatedAt: "2026-12-31T00:00:00Z",
+    ...overrides,
+  };
+}
+
+const mysqlConn = makeConn({ id: "mysql-1", name: "MySQL 业务库", kind: "mysql", port: 3306 });
+const sqliteConn = makeConn({ id: "sqlite-1", name: "SQLite 本地库", kind: "sqlite", host: "D:\\demo.db" });
+const redisConn = makeConn({ id: "redis-1", name: "Redis 缓存", kind: "redis", port: 6379 });
+const mongoConn = makeConn({ id: "mongo-1", name: "Mongo 文档库", kind: "mongodb", port: 27017 });
+const readOnlyConn = makeConn({ id: "ro-1", name: "只读分析库", kind: "postgres", port: 5432, readOnly: true });
+
+function makeJob(overrides: Partial<DbBackupJob> = {}): DbBackupJob {
+  return {
+    id: "job_1",
+    name: "每日备份",
+    connectionId: "mysql-1",
+    database: "app",
+    intervalHours: 24,
+    outputDir: "D:\\backups",
+    retentionCount: 7,
+    enabled: true,
+    lastRunAt: "2026-12-31T00:00:00Z",
+    nextRunAt: "2027-01-01T00:00:00Z",
+    lastStatus: "ok",
+    recentRuns: [],
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(oxiBridge.dbListBackupJobs).mockResolvedValue([]);
+  vi.mocked(oxiBridge.pickDirectory).mockResolvedValue(null);
+});
+
+describe("P0-8 DbBackupModal 原生目录选择 / 引擎白名单 / 失败告警", () => {
+  it("按能力白名单仅展示支持备份的引擎，并用原生目录选择器选中空目录", async () => {
+    vi.mocked(oxiBridge.pickDirectory).mockResolvedValue("D:\\empty-backup-dir");
+    render(
+      <DbBackupModal
+        connections={[mysqlConn, redisConn, mongoConn, sqliteConn]}
+        onClose={vi.fn()}
+        onNotify={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(oxiBridge.dbListBackupJobs).toHaveBeenCalled());
+
+    const targetSelect = screen.getByLabelText("备份目标连接") as HTMLSelectElement;
+    const optionTexts = Array.from(targetSelect.options).map((o) => o.textContent ?? "");
+    expect(optionTexts.some((t) => t.includes("MySQL 业务库"))).toBe(true);
+    expect(optionTexts.some((t) => t.includes("SQLite 本地库"))).toBe(true);
+    expect(optionTexts.some((t) => t.includes("Redis"))).toBe(false);
+    expect(optionTexts.some((t) => t.includes("Mongo"))).toBe(false);
+
+    const restoreSelect = screen.getByLabelText("恢复目标连接") as HTMLSelectElement;
+    const restoreTexts = Array.from(restoreSelect.options).map((o) => o.textContent ?? "");
+    expect(restoreTexts.some((t) => t.includes("Redis") || t.includes("Mongo"))).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "选择" }));
+    await waitFor(() => {
+      expect(oxiBridge.pickDirectory).toHaveBeenCalledWith({
+        title: "选择备份保存目录",
+        initialDir: null,
+      });
+      expect(screen.getByLabelText("备份保存目录")).toHaveValue("D:\\empty-backup-dir");
+    });
+    // 不再调用文件选择器 + 正则裁文件名
+    expect(oxiBridge.pickOpenFile).not.toHaveBeenCalled();
+  });
+
+  it("展示最近失败任务告警，且立即备份失败时同时通知并保留错误提示", async () => {
+    vi.mocked(oxiBridge.dbListBackupJobs).mockResolvedValue([
+      makeJob({
+        lastStatus: "error",
+        recentRuns: [
+          {
+            ranAt: "2026-12-31T00:00:00Z",
+            filePath: "",
+            success: false,
+            message: "备份失败: 连接超时",
+            elapsedMs: 10,
+          },
+        ],
+      }),
+    ]);
+    vi.mocked(oxiBridge.dbRunBackupJobNow).mockRejectedValue(new Error("磁盘空间不足"));
+    const onNotify = vi.fn();
+    render(
+      <DbBackupModal connections={[mysqlConn]} onClose={vi.fn()} onNotify={onNotify} />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/最近有 1 个定时备份任务失败/)).toBeInTheDocument();
+      expect(screen.getByText(/每日备份：备份失败: 连接超时/)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "立即备份" }));
+    await waitFor(() => {
+      expect(onNotify).toHaveBeenCalledWith("备份失败：磁盘空间不足");
+      expect(screen.getByText("磁盘空间不足")).toBeInTheDocument();
+    });
+  });
+
+  it("只读连接不可作为恢复目标，恢复前即被前端拦截", async () => {
+    render(
+      <DbBackupModal
+        connections={[readOnlyConn, mysqlConn]}
+        onClose={vi.fn()}
+        onNotify={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(oxiBridge.dbListBackupJobs).toHaveBeenCalled());
+    fireEvent.change(screen.getByLabelText("备份 SQL 文件路径"), {
+      target: { value: "D:\\backups\\dump.sql" },
+    });
+    fireEvent.change(screen.getByLabelText("恢复目标连接"), { target: { value: "ro-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "恢复备份" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("只读模式");
+    });
+    expect(oxiBridge.assessCommandRisk).not.toHaveBeenCalled();
+    expect(oxiBridge.dbRestoreSqlBackup).not.toHaveBeenCalled();
+  });
+});

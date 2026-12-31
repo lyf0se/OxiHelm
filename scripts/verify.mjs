@@ -32,7 +32,7 @@ const MAX_SOURCE_LINES = 600;
  * - 拆分瘦身完成后，可随 PR 下调或移除对应基线条目，锁定重构成果。
  */
 const GOD_FILE_BASELINE = Object.freeze({
-  "apps/desktop/src/modules/DevWorkbench.tsx": 3481,
+  "apps/desktop/src/modules/DevWorkbench.tsx": 3434,
   "crates/oxihelm-runtime/src/software.rs": 3352,
   "crates/oxihelm-core/src/lib.rs": 3118,
   "crates/oxihelm-vault/src/lib.rs": 3072,
@@ -57,13 +57,13 @@ const GOD_FILE_BASELINE = Object.freeze({
   "apps/desktop/src/modules/toolbox/TotpPanel.tsx": 1036,
   "crates/oxihelm-test/src/mitm.rs": 1015,
   "crates/oxihelm-db/src/clickhouse.rs": 1002,
-  "crates/oxihelm-db/src/sqlserver.rs": 985,
+  "crates/oxihelm-db/src/sqlserver.rs": 977,
   "apps/desktop/src/modules/DockerPanel.tsx": 980,
   "crates/oxihelm-db/src/mysql.rs": 979,
   "apps/desktop/src/modules/dev/TableDataGrid.tsx": 973,
   "apps/desktop/src/modules/dev/DataImportModal.tsx": 967,
   "apps/desktop/src/modules/LoadTestPanel.tsx": 920,
-  "apps/desktop/src/modules/dev/MongoPanel.tsx": 917,
+  "apps/desktop/src/modules/dev/MongoPanel.tsx": 916,
   "crates/oxihelm-test/src/load_test.rs": 908,
   "crates/oxihelm-mcp/src/tools.rs": 864,
   "apps/desktop/src/modules/MitmCapturePanel.tsx": 860,
@@ -73,7 +73,7 @@ const GOD_FILE_BASELINE = Object.freeze({
   "apps/desktop/src/modules/toolbox/ConverterToolsPanels.tsx": 807,
   "crates/oxihelm-test/src/test_cases.rs": 799,
   "apps/desktop/src/modules/ToolboxWorkbench.tsx": 798,
-  "apps/desktop/src/modules/dev/TableDesignerModal.tsx": 781,
+  "apps/desktop/src/modules/dev/TableDesignerModal.tsx": 775,
   "crates/oxihelm-ops/src/tunnel.rs": 766,
   "apps/desktop/src/lib/toolboxUtils.ts": 758,
   "crates/oxihelm-db/src/lib.rs": 743,
@@ -81,16 +81,15 @@ const GOD_FILE_BASELINE = Object.freeze({
   "crates/oxihelm-db/src/mongodb_driver.rs": 735,
   "apps/desktop/src/modules/dev/ExplainPlanPanel.tsx": 712,
   "apps/desktop/src/modules/dev/SchemaDiffModal.tsx": 705,
-  "apps/desktop/src/modules/dev/TableViewer.tsx": 701,
+  "apps/desktop/src/modules/dev/TableViewer.tsx": 699,
   "apps/desktop/src/modules/dev/ErDiagramModal.tsx": 676,
   "apps/desktop/src/modules/dev/RedisPanel.tsx": 658,
   "apps/desktop/src/modules/devSqlMutation.ts": 652,
   "apps/desktop/src/components/TableRowEditorModal.tsx": 646,
-  "apps/desktop/src/modules/dev/SessionMonitorDrawer.tsx": 642,
+  "apps/desktop/src/modules/dev/SessionMonitorDrawer.tsx": 624,
   "apps/desktop/src/modules/TestSuitePanel.tsx": 642,
   "apps/desktop/src/modules/ops/WebMonitorPanel.tsx": 639,
   "apps/desktop/src/components/MarkdownRenderer.tsx": 620,
-  "apps/desktop/src/modules/dev/ddlBuilder.ts": 613,
   "apps/desktop/src/modules/ops/IntranetTunnelPanel.tsx": 601,
 });
 
@@ -765,6 +764,15 @@ function checkCodeHygiene() {
       regex: /\b(?:TODO|FIXME|HACK|WORKAROUND)\b/g,
       message: "检测到补丁式债务标记（`TODO` / `FIXME` / `HACK` / `WORKAROUND`）",
       action: "请立即完成根因修复、左移为自动化约束，或移出源码至正式 Issue 跟踪。",
+    },
+    {
+      id: "no-raw-modal-backdrop",
+      ext: /\.tsx$/,
+      mode: "raw",
+      regex: /<div\b(?=[^>]*className="fixed inset-0)(?=[^>]*\bonClick=)[^>]*>/g,
+      message: '检测到裸写的全屏遮罩（`<div className="fixed inset-0 ..." onClick=...>`）',
+      action:
+        "统一复用 `ModalBackdrop`（仅当 mousedown 与 click 均落在遮罩本身时才关闭），避免拖选弹窗文本滑出边界误关弹窗。",
     },
   ];
 

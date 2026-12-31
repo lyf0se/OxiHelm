@@ -117,3 +117,178 @@ async fn test_backup_job_save_run_and_restore() {
     core.vault_lock().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn sqlite_conn_input(name: &str, db_path: &str) -> SaveConnectionInput {
+    SaveConnectionInput {
+        id: None,
+        name: name.to_string(),
+        kind: ConnectionKind::Sqlite,
+        env: EnvironmentTag::Dev,
+        host: db_path.to_string(),
+        port: 0,
+        username: None,
+        database: None,
+        color: None,
+        notes: None,
+        ssh_tunnel_connection_id: None,
+        ssl_mode: None,
+        read_only: false,
+        ssl_ca_pem: None,
+        ssl_cert_pem: None,
+        ssl_key_pem: None,
+        secret_payload: None,
+    }
+}
+
+#[tokio::test]
+async fn test_backup_jobs_are_encrypted_isolated_and_validated() {
+    let dir = std::env::temp_dir().join(format!("oxihelm_bk_iso_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("Iso#2026pass").unwrap();
+
+    let db_path = dir.join("src.sqlite");
+    let conn = core
+        .save_connection(sqlite_conn_input("隔离源", db_path.to_str().unwrap()))
+        .unwrap();
+    core.db_execute_query(DbQueryInput {
+        connection_id: conn.id.clone(),
+        database: None,
+        sql: "CREATE TABLE note (id INTEGER PRIMARY KEY, body TEXT); INSERT INTO note (body) VALUES ('iso');".to_string(),
+        confirmed: true,
+        confirm_phrase: None,
+    })
+    .await
+    .unwrap();
+
+    let shared_parent = dir.join("shared-backups");
+    let job_a = core
+        .save_backup_job(SaveDbBackupJobInput {
+            id: None,
+            name: "任务A-加密清单".to_string(),
+            connection_id: conn.id.clone(),
+            database: "main".to_string(),
+            interval_hours: 24,
+            output_dir: shared_parent.to_str().unwrap().to_string(),
+            retention_count: 1,
+            enabled: true,
+        })
+        .unwrap();
+    let job_b = core
+        .save_backup_job(SaveDbBackupJobInput {
+            id: None,
+            name: "任务B-同父目录".to_string(),
+            connection_id: conn.id.clone(),
+            database: "main".to_string(),
+            interval_hours: 24,
+            output_dir: shared_parent.to_str().unwrap().to_string(),
+            retention_count: 1,
+            enabled: true,
+        })
+        .unwrap();
+    assert_ne!(job_a.id, job_b.id);
+
+    // 任务清单必须加密落盘，密文中不得出现任务名/目录明文
+    let store_path = dir.join("db_backup_jobs.json");
+    let raw = std::fs::read_to_string(&store_path).unwrap();
+    assert!(
+        raw.starts_with("OXIHELM_SEALED_V1:"),
+        "jobs file must be sealed"
+    );
+    assert!(!raw.contains("任务A-加密清单"));
+    assert!(!raw.contains("shared-backups"));
+    assert_eq!(core.list_backup_jobs().unwrap().len(), 2);
+
+    // 两个任务共享父目录但各自写入专属子目录，保留策略互不误删
+    let run_b = core.run_backup_job_now(&job_b.id).await.unwrap();
+    let run_a1 = core.run_backup_job_now(&job_a.id).await.unwrap();
+    let run_a2 = core.run_backup_job_now(&job_a.id).await.unwrap();
+    assert!(std::path::Path::new(&run_b.file_path).is_file());
+    assert!(std::path::Path::new(&run_a2.file_path).is_file());
+    let dir_a = std::path::Path::new(&run_a1.file_path)
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let dir_b = std::path::Path::new(&run_b.file_path)
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    assert_ne!(dir_a, dir_b, "每个任务必须使用独立子目录");
+    let sql_count = |d: &std::path::Path| {
+        std::fs::read_dir(d)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("sql"))
+            .count()
+    };
+    assert_eq!(sql_count(&dir_a), 1, "任务A 保留 1 份旧备份");
+    assert_eq!(sql_count(&dir_b), 1, "任务A 的清理不得删除任务B 的备份");
+    assert!(std::path::Path::new(&run_b.file_path).is_file());
+
+    // 不支持的引擎（Redis）不得创建定时备份任务
+    let redis = core
+        .save_connection(SaveConnectionInput {
+            id: None,
+            name: "缓存".to_string(),
+            kind: ConnectionKind::Redis,
+            env: EnvironmentTag::Dev,
+            host: "127.0.0.1".to_string(),
+            port: 6379,
+            username: None,
+            database: None,
+            color: None,
+            notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
+            secret_payload: None,
+        })
+        .unwrap();
+    let redis_job = core.save_backup_job(SaveDbBackupJobInput {
+        id: None,
+        name: "Redis 任务".to_string(),
+        connection_id: redis.id,
+        database: String::new(),
+        interval_hours: 24,
+        output_dir: shared_parent.to_str().unwrap().to_string(),
+        retention_count: 3,
+        enabled: true,
+    });
+    assert!(redis_job.is_err(), "Redis 等不支持引擎必须在保存阶段被拒绝");
+
+    // 备份目录指向普通文件时拒绝保存
+    let a_file = dir.join("not-a-dir.txt");
+    std::fs::write(&a_file, "x").unwrap();
+    let bad_dir_job = core.save_backup_job(SaveDbBackupJobInput {
+        id: None,
+        name: "坏目录".to_string(),
+        connection_id: conn.id.clone(),
+        database: "main".to_string(),
+        interval_hours: 24,
+        output_dir: a_file.to_str().unwrap().to_string(),
+        retention_count: 3,
+        enabled: true,
+    });
+    assert!(bad_dir_job.is_err(), "输出目录指向文件时必须拒绝");
+
+    // 恢复不存在的文件必须在风控/导入前就给出明确校验错误
+    let missing = core
+        .restore_sql_backup(DbImportSqlInput {
+            connection_id: conn.id.clone(),
+            database: None,
+            file_path: dir.join("missing.sql").to_str().unwrap().to_string(),
+            continue_on_error: false,
+            confirmed: true,
+            confirm_phrase: Some("隔离源".to_string()),
+        })
+        .await;
+    assert!(missing.is_err());
+    assert!(missing.unwrap_err().to_string().contains("不存在"));
+
+    core.vault_lock().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

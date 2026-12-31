@@ -93,6 +93,22 @@ export function AppShell({
         )}
 
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-canvas">
+          {/* 只读连接全局保护条：前端禁用写入口 + 服务端强制拦截 */}
+          {selectedConn?.readOnly && (
+            <div className="flex shrink-0 items-center justify-between border-b border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-300">
+              <div className="flex items-center gap-2 font-medium">
+                <Shield className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  只读连接「{selectedConn.name}」已启用：表编辑、删行、Redis / Mongo 写入与
+                  DDL 入口已在前端禁用，服务端仍会强制拦截全部写操作。
+                </span>
+              </div>
+              <span className="shrink-0 font-mono text-2xs font-bold tracking-wide">
+                READ ONLY
+              </span>
+            </div>
+          )}
+
           {/* 生产环境全局红线保护条 */}
           {showProdBanner && selectedConn && (
             <div className="flex shrink-0 items-center justify-between border-b border-red-500/30 bg-red-500/10 px-4 py-1.5 text-xs text-red-400">

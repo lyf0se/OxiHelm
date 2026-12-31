@@ -351,6 +351,7 @@ export const bridgeMock = {
     dbCancelSqlIo: vi.fn(async () => true),
     pickOpenFile: vi.fn(async () => null),
     pickSaveFile: vi.fn(async () => null),
+    pickDirectory: vi.fn(async () => null),
     redisScanKeys: vi.fn(async () => []),
     redisKeyDetail: vi.fn(),
     redisExecuteCommand: vi.fn(),
