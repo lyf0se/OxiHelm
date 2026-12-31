@@ -171,10 +171,13 @@ impl VaultStore {
     /// 返回当前保险库运行状态（不含任何密钥材料）。
     pub fn status(&self) -> OxiResult<VaultStatus> {
         let initialized = self.is_initialized()?;
-        let connection_count: usize = self
+        let connection_count = self
             .conn
-            .query_row("SELECT COUNT(*) FROM connections", [], |row| row.get(0))
-            .map_err(|e| OxiError::Storage(format!("统计连接数失败: {e}")))?;
+            .query_row("SELECT COUNT(*) FROM connections", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .map_err(|e| OxiError::Storage(format!("统计连接数失败: {e}")))?
+            .max(0) as usize;
 
         Ok(VaultStatus {
             initialized,

@@ -299,11 +299,7 @@ pub async fn execute_query_cancellable(
             });
         }
 
-        let columns: Vec<String> = stmt
-            .column_names()
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect();
+        let columns: Vec<String> = stmt.column_names().map(|s| s.to_string()).collect();
         let mut raw_rows = stmt
             .query([])
             .map_err(|e| OxiError::Execution(format!("SQL 查询执行失败: {e}")))?;

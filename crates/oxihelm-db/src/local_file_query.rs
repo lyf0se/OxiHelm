@@ -225,7 +225,7 @@ fn execute_readonly_sqlite_query(conn: &Connection, sql: &str) -> OxiResult<DbQu
         .prepare(sql)
         .map_err(|e| OxiError::Execution(format!("SQL 解析失败: {e}")))?;
 
-    let columns: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let columns: Vec<String> = stmt.column_names().map(|s| s.to_string()).collect();
     let col_count = columns.len();
     let mut rows_iter = stmt
         .query([])

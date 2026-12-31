@@ -71,14 +71,15 @@ flowchart LR
 
 ## 四、版本演进路线
 
-### 已发布 — `v0.1.0` – `v0.1.8`
+### 已发布 — `v0.1.0` – `v0.2.0`
 - 零知识加密保险库（`Argon2id + AES-256-GCM + AAD`）、主密码原子轮换、闲置自动锁定、`.oxhvault` E2EE 备份恢复与脱敏审计日志。
-- 14 种连接类型、开发工作台、运维六大子模块、测试实验室四步闭环、39 款本地软件服务与 30 款 Windows 便携包流式直装、离线工具箱。
+- **15 种连接类型与 8 种原生数据库驱动**（MySQL / MariaDB / PostgreSQL / SQLite / Redis / MongoDB / ClickHouse / SQL Server），专业级数据库工作台（CodeMirror 6 SQL 编辑器、SSH 跳板机与 SSL/TLS、可视化表结构设计器、CSV/JSON 导入向导、EXPLAIN 执行计划与会话监控、纯 SVG ER 关系图、跨库 Schema Diff、本地文件即拖即查）。
+- 运维六大子模块、测试实验室四步闭环、39 款本地软件服务与 30 款 Windows 便携包流式直装、离线工具箱。
 - 统一 CLI `oxh` 与默认只读 `oxihelm-mcp` Server；Graphite & Signal v2 设计系统与基础 UI 组件库。
 
 ### 规划中（后续版本）
 - **macOS 与 Linux 官方签名安装包**：在对应 CI Runner 完成原生签名与公证发布。
-- **更多数据库原生协议**：深化 MongoDB、SQL Server、Oracle 与 SSH 隧道会话的查询视图能力。
+- **更多数据库原生协议**：补齐 Oracle 等传统企业数据库原生查询视图能力。
 - **多端配置加密同步插件**：在保持零知识端到端加密前提下支持用户自建 WebDAV / S3 / Git 存储同步。
 - **可扩展插件市场**：支持社区按安全沙箱规范贡献工具箱小工具与测试断言插件。
 

@@ -2,6 +2,34 @@
 
 本项目遵循 [语义化版本（Semantic Versioning）](https://semver.org/lang/zh-CN/) 规范。
 
+## [0.2.0] - 2026-12-31
+
+数据库工作台全面迈向专业 DBA 级体验的里程碑版本：完整落地 **Phase 1 ~ Phase 3 共 10 项数据库能力升级（M1.1 – M3.3）**，原生驱动扩展至 **8 种数据库**，新增 **CodeMirror 6 专业 SQL 编辑器**、**SSH 跳板机与 SSL/TLS 加密连库**、**可视化表结构设计器与 DDL 生成**、**CSV/JSON 导入向导**、**EXPLAIN 执行计划可视化与活跃会话监控**、**纯 SVG ER 关系图与跨库 Schema Diff**、**本地 CSV/JSON/Parquet/SQLite 即拖即查**，并同步升级 `rusqlite 0.44` / `libsqlite3-sys 0.41` 修复上游 SQLite 安全审计漏洞。
+
+### 新增与改进
+
+- **Phase 1：高频交互体验与安全连通性（M1.1 – M1.3）**
+  - **可视化筛选构建器、单元格详情抽屉与多格式行复制（M1.1）**：支持 `AND/OR` 组合条件与 11 种运算符动态构造参数化筛选条件，新增双击/右键打开的右侧单元格详情抽屉（JSON 美化 / 长文本 / Hex 视图）与行级复制为 `INSERT SQL` / `JSON` / `Markdown` / `CSV`。
+  - **CodeMirror 6 专业 SQL 编辑器与多结果集（M1.2）**：接入 CodeMirror 6（多方言语法高亮、基于当前库 Schema 的表名与列名自动补全、注释/格式化与快捷键），支持多语句顺次执行与多结果集分标签展示、SQL 片段收藏库以及报错一键唤起 AI 诊断。
+  - **数据库 SSH 跳板机隧道转发与 SSL/TLS 加密模式（M1.3）**：支持复用保险库内任意 SSH 凭证建立 `russh` `direct-tcpip` 本地加密端口转发直连内网 MySQL / PostgreSQL / Redis / MongoDB / ClickHouse / SQL Server，并支持 `Disabled / Prefer / Require / VerifyCa / VerifyFull` SSL 模式配置与老版保险库无缝列迁移。
+- **Phase 2：专业 DBA 核心能力（M2.1 – M2.4）**
+  - **索引/外键元数据查询与对象树右键菜单（M2.1）**：扩展 MySQL / PostgreSQL / SQLite 元数据采集，表结构视图升级为「列定义 / 索引 / 外键」三区展示，对象树新增库/表级右键快捷菜单（查看数据、设计表、复制 `CREATE TABLE` DDL、导入/导出、清空/删除经 L2 风控确认）。
+  - **可视化表结构设计器与多方言 DDL 预览（M2.2）**：新增创建表与修改表结构的可视化设计器，支持列增删改、主键/自增/非空/默认值/注释、普通与唯一索引、外键级联规则，实时生成并预览 MySQL / PostgreSQL / SQLite 多方言 `CREATE TABLE` / `ALTER TABLE` DDL 并经风控执行。
+  - **CSV / JSON 向导式数据导入（M2.3）**：支持选择本地 CSV / TSV / JSON 文件、分隔符与表头自动推断、样本数据预览、源列与目标列映射及批量分批事务写入，单批失败自动回滚并精准定位出错行。
+  - **EXPLAIN 执行计划可视化、AI 索引建议与活跃会话监控（M2.4）**：跨 MySQL / PostgreSQL / SQLite 解析执行计划树并高亮全表扫描与高估算行数节点，支持一键生成 AI 索引优化建议；内置实时活跃会话监控面板（长查询标识与经风控确认的 `KILL QUERY` / `pg_terminate_backend` 终止会话）。
+- **Phase 3：多引擎生态、关系建模与本地文件分析（M3.1 – M3.3）**
+  - **MongoDB / ClickHouse / SQL Server 原生驱动（M3.1）**：新增纯 Rust `mongodb 3.11`（含专属文档集合工作台、筛选/排序/投影与文档 CRUD）、ClickHouse HTTP `JSONCompact` 查询引擎与 `tiberius 0.12` SQL Server 原生驱动，原生数据库驱动扩充至 8 种（连接类型扩充至 15 种）。
+  - **纯 SVG ER 关系图与跨库 Schema Diff（M3.2）**：基于外键关系自动布局生成可缩放/拖拽/导出 SVG 的零依赖 ER 关系图；支持同库或跨连接、跨数据库的结构对比（新增/删除/变更表与列、索引差异）并一键生成目标方言迁移 DDL 脚本。
+  - **本地数据文件即拖即查（M3.3）**：采用纯 Rust `parquet 55.2` 读取器与内存 `rusqlite` 引擎，无需建库即可直接打开本地 `CSV` / `TSV` / `JSON` / `NDJSON` / `Parquet` / `SQLite` 文件，自动推断 Schema 并运行只读 SQL 查询与聚合分析。
+
+### 修复与安全
+
+- **依赖安全升级**：将工作区 `rusqlite` 由 `0.32` 升级至 `0.44`（捆绑 `libsqlite3-sys 0.41.0`），彻底修复 `cargo-audit` 告警 `RUSTSEC-2026-0459`（`CVE-2026-119375`），同步将工作区 Rust MSRV 提升至 `1.89+`。
+- **会话监控修复**：优化 PostgreSQL 活跃会话监控中系统后台进程的排序规则与慢查询判定逻辑，避免长驻后台进程误判为慢查询。
+- **Schema Diff 体验修复**：对比弹窗默认优先选择非系统数据库，并在目标库列表加载期间禁用「开始对比」按钮防止竞态误触发。
+- **更新管理界面精简**：默认开箱启用官方国内加速镜像与 GitHub Releases 自动回退，移除普通用户无需填写的「自定义更新源」输入框，界面更清爽直观。
+- **Release 工作流修复**：兼容镜像同步 SSH 密钥的 CRLF 清理，并将清单生成脚本中的 Python `datetime.utcnow()` 替换为时区感知的 `datetime.now(timezone.utc)`。
+
 ## [0.1.8] - 2026-12-30
 
 国内更新镜像、断点续传、工程化质量体系与核心代码全面模块化版本：**内置国内直连更新镜像与自定义更新源**、**更新下载 Range 断点续传与启动静默检查**、**Release 发布前门禁与镜像自动同步**、**五大巨型源码/测试文件按业务域拆分**，以及 **Biome Lint / cargo-audit / 前后端测试覆盖率** 落地。
