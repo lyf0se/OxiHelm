@@ -145,6 +145,7 @@ export function SqlIoModal({
       command: `IMPORT SQL FILE ${trimmedPath}`,
       env: connection.env,
       targetName: connection.name,
+      dialect: connection.kind,
     };
 
     const runImport = async (confirmed: boolean, confirmPhrase?: string) => {

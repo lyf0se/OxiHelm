@@ -125,6 +125,7 @@ export function DbBackupModal({
       command: `IMPORT SQL FILE ${restoreFile.trim()}`,
       env: targetConn.env,
       targetName: targetConn.name,
+      dialect: targetConn.kind,
     };
     try {
       const assessment = await oxiBridge.assessCommandRisk(req);

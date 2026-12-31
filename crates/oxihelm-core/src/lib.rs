@@ -15,6 +15,8 @@ use oxihelm_test::MitmProxyManager;
 mod backup_scheduler;
 mod db_io;
 mod excel_admin;
+#[cfg(test)]
+mod import_scan_tests;
 mod mongo_admin;
 mod multi_query;
 mod risk_guard;

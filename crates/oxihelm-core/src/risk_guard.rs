@@ -148,11 +148,10 @@ impl OxiHelmCore {
         conn: &ConnectionSummary,
         file_path: &str,
     ) -> OxiResult<(RiskAssessment, String)> {
-        let is_mysql = matches!(conn.kind, ConnectionKind::Mysql | ConnectionKind::Mariadb);
         scan_sql_file_risk(
             conn.env,
             &conn.name,
-            is_mysql,
+            conn.kind,
             dialect_hint_for_kind(conn.kind),
             file_path,
         )
@@ -165,14 +164,10 @@ impl OxiHelmCore {
                 let trimmed = file_path.trim();
                 if !trimmed.is_empty() && std::path::Path::new(trimmed).is_file() {
                     let dialect = input.dialect.as_deref().unwrap_or("generic");
-                    let is_mysql = matches!(dialect, "mysql" | "mariadb");
-                    if let Ok((assessment, _)) = scan_sql_file_risk(
-                        input.env,
-                        &input.target_name,
-                        is_mysql,
-                        dialect,
-                        trimmed,
-                    ) {
+                    let kind = kind_from_dialect_hint(dialect);
+                    if let Ok((assessment, _)) =
+                        scan_sql_file_risk(input.env, &input.target_name, kind, dialect, trimmed)
+                    {
                         return assessment;
                     }
                 }
@@ -182,11 +177,25 @@ impl OxiHelmCore {
     }
 }
 
+/// 将前端透传的方言提示还原为连接引擎（用于分引擎的 `.sql` 可执行注释预扫描语义）。
+fn kind_from_dialect_hint(hint: &str) -> ConnectionKind {
+    match hint.trim().to_ascii_lowercase().as_str() {
+        "mysql" => ConnectionKind::Mysql,
+        "mariadb" => ConnectionKind::Mariadb,
+        "postgres" | "postgresql" | "pg" | "pgsql" => ConnectionKind::Postgres,
+        "sqlite" | "sqlite3" => ConnectionKind::Sqlite,
+        "sqlserver" | "mssql" | "sql_server" => ConnectionKind::Sqlserver,
+        "clickhouse" => ConnectionKind::Clickhouse,
+        "oracle" => ConnectionKind::Oracle,
+        _ => ConnectionKind::Sqlite,
+    }
+}
+
 /// 流式扫描 `.sql` 脚本并聚合为最高风险级别（常数内存，不整文件载入）。
 pub(crate) fn scan_sql_file_risk(
     env: EnvironmentTag,
     target_name: &str,
-    is_mysql: bool,
+    kind: ConnectionKind,
     dialect: &str,
     file_path: &str,
 ) -> OxiResult<(RiskAssessment, String)> {
@@ -202,7 +211,8 @@ pub(crate) fn scan_sql_file_risk(
     let file = std::fs::File::open(path)
         .map_err(|e| OxiError::Execution(format!("打开 SQL 文件失败: {e}")))?;
     let mut reader = BufReader::with_capacity(256 * 1024, file);
-    let mut splitter = oxihelm_db::sql_io::SqlStreamSplitter::new(is_mysql);
+    // 必须按引擎构造切分器：MariaDB 保留 /*M! 可执行注释，MySQL 将其视作普通注释忽略
+    let mut splitter = oxihelm_db::sql_io::SqlStreamSplitter::for_kind(kind);
 
     let mut worst_level = RiskLevel::L0ReadOnly;
     let mut reasons: Vec<String> = Vec::new();
