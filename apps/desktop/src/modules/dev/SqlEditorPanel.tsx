@@ -4,6 +4,7 @@ import type { SQLNamespace } from "@codemirror/lang-sql";
 import { oxiBridge } from "../../lib/bridge";
 import { splitSqlStatements } from "../../lib/sqlSplit";
 import { simpleFormatSql } from "./helpers";
+import { isReadOnlyConnection, READ_ONLY_TOOLTIP } from "./readOnly";
 import { SqlCodeMirror } from "./SqlCodeMirror";
 import type { SqlEditorHandle } from "./SqlCodeMirror";
 import type { SqlHistoryEntry } from "../../lib/sqlHistory";
@@ -71,6 +72,7 @@ export function SqlEditorPanel({
   handleAiConvertSql,
 }: SqlEditorPanelProps) {
   const statementCount = useMemo(() => splitSqlStatements(sqlText).length, [sqlText]);
+  const readOnly = isReadOnlyConnection(connection);
 
   return (
     <>
@@ -144,7 +146,8 @@ export function SqlEditorPanel({
 
           <button
             type="button"
-            title="流式导入本地 .sql 脚本文件"
+            disabled={readOnly}
+            title={readOnly ? READ_ONLY_TOOLTIP : "流式导入本地 .sql 脚本文件"}
             onClick={() =>
               setSqlIoModal({
                 mode: "import",
@@ -152,7 +155,7 @@ export function SqlEditorPanel({
                 database: activeDatabase,
               })
             }
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-xs text-slate-300 hover:bg-elevated hover:text-slate-100"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-xs text-slate-300 hover:bg-elevated hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-45"
           >
             <Upload className="h-3.5 w-3.5 text-slate-400" />
             <span>导入 SQL</span>

@@ -100,6 +100,8 @@ export function DataTransferModal({ connections, onClose, onNotify, onRequestRis
   const targetTables = tableNames(schemas.target, target.db);
 
   useEffect(() => {
+    // StrictMode 会执行 setup → cleanup → setup：每次 setup 必须恢复 mountedRef=true
+    mountedRef.current = true;
     cancelRequestedRef.current = true;
     return () => {
       // 弹窗卸载时立即触发取消标记，阻止后续批次继续写入

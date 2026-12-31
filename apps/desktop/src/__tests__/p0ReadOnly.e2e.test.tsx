@@ -42,6 +42,11 @@ describe("P0-12 只读连接 UI 端到端", () => {
 
     expect(await screen.findByText(/只读连接「只读SQLite」已启用/)).toBeInTheDocument();
 
+    // SQL 编辑器工具栏的「导入 SQL」写入口在只读连接下禁用并附 Tooltip
+    const importSqlBtn = await screen.findByRole("button", { name: "导入 SQL" });
+    expect(importSqlBtn).toBeDisabled();
+    expect(importSqlBtn).toHaveAttribute("title", expect.stringContaining("只读模式"));
+
     const tableBtn = await screen.findByRole("button", { name: "users" });
     await user.click(tableBtn);
     expect(await screen.findByText("mars")).toBeInTheDocument();

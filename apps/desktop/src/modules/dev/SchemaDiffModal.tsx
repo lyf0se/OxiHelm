@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { oxiBridge } from "../../lib/bridge";
 import { ModalBackdrop } from "../../components/ModalBackdrop";
+import { READ_ONLY_TOOLTIP } from "./readOnly";
 import { computeSchemaDiff, generateMigrationSql } from "./schemaDiffEngine";
 import type { SchemaDiffItem, SchemaDiffReport } from "./schemaDiffEngine";
 import type {
@@ -243,6 +244,10 @@ export function SchemaDiffModal({
   };
 
   const handleExecuteMigration = async () => {
+    if (targetConn.readOnly) {
+      setError("目标连接已开启只读模式，禁止执行迁移脚本（可在连接设置中关闭只读）");
+      return;
+    }
     if (migration.executableStatements.length === 0) {
       setError("当前未选中可执行迁移 SQL 语句");
       return;
@@ -486,22 +491,14 @@ export function SchemaDiffModal({
                 <button
                   type="button"
                   onClick={() => setActiveTab("diff")}
-                  className={`rounded-md px-2.5 py-1 font-semibold ${
-                    activeTab === "diff"
-                      ? "bg-accent-soft text-accent"
-                      : "text-slate-400 hover:bg-elevated hover:text-slate-100"
-                  }`}
+                  className={`rounded-md px-2.5 py-1 font-semibold ${activeTab === "diff" ? "bg-accent-soft text-accent" : "text-slate-400 hover:bg-elevated hover:text-slate-100"}`}
                 >
                   差异清单 ({report.totalChanges})
                 </button>
                 <button
                   type="button"
                   onClick={() => setActiveTab("sql")}
-                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold ${
-                    activeTab === "sql"
-                      ? "bg-accent-soft text-accent"
-                      : "text-slate-400 hover:bg-elevated hover:text-slate-100"
-                  }`}
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold ${activeTab === "sql" ? "bg-accent-soft text-accent" : "text-slate-400 hover:bg-elevated hover:text-slate-100"}`}
                 >
                   <Code2 className="h-3 w-3" />
                   迁移 SQL ({migration.executableStatements.length} 条)
@@ -683,7 +680,8 @@ export function SchemaDiffModal({
                 </button>
                 <button
                   type="button"
-                  disabled={executing || migration.executableStatements.length === 0}
+                  disabled={executing || targetConn.readOnly || migration.executableStatements.length === 0}
+                  title={targetConn.readOnly ? READ_ONLY_TOOLTIP : undefined}
                   onClick={() => void handleExecuteMigration()}
                   className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-40"
                 >

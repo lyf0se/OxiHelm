@@ -2247,8 +2247,7 @@ export function DevWorkbench({
   );
 
   /** 打开数据导入向导（只读连接直接拦截并提示）。 */
-  const handleOpenDataImport = useCallback(
-    (conn: ConnectionSummary, database: string, tableName: string, structure?: DbTableStructure | null) => {
+  const handleOpenDataImport = useCallback((conn: ConnectionSummary, database: string, tableName: string, structure?: DbTableStructure | null) => {
       if (blockReadOnlyWrite(conn, "导入数据", onNotify)) return;
       setDataImportModal({ conn, database, tableName, structure });
     },
@@ -3198,6 +3197,7 @@ export function DevWorkbench({
                     connectionEnv={connection.env}
                     connectionName={connection.name}
                     connectionKind={connection.kind}
+                    connectionReadOnly={Boolean(connection.readOnly)}
                     onNotify={onNotify}
                     dbPrefs={dbPrefs}
                     results={queryResults}

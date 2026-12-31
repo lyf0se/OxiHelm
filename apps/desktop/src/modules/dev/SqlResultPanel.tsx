@@ -50,6 +50,8 @@ export interface SqlResultPanelProps {
   connectionEnv?: EnvironmentTag;
   connectionName?: string;
   connectionKind?: ConnectionKind;
+  /** 连接是否只读（透传给多结果/事务面板禁用开启事务）。 */
+  connectionReadOnly?: boolean;
   onNotify?: (message: string) => void;
 }
 
@@ -71,6 +73,7 @@ export function SqlResultPanel({
   connectionEnv,
   connectionName,
   connectionKind,
+  connectionReadOnly = false,
   onNotify,
 }: SqlResultPanelProps) {
   const [exportingExcel, setExportingExcel] = useState(false);
@@ -462,6 +465,7 @@ export function SqlResultPanel({
           connectionEnv={connectionEnv}
           connectionName={connectionName}
           connectionKind={connectionKind}
+          readOnly={connectionReadOnly}
           onNotify={onNotify}
         />
       )}

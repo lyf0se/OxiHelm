@@ -227,6 +227,15 @@ impl OxiHelmCore {
 
     /// 原子轮换保险库主密码（事务性重加密全部凭证，绝不记录密码明文）。
     pub fn vault_change_password(&self, input: VaultChangePasswordInput) -> OxiResult<VaultStatus> {
+        // 备份任务清单由保险库主密钥密封：轮换前先解出明文，轮换成功后再用新主密钥重新密封，
+        // 避免主密码轮换后清单永久无法解密。读取失败时在轮换前直接返回，防止丢失任务配置。
+        let jobs_path = self.backup_jobs_path()?;
+        let jobs_snapshot = if jobs_path.is_file() {
+            let store = self.read_backup_store(&jobs_path)?;
+            Some((jobs_path, store))
+        } else {
+            None
+        };
         let mut guard = self
             .vault
             .lock()
@@ -240,6 +249,10 @@ impl OxiHelmCore {
             true,
             "主密码已原子轮换并完成全表重加密",
         );
+        drop(guard);
+        if let Some((path, store)) = jobs_snapshot {
+            self.write_backup_store(&path, &store)?;
+        }
         Ok(status)
     }
 

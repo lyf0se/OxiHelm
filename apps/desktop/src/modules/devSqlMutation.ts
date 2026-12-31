@@ -126,7 +126,7 @@ const MULTILINE_BASE_TYPES = new Set([
 ]);
 
 const NUMERIC_LITERAL_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
-const BINARY_PLACEHOLDER_RE = /^<(?:BINARY|NUMERIC)\s+\d+\s+bytes>$/;
+const BINARY_PLACEHOLDER_RE = /^(?:<(?:BINARY|BLOB|NUMERIC)\s+\d+\s*(?:bytes|B)>|0x[0-9A-Fa-f]+(?:\.\.\.)?\s*\(\d+\s*B\))$/;
 
 /** 提取列类型小写基础类型名（自动剔除精度括号、unsigned 与尾部空白；数组类型保留 `[]`）。 */
 export function extractBaseSqlType(dataType?: string): string {

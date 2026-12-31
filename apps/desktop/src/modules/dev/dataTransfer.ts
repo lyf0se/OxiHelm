@@ -1,4 +1,5 @@
 import type { ConnectionKind } from "../../types/oxihelm";
+import { isBinaryPlaceholder } from "../devSqlMutation";
 
 /** 单次源数据读取 / 写入的最大行数上限。 */
 export const MAX_TRANSFER_ROWS = 2000;
@@ -8,9 +9,6 @@ export const TRANSFER_BATCH_SIZE = 200;
 
 /** 预览表格最多展示的行数。 */
 export const TRANSFER_PREVIEW_ROWS = 10;
-
-/** 驱动返回的二进制 / 高精度数值占位符（前端中转无法获得原始字节，必须拒绝写入以防静默失真）。 */
-const LOSSY_PLACEHOLDER_RE = /^<(?:BINARY|NUMERIC)\s+\d+\s+bytes>$/;
 
 /** 清空模式（TRUNCATE / DELETE）不可回滚的显式警示文案。 */
 export const TRUNCATE_ROLLBACK_WARNING =
@@ -136,7 +134,7 @@ export function formatTransferLiteral(dialect: ConnectionKind, value: unknown): 
     return escapeTransferStringLiteral(dialect, value.toISOString());
   }
   if (typeof value === "string") {
-    if (LOSSY_PLACEHOLDER_RE.test(value)) {
+    if (isBinaryPlaceholder(value)) {
       throw new Error(
         `源单元格为占位符「${value}」（二进制 BLOB 或高精度数值无法通过前端中转保真写入），已中止以避免写入占位文本；请改用 SQL 转储/导入导出。`,
       );
@@ -154,7 +152,7 @@ export function findLossyTransferCell(
     const row = rows[r] ?? [];
     for (let c = 0; c < row.length; c += 1) {
       const value = row[c];
-      if (typeof value === "string" && LOSSY_PLACEHOLDER_RE.test(value)) {
+      if (typeof value === "string" && isBinaryPlaceholder(value)) {
         return { row: r, column: c, value };
       }
     }

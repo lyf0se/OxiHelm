@@ -297,20 +297,21 @@ async fn stream_mssql_export<S: ExportSink>(
     {
         match item {
             tiberius::QueryItem::Metadata(meta) => {
-                if columns.is_empty() {
-                    columns = meta
-                        .columns()
-                        .iter()
-                        .enumerate()
-                        .map(|(i, c)| {
-                            let n = c.name();
-                            if n.is_empty() {
-                                format!("col_{}", i + 1)
-                            } else {
-                                n.to_string()
-                            }
-                        })
-                        .collect();
+                match crate::sqlserver_result::mssql_export_on_metadata(columns_emitted) {
+                    crate::sqlserver_result::MssqlExportMetadataAction::RejectMultiResult => {
+                        return Err(OxiError::Validation(
+                            "导出 SQL 返回多个结果集，已中止导出以避免列错位；请拆分为单条查询后分别导出"
+                                .into(),
+                        ));
+                    }
+                    crate::sqlserver_result::MssqlExportMetadataAction::ReplaceColumns => {
+                        let raw: Vec<String> = meta
+                            .columns()
+                            .iter()
+                            .map(|c| c.name().to_string())
+                            .collect();
+                        columns = crate::sqlserver_result::normalize_mssql_columns(&raw);
+                    }
                 }
             }
             tiberius::QueryItem::Row(row) => {

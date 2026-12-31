@@ -1,7 +1,7 @@
 use oxihelm_core::OxiHelmCore;
 use oxihelm_types::{
     ConnectionKind, DbImportSqlInput, DbQueryInput, EnvironmentTag, SaveConnectionInput,
-    SaveDbBackupJobInput,
+    SaveDbBackupJobInput, VaultChangePasswordInput,
 };
 
 #[tokio::test]
@@ -290,5 +290,133 @@ async fn test_backup_jobs_are_encrypted_isolated_and_validated() {
     assert!(missing.unwrap_err().to_string().contains("不存在"));
 
     core.vault_lock().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn test_backup_jobs_survive_master_password_rotation() {
+    let dir = std::env::temp_dir().join(format!("oxihelm_bk_rot_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("Old#2026pass").unwrap();
+
+    let db_path = dir.join("src.sqlite");
+    let conn = core
+        .save_connection(sqlite_conn_input("轮换源", db_path.to_str().unwrap()))
+        .unwrap();
+    core.db_execute_query(DbQueryInput {
+        connection_id: conn.id.clone(),
+        database: None,
+        sql: "CREATE TABLE note (id INTEGER PRIMARY KEY, body TEXT); INSERT INTO note (body) VALUES ('rot');".to_string(),
+        confirmed: true,
+        confirm_phrase: None,
+    })
+    .await
+    .unwrap();
+    let out_dir = dir.join("rot-backups");
+    let job = core
+        .save_backup_job(SaveDbBackupJobInput {
+            id: None,
+            name: "轮换前任务".to_string(),
+            connection_id: conn.id.clone(),
+            database: "main".to_string(),
+            interval_hours: 24,
+            output_dir: out_dir.to_str().unwrap().to_string(),
+            retention_count: 3,
+            enabled: true,
+        })
+        .unwrap();
+
+    core.vault_change_password(VaultChangePasswordInput {
+        old_password: "Old#2026pass".to_string(),
+        new_password: "New#2026pass".to_string(),
+    })
+    .unwrap();
+
+    // 主密码轮换后清单仍可解密，且可继续保存/执行任务
+    let jobs = core.list_backup_jobs().unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].id, job.id);
+    let second = core
+        .save_backup_job(SaveDbBackupJobInput {
+            id: None,
+            name: "轮换后新任务".to_string(),
+            connection_id: conn.id.clone(),
+            database: "main".to_string(),
+            interval_hours: 24,
+            output_dir: out_dir.to_str().unwrap().to_string(),
+            retention_count: 3,
+            enabled: true,
+        })
+        .unwrap();
+    assert_eq!(core.list_backup_jobs().unwrap().len(), 2);
+    let run = core.run_backup_job_now(&second.id).await.unwrap();
+    assert!(std::path::Path::new(&run.file_path).is_file());
+
+    // 清单密文不出现明文任务名；锁定后不可读，用新主密码解锁后可读
+    let raw = std::fs::read_to_string(dir.join("db_backup_jobs.json")).unwrap();
+    assert!(raw.starts_with("OXIHELM_SEALED_V1:"));
+    assert!(!raw.contains("轮换前任务"));
+    core.vault_lock().unwrap();
+    assert!(core.list_backup_jobs().is_err());
+    core.vault_unlock("New#2026pass").unwrap();
+    assert_eq!(core.list_backup_jobs().unwrap().len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn test_backup_precheck_failure_records_status_and_advances_next_run() {
+    let dir = std::env::temp_dir().join(format!("oxihelm_bk_pre_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("Pre#2026pass").unwrap();
+
+    let db_path = dir.join("src.sqlite");
+    let conn = core
+        .save_connection(sqlite_conn_input("预检源", db_path.to_str().unwrap()))
+        .unwrap();
+    let out_dir = dir.join("pre-backups");
+    let job = core
+        .save_backup_job(SaveDbBackupJobInput {
+            id: None,
+            name: "预检任务".to_string(),
+            connection_id: conn.id.clone(),
+            database: "main".to_string(),
+            interval_hours: 1,
+            output_dir: out_dir.to_str().unwrap().to_string(),
+            retention_count: 3,
+            enabled: true,
+        })
+        .unwrap();
+    let before_next = job.next_run_at.clone();
+    // 删除连接制造预检失败（连接失效）
+    core.delete_connection(&conn.id).unwrap();
+    let err = core.run_backup_job_now(&job.id).await;
+    assert!(err.is_err());
+
+    let after = core
+        .list_backup_jobs()
+        .unwrap()
+        .into_iter()
+        .find(|j| j.id == job.id)
+        .unwrap();
+    assert_eq!(
+        after.last_status, "error",
+        "预检失败必须落 last_status=error"
+    );
+    assert!(after.last_run_at.is_some());
+    assert_ne!(
+        after.next_run_at, before_next,
+        "next_run_at 必须推进，避免后台每分钟静默重试"
+    );
+    assert_eq!(after.recent_runs.len(), 1);
+    assert!(!after.recent_runs[0].success);
+    assert!(
+        after.recent_runs[0].message.contains("备份失败"),
+        "{}",
+        after.recent_runs[0].message
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

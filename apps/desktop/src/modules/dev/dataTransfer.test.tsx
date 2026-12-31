@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DataTransferModal } from "./DataTransferModal";
@@ -192,18 +193,41 @@ describe("P2 跨连接数据传输纯函数", () => {
     expect(riskCmd.match(/INSERT INTO/g)?.length).toBe(2);
   });
 
-  it("P0-7 BLOB / 大数占位符保真：检测占位符并拒绝生成 SQL，而不是把占位文本写入目标库", () => {
+  it("P0-7 BLOB / 大数占位符保真：覆盖 MySQL/PG/SQLite/MSSQL 全部驱动占位格式，拒绝生成 SQL", () => {
     expect(findLossyTransferCell([[1, "ok"], [2, "<BINARY 16 bytes>"]])).toEqual({
       row: 1,
       column: 1,
       value: "<BINARY 16 bytes>",
     });
     expect(findLossyTransferCell([[1, "ok"]])).toBeNull();
-    expect(() => formatTransferLiteral("mysql", "<BINARY 4 bytes>")).toThrow(/占位符/);
-    expect(() => formatTransferLiteral("postgres", "<NUMERIC 8 bytes>")).toThrow(/占位符/);
+    // SQLite 实际输出 <BLOB N bytes>，SQLite 多语句会话输出 <BLOB NB>
+    expect(findLossyTransferCell([[1, "<BLOB 4 bytes>"]])).toEqual({
+      row: 0,
+      column: 1,
+      value: "<BLOB 4 bytes>",
+    });
+    expect(findLossyTransferCell([["<BLOB 4B>"]])).not.toBeNull();
+    // SQL Server 大二进制输出 0x... (N B)
+    expect(findLossyTransferCell([[1, "0xDEADBEEF... (64 B)"]])).toEqual({
+      row: 0,
+      column: 1,
+      value: "0xDEADBEEF... (64 B)",
+    });
+    expect(findLossyTransferCell([[1, "普通 0xABCD 文本"]])).toBeNull();
+    for (const [dialect, value] of [
+      ["mysql", "<BINARY 4 bytes>"],
+      ["postgres", "<NUMERIC 8 bytes>"],
+      ["sqlite", "<BLOB 4 bytes>"],
+      ["sqlserver", "0xAB...(8 B)"],
+    ] as const) {
+      expect(() => formatTransferLiteral(dialect, value)).toThrow(/占位符/);
+      expect(() =>
+        buildTransferBatches("t", ["id", "blob"], { dialect, rows: [[1, value]] }, "append"),
+      ).toThrow(/第 1 行第 2 列.*占位符/);
+    }
     expect(() =>
       buildTransferBatches("t", ["id", "blob"], { dialect: "mysql", rows: [[1, "<BINARY 4 bytes>"]] }, "append"),
-    ).toThrow(/第 1 行第 2 列.*<BINARY 4 bytes>/);
+    ).toThrow(/<BINARY 4 bytes>/);
   });
 });
 
@@ -401,6 +425,31 @@ describe("P2 DataTransferModal 预览 → 生成 → 风控确认 → 批量执�
     });
     // 卸载后即使首批次返回，也不得继续提交第 2 批（205 行应为 2 批）
     expect(oxiBridge.dbExecuteBatchTx).toHaveBeenCalledTimes(1);
+  });
+
+  it("P2 StrictMode 双重挂载后传输仍能正常执行（mountedRef 在二次 setup 恢复为 true）", async () => {
+    vi.mocked(oxiBridge.dbExecuteQuery).mockResolvedValue({
+      columns: ["id", "name"], rows: [[1, "alice"]], affectedRows: 0, elapsedMs: 3, truncated: false, message: "ok",
+    });
+    vi.mocked(oxiBridge.assessCommandRisk).mockResolvedValue(l1Assessment);
+    vi.mocked(oxiBridge.dbExecuteBatchTx).mockResolvedValue({
+      executedCount: 1, totalAffectedRows: 1, elapsedMs: 4, message: "ok",
+    });
+    const onRequestRisk = vi.fn((_req, _assessment, run: (phrase?: string) => Promise<void>) => { void run(); });
+    render(
+      <StrictMode>
+        <DataTransferModal connections={[sqliteConn, pgConn]} onClose={vi.fn()} onNotify={vi.fn()} onRequestRisk={onRequestRisk} />
+      </StrictMode>,
+    );
+    await waitFor(() => expect(screen.getByLabelText("目标表")).toHaveValue("users_archive"));
+    fireEvent.click(screen.getByRole("button", { name: "预览源数据" }));
+    await waitFor(() => expect(screen.getByText(/共 1 行，展示前 1 行/)).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "生成同步 SQL" }));
+    fireEvent.click(screen.getByRole("button", { name: "传输数据" }));
+    await waitFor(() => {
+      expect(oxiBridge.dbExecuteBatchTx).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(/传输完成：共写入 1 行（1 步）/)).toBeInTheDocument();
+    });
   });
 
   it("P0-12 目标连接为只读时禁用「传输数据」按钮并附 Tooltip 说明", async () => {

@@ -529,7 +529,7 @@ export function SessionMonitorDrawer({
                           {/* Kill 操作区 */}
                           {!s.isCurrent && (
                             <div className="flex shrink-0 items-center gap-1.5">
-                              {active && (
+                              {active && connection.kind !== "sqlserver" && (
                                 <button
                                   type="button"
                                   disabled={killingKey === `${s.sessionId}:q`}
@@ -609,7 +609,7 @@ export function SessionMonitorDrawer({
             {/* 底部安全提示 */}
             <div className="flex shrink-0 items-center justify-between border-t border-slate-800 bg-elevated/40 px-4 py-2 text-2xs text-slate-500">
               <span>
-                安全护栏：「中断查询」走 L1 二次确认（PROD 自动升 L2），「断开会话」走 L2 高危口令确认并记录审计日志。
+                安全护栏：「中断查询」走 L1 二次确认（PROD 自动升 L2），「断开会话」走 L2 高危口令确认并记录审计日志；SQL Server 仅提供「断开会话」（KILL 会终止整个会话）。
               </span>
               <span className="font-mono">
                 显示 {visibleSessions.length} / {sessions.length}

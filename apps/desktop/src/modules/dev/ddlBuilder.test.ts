@@ -3,6 +3,7 @@ import {
   buildAlterTableDdl,
   buildCreateTableDdl,
   buildForeignKeyDdl,
+  defaultInitialColumns,
   structureToDesignerDraft,
 } from "./ddlBuilder";
 import type {
@@ -568,5 +569,98 @@ describe("P0-9 ClickHouse / SQL Server 表设计器 DDL 显式方言分支", () 
     const commentOut = buildAlterTableDdl("sqlserver", "app_db", "users", orig, commentDraft.columns, commentDraft.indexes);
     expect(commentOut.statements).toEqual([]);
     expect(hasBlockingDdlWarning(commentOut.warnings)).toBe(true);
+  });
+});
+
+
+describe("P0-9/P2 Codex 复审回归：默认建表注释、ClickHouse Nullable 包装、跳过外键阻断", () => {
+  it("SQL Server 默认新建表（defaultInitialColumns）不再预填注释，初始即可保存", () => {
+    const cols = defaultInitialColumns("sqlserver");
+    expect(cols[0].comment).toBe("");
+    const out = buildCreateTableDdl("sqlserver", "app_db", "orders", cols, []);
+    expect(out.warnings).toEqual([]);
+    expect(hasBlockingDdlWarning(out.warnings)).toBe(false);
+    expect(out.statements).toHaveLength(1);
+    expect(out.statements[0]).toContain("[id] BIGINT IDENTITY(1,1) NOT NULL");
+    expect(out.statements[0]).not.toContain("COMMENT");
+    // 其他方言保留原默认注释，ClickHouse 允许内联 COMMENT
+    expect(defaultInitialColumns("mysql")[0].comment).toBe("主键 ID");
+    expect(buildCreateTableDdl("clickhouse", "analytics", "t", defaultInitialColumns("clickhouse"), []).warnings).toEqual([]);
+  });
+
+  it("ClickHouse 改注释不会剥离 LowCardinality(Nullable(String)) 包装；仅显式取消可空才 MODIFY", () => {
+    const orig: DbTableStructure = {
+      database: "analytics",
+      table: "events",
+      columns: [
+        { name: "id", dataType: "UInt64", nullable: false, isPrimaryKey: true, defaultValue: null, extra: null, comment: null },
+        {
+          name: "tag",
+          dataType: "LowCardinality(Nullable(String))",
+          nullable: true,
+          isPrimaryKey: false,
+          defaultValue: null,
+          extra: null,
+          comment: "旧注释",
+        },
+      ],
+      indexes: [],
+      foreignKeys: [],
+      ddl: null,
+    };
+    const draft = structureToDesignerDraft(orig);
+    expect(draft.columns[1].nullable).toBe(true);
+    draft.columns[1] = { ...draft.columns[1], comment: "新注释" };
+    const noteOut = buildAlterTableDdl("clickhouse", "analytics", "events", orig, draft.columns, draft.indexes);
+    expect(noteOut.warnings).toEqual([]);
+    expect(noteOut.statements).toEqual([
+      'ALTER TABLE "analytics"."events" COMMENT COLUMN "tag" \'新注释\';',
+    ]);
+    expect(noteOut.statements.join("\n")).not.toContain("MODIFY COLUMN");
+
+    // 用户显式取消「可空」时才去掉 Nullable 包装
+    const dropNullable = structureToDesignerDraft(orig);
+    dropNullable.columns[1] = { ...dropNullable.columns[1], nullable: false };
+    const out = buildAlterTableDdl("clickhouse", "analytics", "events", orig, dropNullable.columns, dropNullable.indexes);
+    expect(out.statements).toEqual([
+      'ALTER TABLE "analytics"."events" MODIFY COLUMN "tag" LowCardinality(String) COMMENT \'旧注释\';',
+    ]);
+  });
+
+  it("被跳过的不支持外键（SET DEFAULT / 字段不全 / 列数不一致 / 非法动作）必须阻断保存", () => {
+    const cols = defaultInitialColumns("sqlite");
+    const baseFk = {
+      id: "fk1",
+      name: "fk_orders_user",
+      columns: ["user_id"],
+      referencedTable: "users",
+      referencedColumns: ["id"],
+      onDelete: "CASCADE",
+      onUpdate: "NO ACTION",
+    };
+    const blocks = (fk: typeof baseFk) => {
+      const out = buildCreateTableDdl("sqlite", "main", "orders", cols, [], [fk]);
+      return out;
+    };
+    // SQLite 不支持 SET DEFAULT 动作 → 外键被跳过 → 必须阻断
+    const setDefault = blocks({ ...baseFk, onUpdate: "SET DEFAULT" });
+    expect(setDefault.warnings.some((w) => w.includes("SET DEFAULT"))).toBe(true);
+    expect(hasBlockingDdlWarning(setDefault.warnings)).toBe(true);
+
+    // 缺少目标表 / 列数不一致 / 非法引用动作 → 外键被跳过 → 全部阻断
+    const missingRef = blocks({ ...baseFk, referencedTable: "  " });
+    expect(missingRef.warnings.some((w) => w.includes("缺少约束名"))).toBe(true);
+    expect(hasBlockingDdlWarning(missingRef.warnings)).toBe(true);
+    const mismatch = blocks({ ...baseFk, referencedColumns: ["id", "tenant_id"] });
+    expect(mismatch.warnings.some((w) => w.includes("数量不一致"))).toBe(true);
+    expect(hasBlockingDdlWarning(mismatch.warnings)).toBe(true);
+    const badAction = blocks({ ...baseFk, onDelete: "CASCADE; DROP TABLE users" });
+    expect(badAction.warnings.some((w) => w.includes("不合法"))).toBe(true);
+    expect(hasBlockingDdlWarning(badAction.warnings)).toBe(true);
+
+    // 合法外键不产生阻断
+    const ok = blocks(baseFk);
+    expect(ok.warnings).toEqual([]);
+    expect(hasBlockingDdlWarning(ok.warnings)).toBe(false);
   });
 });

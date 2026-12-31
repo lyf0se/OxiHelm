@@ -16,7 +16,7 @@ function parsePositiveSessionId(label: string, raw: string): string {
  * 生成与后端 `build_kill_session_sql` 完全一致的预览 SQL，确保前后端风控评估语义一致：
  * - ClickHouse：`KILL QUERY WHERE query_id = '<query_id>'`（query_id 白名单校验，防注入）；
  * - PostgreSQL：`SELECT pg_cancel_backend(pid)` / `SELECT pg_terminate_backend(pid)`；
- * - SQL Server：`KILL <spid>`（与后端一致，中断查询与断开会话均为 KILL）；
+ * - SQL Server：仅支持 `KILL <spid>` 断开会话；`queryOnly=true` 明确报错（只有这一种 SQL Server 上没有“只中断查询”语义）；
  * - MySQL / MariaDB：`KILL QUERY <id>` / `KILL <id>`；
  * - 其余引擎抛出明确错误（不支持终止会话）。
  */
@@ -40,6 +40,9 @@ export function buildKillSessionPreviewSql(
   }
   if (kind === "sqlserver") {
     const spid = parsePositiveSessionId("SQL Server SPID", cleaned);
+    if (queryOnly) {
+      throw new Error("SQL Server 不支持仅中断查询（KILL 会终止整个会话），请使用「断开会话」");
+    }
     return `KILL ${spid}`;
   }
   if (kind === "mysql" || kind === "mariadb") {
@@ -58,8 +61,8 @@ export function killSessionActionTitle(kind: ConnectionKind, queryOnly: boolean)
   }
   if (kind === "sqlserver") {
     return queryOnly
-      ? "SQL Server 通过 KILL <spid> 终止会话（需风控确认）"
-      : "强制断开会话连接（KILL <spid>，L2 高危风控）";
+      ? "SQL Server 不支持仅中断查询（KILL <spid> 会终止整个会话）"
+      : "强制断开会话连接（KILL <spid> 终止整个会话，L2 高危风控）";
   }
   if (kind === "clickhouse") {
     return queryOnly

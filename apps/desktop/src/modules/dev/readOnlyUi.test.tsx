@@ -1,10 +1,12 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ModalBackdrop } from "../../components/ModalBackdrop";
+import { DEFAULT_DB_PREFS } from "../../lib/theme";
 import { createImeGate } from "../../lib/ime";
 import { CellInspectorDrawer } from "./CellInspectorDrawer";
 import { RedisPanel } from "./RedisPanel";
 import { TableContextMenu } from "./TableContextMenu";
+import { TableDataGrid } from "./TableDataGrid";
 import { TablePendingBar } from "./TablePendingBar";
 import { blockReadOnlyWrite, isReadOnlyConnection, READ_ONLY_TOOLTIP, writeActionTitle } from "./readOnly";
 import type { ConnectionSummary, DbTableStructure } from "../../types/oxihelm";
@@ -219,7 +221,61 @@ describe("P0-12 只读连接写操作拦截与 Tooltip 说明", () => {
     }
   });
 
-  it("ModalBackdrop 拖选文本从弹窗内滑出到遮罩不会误关，直接点击遮罩才关闭", () => {
+  it("P2 TableDataGrid 只读连接：空表「新增第一条记录」禁用并附 Tooltip，单元格提示标注只读", () => {
+    const emptyResult = {
+      columns: ["id", "name"],
+      rows: [] as unknown[][],
+      affectedRows: 0,
+      elapsedMs: 1,
+      truncated: false,
+      message: "ok",
+    };
+    const baseProps = {
+      dbPrefs: DEFAULT_DB_PREFS,
+      setActiveInlineCell: vi.fn(),
+      setActiveColFilter: vi.fn(),
+      setTableContextMenu: vi.fn(),
+      handleOpenInsertRow: vi.fn(async () => {}),
+      handleSelectTableRow: vi.fn(),
+      commitActiveInlineCell: vi.fn(),
+      handleStartInlineEdit: vi.fn(),
+      handleStartInsertCellEdit: vi.fn(),
+      handleSortByColumn: vi.fn(),
+      conn: readOnlyConn,
+      colMetaMap: new Map(),
+      hasFilter: false,
+      gridColumns: ["id", "name"],
+      activeCellInTab: null,
+      effectiveInserts: [],
+      effectivePending: {},
+      selectedKeySet: new Set<string>(),
+      tabColFilters: {},
+      activeColFilterEntries: [],
+      indexedRows: [],
+    };
+    const { rerender } = render(
+      <TableDataGrid {...baseProps} tab={{ ...TAB, result: emptyResult }} />,
+    );
+    const emptyBtn = screen.getByRole("button", { name: /新增第一条记录/ });
+    expect(emptyBtn).toBeDisabled();
+    expect(emptyBtn).toHaveAttribute("title", READ_ONLY_TOOLTIP);
+
+    // 非空表：只读连接的单元格提示不再宣称「双击直接修改」
+    const filledResult = { ...emptyResult, rows: [[1, "alice"]] as unknown[][] };
+    rerender(
+      <TableDataGrid
+        {...baseProps}
+        tab={{ ...TAB, result: filledResult }}
+        indexedRows={[{ row: [1, "alice"], rIdx: 0 }]}
+      />,
+    );
+    const cell = screen.getByText("alice").closest("td");
+    expect(cell).not.toBeNull();
+    expect(cell).toHaveAttribute("title", expect.stringContaining("只读连接"));
+    expect(cell?.getAttribute("title")).not.toContain("双击直接修改");
+  });
+
+  it("ModalBackdrop 双向拖选均不误关，真实点击遮罩才关闭", () => {
     const onClose = vi.fn();
     render(
       <ModalBackdrop onClose={onClose} className="backdrop">
@@ -229,19 +285,27 @@ describe("P0-12 只读连接写操作拦截与 Tooltip 说明", () => {
     const inner = screen.getByTestId("inner");
     const backdrop = inner.parentElement as HTMLElement;
 
-    // 弹窗内按下鼠标 → 拖出边界在遮罩上释放（click 目标为遮罩）不应关闭
+    // 正向拖选：弹窗内按下 → 拖出到遮罩释放（click 目标是遮罩）——不应关闭
     fireEvent.mouseDown(inner);
+    fireEvent.mouseUp(backdrop);
     fireEvent.click(backdrop);
     expect(onClose).not.toHaveBeenCalled();
 
-    // 直接点击遮罩才关闭
+    // 反向拖选：遮罩按下 → 拖入弹窗内释放，浏览器 click 目标是共同祖先（遮罩）——不应关闭
     fireEvent.mouseDown(backdrop);
+    fireEvent.mouseUp(inner);
     fireEvent.click(backdrop);
-    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
 
-    // 在遮罩按下但拖入弹窗内释放也不关闭
+    // 在遮罩按下且 click 目标为弹窗内部——不关闭
     fireEvent.mouseDown(backdrop);
     fireEvent.click(inner);
+    expect(onClose).not.toHaveBeenCalled();
+
+    // 真实点击遮罩（down + up + click 均在遮罩本身）才关闭
+    fireEvent.mouseDown(backdrop);
+    fireEvent.mouseUp(backdrop);
+    fireEvent.click(backdrop);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

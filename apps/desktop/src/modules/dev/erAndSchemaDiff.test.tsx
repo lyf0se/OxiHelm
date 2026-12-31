@@ -279,4 +279,49 @@ describe("M3.2 ER 关系图（SVG）与 Schema Diff 结构对比", () => {
       }),
     );
   });
+
+  it("P2 SchemaDiffModal 目标库为只读连接时禁用迁移执行并附 Tooltip", async () => {
+    vi.spyOn(oxiBridge, "dbSchemaTree").mockImplementation(async (cid) => ({
+      databases: [{ name: cid === "conn-dev" ? "shop_dev" : "shop_ro", tables: [] }],
+    }));
+    vi.spyOn(oxiBridge, "dbListDatabaseTables").mockImplementation(async (_cid, db) =>
+      db === "shop_dev" ? [{ name: "users", tableType: "TABLE" }] : [],
+    );
+    vi.spyOn(oxiBridge, "dbTableStructure").mockResolvedValue(usersTable);
+    const assessSpy = vi.spyOn(oxiBridge, "assessCommandRisk");
+    const readOnlyTarget: ConnectionSummary = {
+      ...prodMysqlConn,
+      id: "conn-ro",
+      name: "ro_mysql",
+      readOnly: true,
+      database: "shop_ro",
+    };
+    render(
+      <SchemaDiffModal
+        connections={[devMysqlConn, readOnlyTarget]}
+        initialSourceConn={devMysqlConn}
+        initialSourceDb="shop_dev"
+        onClose={vi.fn()}
+        onNotify={vi.fn()}
+        onCopyText={vi.fn().mockResolvedValue(undefined)}
+        onOpenSqlInNewTab={vi.fn()}
+        onRequestRisk={vi.fn()}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText("目标数据库连接"), { target: { value: "conn-ro" } });
+    await waitFor(() => {
+      expect((screen.getByLabelText("目标数据库名") as HTMLSelectElement).value).toBe("shop_ro");
+    });
+    fireEvent.click(screen.getByRole("button", { name: /开始对比/ }));
+    await waitFor(() => {
+      expect(screen.getByText(/新增表（2 列/)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /迁移 SQL/ }));
+    const execBtn = screen.getByRole("button", { name: /风控确认并执行迁移/ });
+    expect(execBtn).toBeDisabled();
+    expect(execBtn).toHaveAttribute("title", expect.stringContaining("只读模式"));
+    fireEvent.click(execBtn);
+    expect(assessSpy).not.toHaveBeenCalled();
+  });
+
 });

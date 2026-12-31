@@ -16,7 +16,10 @@ describe("P0-10 会话终止预览 SQL 与后端 build_kill_session_sql 语义�
   });
 
   it("SQL Server / MySQL / PostgreSQL 预览与后端一致，不支持的引擎抛出明确错误", () => {
-    expect(buildKillSessionPreviewSql("sqlserver", "52", true)).toBe("KILL 52");
+    // SQL Server 的 KILL 会终止整个会话：queryOnly=true 必须明确拒绝，而非伪装成「中断查询」
+    expect(() => buildKillSessionPreviewSql("sqlserver", "52", true)).toThrow(
+      /SQL Server 不支持仅中断查询/,
+    );
     expect(buildKillSessionPreviewSql("sqlserver", " 52 ", false)).toBe("KILL 52");
     expect(buildKillSessionPreviewSql("mysql", "101", true)).toBe("KILL QUERY 101");
     expect(buildKillSessionPreviewSql("mariadb", "101", false)).toBe("KILL 101");
@@ -33,7 +36,8 @@ describe("P0-10 会话终止预览 SQL 与后端 build_kill_session_sql 语义�
 
   it("按钮提示文案按引擎真实语义区分（ClickHouse / SQL Server 不再误写 KILL QUERY id）", () => {
     expect(killSessionActionTitle("clickhouse", true)).toContain("KILL QUERY WHERE query_id");
-    expect(killSessionActionTitle("sqlserver", true)).toContain("KILL <spid>");
+    expect(killSessionActionTitle("sqlserver", true)).toContain("不支持仅中断查询");
+    expect(killSessionActionTitle("sqlserver", false)).toContain("KILL <spid>");
     expect(killSessionActionTitle("mysql", true)).toContain("KILL QUERY");
     expect(killSessionActionTitle("postgres", false)).toContain("pg_terminate_backend");
   });

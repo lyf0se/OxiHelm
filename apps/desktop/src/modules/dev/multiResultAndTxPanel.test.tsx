@@ -242,4 +242,24 @@ describe("P0-3 MultiResultAndTxPanel 风控上下文透传与多结果集", () =
       expect(oxiBridge.dbRollbackTransaction).toHaveBeenCalledWith("tx_pending");
     });
   });
+
+  it("P2 只读连接禁用「开启事务 BEGIN」并附 Tooltip，点击不调用 dbBeginTransaction", () => {
+    render(
+      <MultiResultAndTxPanel
+        connectionId="conn-ro"
+        defaultSql="SELECT 1"
+        connectionEnv="dev"
+        connectionName="只读库"
+        connectionKind="postgres"
+        readOnly
+      />,
+    );
+    fireEvent.click(screen.getByText("原生多结果集 / 手动事务"));
+    const beginBtn = screen.getByRole("button", { name: "开启事务 BEGIN" });
+    expect(beginBtn).toBeDisabled();
+    expect(beginBtn).toHaveAttribute("title", expect.stringContaining("只读模式"));
+    fireEvent.click(beginBtn);
+    expect(oxiBridge.dbBeginTransaction).not.toHaveBeenCalled();
+  });
+
 });

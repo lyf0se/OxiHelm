@@ -9,20 +9,19 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use futures_util::TryStreamExt;
 use oxihelm_types::{
     ConnectionSummary, DbActiveSession, DbBatchTxResult, DbColumnMeta, DbDatabaseNode,
     DbForeignKeyMeta, DbIndexMeta, DbQueryResult, DbSchemaTree, DbSessionListResult, DbSslMode,
     DbTableNode, DbTableStructure, DbTestResult, OxiError, OxiResult,
 };
 use serde_json::Value as JsonValue;
-use tiberius::{AuthMethod, Client, ColumnData, Config, EncryptionLevel, QueryItem, Row};
+use tiberius::{AuthMethod, Client, ColumnData, Config, EncryptionLevel, Row};
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
 use crate::diagnostics::SLOW_QUERY_THRESHOLD_SECS;
 use crate::sqlserver_result::{
-    batch_returns_rows, normalize_mssql_columns, MssqlResultCollector, MAX_PREVIEW_ROWS,
+    plan_mssql_batch, MssqlBatchPlan, MssqlResultCollector, MAX_PREVIEW_ROWS,
 };
 pub(crate) type MssqlClient = Client<Compat<TcpStream>>;
 /// 默认建连超时时间。
@@ -707,34 +706,36 @@ pub async fn execute_query_cancellable(
 
     let mut collector = MssqlResultCollector::default();
     let mut affected_rows: u64 = 0;
-    if batch_returns_rows(trimmed) {
-        let mut stream = client
-            .simple_query(trimmed)
-            .await
-            .map_err(|e| OxiError::Execution(format!("SQL Server 执行失败: {e}")))?;
-        while let Some(item) = stream
-            .try_next()
-            .await
-            .map_err(|e| OxiError::Execution(format!("读取 SQL Server 结果集失败: {e}")))?
-        {
-            match item {
-                QueryItem::Metadata(meta) => {
-                    let raw: Vec<String> = meta
-                        .columns()
-                        .iter()
-                        .map(|c| c.name().to_string())
-                        .collect();
-                    collector.start_result_set(normalize_mssql_columns(&raw));
+    match plan_mssql_batch(trimmed) {
+        MssqlBatchPlan::ExecuteWhole => {
+            let res = client
+                .execute(trimmed, &[])
+                .await
+                .map_err(|e| OxiError::Execution(format!("SQL Server 执行失败: {e}")))?;
+            affected_rows = res.total();
+        }
+        MssqlBatchPlan::QueryWhole => {
+            crate::sqlserver_stream::stream_mssql_query(&mut client, trimmed, &mut collector)
+                .await?;
+        }
+        MssqlBatchPlan::SplitMixed(segments) => {
+            for seg in segments {
+                if seg.returns_rows {
+                    crate::sqlserver_stream::stream_mssql_query(
+                        &mut client,
+                        &seg.sql,
+                        &mut collector,
+                    )
+                    .await?;
+                } else {
+                    let res = client
+                        .execute(seg.sql.as_str(), &[])
+                        .await
+                        .map_err(|e| OxiError::Execution(format!("SQL Server 执行失败: {e}")))?;
+                    affected_rows = affected_rows.saturating_add(res.total());
                 }
-                QueryItem::Row(row) => collector.push_row(row_to_json_vec(row)),
             }
         }
-    } else {
-        let res = client
-            .execute(trimmed, &[])
-            .await
-            .map_err(|e| OxiError::Execution(format!("SQL Server 执行失败: {e}")))?;
-        affected_rows = res.total();
     }
 
     let elapsed_ms = start.elapsed().as_millis() as u64;
@@ -764,7 +765,6 @@ pub async fn execute_query_cancellable(
         message,
     })
 }
-
 /// 在单个 SQL Server 事务内原子执行多条写 SQL（失败自动 ROLLBACK）。
 pub async fn execute_batch_tx(
     conn_info: &ConnectionSummary,

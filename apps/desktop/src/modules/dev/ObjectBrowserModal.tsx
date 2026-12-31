@@ -27,6 +27,8 @@ export interface ObjectBrowserModalProps {
   database: string;
   schema: DbDatabaseNode;
   structures?: DbTableStructure[];
+  /** 结构读取失败的对象明细（显式展示告警，不静默吞错）。 */
+  structureErrors?: { name: string; error: string }[];
   onClose: () => void;
   onOpenTable?: (name: string) => void;
   onCopyText?: (text: string, label: string) => Promise<void>;
@@ -77,6 +79,7 @@ export function ObjectBrowserModal({
   database,
   schema,
   structures,
+  structureErrors = [],
   onClose,
   onOpenTable,
   onCopyText,
@@ -392,6 +395,20 @@ export function ObjectBrowserModal({
           {status && (
             <div role="status" className="text-2xs text-accent">
               {status}
+            </div>
+          )}
+          {structureErrors.length > 0 && (
+            <div
+              role="alert"
+              className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-2xs text-amber-300"
+            >
+              {structureErrors.length} 个对象结构读取失败（字段/索引/DDL 可能不完整）：
+              {structureErrors
+                .slice(0, 5)
+                .map((item) => item.name)
+                .join("、")}
+              {structureErrors.length > 5 ? " 等" : ""}
+              <span className="ml-1 text-slate-400">（{structureErrors[0]?.error}）</span>
             </div>
           )}
         </div>

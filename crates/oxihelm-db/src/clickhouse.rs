@@ -482,7 +482,7 @@ pub async fn fetch_table_structure(
             sort_cols.push(name.clone());
         }
 
-        let nullable = data_type.starts_with("Nullable(");
+        let nullable = crate::clickhouse_types::clickhouse_type_is_nullable(&data_type);
         let extra = if !default_kind.is_empty() {
             Some(default_kind.to_string())
         } else if is_sort {

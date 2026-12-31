@@ -10,6 +10,7 @@ import type { PendingInsertRowSpec, PendingRowEditsMap } from "../devSqlMutation
 import type { TableViewerTab } from "./helpers";
 import type { DbPreferences } from "../../lib/theme";
 import type { ConnectionSummary, DbColumnMeta } from "../../types/oxihelm";
+import { isReadOnlyConnection, READ_ONLY_TOOLTIP } from "./readOnly";
 import type { ActiveInlineCell, ColumnFilterState, TableContextMenuState } from "./types";
 import { useEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
@@ -97,6 +98,7 @@ export function TableDataGrid({
 }: TableDataGridProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
+  const readOnly = isReadOnlyConnection(conn);
 
   const totalRows = indexedRows.length;
   const startIndex = Math.max(
@@ -229,11 +231,7 @@ export function TableDataGrid({
                               : { tabId: tab.id, colName: col, colIndex: colIdx, search: "" },
                           );
                         }}
-                        className={`mt-0.5 shrink-0 rounded p-0.5 transition ${
-                          hasColFilter
-                            ? "bg-accent-soft text-accent"
-                            : "text-slate-500 hover:bg-panel hover:text-slate-200"
-                        }`}
+                        className={`mt-0.5 shrink-0 rounded p-0.5 transition ${hasColFilter ? "bg-accent-soft text-accent" : "text-slate-500 hover:bg-panel hover:text-slate-200"}`}
                       >
                         <Filter className="h-3 w-3" />
                       </button>
@@ -264,20 +262,12 @@ export function TableDataGrid({
                     target: { kind: "insert", tempId: insRow.tempId },
                   });
                 }}
-                className={`group transition ${
-                  isInsertSelected
-                    ? "bg-emerald-500/20"
-                    : "bg-emerald-500/[0.08] hover:bg-emerald-500/[0.13]"
-                }`}
+                className={`group transition ${isInsertSelected ? "bg-emerald-500/20" : "bg-emerald-500/[0.08] hover:bg-emerald-500/[0.13]"}`}
               >
                 <td
                   onClick={(e) => handleSelectTableRow(tab.id, insertKey, null, e)}
                   title="单击选中此新增行（按删除按钮或右键可移除）"
-                  className={`sticky left-0 z-10 w-[44px] min-w-[44px] max-w-[44px] cursor-pointer select-none border-b border-r border-emerald-500/30 px-1.5 py-1.5 text-center text-[9px] font-bold ${
-                    isInsertSelected
-                      ? "bg-emerald-500/25 text-emerald-300"
-                      : "bg-panel text-emerald-400"
-                  }`}
+                  className={`sticky left-0 z-10 w-[44px] min-w-[44px] max-w-[44px] cursor-pointer select-none border-b border-r border-emerald-500/30 px-1.5 py-1.5 text-center text-[9px] font-bold ${isInsertSelected ? "bg-emerald-500/25 text-emerald-300" : "bg-panel text-emerald-400"}`}
                 >
                   NEW
                 </td>
@@ -501,11 +491,7 @@ export function TableDataGrid({
                                     : cur,
                                 )
                               }
-                              className={`shrink-0 rounded border px-1 py-0.5 font-mono text-2xs font-medium ${
-                                activeCellInTab.useDefault
-                                  ? "border-accent/50 bg-accent-soft text-accent"
-                                  : "border-slate-700 bg-elevated text-slate-400 hover:text-slate-100"
-                              }`}
+                              className={`shrink-0 rounded border px-1 py-0.5 font-mono text-2xs font-medium ${activeCellInTab.useDefault ? "border-accent/50 bg-accent-soft text-accent" : "border-slate-700 bg-elevated text-slate-400 hover:text-slate-100"}`}
                             >
                               DEF
                             </button>
@@ -522,11 +508,7 @@ export function TableDataGrid({
                                     : cur,
                                 )
                               }
-                              className={`shrink-0 rounded border px-1 py-0.5 font-mono text-2xs font-medium ${
-                                activeCellInTab.isNull && !activeCellInTab.useDefault
-                                  ? "border-amber-500/50 bg-amber-500/20 text-amber-400"
-                                  : "border-slate-700 bg-elevated text-slate-400 hover:text-slate-100"
-                              }`}
+                              className={`shrink-0 rounded border px-1 py-0.5 font-mono text-2xs font-medium ${activeCellInTab.isNull && !activeCellInTab.useDefault ? "border-amber-500/50 bg-amber-500/20 text-amber-400" : "border-slate-700 bg-elevated text-slate-400 hover:text-slate-100"}`}
                             >
                               NULL
                             </button>
@@ -603,8 +585,10 @@ export function TableDataGrid({
                     {!tab.isView && !hasFilter && activeColFilterEntries.length === 0 && (
                       <button
                         type="button"
+                        disabled={readOnly}
+                        title={readOnly ? READ_ONLY_TOOLTIP : undefined}
                         onClick={() => void handleOpenInsertRow(conn, tab)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-fg hover:bg-accent-hover"
+                        className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-semibold text-accent-fg hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-45"
                       >
                         <Plus className="h-3.5 w-3.5" />
                         <span>新增第一条记录</span>
@@ -667,11 +651,7 @@ export function TableDataGrid({
                         });
                       }}
                       title="单击选中此行（Ctrl/Shift 可多选，右键打开行菜单）"
-                      className={`sticky left-0 z-10 w-[44px] min-w-[44px] max-w-[44px] cursor-pointer select-none border-b border-r border-slate-800/70 px-2 py-1.5 text-center text-2xs ${
-                        isRowSelected
-                          ? "bg-accent-soft font-semibold text-accent"
-                          : "bg-panel text-slate-500 group-hover:bg-elevated/90"
-                      }`}
+                      className={`sticky left-0 z-10 w-[44px] min-w-[44px] max-w-[44px] cursor-pointer select-none border-b border-r border-slate-800/70 px-2 py-1.5 text-center text-2xs ${isRowSelected ? "bg-accent-soft font-semibold text-accent" : "bg-panel text-slate-500 group-hover:bg-elevated/90"}`}
                     >
                       <span className="inline-flex items-center justify-center gap-1">
                         {hasRowPending && (
@@ -862,11 +842,7 @@ export function TableDataGrid({
                                       cur ? { ...cur, isNull: !cur.isNull } : cur,
                                     )
                                   }
-                                  className={`shrink-0 rounded border px-1 py-0.5 font-mono text-2xs font-medium ${
-                                    activeCellInTab.isNull
-                                      ? "border-amber-500/50 bg-amber-500/20 text-amber-400"
-                                      : "border-slate-700 bg-elevated text-slate-400 hover:text-slate-100"
-                                  }`}
+                                  className={`shrink-0 rounded border px-1 py-0.5 font-mono text-2xs font-medium ${activeCellInTab.isNull ? "border-amber-500/50 bg-amber-500/20 text-amber-400" : "border-slate-700 bg-elevated text-slate-400 hover:text-slate-100"}`}
                                 >
                                   NULL
                                 </button>
@@ -917,13 +893,11 @@ export function TableDataGrid({
                                 ? `${displayText}（二进制列，右键打开行菜单）`
                                 : isModified
                                   ? `已修改未提交：原值 "${origTextVal}" → "${displayText}"（双击继续修改，右键可撤销或删除）`
-                                  : `${displayText}（单击选中行 · 双击直接修改 · 右键更多操作）`
+                                  : readOnly
+                                    ? `${displayText}（只读连接：单击选中行 · 右键查看详情，写操作已禁用）`
+                                    : `${displayText}（单击选中行 · 双击直接修改 · 右键更多操作）`
                           }
-                          className={`relative max-w-xs cursor-pointer truncate whitespace-nowrap border-b border-r border-slate-800/70 px-3 py-1.5 ${
-                            isModified
-                              ? "bg-amber-500/15 ring-1 ring-inset ring-amber-500/45"
-                              : ""
-                          }`}
+                          className={`relative max-w-xs cursor-pointer truncate whitespace-nowrap border-b border-r border-slate-800/70 px-3 py-1.5 ${isModified ? "bg-amber-500/15 ring-1 ring-inset ring-amber-500/45" : ""}`}
                         >
                           {isModified && (
                             <span className="pointer-events-none absolute left-0 top-0 h-0 w-0 border-r-[6px] border-t-[6px] border-r-transparent border-t-amber-400" />

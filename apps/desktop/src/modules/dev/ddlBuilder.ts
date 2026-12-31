@@ -141,7 +141,7 @@ export function defaultInitialColumns(kind: ConnectionKind): DesignerColumnDraft
       isPrimaryKey: true,
       autoIncrement: kind !== "clickhouse",
       defaultValue: "",
-      comment: "主键 ID",
+      comment: kind === "sqlserver" ? "" : "主键 ID",
     },
   ];
 }
@@ -219,12 +219,14 @@ function normalizeFkAction(
   const action = raw.trim().toUpperCase().replace(/\s+/g, " ");
   if (!action) return "";
   if (!FK_ACTIONS.has(action)) {
-    warnings.push(`外键「${fkName}」的引用动作「${raw.trim()}」不合法，已跳过该外键。`);
+    warnings.push(blockingWarning(`外键「${fkName}」的引用动作「${raw.trim()}」不合法，已跳过该外键。`));
     return null;
   }
   if (action === "SET DEFAULT" && (kind === "mysql" || kind === "mariadb" || kind === "sqlite")) {
     warnings.push(
-      `${kind === "sqlite" ? "SQLite" : "MySQL InnoDB"} 不支持外键引用动作 SET DEFAULT，已跳过该外键。`,
+      blockingWarning(
+        `${kind === "sqlite" ? "SQLite" : "MySQL InnoDB"} 不支持外键引用动作 SET DEFAULT，已跳过该外键。`,
+      ),
     );
     return null;
   }
@@ -249,11 +251,11 @@ function formatForeignKeyClause(
     return null;
   }
   if (!name || cols.length === 0 || !refTable) {
-    warnings.push("外键缺少约束名、本表列或目标表，已跳过。");
+    warnings.push(blockingWarning("外键缺少约束名、本表列或目标表，已跳过。"));
     return null;
   }
   if (refCols.length > 0 && refCols.length !== cols.length) {
-    warnings.push(`外键「${name}」本表列与目标列数量不一致，已跳过。`);
+    warnings.push(blockingWarning(`外键「${name}」本表列与目标列数量不一致，已跳过。`));
     return null;
   }
 

@@ -1,6 +1,7 @@
 //! OxiHelm 数据库与缓存真实驱动引擎（SQLite / MySQL / PostgreSQL / Redis）。
 pub mod ch_export_stream;
 pub mod clickhouse;
+pub(crate) mod clickhouse_types;
 pub mod data_import;
 pub mod diagnostics;
 pub mod excel_io;
@@ -33,6 +34,7 @@ pub mod query_export;
 mod query_export_tests;
 pub mod redis_driver;
 pub mod session_cleanup;
+pub mod session_kill;
 pub mod sql_dump;
 pub(crate) mod sql_dump_conn;
 #[cfg(test)]
@@ -43,6 +45,7 @@ pub mod sql_stream_splitter;
 pub mod sqlite;
 pub mod sqlserver;
 pub(crate) mod sqlserver_result;
+pub(crate) mod sqlserver_stream;
 use futures_util::stream::{self, StreamExt};
 use oxihelm_types::{
     ConnectionKind, ConnectionSummary, DbBatchTxResult, DbColumnMeta, DbDatabaseNode,
@@ -53,20 +56,8 @@ use oxihelm_types::{
     RedisKeyEntry,
 };
 use std::collections::HashMap;
-/// 当前已支持的数据库与缓存引擎清单。
-pub fn supported_engines() -> &'static [ConnectionKind] {
-    &[
-        ConnectionKind::Mysql,
-        ConnectionKind::Mariadb,
-        ConnectionKind::Postgres,
-        ConnectionKind::Sqlite,
-        ConnectionKind::Redis,
-        ConnectionKind::Mongodb,
-        ConnectionKind::Clickhouse,
-        ConnectionKind::Sqlserver,
-        ConnectionKind::Oracle,
-    ]
-}
+mod engine_registry;
+pub use engine_registry::supported_engines;
 /// 按连接类型统一测试连通性。
 pub async fn test_connection(
     conn_info: &ConnectionSummary,

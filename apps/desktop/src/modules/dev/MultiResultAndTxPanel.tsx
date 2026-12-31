@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, Layers, Play, RotateCcw } from "lucide-react";
 import { oxiBridge } from "../../lib/bridge";
 import { RiskConfirmModal } from "../../components/RiskConfirmModal";
+import { READ_ONLY_TOOLTIP } from "./readOnly";
 import type { DbMultiQueryResult } from "../../types/multiQuery";
 import type {
   ConnectionKind,
@@ -20,6 +21,8 @@ export interface MultiResultAndTxPanelProps {
   connectionName: string;
   /** 连接驱动类型（用于 SQL 方言解析，如 `postgres` / `mysql` / `sqlite`）。 */
   connectionKind?: ConnectionKind;
+  /** 连接是否处于只读模式（只读时禁用「开启事务 BEGIN」）。 */
+  readOnly?: boolean;
   onNotify?: (message: string) => void;
 }
 
@@ -37,6 +40,7 @@ export function MultiResultAndTxPanel({
   connectionEnv,
   connectionName,
   connectionKind,
+  readOnly = false,
   onNotify,
 }: MultiResultAndTxPanelProps) {
   const [open, setOpen] = useState(false);
@@ -143,6 +147,10 @@ export function MultiResultAndTxPanel({
   };
 
   const beginTx = async () => {
+    if (readOnly) {
+      onNotify?.("当前连接为只读模式，已禁止开启事务（可在连接设置中关闭只读）");
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -229,9 +237,10 @@ export function MultiResultAndTxPanel({
             {!txId ? (
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || readOnly}
+                title={readOnly ? READ_ONLY_TOOLTIP : undefined}
                 onClick={() => void beginTx()}
-                className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-amber-200 hover:bg-amber-500/20 disabled:opacity-50"
+                className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-amber-200 hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 开启事务 BEGIN
               </button>
