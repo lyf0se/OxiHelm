@@ -1,4 +1,4 @@
-import { Code2, PlugZap, Plus, Table2, X } from "lucide-react";
+import { Activity, Code2, PlugZap, Plus, Table2, X } from "lucide-react";
 import { formatCompactServerVersion } from "./helpers";
 import type { DevTab } from "./helpers";
 import type { ConnectionSummary, DbSchemaTree, DbTestResult } from "../../types/oxihelm";
@@ -22,6 +22,7 @@ export interface SqlTabBarProps {
   openConnection: (conn: ConnectionSummary) => Promise<void>;
   handleNewQueryTab: (prefillSql?: string) => void;
   handleCloseTab: (id: string) => void;
+  onOpenSessionMonitor?: () => void;
 }
 
 export function SqlTabBar({
@@ -37,6 +38,7 @@ export function SqlTabBar({
   openConnection,
   handleNewQueryTab,
   handleCloseTab,
+  onOpenSessionMonitor,
 }: SqlTabBarProps) {
   return (
     <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800 bg-elevated/40 px-2">
@@ -142,6 +144,20 @@ export function SqlTabBar({
               className="w-24 rounded-md border border-slate-700 bg-panel px-2 py-0.5 font-mono text-2xs text-slate-200 outline-none focus:border-accent"
             />
           ))}
+        {onOpenSessionMonitor &&
+          (connection.kind === "mysql" ||
+            connection.kind === "mariadb" ||
+            connection.kind === "postgres") && (
+            <button
+              type="button"
+              title="打开数据库活跃会话监控与慢查询管理抽屉"
+              onClick={onOpenSessionMonitor}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs font-medium text-slate-300 transition hover:border-accent/50 hover:bg-elevated hover:text-accent"
+            >
+              <Activity className="h-3 w-3 text-accent" />
+              <span>会话监控</span>
+            </button>
+          )}
         <button
           type="button"
           disabled={testing}

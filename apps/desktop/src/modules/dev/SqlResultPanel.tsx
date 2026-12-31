@@ -1,4 +1,6 @@
-import { Download, Table2 } from "lucide-react";
+import { AlertTriangle, Download, Gauge, Table2 } from "lucide-react";
+import { ExplainPlanPanel } from "./ExplainPlanPanel";
+import type { ExplainPanelState } from "./ExplainPlanPanel";
 import { exportResultCsv, exportResultJson, formatCellValue, inferColumnType } from "./helpers";
 import type { DbPreferences } from "../../lib/theme";
 import type { DbQueryResult } from "../../types/oxihelm";
@@ -11,13 +13,21 @@ export interface SqlResultEntry {
 }
 
 /**
- * 查询结果区：多结果集 Tab 切换、执行摘要、结果表格与 CSV/JSON 导出。
+ * 查询结果区：多结果集 Tab 切换、EXPLAIN 执行计划视图切换、执行摘要、结果表格与 CSV/JSON 导出。
  */
 export interface SqlResultPanelProps {
   dbPrefs: DbPreferences;
   results: SqlResultEntry[];
   activeResultIndex: number;
   onSelectResultIndex: (idx: number) => void;
+  activeView?: "results" | "explain";
+  onChangeView?: (view: "results" | "explain") => void;
+  explainState?: ExplainPanelState | null;
+  onRequestAiOptimizeExplain?: () => Promise<void>;
+  onCopyText?: (text: string, label: string) => Promise<void>;
+  onApplyExplainSql?: (sql: string) => void;
+  onOpenExplainSqlInNewTab?: (sql: string) => void;
+  onCloseExplain?: () => void;
 }
 
 export function SqlResultPanel({
@@ -25,15 +35,88 @@ export function SqlResultPanel({
   results,
   activeResultIndex,
   onSelectResultIndex,
+  activeView = "results",
+  onChangeView,
+  explainState,
+  onRequestAiOptimizeExplain,
+  onCopyText,
+  onApplyExplainSql,
+  onOpenExplainSqlInNewTab,
+  onCloseExplain,
 }: SqlResultPanelProps) {
   const safeIdx =
     results.length > 0 ? Math.min(Math.max(0, activeResultIndex), results.length - 1) : 0;
   const activeEntry = results[safeIdx] ?? null;
   const queryResult = activeEntry?.result ?? null;
+  const hasExplain = Boolean(
+    explainState && (explainState.loading || explainState.result || explainState.error),
+  );
+  const showingExplain = activeView === "explain" && hasExplain && explainState;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-panel">
-      {results.length > 1 && (
+      {hasExplain && onChangeView && (
+        <div
+          role="tablist"
+          aria-label="结果区视图切换"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800 bg-surface/75 px-3 py-1 text-2xs"
+        >
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!showingExplain}
+              onClick={() => onChangeView("results")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition ${
+                !showingExplain
+                  ? "bg-accent-soft text-accent"
+                  : "text-slate-400 hover:bg-elevated hover:text-slate-100"
+              }`}
+            >
+              <Table2 className="h-3 w-3" />
+              <span>查询结果</span>
+              {results.length > 0 && (
+                <span className="font-mono text-[10px] opacity-75">({results.length})</span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={Boolean(showingExplain)}
+              onClick={() => onChangeView("explain")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition ${
+                showingExplain
+                  ? "bg-accent-soft text-accent"
+                  : "text-slate-400 hover:bg-elevated hover:text-slate-100"
+              }`}
+            >
+              <Gauge className="h-3 w-3" />
+              <span>执行计划 (EXPLAIN)</span>
+              {explainState?.result?.hasFullTableScan && (
+                <span className="inline-flex items-center gap-0.5 rounded-full bg-red-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-red-300">
+                  <AlertTriangle className="h-2.5 w-2.5" />
+                  全表扫描
+                </span>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {showingExplain ? (
+        <ExplainPlanPanel
+          state={explainState}
+          onRequestAiOptimize={
+            onRequestAiOptimizeExplain ?? (async () => {})
+          }
+          onCopyText={onCopyText ?? (async () => {})}
+          onApplySqlToEditor={onApplyExplainSql ?? (() => {})}
+          onOpenSqlInNewTab={onOpenExplainSqlInNewTab ?? (() => {})}
+          onClose={onCloseExplain}
+        />
+      ) : (
+        <>
+          {results.length > 1 && (
         <div
           role="tablist"
           aria-label="多结果集切换"
@@ -205,6 +288,8 @@ export function SqlResultPanel({
         <div className="flex flex-1 items-center justify-center text-xs text-slate-500">
           执行查询后，结果将显示在这里（上限 500 行）
         </div>
+      )}
+        </>
       )}
     </div>
   );

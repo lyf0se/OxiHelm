@@ -8,13 +8,18 @@ import type {
   DbDataPreviewResult,
   DbDumpSqlInput,
   DbDumpSqlResult,
+  DbExplainInput,
+  DbExplainResult,
   DbImportDataInput,
   DbImportDataResult,
   DbImportSqlInput,
   DbImportSqlResult,
+  DbKillSessionInput,
+  DbKillSessionResult,
   DbQueryInput,
   DbQueryResult,
   DbSchemaTree,
+  DbSessionListResult,
   DbSqlIoProgress,
   DbTableNode,
   DbTableStructure,
@@ -71,6 +76,27 @@ export const devBridge = {
   async dbCancelQuery(queryId: string): Promise<boolean> {
     if (!isTauriRuntime()) return false;
     return invoke<boolean>("db_cancel_query", { queryId });
+  },
+
+  async dbExplainQuery(input: DbExplainInput): Promise<DbExplainResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<DbExplainResult>("db_explain_query", { input });
+  },
+
+  async dbListSessions(
+    connectionId: string,
+    database?: string | null,
+  ): Promise<DbSessionListResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<DbSessionListResult>("db_list_sessions", {
+      connectionId,
+      database: database ?? null,
+    });
+  },
+
+  async dbKillSession(input: DbKillSessionInput): Promise<DbKillSessionResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<DbKillSessionResult>("db_kill_session", { input });
   },
 
   async dbExecuteBatchTx(input: DbBatchTxInput): Promise<DbBatchTxResult> {

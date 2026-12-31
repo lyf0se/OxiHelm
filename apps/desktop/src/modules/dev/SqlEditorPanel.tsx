@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { Bookmark, Download, History, Play, PlayCircle, Sparkles, Square, Upload } from "lucide-react";
+import { Bookmark, Download, Gauge, History, Play, PlayCircle, Sparkles, Square, Upload } from "lucide-react";
 import type { SQLNamespace } from "@codemirror/lang-sql";
 import { oxiBridge } from "../../lib/bridge";
 import { splitSqlStatements } from "../../lib/sqlSplit";
@@ -22,6 +22,7 @@ import type { Dispatch, RefObject, SetStateAction } from "react";
 export interface SqlEditorPanelProps {
   onNotify: (msg: string) => void;
   runningSql: boolean;
+  explainingSql?: boolean;
   aiConverting: boolean;
   sqlEditorRef: RefObject<SqlEditorHandle | null>;
   editorHeight: number;
@@ -40,12 +41,14 @@ export interface SqlEditorPanelProps {
   sqlText: string;
   updateActiveSql: (nextSql: string) => void;
   handleRunSql: (overrideSql?: string, mode?: "current" | "all") => Promise<void>;
+  handleExplainSql?: (overrideSql?: string) => Promise<void>;
   handleAiConvertSql: () => Promise<void>;
 }
 
 export function SqlEditorPanel({
   onNotify,
   runningSql,
+  explainingSql = false,
   aiConverting,
   sqlEditorRef,
   editorHeight,
@@ -64,6 +67,7 @@ export function SqlEditorPanel({
   sqlText,
   updateActiveSql,
   handleRunSql,
+  handleExplainSql,
   handleAiConvertSql,
 }: SqlEditorPanelProps) {
   const statementCount = useMemo(() => splitSqlStatements(sqlText).length, [sqlText]);
@@ -112,6 +116,19 @@ export function SqlEditorPanel({
             >
               <Square className="h-3 w-3 fill-current" />
               <span>停止</span>
+            </button>
+          )}
+
+          {handleExplainSql && (
+            <button
+              type="button"
+              disabled={runningSql || explainingSql}
+              title="运行 EXPLAIN 执行计划可视化分析（单条 SELECT / WITH 查询）"
+              onClick={() => void handleExplainSql()}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-accent/50 hover:bg-elevated hover:text-accent disabled:opacity-50"
+            >
+              <Gauge className="h-3.5 w-3.5 text-accent" />
+              <span>{explainingSql ? "分析中..." : "执行计划"}</span>
             </button>
           )}
 

@@ -386,3 +386,161 @@ pub struct DbImportDataResult {
     pub errors: Vec<String>,
     pub message: String,
 }
+
+// ===========================================================================
+// 查询性能诊断：EXPLAIN 执行计划与活跃会话监控（M2.4）
+// ===========================================================================
+
+/// 执行计划（EXPLAIN）分析输入参数。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbExplainInput {
+    /// 目标连接 ID。
+    pub connection_id: String,
+    /// 目标数据库名（可选，覆盖连接默认库）。
+    pub database: Option<String>,
+    /// 待分析的只读查询 SQL（系统会自动包装为各引擎对应的 EXPLAIN 语句）。
+    pub sql: String,
+}
+
+/// 跨引擎统一的执行计划树节点（MySQL / PostgreSQL / SQLite）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbExplainNode {
+    /// 节点唯一标识（前端渲染与折叠键）。
+    pub id: String,
+    /// 节点展示标题（如 `全表扫描 users` / `Index Scan on orders`）。
+    pub title: String,
+    /// 核心操作类型（如 `ALL`、`ref`、`Seq Scan`、`Index Scan`、`SCAN`、`SEARCH`）。
+    pub operation: String,
+    /// 涉及表名（可选）。
+    pub table_name: Option<String>,
+    /// 访问方式 / 扫描类型（可选）。
+    pub access_type: Option<String>,
+    /// 命中的索引名称（可选）。
+    pub index_name: Option<String>,
+    /// 候选索引列表（MySQL 等支持时填充）。
+    #[serde(default)]
+    pub possible_keys: Vec<String>,
+    /// 估算扫描行数。
+    pub estimated_rows: Option<u64>,
+    /// 估算执行代价。
+    pub estimated_cost: Option<f64>,
+    /// 过滤比例百分比（MySQL `filtered`）。
+    pub filtered_pct: Option<f64>,
+    /// 过滤 / 索引条件表达式。
+    pub filter_condition: Option<String>,
+    /// 附加执行标记（如 `Using filesort`、`Using temporary`、`Using index`）。
+    #[serde(default)]
+    pub extra: Vec<String>,
+    /// 是否触发全表扫描（高风险标红）。
+    pub is_full_table_scan: bool,
+    /// 是否估算行数过高（高风险标红）。
+    pub is_high_rows: bool,
+    /// 本节点触发的性能诊断告警。
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    /// 子计划节点列表。
+    #[serde(default)]
+    pub children: Vec<DbExplainNode>,
+}
+
+/// 执行计划（EXPLAIN）分析结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbExplainResult {
+    /// 数据库引擎标识（`mysql` / `postgres` / `sqlite`）。
+    pub engine: String,
+    /// 实际发送到数据库执行的 EXPLAIN 语句。
+    pub executed_sql: String,
+    /// 分析耗时（毫秒）。
+    pub elapsed_ms: u64,
+    /// 顶层总估算代价（支持时填充）。
+    pub total_cost: Option<f64>,
+    /// 计划树中最大估算扫描行数。
+    pub estimated_rows: Option<u64>,
+    /// 是否存在任意全表扫描节点。
+    pub has_full_table_scan: bool,
+    /// 是否存在任意高估行数节点。
+    pub has_high_rows: bool,
+    /// 汇总后的性能风险告警列表。
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    /// 计划中涉及的去重表名列表（便于前端联动读取索引结构交由 AI 优化）。
+    #[serde(default)]
+    pub involved_tables: Vec<String>,
+    /// 顶层执行计划节点列表。
+    #[serde(default)]
+    pub nodes: Vec<DbExplainNode>,
+    /// 原始 EXPLAIN JSON 或文本输出。
+    pub raw_plan: String,
+}
+
+/// 活跃数据库会话条目（MySQL `SHOW FULL PROCESSLIST` / PG `pg_stat_activity`）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbActiveSession {
+    /// 服务端会话 / 进程 ID（MySQL Thread ID / PG PID）。
+    pub session_id: String,
+    /// 登录用户名。
+    pub user: String,
+    /// 客户端来源主机与端口。
+    pub host: String,
+    /// 当前所在数据库名（可选）。
+    pub database: Option<String>,
+    /// 命令或后台类型（如 `Query` / `Sleep` / `client backend`）。
+    pub command: String,
+    /// 当前状态或等待事件描述。
+    pub state: String,
+    /// 已持续运行时长（秒）。
+    pub duration_secs: u64,
+    /// 当前正在执行或最近执行的 SQL 文本（可选）。
+    pub query: Option<String>,
+    /// 是否为当前监控查询自身对应的会话。
+    pub is_current: bool,
+    /// 是否为慢查询会话（活跃执行且耗时达到慢查询阈值）。
+    pub is_slow: bool,
+}
+
+/// 活跃会话列表查询结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbSessionListResult {
+    /// 数据库引擎标识（`mysql` / `postgres`）。
+    pub engine: String,
+    /// 会话列表。
+    #[serde(default)]
+    pub sessions: Vec<DbActiveSession>,
+    /// 查询耗时（毫秒）。
+    pub elapsed_ms: u64,
+    /// 结果摘要。
+    pub message: String,
+}
+
+/// 终止活跃查询或断开数据库会话的输入参数（强制经服务端 L1/L2 风控复核）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbKillSessionInput {
+    /// 目标连接 ID。
+    pub connection_id: String,
+    /// 待终止的会话 ID（纯正整数字符串）。
+    pub session_id: String,
+    /// `true` 表示仅中止当前查询（`KILL QUERY` / `pg_cancel_backend`）；`false` 表示断开整个连接会话（`KILL` / `pg_terminate_backend`）。
+    #[serde(default)]
+    pub query_only: bool,
+    /// 用户是否已完成 L1/L2 风控确认。
+    pub confirmed: bool,
+    /// L2 高危场景下用户手动输入的确认口令。
+    pub confirm_phrase: Option<String>,
+}
+
+/// 终止活跃查询或会话的执行结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbKillSessionResult {
+    pub session_id: String,
+    pub query_only: bool,
+    pub executed_sql: String,
+    pub elapsed_ms: u64,
+    pub message: String,
+}

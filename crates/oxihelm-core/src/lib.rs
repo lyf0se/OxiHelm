@@ -17,9 +17,10 @@ use oxihelm_test::MitmProxyManager;
 use oxihelm_types::{
     ActionDomain, AiChatInput, AiChatReply, AiConfigView, AppOverview, AuditLogEntry,
     CapturedHttpDetail, CapturedHttpSummary, ConnectionSummary, DbBatchTxInput, DbBatchTxResult,
-    DbDataPreviewInput, DbDataPreviewResult, DbDumpSqlInput, DbDumpSqlResult, DbImportDataInput,
-    DbImportDataResult, DbImportSqlInput, DbImportSqlResult, DbQueryInput,
-    DbQueryResult, DbSchemaTree, DbSqlIoProgress, DbTableNode, DbTableStructure, DbTestResult,
+    DbDataPreviewInput, DbDataPreviewResult, DbDumpSqlInput, DbDumpSqlResult, DbExplainInput,
+    DbExplainResult, DbImportDataInput, DbImportDataResult, DbImportSqlInput, DbImportSqlResult,
+    DbKillSessionInput, DbKillSessionResult, DbQueryInput, DbQueryResult, DbSchemaTree,
+    DbSessionListResult, DbSqlIoProgress, DbTableNode, DbTableStructure, DbTestResult,
     DeploySiteInput, DeploySiteResult, DockerContainerAction, DockerContainerActionInput,
     DockerContainerLogsInput, DockerContainerLogsResult, DockerContainerSummary,
     DockerImageSummary, DockerOverview, DockerRemoveImageInput, EnvironmentTag,
@@ -784,6 +785,47 @@ impl OxiHelmCore {
     /// 按 `query_id` 取消正在执行的 SQL 查询（SQLite/PG/MySQL 原生中断）。
     pub fn db_cancel_query(&self, query_id: &str) -> bool {
         oxihelm_db::query_cancel::cancel_query(query_id)
+    }
+
+    /// 分析单条只读查询的 EXPLAIN 执行计划（MySQL / PostgreSQL / SQLite）。
+    pub async fn db_explain_query(&self, input: DbExplainInput) -> OxiResult<DbExplainResult> {
+        let (conn, secret) = self.load_db_conn_with_secret(&input.connection_id).await?;
+        oxihelm_db::explain_sql(&conn, secret.as_deref(), input.database.as_deref(), &input.sql)
+            .await
+    }
+
+    /// 读取数据库当前活跃会话列表（MySQL `SHOW FULL PROCESSLIST` / PG `pg_stat_activity`）。
+    pub async fn db_list_sessions(
+        &self,
+        connection_id: &str,
+        database: Option<&str>,
+    ) -> OxiResult<DbSessionListResult> {
+        let (conn, secret) = self.load_db_conn_with_secret(connection_id).await?;
+        oxihelm_db::list_active_sessions(&conn, secret.as_deref(), database).await
+    }
+
+    /// 终止数据库活跃查询或断开会话（强制经 Rust 服务端 L1/L2 风控复核与审计记录）。
+    pub async fn db_kill_session(
+        &self,
+        input: DbKillSessionInput,
+    ) -> OxiResult<DbKillSessionResult> {
+        let (raw_conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        let sql = oxihelm_db::diagnostics::build_kill_session_sql(
+            raw_conn.kind,
+            &input.session_id,
+            input.query_only,
+        )?;
+        self.enforce_risk_guard(
+            ActionDomain::Sql,
+            &sql,
+            raw_conn.env,
+            &raw_conn.name,
+            input.confirmed,
+            input.confirm_phrase.as_deref(),
+        )?;
+        let conn = self.resolve_tunneled_db_conn(raw_conn).await?;
+        oxihelm_db::kill_session(&conn, secret.as_deref(), &input.session_id, input.query_only)
+            .await
     }
 
     /// 流式原子转储单表或整库为 `.sql` 文件（只读操作，支持实时进度与取消）。

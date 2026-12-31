@@ -329,6 +329,85 @@ export interface DbImportDataResult {
 }
 
 // ===========================================================================
+// 查询性能诊断：EXPLAIN 执行计划与活跃会话监控（M2.4）
+// ===========================================================================
+
+export interface DbExplainInput {
+  connectionId: string;
+  database?: string | null;
+  sql: string;
+}
+
+export interface DbExplainNode {
+  id: string;
+  title: string;
+  operation: string;
+  tableName?: string | null;
+  accessType?: string | null;
+  indexName?: string | null;
+  possibleKeys: string[];
+  estimatedRows?: number | null;
+  estimatedCost?: number | null;
+  filteredPct?: number | null;
+  filterCondition?: string | null;
+  extra: string[];
+  isFullTableScan: boolean;
+  isHighRows: boolean;
+  warnings: string[];
+  children: DbExplainNode[];
+}
+
+export interface DbExplainResult {
+  engine: "mysql" | "postgres" | "sqlite" | string;
+  executedSql: string;
+  elapsedMs: number;
+  totalCost?: number | null;
+  estimatedRows?: number | null;
+  hasFullTableScan: boolean;
+  hasHighRows: boolean;
+  warnings: string[];
+  involvedTables: string[];
+  nodes: DbExplainNode[];
+  rawPlan: string;
+}
+
+export interface DbActiveSession {
+  sessionId: string;
+  user: string;
+  host: string;
+  database?: string | null;
+  command: string;
+  state: string;
+  durationSecs: number;
+  query?: string | null;
+  isCurrent: boolean;
+  isSlow: boolean;
+}
+
+export interface DbSessionListResult {
+  engine: "mysql" | "postgres" | string;
+  sessions: DbActiveSession[];
+  elapsedMs: number;
+  message: string;
+}
+
+export interface DbKillSessionInput {
+  connectionId: string;
+  sessionId: string;
+  queryOnly: boolean;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}
+
+export interface DbKillSessionResult {
+  sessionId: string;
+  queryOnly: boolean;
+  executedSql: string;
+  elapsedMs: number;
+  message: string;
+}
+
+// ===========================================================================
 // Redis 类型
 // ===========================================================================
 

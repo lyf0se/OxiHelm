@@ -2,8 +2,9 @@
 
 use oxihelm_types::{
     DbBatchTxInput, DbBatchTxResult, DbDataPreviewInput, DbDataPreviewResult, DbDumpSqlInput,
-    DbDumpSqlResult, DbImportDataInput, DbImportDataResult, DbImportSqlInput, DbImportSqlResult,
-    DbQueryInput, DbQueryResult, DbSchemaTree, DbTableNode, DbTableStructure, DbTestResult,
+    DbDumpSqlResult, DbExplainInput, DbExplainResult, DbImportDataInput, DbImportDataResult,
+    DbImportSqlInput, DbImportSqlResult, DbKillSessionInput, DbKillSessionResult, DbQueryInput,
+    DbQueryResult, DbSchemaTree, DbSessionListResult, DbTableNode, DbTableStructure, DbTestResult,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -76,6 +77,43 @@ pub(crate) async fn db_execute_query(
 #[tauri::command]
 pub(crate) fn db_cancel_query(state: State<'_, AppState>, query_id: String) -> bool {
     state.core.db_cancel_query(&query_id)
+}
+
+#[tauri::command]
+pub(crate) async fn db_explain_query(
+    state: State<'_, AppState>,
+    input: DbExplainInput,
+) -> Result<DbExplainResult, String> {
+    state
+        .core
+        .db_explain_query(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn db_list_sessions(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: Option<String>,
+) -> Result<DbSessionListResult, String> {
+    state
+        .core
+        .db_list_sessions(&connection_id, database.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn db_kill_session(
+    state: State<'_, AppState>,
+    input: DbKillSessionInput,
+) -> Result<DbKillSessionResult, String> {
+    state
+        .core
+        .db_kill_session(input)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

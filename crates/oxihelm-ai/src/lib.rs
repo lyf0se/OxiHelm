@@ -56,8 +56,25 @@ fn assess_sql(sql: &str, env: EnvironmentTag, target_name: &str) -> RiskAssessme
             }
             for stmt in statements {
                 match stmt {
-                    Statement::Query(_) => {
-                        actions.push("SELECT".to_string());
+                    Statement::Query(ref q) => {
+                        let q_lower = q.to_string().to_lowercase();
+                        if q_lower.contains("pg_terminate_backend(") {
+                            actions.push("KILL_SESSION".to_string());
+                            bump(&mut level, RiskLevel::L2Destructive);
+                            reasons.push(
+                                "高危会话终止操作：pg_terminate_backend 将强制断开目标数据库连接并回滚未提交事务"
+                                    .to_string(),
+                            );
+                        } else if q_lower.contains("pg_cancel_backend(") {
+                            actions.push("CANCEL_QUERY".to_string());
+                            bump(&mut level, RiskLevel::L1WriteChange);
+                            reasons.push(
+                                "会话控制操作：pg_cancel_backend 将中断目标会话当前正在执行的查询"
+                                    .to_string(),
+                            );
+                        } else {
+                            actions.push("SELECT".to_string());
+                        }
                     }
                     Statement::Explain { .. } | Statement::ExplainTable { .. } => {
                         actions.push("EXPLAIN".to_string());
@@ -134,27 +151,58 @@ fn assess_sql(sql: &str, env: EnvironmentTag, target_name: &str) -> RiskAssessme
                         bump(&mut level, RiskLevel::L2Destructive);
                         reasons.push("高危安全变更：涉及数据库权限授予或回收".to_string());
                     }
-                    _ => {
-                        actions.push("OTHER_SQL".to_string());
-                        bump(&mut level, RiskLevel::L1WriteChange);
-                        reasons.push("非只读 SQL 语句，按安全保守原则要求二次确认".to_string());
+                    other_stmt => {
+                        let stmt_upper = other_stmt.to_string().trim().to_uppercase();
+                        if stmt_upper.starts_with("KILL QUERY ") {
+                            actions.push("CANCEL_QUERY".to_string());
+                            bump(&mut level, RiskLevel::L1WriteChange);
+                            reasons.push(
+                                "会话控制操作：KILL QUERY 将中断目标会话当前正在执行的查询"
+                                    .to_string(),
+                            );
+                        } else if stmt_upper.starts_with("KILL ") {
+                            actions.push("KILL_SESSION".to_string());
+                            bump(&mut level, RiskLevel::L2Destructive);
+                            reasons.push(
+                                "高危会话终止操作：KILL 将强制断开目标数据库连接并回滚未提交事务"
+                                    .to_string(),
+                            );
+                        } else {
+                            actions.push("OTHER_SQL".to_string());
+                            bump(&mut level, RiskLevel::L1WriteChange);
+                            reasons.push("非只读 SQL 语句，按安全保守原则要求二次确认".to_string());
+                        }
                     }
                 }
             }
         }
         _ => {
             // 无法解析的方言 SQL 绝不盲目当成只读放行
-            let upper = sql.to_uppercase();
-            actions.push("UNPARSED_SQL".to_string());
-            if ["DROP ", "TRUNCATE ", "ALTER ", "GRANT ", "REVOKE "]
-                .iter()
-                .any(|kw| upper.contains(kw))
-            {
-                bump(&mut level, RiskLevel::L2Destructive);
-                reasons.push("SQL 方言未能完全解析，但检测到高危破坏性关键词".to_string());
-            } else {
+            let upper = sql.trim().to_uppercase();
+            if upper.starts_with("KILL QUERY ") {
+                actions.push("CANCEL_QUERY".to_string());
                 bump(&mut level, RiskLevel::L1WriteChange);
-                reasons.push("SQL 未能完全解析为标准只读 AST，保守要求二次确认".to_string());
+                reasons.push(
+                    "会话控制操作：KILL QUERY 将中断目标会话当前正在执行的查询".to_string(),
+                );
+            } else if upper.starts_with("KILL ") {
+                actions.push("KILL_SESSION".to_string());
+                bump(&mut level, RiskLevel::L2Destructive);
+                reasons.push(
+                    "高危会话终止操作：KILL 将强制断开目标数据库连接并回滚未提交事务".to_string(),
+                );
+            } else {
+                actions.push("UNPARSED_SQL".to_string());
+                if ["DROP ", "TRUNCATE ", "ALTER ", "GRANT ", "REVOKE "]
+                    .iter()
+                    .any(|kw| upper.contains(kw))
+                {
+                    bump(&mut level, RiskLevel::L2Destructive);
+                    reasons.push("SQL 方言未能完全解析，但检测到高危破坏性关键词".to_string());
+                } else {
+                    bump(&mut level, RiskLevel::L1WriteChange);
+                    reasons.push("SQL 未能完全解析为标准只读 AST，保守要求二次确认".to_string());
+                }
             }
         }
     }
@@ -719,6 +767,50 @@ mod tests {
             r_prod.required_confirm_phrase.as_deref(),
             Some("prod_orders")
         );
+
+        // 会话控制语句风控分级：KILL QUERY / pg_cancel_backend 至少 L1（PROD 升 L2），
+        // KILL / pg_terminate_backend 直接 L2 高危确认，绝不可误判为只读 SELECT。
+        let r_kill_q_dev = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Sql,
+            command: "KILL QUERY 42".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "dev_mysql".to_string(),
+        });
+        assert_eq!(r_kill_q_dev.level, RiskLevel::L1WriteChange);
+        assert!(r_kill_q_dev.requires_confirmation);
+
+        let r_kill_conn_dev = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Sql,
+            command: "KILL 42".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "dev_mysql".to_string(),
+        });
+        assert_eq!(r_kill_conn_dev.level, RiskLevel::L2Destructive);
+        assert_eq!(
+            r_kill_conn_dev.required_confirm_phrase.as_deref(),
+            Some("dev_mysql")
+        );
+
+        let r_pg_cancel_prod = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Sql,
+            command: "SELECT pg_cancel_backend(12345)".to_string(),
+            env: EnvironmentTag::Prod,
+            target_name: "prod_pg".to_string(),
+        });
+        assert_eq!(r_pg_cancel_prod.level, RiskLevel::L2Destructive);
+        assert_eq!(
+            r_pg_cancel_prod.required_confirm_phrase.as_deref(),
+            Some("prod_pg")
+        );
+
+        let r_pg_term_dev = assess_command_risk(&RiskAssessInput {
+            domain: ActionDomain::Sql,
+            command: "SELECT pg_terminate_backend(12345)".to_string(),
+            env: EnvironmentTag::Dev,
+            target_name: "dev_pg".to_string(),
+        });
+        assert_eq!(r_pg_term_dev.level, RiskLevel::L2Destructive);
+        assert!(r_pg_term_dev.requires_confirmation);
     }
 
     #[test]

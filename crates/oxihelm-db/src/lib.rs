@@ -1,6 +1,7 @@
 //! OxiHelm 数据库与缓存真实驱动引擎（SQLite / MySQL / PostgreSQL / Redis）。
 
 pub mod data_import;
+pub mod diagnostics;
 pub mod java_ser;
 pub mod mysql;
 pub mod pool;
@@ -11,9 +12,9 @@ pub mod sql_io;
 pub mod sqlite;
 
 use oxihelm_types::{
-    ConnectionKind, ConnectionSummary, DbBatchTxResult, DbQueryResult, DbSchemaTree, DbTableNode,
-    DbTableStructure, DbTestResult, OxiError, OxiResult, RedisCommandResult, RedisKeyDetail,
-    RedisKeyEntry,
+    ConnectionKind, ConnectionSummary, DbBatchTxResult, DbExplainResult, DbKillSessionResult,
+    DbQueryResult, DbSchemaTree, DbSessionListResult, DbTableNode, DbTableStructure, DbTestResult,
+    OxiError, OxiResult, RedisCommandResult, RedisKeyDetail, RedisKeyEntry,
 };
 
 /// 当前已支持的数据库与缓存引擎清单。
@@ -205,6 +206,35 @@ pub async fn execute_sql_batch_tx(
             "{other:?} 暂不支持批量原子事务执行"
         ))),
     }
+}
+
+/// 执行只读 SQL 的 EXPLAIN 执行计划分析并输出统一树形节点。
+pub async fn explain_sql(
+    conn_info: &ConnectionSummary,
+    secret: Option<&str>,
+    database: Option<&str>,
+    sql: &str,
+) -> OxiResult<DbExplainResult> {
+    diagnostics::explain_sql(conn_info, secret, database, sql).await
+}
+
+/// 读取当前数据库活跃会话列表（MySQL / PostgreSQL）。
+pub async fn list_active_sessions(
+    conn_info: &ConnectionSummary,
+    secret: Option<&str>,
+    database: Option<&str>,
+) -> OxiResult<DbSessionListResult> {
+    diagnostics::list_active_sessions(conn_info, secret, database).await
+}
+
+/// 执行已过风控审核的数据库会话终止 / 查询中断操作。
+pub async fn kill_session(
+    conn_info: &ConnectionSummary,
+    secret: Option<&str>,
+    session_id: &str,
+    query_only: bool,
+) -> OxiResult<DbKillSessionResult> {
+    diagnostics::kill_session(conn_info, secret, session_id, query_only).await
 }
 
 /// 扫描 Redis 键空间。

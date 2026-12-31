@@ -44,6 +44,12 @@ import { SqlHistoryModal } from "./dev/SqlHistoryModal";
 import { SqlSnippetsModal } from "./dev/SqlSnippetsModal";
 import { TableDesignerModal } from "./dev/TableDesignerModal";
 import { DataImportModal } from "./dev/DataImportModal";
+import {
+  buildExplainAiPrompt,
+  extractSqlSuggestionsFromAiReply,
+} from "./dev/ExplainPlanPanel";
+import type { ExplainPanelState } from "./dev/ExplainPlanPanel";
+import { SessionMonitorDrawer } from "./dev/SessionMonitorDrawer";
 import { WorkbenchModals } from "./dev/WorkbenchModals";
 import type { SqlEditorHandle } from "./dev/SqlCodeMirror";
 import type { SqlResultEntry } from "./dev/SqlResultPanel";
@@ -136,6 +142,13 @@ export function DevWorkbench({
     {},
   );
   const [activeResultIdxByConn, setActiveResultIdxByConn] = useState<Record<string, number>>({});
+  const [resultViewModeByConn, setResultViewModeByConn] = useState<
+    Record<string, "results" | "explain">
+  >({});
+  const [explainStateByConn, setExplainStateByConn] = useState<
+    Record<string, ExplainPanelState>
+  >({});
+  const [sessionMonitorOpen, setSessionMonitorOpen] = useState(false);
   const [runningSql, setRunningSql] = useState(false);
   const [aiConverting, setAiConverting] = useState(false);
   const [aiDiagnosing, setAiDiagnosing] = useState(false);
@@ -346,6 +359,10 @@ export function DevWorkbench({
     : "";
   const queryResults = connection ? queryResultsByConn[connection.id] ?? [] : [];
   const activeResultIdx = connection ? activeResultIdxByConn[connection.id] ?? 0 : 0;
+  const activeResultViewMode = connection
+    ? resultViewModeByConn[connection.id] ?? "results"
+    : "results";
+  const currentExplainState = connection ? explainStateByConn[connection.id] ?? null : null;
   const sqlText = activeTab && activeTab.kind === "query" ? activeTab.sql : "";
   const testInfo = connection ? testInfoMap[connection.id] ?? null : null;
   const testing = connection ? Boolean(connectingConns[connection.id]) : false;
@@ -724,6 +741,7 @@ export function DevWorkbench({
     confirmPhrase?: string,
   ) => {
     setRunningSql(true);
+    setResultViewModeByConn((prev) => ({ ...prev, [conn.id]: "results" }));
     setError(null);
     setLastFailedSql(null);
     const collected: SqlResultEntry[] = [];
@@ -2164,6 +2182,162 @@ export function DevWorkbench({
     }
   };
 
+  /** 对选中文本或光标所在单条查询运行 EXPLAIN 执行计划可视化。 */
+  const handleExplainSql = async (overrideSql?: string) => {
+    if (!connection) return;
+    const editor = sqlEditorRef.current;
+    let targetSql = "";
+    if (overrideSql !== undefined) {
+      targetSql = overrideSql.trim();
+    } else {
+      const selected = editor?.getSelectedText().trim() ?? "";
+      if (selected) {
+        targetSql = selected;
+      } else {
+        const cursorOffset = editor?.getCursorOffset() ?? sqlText.length;
+        targetSql = extractStatementAtCursor(sqlText, cursorOffset).trim();
+      }
+    }
+
+    if (!targetSql) {
+      setError("请先在编辑器中输入或选中要分析执行计划的 SELECT / WITH 查询语句");
+      return;
+    }
+
+    const connId = connection.id;
+    setError(null);
+    setResultViewModeByConn((prev) => ({ ...prev, [connId]: "explain" }));
+    setExplainStateByConn((prev) => ({
+      ...prev,
+      [connId]: {
+        loading: true,
+        sourceSql: targetSql,
+        result: null,
+        error: null,
+        aiLoading: false,
+        aiReply: null,
+        aiSuggestions: [],
+        aiError: null,
+        inspectedTables: [],
+      },
+    }));
+
+    try {
+      const res = await oxiBridge.dbExplainQuery({
+        connectionId: connId,
+        database: activeDatabase.trim() || null,
+        sql: targetSql,
+      });
+      setExplainStateByConn((prev) => ({
+        ...prev,
+        [connId]: {
+          loading: false,
+          sourceSql: targetSql,
+          result: res,
+          error: null,
+          aiLoading: false,
+          aiReply: null,
+          aiSuggestions: [],
+          aiError: null,
+          inspectedTables: [],
+        },
+      }));
+      onNotify(
+        res.hasFullTableScan
+          ? `执行计划已生成（耗时 ${res.elapsedMs}ms），检测到全表扫描风险`
+          : `执行计划已生成（耗时 ${res.elapsedMs}ms）`,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setExplainStateByConn((prev) => ({
+        ...prev,
+        [connId]: {
+          loading: false,
+          sourceSql: targetSql,
+          result: null,
+          error: msg,
+          aiLoading: false,
+          aiReply: null,
+          aiSuggestions: [],
+          aiError: null,
+          inspectedTables: [],
+        },
+      }));
+    }
+  };
+
+  /** 一键将 EXPLAIN 执行计划 + 涉及表的字段与索引元数据发给 AI 助手，生成建索引与改写建议。 */
+  const handleAiOptimizeExplain = async () => {
+    if (!connection) return;
+    const connId = connection.id;
+    const cur = explainStateByConn[connId];
+    if (!cur?.result) return;
+
+    setExplainStateByConn((prev) => ({
+      ...prev,
+      [connId]: {
+        ...prev[connId],
+        aiLoading: true,
+        aiError: null,
+      },
+    }));
+
+    try {
+      const tableNames = cur.result.involvedTables.slice(0, 6);
+      const dbTarget = activeDatabase.trim() || connection.database || null;
+      const settled = await Promise.allSettled(
+        tableNames.map((tbl) => oxiBridge.dbTableStructure(connId, dbTarget, tbl)),
+      );
+      const structures: DbTableStructure[] = [];
+      for (const item of settled) {
+        if (item.status === "fulfilled" && item.value.columns.length > 0) {
+          structures.push(item.value);
+        }
+      }
+
+      const { prompt, extraContext } = buildExplainAiPrompt({
+        engine: cur.result.engine || connection.kind,
+        sourceSql: cur.sourceSql,
+        explain: cur.result,
+        structures,
+      });
+
+      const reply = await oxiBridge.aiChat({
+        messages: [{ role: "user", content: prompt }],
+        connectionId: connId,
+        extraContext,
+      });
+      const suggestions = extractSqlSuggestionsFromAiReply(reply.reply, reply.actions);
+
+      setExplainStateByConn((prev) => ({
+        ...prev,
+        [connId]: {
+          ...prev[connId],
+          aiLoading: false,
+          aiReply: reply.reply,
+          aiSuggestions: suggestions,
+          aiError: null,
+          inspectedTables: structures.map((s) => s.table),
+        },
+      }));
+      onNotify(
+        suggestions.length > 0
+          ? `AI 优化建议已生成，提取到 ${suggestions.length} 条可操作 SQL`
+          : "AI 优化建议已生成",
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setExplainStateByConn((prev) => ({
+        ...prev,
+        [connId]: {
+          ...prev[connId],
+          aiLoading: false,
+          aiError: msg,
+        },
+      }));
+    }
+  };
+
   const handleCopyText = async (text: string, label: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -2578,6 +2752,7 @@ export function DevWorkbench({
                 openConnection={openConnection}
                 handleNewQueryTab={handleNewQueryTab}
                 handleCloseTab={handleCloseTab}
+                onOpenSessionMonitor={() => setSessionMonitorOpen(true)}
               />
 
               {activeTab?.kind === "table" ? (
@@ -2631,6 +2806,7 @@ export function DevWorkbench({
                   <SqlEditorPanel
                     onNotify={onNotify}
                     runningSql={runningSql}
+                    explainingSql={Boolean(currentExplainState?.loading)}
                     aiConverting={aiConverting}
                     sqlEditorRef={sqlEditorRef}
                     editorHeight={editorHeight}
@@ -2649,6 +2825,7 @@ export function DevWorkbench({
                     sqlText={sqlText}
                     updateActiveSql={updateActiveSql}
                     handleRunSql={handleRunSql}
+                    handleExplainSql={handleExplainSql}
                     handleAiConvertSql={handleAiConvertSql}
                   />
 
@@ -2680,6 +2857,32 @@ export function DevWorkbench({
                     onSelectResultIndex={(idx) =>
                       setActiveResultIdxByConn((prev) => ({ ...prev, [connection.id]: idx }))
                     }
+                    activeView={activeResultViewMode}
+                    onChangeView={(view) =>
+                      setResultViewModeByConn((prev) => ({ ...prev, [connection.id]: view }))
+                    }
+                    explainState={currentExplainState}
+                    onRequestAiOptimizeExplain={handleAiOptimizeExplain}
+                    onCopyText={handleCopyText}
+                    onApplyExplainSql={(suggestedSql) => {
+                      updateActiveSql(suggestedSql);
+                      onNotify("已将优化 SQL 填入编辑器，请复核后执行");
+                    }}
+                    onOpenExplainSqlInNewTab={(suggestedSql) => {
+                      handleNewQueryTab(suggestedSql);
+                      onNotify("已在新查询标签打开优化 SQL");
+                    }}
+                    onCloseExplain={() => {
+                      setResultViewModeByConn((prev) => ({
+                        ...prev,
+                        [connection.id]: "results",
+                      }));
+                      setExplainStateByConn((prev) => {
+                        const next = { ...prev };
+                        delete next[connection.id];
+                        return next;
+                      });
+                    }}
                   />
                 </>
               )}
@@ -2705,6 +2908,21 @@ export function DevWorkbench({
           onOpenDataImport={(c, db, tbl) =>
             setDataImportModal({ conn: c, database: db, tableName: tbl })
           }
+        />
+      )}
+
+      {sessionMonitorOpen && connection && connection.kind !== "redis" && (
+        <SessionMonitorDrawer
+          connection={connection}
+          activeDatabase={activeDatabase}
+          onClose={() => setSessionMonitorOpen(false)}
+          onNotify={onNotify}
+          onCopyText={handleCopyText}
+          onRequestRisk={(req, assessment, run) => setPendingRisk({ req, assessment, run })}
+          onExplainSessionQuery={(sessionSql) => {
+            handleNewQueryTab(sessionSql);
+            void handleExplainSql(sessionSql);
+          }}
         />
       )}
 
