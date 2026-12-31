@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { oxiBridge } from "../../lib/bridge";
 import { formatCompactServerVersion } from "./helpers";
+import { MongoAdminTools } from "./MongoAdminTools";
 import type {
   ConnectionSummary,
   DbSchemaTree,
@@ -28,7 +29,6 @@ import type {
   RiskAssessInput,
   RiskAssessment,
 } from "../../types/oxihelm";
-
 /** 生成与 Rust 端 `mongodb_driver::build_mongo_risk_command` 一致的风控伪 SQL 命令。 */
 export function buildMongoRiskCommand(
   op: "insert" | "update" | "delete",
@@ -58,7 +58,6 @@ export function buildMongoRiskCommand(
     ? `DELETE FROM ${target} WHERE _id = 'filter'`
     : `DELETE FROM ${target}`;
 }
-
 /** 从文档对象中提取 `_id` 定位 Filter JSON 字符串。 */
 export function extractDocIdFilter(doc: Record<string, unknown>): string {
   if ("_id" in doc) {
@@ -66,7 +65,6 @@ export function extractDocIdFilter(doc: Record<string, unknown>): string {
   }
   return JSON.stringify(doc);
 }
-
 /** 将文档 `_id` 格式化为简洁可读文本（兼容 Extended JSON `{$oid}`）。 */
 export function formatMongoId(idVal: unknown): string {
   if (idVal === null || idVal === undefined) return "(无 _id)";
@@ -635,6 +633,7 @@ export function MongoPanel({
               </div>
             </>
           ) : null}
+          <MongoAdminTools connection={connection} database={activeDb} collection={activeColl} onNotify={onNotify} onRequestRisk={onRequestRisk} />
         </div>
       ) : (
         <>

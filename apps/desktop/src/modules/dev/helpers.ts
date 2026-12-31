@@ -2,6 +2,7 @@ import type { SqlKeywordCase } from "../../lib/theme";
 import type {
   ConnectionKind,
   ConnectionSummary,
+  DbObjectNode,
   DbQueryResult,
   DbTableStructure,
 } from "../../types/oxihelm";
@@ -355,4 +356,20 @@ export function simpleFormatSql(
     );
   }
   return formatted.replace(/,\s*/g, `,\n${pad}`);
+}
+
+/** 从已加载的对象树元数据中找出当前表关联的触发器。 */
+export function findTableTriggers(
+  schemasByConn: Record<string, { databases: Array<{ name: string; objects?: DbObjectNode[] }> }>,
+  connId: string,
+  database: string,
+  tableName: string,
+): DbObjectNode[] {
+  return (schemasByConn[connId]?.databases.find((d) => d.name === database)?.objects ?? []).filter(
+    (obj) =>
+      obj.objectType === "TRIGGER" &&
+      (obj.parentTable === tableName ||
+        obj.parentTable === `${database}.${tableName}` ||
+        (obj.definition?.includes(tableName) ?? false)),
+  );
 }

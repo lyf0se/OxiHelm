@@ -6,8 +6,9 @@ use oxihelm_types::{
     DbImportDataInput, DbImportDataResult, DbImportSqlInput, DbImportSqlResult, DbKillSessionInput,
     DbKillSessionResult, DbQueryInput, DbQueryResult, DbSchemaTree, DbSessionListResult,
     DbTableNode, DbTableStructure, DbTestResult, LocalDataQueryInput, LocalDataSessionInfo,
-    MongoDeleteDocInput, MongoInsertDocInput, MongoMutationResult, MongoQueryInput,
-    MongoQueryResult, MongoUpdateDocInput,
+    MongoAggregateInput, MongoCreateIndexInput, MongoDeleteDocInput, MongoDropIndexInput,
+    MongoInsertDocInput, MongoMutationResult, MongoQueryInput, MongoQueryResult,
+    MongoUpdateDocInput,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -265,6 +266,56 @@ pub(crate) async fn mongo_delete_document(
     state
         .core
         .mongo_delete_document(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn mongo_aggregate(
+    state: State<'_, AppState>,
+    input: MongoAggregateInput,
+) -> Result<serde_json::Value, String> {
+    state
+        .core
+        .mongo_aggregate(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn mongo_list_indexes(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: String,
+    collection: String,
+) -> Result<serde_json::Value, String> {
+    state
+        .core
+        .mongo_list_indexes(&connection_id, &database, &collection)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn mongo_create_index(
+    state: State<'_, AppState>,
+    input: MongoCreateIndexInput,
+) -> Result<serde_json::Value, String> {
+    state
+        .core
+        .mongo_create_index(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn mongo_drop_index(
+    state: State<'_, AppState>,
+    input: MongoDropIndexInput,
+) -> Result<serde_json::Value, String> {
+    state
+        .core
+        .mongo_drop_index(input)
         .await
         .map_err(|e| e.to_string())
 }

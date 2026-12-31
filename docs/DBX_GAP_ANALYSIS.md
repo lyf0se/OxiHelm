@@ -165,3 +165,18 @@ OxiHelm 的 `L0/L1/L2` 静态解析（`sqlparser` AST）+ PROD 目标名口令 +
 验证结果：Rust `fmt` / `clippy -D warnings` / 全量测试（含 2020 行 2000 行截断、ClickHouse Kill 端到端、SQLite 批量列目录）、前端 `typecheck` / `lint` / **40 文件 154 用例** / `pnpm build` 全绿。
 
 **后续（P2 / 剩余 P1）**：对象浏览器批量操作、跨连接数据传输向导、Excel(.xlsx) 导入导出、定时数据库备份与恢复调度、多结果集后端原生支持、MongoDB 聚合管道/索引管理。
+
+---
+
+## 八、P2 落地记录（本轮已完成）
+
+| 项 | 落地内容 | 关键位置 |
+| :--- | :--- | :--- |
+| 对象浏览器 | 列表/网格双视图、类型筛选/搜索/排序、多选批量复制名称与 DDL、Markdown 清单导出与详情侧栏 | `objectBrowser.ts`、`ObjectBrowserModal.tsx` |
+| 跨连接数据传输向导 | 源连接/目标连接/目标表选择与预览（≤2000 行）、多方言 `SELECT`/`INSERT` 转义防注入、仅追加/先清空模式、分批 ≤200 行走 `dbExecuteBatchTx` 与 L1/L2 风控 | `dataTransfer.ts`、`DataTransferModal.tsx` |
+| MongoDB 聚合与索引 | 只读聚合管道（拒绝 `$out`/`$merge`）与结果预览、索引列表/新增（L1）/删除（L2，禁删 `_id_`）；以独立子模块落地满足大文件止血门禁 | `crates/oxihelm-db/src/mongo_admin.rs`、`oxihelm-core/src/mongo_admin.rs`、`oxihelm-types/src/mongo_admin.rs`、`MongoAdminTools.tsx` |
+| 工程门禁合规修复 | 拆分 `DevAnalysisTools.tsx`、`useBulkColumns.ts` 等子模块，消除 `transition-all` 与基线大文件膨胀 | `DevAnalysisTools.tsx`、`useBulkColumns.ts`、`DatabaseDocsModal.tsx` |
+
+验证结果：仓库原生全量门禁 **`pnpm verify:full` 10/10 全部通过**（IPC 双向一致性 172/172、600 行大文件止血、代码卫生红线、Biome Lint、TypeScript 类型检查、Vitest 全量单测、`cargo fmt`、`clippy -D warnings`、Rust Workspace 单测、`pnpm build`），另 `cargo test -p oxihelm-desktop` 通过。
+
+**仍属长期 P2（后续版本候选）**：Excel(.xlsx) 导入导出（涉及新增解析依赖）、数据库定时备份与恢复调度、后端原生多结果集与用户可控事务会话、Oracle 原生驱动扩展。

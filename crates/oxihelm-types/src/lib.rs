@@ -41,3 +41,6 @@ pub use ssh::*;
 pub use test::*;
 pub use toolbox::*;
 pub use vault::*;
+
+pub mod mongo_admin;
+pub use mongo_admin::*;

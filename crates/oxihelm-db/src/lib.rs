@@ -5,6 +5,7 @@ pub mod data_import;
 pub mod diagnostics;
 pub mod java_ser;
 pub mod local_file_query;
+pub mod mongo_admin;
 pub mod mongodb_driver;
 pub mod mysql;
 pub mod pool;
@@ -731,7 +732,6 @@ mod tests {
 
         let _ = std::fs::remove_file(&db_path);
     }
-
     #[test]
     fn test_redis_command_tokenizer() {
         let tokens =

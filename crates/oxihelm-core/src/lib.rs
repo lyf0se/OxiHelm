@@ -14,6 +14,7 @@ use oxihelm_ai::{
 use oxihelm_ops::{SshSessionManager, TunnelManager, WebMonitorManager};
 use oxihelm_runtime::{RuntimeServiceManager, SoftwareInstallManager};
 use oxihelm_test::MitmProxyManager;
+mod mongo_admin;
 use oxihelm_types::{
     ActionDomain, AiChatInput, AiChatReply, AiConfigView, AppOverview, AuditLogEntry,
     CapturedHttpDetail, CapturedHttpSummary, ConnectionKind, ConnectionSummary, DbBatchTxInput,
@@ -435,7 +436,7 @@ impl OxiHelmCore {
     // -----------------------------------------------------------------------
 
     /// 内部读取连接信息与已解密凭证（不跨 IPC 返回明文密码）。
-    fn load_conn_with_secret(
+    pub(crate) fn load_conn_with_secret(
         &self,
         connection_id: &str,
     ) -> OxiResult<(ConnectionSummary, Option<String>)> {
@@ -462,7 +463,7 @@ impl OxiHelmCore {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn enforce_risk_guard(
+    pub(crate) fn enforce_risk_guard(
         &self,
         domain: ActionDomain,
         command: &str,
@@ -537,7 +538,7 @@ impl OxiHelmCore {
     }
 
     /// 若数据库/缓存连接关联了 SSH 跳板机，则建立本地回环转发并返回重写后的有效连接信息。
-    async fn resolve_tunneled_db_conn(
+    pub(crate) async fn resolve_tunneled_db_conn(
         &self,
         mut conn: ConnectionSummary,
     ) -> OxiResult<ConnectionSummary> {
@@ -3111,7 +3112,6 @@ mod tests {
         std::fs::remove_dir_all(cwd_dir.join("oxihelm-data")).unwrap();
         let fallback = resolve_data_dir_with(Some(&exe_dir), Some(&cwd_dir));
         assert!(fallback.ends_with("OxiHelm"));
-
         let _ = std::fs::remove_dir_all(&root);
     }
 }

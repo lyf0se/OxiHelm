@@ -42,6 +42,7 @@ import type {
   RedisSaveKeyInput,
   RedisScanInput,
 } from "../../types/oxihelm";
+import type { MongoAggregateInput, MongoCreateIndexInput, MongoDropIndexInput } from "../../types/mongoAdmin";
 import { DESKTOP_ONLY_MSG, isTauriRuntime } from "./shared";
 
 export const devBridge = {
@@ -150,6 +151,26 @@ export const devBridge = {
   async mongoDeleteDocument(input: MongoDeleteDocInput): Promise<MongoMutationResult> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
     return invoke<MongoMutationResult>("mongo_delete_document", { input });
+  },
+
+  async mongoAggregate(input: MongoAggregateInput): Promise<Record<string, unknown>> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<Record<string, unknown>>("mongo_aggregate", { input });
+  },
+
+  async mongoListIndexes(connectionId: string, database: string, collection: string): Promise<Array<Record<string, unknown>>> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<Array<Record<string, unknown>>>("mongo_list_indexes", { connectionId, database, collection });
+  },
+
+  async mongoCreateIndex(input: MongoCreateIndexInput): Promise<Record<string, unknown>> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<Record<string, unknown>>("mongo_create_index", { input });
+  },
+
+  async mongoDropIndex(input: MongoDropIndexInput): Promise<Record<string, unknown>> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<Record<string, unknown>>("mongo_drop_index", { input });
   },
 
   async dbOpenLocalDataFile(filePath: string): Promise<LocalDataSessionInfo> {

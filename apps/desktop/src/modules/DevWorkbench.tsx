@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FileSpreadsheet, FileText, GitBranch, Sparkles, X } from "lucide-react";
+import { FileSpreadsheet, Sparkles, X } from "lucide-react";
 import type { Completion } from "@codemirror/autocomplete";
 import type { SQLNamespace } from "@codemirror/lang-sql";
 import { isTauriRuntime, oxiBridge } from "../lib/bridge";
@@ -25,6 +25,7 @@ import {
   DB_KINDS,
   buildTableSelectSql,
   defaultSqlTabs,
+  findTableTriggers,
   formatCompactServerVersion,
   getDefaultRedisDb,
   isSystemDb,
@@ -56,8 +57,9 @@ import { TableDesignerModal } from "./dev/TableDesignerModal";
 import { DataImportModal } from "./dev/DataImportModal";
 import { ErDiagramModal } from "./dev/ErDiagramModal";
 import { SchemaDiffModal } from "./dev/SchemaDiffModal";
-import { DatabaseDocsModal } from "./dev/DatabaseDocsModal";
-import { FieldLineageLoader } from "./dev/FieldLineageLoader";
+import { useBulkColumns } from "./dev/useBulkColumns";
+import { DevAnalysisModals, DevAnalysisToolbarButtons } from "./dev/DevAnalysisTools";
+import type { DevAnalysisTarget } from "./dev/DevAnalysisTools";
 import {
   buildExplainAiPrompt,
   extractSqlSuggestionsFromAiReply,
@@ -208,11 +210,7 @@ export function DevWorkbench({
   const [openConns, setOpenConns] = useState<Record<string, boolean>>({});
   const [connectingConns, setConnectingConns] = useState<Record<string, boolean>>({});
   const [schemasByConn, setSchemasByConn] = useState<Record<string, DbSchemaTree>>({});
-  /** 全库列目录懒加载缓存，键为 `${conn.id}::${database}`。 */
-  const [bulkColumnsByDb, setBulkColumnsByDb] = useState<
-    Record<string, Record<string, DbColumnMeta[]>>
-  >({});
-  const bulkLoadingRef = useRef<Set<string>>(new Set());
+
   const [loadedDbs, setLoadedDbs] = useState<Record<string, boolean>>({});
   const [loadingDbs, setLoadingDbs] = useState<Record<string, boolean>>({});
   const [expandedDbs, setExpandedDbs] = useState<Record<string, boolean>>({});
@@ -251,15 +249,7 @@ export function DevWorkbench({
     conn: ConnectionSummary;
     database: string;
   } | null>(null);
-  const [databaseDocsTarget, setDatabaseDocsTarget] = useState<{
-    conn: ConnectionSummary;
-    database: string;
-  } | null>(null);
-  const [fieldLineageTarget, setFieldLineageTarget] = useState<{
-    conn: ConnectionSummary;
-    database: string;
-    focusTable?: string;
-  } | null>(null);
+  const [analysisTool, setAnalysisTool] = useState<DevAnalysisTarget | null>(null);
   const [objectDefinitionTarget, setObjectDefinitionTarget] = useState<{
     conn: ConnectionSummary;
     database: string;
@@ -578,29 +568,7 @@ export function DevWorkbench({
   const activeDatabase = connection
     ? activeDbByConn[connection.id] ?? connection.database ?? ""
     : "";
-
-  // 当前连接选定数据库或库表列表加载完成后，懒加载全库列目录并缓存（切换库/连接复用，失败静默降级）
-  useEffect(() => {
-    if (!connection || !activeDatabase || connection.kind === "redis") return;
-    const dbKey = `${connection.id}::${activeDatabase}`;
-    if (!loadedDbs[dbKey]) return;
-    if (!currentSchema?.databases.some((db) => db.name === activeDatabase)) return;
-    if (bulkColumnsByDb[dbKey] || bulkLoadingRef.current.has(dbKey)) return;
-    bulkLoadingRef.current.add(dbKey);
-    void Promise.resolve()
-      .then(() => oxiBridge.dbTableColumnsBulk(connection.id, activeDatabase))
-      .then((res) => {
-        setBulkColumnsByDb((prev) =>
-          prev[dbKey] ? prev : { ...prev, [dbKey]: res.columnsByTable ?? {} },
-        );
-      })
-      .catch(() => {
-        // 列目录获取失败不影响已打开表结构的补全
-      })
-      .finally(() => {
-        bulkLoadingRef.current.delete(dbKey);
-      });
-  }, [connection, activeDatabase, loadedDbs, currentSchema, bulkColumnsByDb]);
+  const bulkColumnsByDb = useBulkColumns(connection, activeDatabase, loadedDbs, currentSchema);
 
   const queryResults = connection ? queryResultsByConn[connection.id] ?? [] : [];
   const activeResultIdx = connection ? activeResultIdxByConn[connection.id] ?? 0 : 0;
@@ -2935,15 +2903,7 @@ export function DevWorkbench({
 
   const activeTableTriggers =
     connection && activeTab?.kind === "table"
-      ? (schemasByConn[connection.id]?.databases.find((d) => d.name === activeTab.database)
-          ?.objects ?? []
-        ).filter(
-          (obj) =>
-            obj.objectType === "TRIGGER" &&
-            (obj.parentTable === activeTab.tableName ||
-              obj.parentTable === `${activeTab.database}.${activeTab.tableName}` ||
-              (obj.definition?.includes(activeTab.tableName) ?? false)),
-        )
+      ? findTableTriggers(schemasByConn, connection.id, activeTab.database, activeTab.tableName)
       : [];
 
   return (
@@ -3169,32 +3129,12 @@ export function DevWorkbench({
                     setSchemaDiffTarget({ conn: connection, database: activeDatabase })
                   }
                 />
-                <button
-                  type="button"
-                  title="按当前库表结构一键生成数据字典文档（Markdown / HTML / DBML，只读）"
-                  onClick={() =>
-                    setDatabaseDocsTarget({ conn: connection, database: activeDatabase })
-                  }
-                  className="inline-flex shrink-0 items-center gap-1 self-center rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs font-medium text-slate-300 transition hover:border-accent/50 hover:bg-elevated hover:text-accent"
-                >
-                  <FileText className="h-3 w-3 text-accent" />
-                  <span>数据库文档</span>
-                </button>
-                <button
-                  type="button"
-                  title="查看字段血缘与表依赖影响（只读）"
-                  onClick={() =>
-                    setFieldLineageTarget({
-                      conn: connection,
-                      database: activeDatabase,
-                      focusTable: activeTab?.kind === "table" ? activeTab.tableName : undefined,
-                    })
-                  }
-                  className="inline-flex shrink-0 items-center gap-1 self-center rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs font-medium text-slate-300 transition hover:border-accent/50 hover:bg-elevated hover:text-accent"
-                >
-                  <GitBranch className="h-3 w-3 text-accent" />
-                  <span>字段血缘</span>
-                </button>
+                <DevAnalysisToolbarButtons
+                  conn={connection}
+                  database={activeDatabase}
+                  focusTable={activeTab?.kind === "table" ? activeTab.tableName : undefined}
+                  onOpen={setAnalysisTool}
+                />
               </div>
 
               {activeTab?.kind === "table" ? (
@@ -3382,27 +3322,16 @@ export function DevWorkbench({
         />
       )}
 
-      {databaseDocsTarget && (
-        <DatabaseDocsModal
-          connection={databaseDocsTarget.conn}
-          database={databaseDocsTarget.database}
-          onClose={() => setDatabaseDocsTarget(null)}
-          onNotify={onNotify}
-        />
-      )}
-
-      {fieldLineageTarget && (
-        <FieldLineageLoader
-          connection={fieldLineageTarget.conn}
-          database={fieldLineageTarget.database}
-          focusTable={fieldLineageTarget.focusTable}
-          onClose={() => setFieldLineageTarget(null)}
-          onJumpToTable={(tableName) => {
-            setFieldLineageTarget(null);
-            openTableViewer(fieldLineageTarget.conn, fieldLineageTarget.database, tableName);
-          }}
-        />
-      )}
+      <DevAnalysisModals
+        target={analysisTool}
+        schema={connection ? currentSchema?.databases.find((d) => d.name === activeDatabase) : undefined}
+        connections={dbConnections}
+        onClose={() => setAnalysisTool(null)}
+        onNotify={onNotify}
+        onCopyText={handleCopyText}
+        onJumpToTable={openTableViewer}
+        onRequestRisk={(req, assessment, run) => setPendingRisk({ req, assessment, run })}
+      />
 
       {sessionMonitorOpen && connection && connection.kind !== "redis" && (
         <SessionMonitorDrawer

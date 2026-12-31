@@ -245,7 +245,7 @@ export function DatabaseDocsModal({
               </span>
               <div className="h-1.5 w-64 overflow-hidden rounded-full bg-slate-800">
                 <div
-                  className="h-full rounded-full bg-accent transition-all"
+                  className="h-full rounded-full bg-accent transition-[width] duration-200"
                   style={{ width: `${percent}%` }}
                 />
               </div>
