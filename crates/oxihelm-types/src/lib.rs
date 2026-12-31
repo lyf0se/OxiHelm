@@ -44,3 +44,9 @@ pub use vault::*;
 
 pub mod mongo_admin;
 pub use mongo_admin::*;
+pub mod excel;
+pub use excel::*;
+pub mod backup;
+pub use backup::*;
+pub mod multi_query;
+pub use multi_query::*;

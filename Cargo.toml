@@ -60,6 +60,9 @@ redis = { version = "1", default-features = false, features = ["tokio-comp", "to
 mongodb = { version = "3.2", default-features = false, features = ["compat-3-0-0", "rustls-tls", "dns-resolver"] }
 tiberius = { version = "0.12", default-features = false, features = ["tds73", "native-tls", "chrono", "rust_decimal"] }
 parquet = { version = "60.3", default-features = false, features = ["snap", "flate2-rust_backend", "lz4"] }
+calamine = { version = "0.41", default-features = false }
+rust_xlsxwriter = { version = "0.107", default-features = false }
+oracle-rs = "0.1.7"
 tokio-util = { version = "0.7", features = ["compat"] }
 # SSH / SFTP 纯 Rust 引擎（显式使用 ring 后端，避免 Windows 下触发 aws-lc-rs/cmake）
 russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }

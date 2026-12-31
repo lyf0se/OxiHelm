@@ -1,11 +1,12 @@
-import { Database, FileText, GitBranch, ArrowLeftRight } from "lucide-react";
+import { Clock, Database, FileText, GitBranch, ArrowLeftRight } from "lucide-react";
 import type { ConnectionSummary, DbDatabaseNode, RiskAssessment, RiskAssessInput } from "../../types/oxihelm";
 import { DatabaseDocsModal } from "./DatabaseDocsModal";
 import { FieldLineageLoader } from "./FieldLineageLoader";
 import { ObjectBrowserModal } from "./ObjectBrowserModal";
 import { DataTransferModal } from "./DataTransferModal";
+import { DbBackupModal } from "./DbBackupModal";
 
-export type DevAnalysisKind = "docs" | "lineage" | "objects" | "transfer";
+export type DevAnalysisKind = "docs" | "lineage" | "objects" | "transfer" | "backup";
 
 export interface DevAnalysisTarget {
   kind: DevAnalysisKind;
@@ -57,6 +58,7 @@ export function DevAnalysisToolbarButtons({
         <ArrowLeftRight className="h-3 w-3 text-accent" />
         <span>数据传输</span>
       </button>
+      <button type="button" title="数据库定时备份与恢复（自动清理旧备份）" onClick={() => onOpen({ kind: "backup", conn, database })} className="inline-flex shrink-0 items-center gap-1 self-center rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs font-medium text-slate-300 transition hover:border-accent/50 hover:bg-elevated hover:text-accent"><Clock className="h-3 w-3 text-accent" /><span>定时备份</span></button>
     </>
   );
 }
@@ -121,6 +123,17 @@ export function DevAnalysisModals({
           onClose();
           onJumpToTable(target.conn, target.database, tableName);
         }}
+      />
+    );
+  }
+  if (target.kind === "backup") {
+    return (
+      <DbBackupModal
+        connections={connections.length > 0 ? connections : [target.conn]}
+        defaultConnectionId={target.conn.id}
+        onClose={onClose}
+        onNotify={onNotify}
+        onRequestRisk={onRequestRisk}
       />
     );
   }

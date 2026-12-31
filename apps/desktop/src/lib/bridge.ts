@@ -1,4 +1,6 @@
 import { aiBridge } from "./bridge/ai";
+import { backupBridge } from "./bridge/backup";
+import { txMultiBridge } from "./bridge/txMulti";
 import { coreBridge } from "./bridge/core";
 import { desktopBridge } from "./bridge/desktop";
 import { devBridge } from "./bridge/dev";
@@ -35,4 +37,6 @@ export const oxiBridge = {
   ...desktopBridge,
   ...updateBridge,
   ...integrationBridge,
+  ...backupBridge,
+  ...txMultiBridge,
 };

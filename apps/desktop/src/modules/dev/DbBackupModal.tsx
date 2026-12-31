@@ -1,0 +1,388 @@
+import { useCallback, useEffect, useState } from "react";
+import { Clock, HardDriveDownload, Play, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
+import { oxiBridge } from "../../lib/bridge";
+import { ModalBackdrop } from "../../components/ModalBackdrop";
+import type {
+  DbBackupJob,
+} from "../../types/backup";
+import type { ConnectionSummary, RiskAssessInput, RiskAssessment } from "../../types/oxihelm";
+
+export interface DbBackupModalProps {
+  connections: ConnectionSummary[];
+  defaultConnectionId?: string;
+  onClose: () => void;
+  onNotify: (msg: string) => void;
+  onRequestRisk?: (req: RiskAssessInput, assessment: RiskAssessment, run: (phrase?: string) => Promise<void>) => void;
+}
+
+/** 数据库定时备份任务与恢复管理弹窗（备份只读导出，恢复走 L1/L2 风控）。 */
+export function DbBackupModal({
+  connections,
+  defaultConnectionId,
+  onClose,
+  onNotify,
+  onRequestRisk,
+}: DbBackupModalProps) {
+  const dbConns = connections.filter((c) => c.kind !== "redis");
+  const [jobs, setJobs] = useState<DbBackupJob[]>([]);
+  const [name, setName] = useState("");
+  const [connId, setConnId] = useState(defaultConnectionId ?? dbConns[0]?.id ?? "");
+  const [database, setDatabase] = useState("");
+  const [intervalHours, setIntervalHours] = useState(24);
+  const [outputDir, setOutputDir] = useState("");
+  const [retention, setRetention] = useState(7);
+  const [runningId, setRunningId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const [restoreFile, setRestoreFile] = useState("");
+  const [restoreConnId, setRestoreConnId] = useState(dbConns[0]?.id ?? "");
+  const [restoreRunning, setRestoreRunning] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      setJobs(await oxiBridge.dbListBackupJobs());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const saveJob = async () => {
+    if (!name.trim() || !connId) {
+      setError("请填写任务名称并选择目标连接");
+      return;
+    }
+    if (!outputDir.trim()) {
+      setError("请填写备份文件保存目录（可点右侧按钮选择目录）");
+      return;
+    }
+    try {
+      await oxiBridge.dbSaveBackupJob({
+        name: name.trim(),
+        connectionId: connId,
+        database: database.trim(),
+        intervalHours,
+        outputDir: outputDir.trim(),
+        retentionCount: retention,
+        enabled: true,
+      });
+      setName("");
+      onNotify("已保存定时备份任务");
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const runNow = async (job: DbBackupJob) => {
+    setRunningId(job.id);
+    setError(null);
+    try {
+      const res = await oxiBridge.dbRunBackupJobNow(job.id);
+      onNotify(res.message);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      await load();
+    } finally {
+      setRunningId(null);
+    }
+  };
+
+  const removeJob = async (id: string) => {
+    await oxiBridge.dbDeleteBackupJob(id);
+    await load();
+  };
+
+  const pickFolder = async (setter: (p: string) => void) => {
+    const picked = await oxiBridge.pickOpenFile({
+      title: "选择备份保存目录",
+      filterName: "所有文件",
+      filterSpec: "*",
+    });
+    if (picked) setter(picked.replace(/[\\/][^\\/]+$/, ""));
+  };
+
+  const handleRestore = async () => {
+    if (!restoreFile.trim() || !restoreConnId) return;
+    const targetConn = dbConns.find((c) => c.id === restoreConnId);
+    if (!targetConn) return;
+    setRestoreRunning(true);
+    setError(null);
+    const req: RiskAssessInput = {
+      domain: "sql",
+      command: `IMPORT SQL FILE ${restoreFile.trim()}`,
+      env: targetConn.env,
+      targetName: targetConn.name,
+    };
+    try {
+      const assessment = await oxiBridge.assessCommandRisk(req);
+      const run = async (phrase?: string) => {
+        try {
+          const res = await oxiBridge.dbRestoreSqlBackup({
+            connectionId: targetConn.id,
+            database: targetConn.database ?? null,
+            filePath: restoreFile.trim(),
+            continueOnError: false,
+            confirmed: true,
+            confirmPhrase: phrase ?? null,
+          });
+          onNotify(`恢复完成：${res.message}`);
+        } catch (e) {
+          setError(e instanceof Error ? e.message : String(e));
+        } finally {
+          setRestoreRunning(false);
+        }
+      };
+      if (assessment.requiresConfirmation && onRequestRisk) {
+        onRequestRisk(req, assessment, (p) => run(p));
+        setRestoreRunning(false);
+      } else {
+        await run();
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setRestoreRunning(false);
+    }
+  };
+
+  return (
+    <ModalBackdrop onClose={onClose} className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="数据库定时备份"
+        className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-700/90 bg-surface shadow-2xl"
+      >
+        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
+          <div className="flex items-center gap-2">
+            <Clock className="h-4 w-4 text-accent" />
+            <h3 className="text-sm font-semibold text-slate-100">数据库定时备份与恢复</h3>
+          </div>
+          <button
+            type="button"
+            aria-label="关闭定时备份"
+            onClick={onClose}
+            className="rounded-md px-2 py-1 text-xs text-slate-400 hover:bg-elevated hover:text-slate-100"
+          >
+            关闭
+          </button>
+        </div>
+
+        <div className="flex-1 space-y-4 overflow-auto p-5 text-xs">
+          {error && (
+            <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-red-400">
+              {error}
+            </div>
+          )}
+
+          <section className="rounded-xl border border-slate-800 bg-panel p-3.5">
+            <h4 className="mb-2.5 font-semibold text-slate-200">新建定时备份任务</h4>
+            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
+              <input
+                aria-label="备份任务名称"
+                placeholder="任务名称（如：生产库每日备份）"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="rounded-lg border border-slate-700 bg-elevated px-2.5 py-1.5 text-slate-100 outline-none focus:border-accent"
+              />
+              <select
+                aria-label="备份目标连接"
+                value={connId}
+                onChange={(e) => setConnId(e.target.value)}
+                className="rounded-lg border border-slate-700 bg-elevated px-2.5 py-1.5 text-slate-100 outline-none focus:border-accent"
+              >
+                {dbConns.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({c.kind})
+                  </option>
+                ))}
+              </select>
+              <input
+                aria-label="备份数据库名"
+                placeholder="数据库名（留空导出默认库）"
+                value={database}
+                onChange={(e) => setDatabase(e.target.value)}
+                className="rounded-lg border border-slate-700 bg-elevated px-2.5 py-1.5 font-mono text-slate-100 outline-none focus:border-accent"
+              />
+              <select
+                aria-label="备份间隔"
+                value={intervalHours}
+                onChange={(e) => setIntervalHours(Number(e.target.value))}
+                className="rounded-lg border border-slate-700 bg-elevated px-2.5 py-1.5 text-slate-100"
+              >
+                <option value={1}>每 1 小时</option>
+                <option value={6}>每 6 小时</option>
+                <option value={12}>每 12 小时</option>
+                <option value={24}>每天一次（24h）</option>
+                <option value={168}>每周一次（168h）</option>
+              </select>
+              <input
+                aria-label="保留份数"
+                type="number"
+                min={1}
+                max={200}
+                value={retention}
+                onChange={(e) => setRetention(Number(e.target.value) || 1)}
+                title="自动清理超出数量的旧备份"
+                className="rounded-lg border border-slate-700 bg-elevated px-2.5 py-1.5 text-slate-100"
+              />
+              <div className="flex gap-1.5">
+                <input
+                  aria-label="备份保存目录"
+                  placeholder="备份文件保存目录"
+                  value={outputDir}
+                  onChange={(e) => setOutputDir(e.target.value)}
+                  className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-elevated px-2.5 py-1.5 text-slate-100 outline-none focus:border-accent"
+                />
+                <button
+                  type="button"
+                  onClick={() => void pickFolder(setOutputDir)}
+                  className="shrink-0 rounded-lg border border-slate-700 px-2 text-2xs text-slate-300 hover:bg-elevated"
+                >
+                  选择
+                </button>
+              </div>
+            </div>
+            <div className="mt-3 flex justify-end">
+              <button
+                type="button"
+                onClick={() => void saveJob()}
+                className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 font-semibold text-accent-fg hover:bg-accent-hover"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                添加定时任务
+              </button>
+            </div>
+          </section>
+
+          <section>
+            <div className="mb-2 flex items-center justify-between">
+              <h4 className="font-semibold text-slate-200">已配置任务（{jobs.length}）</h4>
+              <button
+                type="button"
+                onClick={() => void load()}
+                className="inline-flex items-center gap-1 rounded px-2 py-1 text-2xs text-slate-400 hover:bg-elevated"
+              >
+                <RefreshCw className="h-3 w-3" />
+                刷新
+              </button>
+            </div>
+            {jobs.length === 0 ? (
+              <p className="rounded-xl border border-slate-800 bg-panel p-4 text-center text-slate-500">
+                暂无定时备份任务，配置后客户端在运行时会自动按计划备份并清理旧文件
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {jobs.map((job) => (
+                  <div
+                    key={job.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-panel px-3.5 py-2.5"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold text-slate-100">
+                        {job.name}
+                        <span className="ml-2 font-normal text-2xs text-slate-400">
+                          每 {job.intervalHours} 小时 · 保留 {job.retentionCount} 份
+                        </span>
+                      </div>
+                      <div className="mt-0.5 font-mono text-2xs text-slate-500">{job.outputDir}</div>
+                      {job.recentRuns[0] && (
+                        <div
+                          className={`mt-1 text-2xs ${job.recentRuns[0].success ? "text-emerald-400" : "text-red-400"}`}
+                        >
+                          最近：{job.recentRuns[0].message}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={runningId === job.id}
+                        onClick={() => void runNow(job)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-2xs text-slate-200 hover:bg-elevated disabled:opacity-50"
+                      >
+                        <Play className="h-3 w-3" />
+                        {runningId === job.id ? "执行中..." : "立即备份"}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`删除任务 ${job.name}`}
+                        onClick={() => void removeJob(job.id)}
+                        className="rounded-lg p-1.5 text-slate-500 hover:bg-red-500/10 hover:text-red-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-3.5">
+            <h4 className="mb-2 flex items-center gap-1.5 font-semibold text-amber-200">
+              <HardDriveDownload className="h-3.5 w-3.5" />
+              从 SQL 备份文件恢复（强制风控确认）
+            </h4>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                aria-label="备份 SQL 文件路径"
+                placeholder="选择或粘贴 .sql 备份文件路径"
+                value={restoreFile}
+                onChange={(e) => setRestoreFile(e.target.value)}
+                className="min-w-[200px] flex-1 rounded-lg border border-slate-700 bg-elevated px-2.5 py-1.5 font-mono text-slate-100"
+              />
+              <button
+                type="button"
+                onClick={() => void (async () => {
+                  const picked = await oxiBridge.pickOpenFile({
+                    title: "选择备份 SQL 文件",
+                    filterName: "SQL 备份文件",
+                    filterSpec: "*.sql",
+                  });
+                  if (picked) setRestoreFile(picked);
+                })()}
+                className="rounded-lg border border-slate-700 px-2.5 py-1.5 text-slate-300 hover:bg-elevated"
+              >
+                选择文件
+              </button>
+              <select
+                aria-label="恢复目标连接"
+                value={restoreConnId}
+                onChange={(e) => setRestoreConnId(e.target.value)}
+                className="rounded-lg border border-slate-700 bg-elevated px-2.5 py-1.5 text-slate-100"
+              >
+                {dbConns.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    恢复到：{c.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={restoreRunning || !restoreFile.trim()}
+                onClick={() => void handleRestore()}
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 font-medium text-amber-100 hover:bg-amber-500/25 disabled:opacity-50"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                {restoreRunning ? "恢复中..." : "恢复备份"}
+              </button>
+            </div>
+          </section>
+        </div>
+      </div>
+    </ModalBackdrop>
+  );
+}

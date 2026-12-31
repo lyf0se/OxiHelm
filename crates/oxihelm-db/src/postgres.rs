@@ -43,7 +43,7 @@ impl<'a> FromSql<'a> for PgRawBytes {
 }
 
 /// 建立单个 PostgreSQL 异步连接（自动驱动后台 I/O 任务）。
-async fn open_client(
+pub(crate) async fn open_client(
     conn_info: &ConnectionSummary,
     password: Option<&str>,
     db_override: Option<&str>,

@@ -52,6 +52,18 @@ pub fn run() {
             last_scale_factor: Mutex::new(None),
         })
         .setup(move |app| {
+            let sched_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
+                loop {
+                    ticker.tick().await;
+                    let _ = sched_handle
+                        .state::<AppState>()
+                        .core
+                        .run_due_backup_jobs()
+                        .await;
+                }
+            });
             let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出 OxiHelm", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
@@ -243,6 +255,17 @@ pub fn run() {
             commands::db::mongo_list_indexes,
             commands::db::mongo_create_index,
             commands::db::mongo_drop_index,
+            commands::excel::db_export_excel,
+            commands::tx::db_execute_multi_result,
+            commands::tx::db_begin_transaction,
+            commands::tx::db_execute_in_transaction,
+            commands::tx::db_commit_transaction,
+            commands::tx::db_rollback_transaction,
+            commands::backup::db_list_backup_jobs,
+            commands::backup::db_save_backup_job,
+            commands::backup::db_delete_backup_job,
+            commands::backup::db_run_backup_job_now,
+            commands::backup::db_restore_sql_backup,
             commands::db::db_open_local_data_file,
             commands::db::db_query_local_data_file,
             commands::db::db_close_local_data_file,

@@ -49,18 +49,23 @@ pub fn preview_data_file(input: &DbDataPreviewInput) -> OxiResult<DbDataPreviewR
             path.display()
         )));
     }
-
     let file_size_bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let max_rows = input
         .max_rows
         .unwrap_or(DEFAULT_PREVIEW_ROWS)
         .clamp(1, MAX_PREVIEW_ROWS);
-
     let (encoding, sample_head) = read_head_bytes(path, 64 * 1024)?;
     let format = input
         .format
         .unwrap_or_else(|| detect_format(path, &sample_head));
-
+    if format == DbDataFileFormat::Xlsx {
+        return crate::excel_io::preview_excel(
+            path,
+            file_size_bytes,
+            max_rows,
+            input.has_header.unwrap_or(true),
+        );
+    }
     match format {
         DbDataFileFormat::Csv => {
             let delimiter_char = resolve_delimiter(input.delimiter.as_deref(), &sample_head);
@@ -78,6 +83,12 @@ pub fn preview_data_file(input: &DbDataPreviewInput) -> OxiResult<DbDataPreviewR
             preview_json_array_file(path, file_size_bytes, encoding, max_rows)
         }
         DbDataFileFormat::Ndjson => preview_ndjson_file(path, file_size_bytes, encoding, max_rows),
+        DbDataFileFormat::Xlsx => crate::excel_io::preview_excel(
+            path,
+            file_size_bytes,
+            max_rows,
+            input.has_header.unwrap_or(true),
+        ),
     }
 }
 
@@ -634,7 +645,6 @@ fn read_head_bytes(path: &Path, limit: usize) -> OxiResult<(String, Vec<u8>)> {
         .read(&mut buf)
         .map_err(|e| OxiError::Execution(format!("读取数据文件失败: {e}")))?;
     buf.truncate(n);
-
     let has_bom = buf.starts_with(&[0xEF, 0xBB, 0xBF]);
     let encoding = if has_bom {
         "UTF-8 (BOM)".to_string()
@@ -649,6 +659,7 @@ fn read_head_bytes(path: &Path, limit: usize) -> OxiResult<(String, Vec<u8>)> {
 fn detect_format(path: &Path, sample_head: &[u8]) -> DbDataFileFormat {
     if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
         match ext.to_ascii_lowercase().as_str() {
+            "xlsx" | "xlsm" | "xls" | "xlsb" | "ods" => return DbDataFileFormat::Xlsx,
             "csv" | "tsv" => return DbDataFileFormat::Csv,
             "jsonl" | "ndjson" => return DbDataFileFormat::Ndjson,
             "json" => {
@@ -663,7 +674,6 @@ fn detect_format(path: &Path, sample_head: &[u8]) -> DbDataFileFormat {
             _ => {}
         }
     }
-
     let text = String::from_utf8_lossy(sample_head);
     let trimmed = text.trim_start_matches('\u{feff}').trim_start();
     if trimmed.starts_with('[') {
@@ -674,7 +684,6 @@ fn detect_format(path: &Path, sample_head: &[u8]) -> DbDataFileFormat {
         DbDataFileFormat::Csv
     }
 }
-
 fn resolve_delimiter(explicit: Option<&str>, sample_head: &[u8]) -> char {
     if let Some(raw) = explicit {
         if raw == "\\t" || raw == "\t" {
@@ -702,7 +711,6 @@ fn resolve_delimiter(explicit: Option<&str>, sample_head: &[u8]) -> char {
     }
     best
 }
-
 fn count_unquoted_occurrences(line: &str, target: char) -> usize {
     let mut in_quotes = false;
     let mut count = 0usize;
@@ -715,7 +723,6 @@ fn count_unquoted_occurrences(line: &str, target: char) -> usize {
     }
     count
 }
-
 fn preview_csv_file(
     path: &Path,
     file_size_bytes: u64,
@@ -741,18 +748,15 @@ fn preview_csv_file(
             });
         }
     };
-
     let mut headers: Vec<String> = if has_header {
         deduplicate_headers(&first_row)
     } else {
         (1..=first_row.len()).map(|i| format!("col_{i}")).collect()
     };
-
     let mut rows: Vec<Vec<JsonValue>> = Vec::with_capacity(max_rows);
     if !has_header {
         rows.push(first_row.into_iter().map(JsonValue::String).collect());
     }
-
     while rows.len() < max_rows {
         let Some(r) = csv.next_row()? else {
             break;
@@ -766,10 +770,8 @@ fn preview_csv_file(
         vals.resize(headers.len(), JsonValue::Null);
         rows.push(vals);
     }
-
     let estimated_total_rows = estimate_csv_total_rows(&mut csv, rows.len(), file_size_bytes)?;
     let columns = build_preview_columns(&headers, &rows);
-
     Ok(DbDataPreviewResult {
         file_path: path.to_string_lossy().to_string(),
         format: DbDataFileFormat::Csv,
@@ -782,7 +784,6 @@ fn preview_csv_file(
         estimated_total_rows,
     })
 }
-
 fn estimate_csv_total_rows(
     csv: &mut CsvStreamReader,
     already_read: usize,
@@ -803,7 +804,6 @@ fn estimate_csv_total_rows(
     }
     Ok(None)
 }
-
 fn preview_json_array_file(
     path: &Path,
     file_size_bytes: u64,
@@ -815,7 +815,6 @@ fn preview_json_array_file(
     let slice = &items[..items.len().min(max_rows)];
     let (headers, rows) = objects_to_table(slice);
     let columns = build_preview_columns(&headers, &rows);
-
     Ok(DbDataPreviewResult {
         file_path: path.to_string_lossy().to_string(),
         format: DbDataFileFormat::Json,
@@ -828,7 +827,6 @@ fn preview_json_array_file(
         estimated_total_rows: Some(total),
     })
 }
-
 fn preview_ndjson_file(
     path: &Path,
     file_size_bytes: u64,
@@ -842,7 +840,6 @@ fn preview_ndjson_file(
     let mut objs: Vec<JsonMap<String, JsonValue>> = Vec::with_capacity(max_rows);
     let mut bytes_read = 0u64;
     let mut line_no = 0usize;
-
     while objs.len() < max_rows {
         buf.clear();
         let n = reader
@@ -866,7 +863,6 @@ fn preview_ndjson_file(
             .ok_or_else(|| OxiError::Validation(format!("NDJSON 第 {line_no} 行不是 JSON 对象")))?;
         objs.push(obj);
     }
-
     let estimated_total_rows = if file_size_bytes <= 2 * 1024 * 1024 {
         let mut total = objs.len() as u64;
         loop {
@@ -887,10 +883,8 @@ fn preview_ndjson_file(
     } else {
         None
     };
-
     let (headers, rows) = objects_to_table(&objs);
     let columns = build_preview_columns(&headers, &rows);
-
     Ok(DbDataPreviewResult {
         file_path: path.to_string_lossy().to_string(),
         format: DbDataFileFormat::Ndjson,
@@ -903,7 +897,6 @@ fn preview_ndjson_file(
         estimated_total_rows,
     })
 }
-
 fn objects_to_table(objs: &[JsonMap<String, JsonValue>]) -> (Vec<String>, Vec<Vec<JsonValue>>) {
     let mut headers: Vec<String> = Vec::new();
     for obj in objs {
@@ -924,7 +917,6 @@ fn objects_to_table(objs: &[JsonMap<String, JsonValue>]) -> (Vec<String>, Vec<Ve
         .collect();
     (headers, rows)
 }
-
 fn build_preview_columns(headers: &[String], rows: &[Vec<JsonValue>]) -> Vec<DbDataPreviewColumn> {
     headers
         .iter()
@@ -936,7 +928,6 @@ fn build_preview_columns(headers: &[String], rows: &[Vec<JsonValue>]) -> Vec<DbD
             let mut all_bool = true;
             let mut all_json = true;
             let mut non_empty = 0usize;
-
             for row in rows {
                 let Some(val) = row.get(col_idx) else {
                     continue;
@@ -1000,7 +991,6 @@ fn build_preview_columns(headers: &[String], rows: &[Vec<JsonValue>]) -> Vec<DbD
                     }
                 }
             }
-
             let inferred_type = if non_empty == 0 {
                 "null"
             } else if all_int {
@@ -1014,7 +1004,6 @@ fn build_preview_columns(headers: &[String], rows: &[Vec<JsonValue>]) -> Vec<DbD
             } else {
                 "text"
             };
-
             DbDataPreviewColumn {
                 name: name.clone(),
                 inferred_type: inferred_type.to_string(),
@@ -1023,7 +1012,6 @@ fn build_preview_columns(headers: &[String], rows: &[Vec<JsonValue>]) -> Vec<DbD
         })
         .collect()
 }
-
 fn deduplicate_headers(raw: &[String]) -> Vec<String> {
     let mut used: HashMap<String, usize> = HashMap::new();
     let mut out = Vec::with_capacity(raw.len());
@@ -1046,7 +1034,6 @@ fn deduplicate_headers(raw: &[String]) -> Vec<String> {
     }
     out
 }
-
 fn delimiter_to_str(d: char) -> String {
     if d == '\t' {
         "\\t".to_string()
@@ -1054,11 +1041,9 @@ fn delimiter_to_str(d: char) -> String {
         d.to_string()
     }
 }
-
 // ===========================================================================
 // 统一流式记录读取器（CSV / JSON 数组 / NDJSON）
 // ===========================================================================
-
 enum DataRecordReader {
     Csv {
         reader: CsvStreamReader,
@@ -1078,7 +1063,6 @@ enum DataRecordReader {
         line_no: usize,
     },
 }
-
 impl DataRecordReader {
     fn open(
         path: &Path,
@@ -1087,6 +1071,17 @@ impl DataRecordReader {
         has_header: bool,
     ) -> OxiResult<Self> {
         match format {
+            DbDataFileFormat::Xlsx => {
+                let items = crate::excel_io::load_excel_records(path, has_header)?;
+                let total_items = items.len();
+                let file_size = fs::metadata(path).map(|m| m.len()).unwrap_or(1);
+                Ok(Self::JsonArray {
+                    items: items.into_iter(),
+                    total_items,
+                    read_items: 0,
+                    file_size,
+                })
+            }
             DbDataFileFormat::Csv => {
                 let mut reader = CsvStreamReader::open(path, delimiter)?;
                 let Some(first) = reader.next_row()? else {
@@ -1135,7 +1130,6 @@ impl DataRecordReader {
             }
         }
     }
-
     fn bytes_read(&self) -> u64 {
         match self {
             Self::Csv { reader, .. } => reader.bytes_read(),
@@ -1155,7 +1149,6 @@ impl DataRecordReader {
             Self::Ndjson { bytes_read, .. } => *bytes_read,
         }
     }
-
     fn next_record(&mut self) -> OxiResult<Option<JsonMap<String, JsonValue>>> {
         match self {
             Self::Csv {
@@ -1226,7 +1219,6 @@ impl DataRecordReader {
         }
     }
 }
-
 fn load_json_array_objects(path: &Path) -> OxiResult<Vec<JsonMap<String, JsonValue>>> {
     let raw = fs::read_to_string(path)
         .map_err(|e| OxiError::Execution(format!("读取 JSON 文件失败: {e}")))?;
@@ -1259,7 +1251,6 @@ fn load_json_array_objects(path: &Path) -> OxiResult<Vec<JsonMap<String, JsonVal
     }
     Ok(out)
 }
-
 // ===========================================================================
 // RFC 4180 流式 CSV 解析器（支持引号内换行与 "" 转义）
 // ===========================================================================

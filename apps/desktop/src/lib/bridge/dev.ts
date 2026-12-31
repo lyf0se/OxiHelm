@@ -42,6 +42,7 @@ import type {
   RedisSaveKeyInput,
   RedisScanInput,
 } from "../../types/oxihelm";
+import type { DbExportExcelInput, DbExportExcelResult } from "../../types/excel";
 import type { MongoAggregateInput, MongoCreateIndexInput, MongoDropIndexInput } from "../../types/mongoAdmin";
 import { DESKTOP_ONLY_MSG, isTauriRuntime } from "./shared";
 
@@ -171,6 +172,11 @@ export const devBridge = {
   async mongoDropIndex(input: MongoDropIndexInput): Promise<Record<string, unknown>> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
     return invoke<Record<string, unknown>>("mongo_drop_index", { input });
+  },
+
+  async dbExportExcel(input: DbExportExcelInput): Promise<DbExportExcelResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<DbExportExcelResult>("db_export_excel", { input });
   },
 
   async dbOpenLocalDataFile(filePath: string): Promise<LocalDataSessionInfo> {

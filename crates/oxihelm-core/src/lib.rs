@@ -1,7 +1,6 @@
 //! OxiHelm 核心应用编排层（Headless Core）。
 //!
 //! 本层不包含任何窗口或 UI 依赖，可同时服务于 Tauri 2 桌面端、CLI（`oxh`）与 MCP Server。
-
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +13,10 @@ use oxihelm_ai::{
 use oxihelm_ops::{SshSessionManager, TunnelManager, WebMonitorManager};
 use oxihelm_runtime::{RuntimeServiceManager, SoftwareInstallManager};
 use oxihelm_test::MitmProxyManager;
+mod backup_scheduler;
+mod excel_admin;
 mod mongo_admin;
+mod multi_query;
 use oxihelm_types::{
     ActionDomain, AiChatInput, AiChatReply, AiConfigView, AppOverview, AuditLogEntry,
     CapturedHttpDetail, CapturedHttpSummary, ConnectionKind, ConnectionSummary, DbBatchTxInput,
@@ -60,12 +62,10 @@ struct PreparedAiChatContext {
     target_name: String,
     ctx_summary: Option<String>,
 }
-
 /// 活跃压测任务 RAII 槽位守卫，保证任意退出路径都会释放并发槽位。
 struct ActiveLoadTestGuard {
     slot: Arc<Mutex<Option<tokio::sync::watch::Sender<bool>>>>,
 }
-
 impl Drop for ActiveLoadTestGuard {
     fn drop(&mut self) {
         if let Ok(mut guard) = self.slot.lock() {

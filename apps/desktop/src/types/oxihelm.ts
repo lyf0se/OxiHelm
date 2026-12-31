@@ -293,7 +293,7 @@ export interface DbSqlIoProgress {
   message: string;
 }
 
-export type DbDataFileFormat = "csv" | "json" | "ndjson";
+export type DbDataFileFormat = "csv" | "json" | "ndjson" | "xlsx";
 
 export type DbDataImportConflictMode = "abort" | "skip" | "replace";
 

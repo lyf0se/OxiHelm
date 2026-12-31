@@ -3234,6 +3234,8 @@ export function DevWorkbench({
                   />
 
                   <SqlResultPanel
+                    connectionId={connection.id}
+                    database={activeDatabase}
                     dbPrefs={dbPrefs}
                     results={queryResults}
                     activeResultIndex={activeResultIdx}

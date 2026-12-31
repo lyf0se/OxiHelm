@@ -23,7 +23,7 @@ const MAX_JS_SAFE_INT: i64 = 9_007_199_254_740_991;
 const MAX_JS_SAFE_UINT: u64 = 9_007_199_254_740_991;
 
 /// 从连接复用池获取 MySQL 连接（附带超时保护与断线自动重建）。
-async fn open_conn(
+pub(crate) async fn open_conn(
     conn_info: &ConnectionSummary,
     password: Option<&str>,
     db_override: Option<&str>,

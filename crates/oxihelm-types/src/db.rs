@@ -19,7 +19,6 @@ pub struct DbTestResult {
     /// 结果提示信息。
     pub message: String,
 }
-
 /// 数据库对象树中的表或视图节点。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -303,6 +302,7 @@ pub enum DbDataFileFormat {
     Csv,
     Json,
     Ndjson,
+    Xlsx,
 }
 
 /// 批量导入主键或唯一键冲突时的处理策略。

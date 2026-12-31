@@ -28,7 +28,6 @@ import type {
   RiskAssessInput,
   RiskAssessment,
 } from "../../types/oxihelm";
-
 export interface DataImportModalProps {
   connection: ConnectionSummary;
   database: string;
@@ -241,7 +240,7 @@ export function DataImportModal({
       const picked = await oxiBridge.pickOpenFile({
         title: "选择 CSV / JSON / NDJSON 数据文件",
         filterName: "数据文件 (*.csv;*.tsv;*.json;*.jsonl;*.ndjson)",
-        filterSpec: "*.csv;*.tsv;*.json;*.jsonl;*.ndjson",
+        filterSpec: "*.csv;*.tsv;*.xlsx;*.xls;*.json;*.jsonl;*.ndjson",
       });
       if (picked) {
         setFilePath(picked);
@@ -480,6 +479,7 @@ export function DataImportModal({
                   >
                     <option value="auto">自动识别</option>
                     <option value="csv">CSV / TSV</option>
+                    <option value="xlsx">Excel (.xlsx)</option>
                     <option value="json">JSON 数组</option>
                     <option value="ndjson">NDJSON / JSONL</option>
                   </select>

@@ -2487,3 +2487,111 @@ async fn e2e_clickhouse_kill_session_dispatch() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn e2e_excel_export_preview_and_import_roundtrip() {
+    let dir = unique_temp_dir("excel");
+    let db_file = dir.join("excel_demo.sqlite");
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("Excel#2026").unwrap();
+    let conn = core
+        .save_connection(SaveConnectionInput {
+            id: None,
+            name: "Excel 源库".to_string(),
+            kind: ConnectionKind::Sqlite,
+            env: EnvironmentTag::Dev,
+            host: db_file.to_string_lossy().to_string(),
+            port: 0,
+            username: None,
+            database: None,
+            color: None,
+            notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
+            secret_payload: None,
+        })
+        .unwrap();
+
+    core.db_execute_query(DbQueryInput {
+        connection_id: conn.id.clone(),
+        database: None,
+        sql: "CREATE TABLE src_items (id INTEGER PRIMARY KEY, name TEXT, price REAL); INSERT INTO src_items (name, price) VALUES ('pen', 2.5), ('book', 18.0);".to_string(),
+        confirmed: true,
+        confirm_phrase: None,
+    })
+    .await
+    .unwrap();
+
+    let xlsx_path = dir.join("exported_items.xlsx");
+    let export_res = core
+        .db_export_excel(oxihelm_types::DbExportExcelInput {
+            connection_id: conn.id.clone(),
+            database: None,
+            sql: Some("SELECT id, name, price FROM src_items ORDER BY id".to_string()),
+            table: None,
+            file_path: xlsx_path.to_string_lossy().to_string(),
+            max_rows: Some(100),
+        })
+        .await
+        .unwrap();
+    assert_eq!(export_res.row_count, 2);
+
+    let preview = core
+        .db_preview_data_file(oxihelm_types::DbDataPreviewInput {
+            file_path: xlsx_path.to_string_lossy().to_string(),
+            format: None,
+            delimiter: None,
+            has_header: Some(true),
+            max_rows: Some(20),
+        })
+        .unwrap();
+    assert_eq!(preview.format, oxihelm_types::DbDataFileFormat::Xlsx);
+    assert_eq!(preview.columns.len(), 3);
+
+    core.db_execute_query(DbQueryInput {
+        connection_id: conn.id.clone(),
+        database: None,
+        sql: "CREATE TABLE dst_items (id INTEGER PRIMARY KEY, name TEXT, price REAL);".to_string(),
+        confirmed: true,
+        confirm_phrase: None,
+    })
+    .await
+    .unwrap();
+
+    let import_res = core
+        .db_import_data_file(
+            oxihelm_types::DbImportDataInput {
+                connection_id: conn.id.clone(),
+                database: None,
+                table: "dst_items".to_string(),
+                file_path: xlsx_path.to_string_lossy().to_string(),
+                format: None,
+                delimiter: None,
+                has_header: Some(true),
+                mappings: preview
+                    .columns
+                    .iter()
+                    .map(|c| oxihelm_types::DbColumnMapping {
+                        source_column: c.name.clone(),
+                        target_column: c.name.clone(),
+                        empty_as_null: true,
+                    })
+                    .collect(),
+                batch_size: Some(100),
+                conflict_mode: oxihelm_types::DbDataImportConflictMode::Abort,
+                continue_on_error: false,
+                confirmed: true,
+                confirm_phrase: None,
+            },
+            "excel-test-1".to_string(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+    assert_eq!(import_res.imported_rows, 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}

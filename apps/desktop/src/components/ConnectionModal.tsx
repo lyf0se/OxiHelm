@@ -135,7 +135,7 @@ const KIND_METAS: KindMeta[] = [
     value: "oracle",
     label: "Oracle",
     shortLabel: "Oracle",
-    desc: "企业级关系型数据库",
+    desc: "企业级关系型数据库（纯 Rust TNS 实验驱动）",
     group: "database",
     badgeBg: "#F80000",
   },
