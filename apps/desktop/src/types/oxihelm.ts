@@ -473,6 +473,39 @@ export interface MongoMutationResult {
 }
 
 // ===========================================================================
+// 本地数据文件即拖即查（CSV / TSV / JSON / NDJSON / Parquet / SQLite，M3.3）
+// ===========================================================================
+
+export type LocalDataFileFormat = "csv" | "tsv" | "json" | "ndjson" | "parquet" | "sqlite";
+
+export interface LocalDataFileColumn {
+  name: string;
+  sqlType: string;
+}
+
+export interface LocalDataSessionInfo {
+  sessionId: string;
+  filePath: string;
+  fileName: string;
+  format: LocalDataFileFormat;
+  fileSizeBytes: number;
+  tableName: string;
+  availableTables: string[];
+  columns: LocalDataFileColumn[];
+  rowCount: number;
+  truncated: boolean;
+  defaultSql: string;
+  preview: DbQueryResult;
+  elapsedMs: number;
+  message: string;
+}
+
+export interface LocalDataQueryInput {
+  sessionId: string;
+  sql: string;
+}
+
+// ===========================================================================
 // Redis 类型
 // ===========================================================================
 

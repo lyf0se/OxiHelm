@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Sparkles, X } from "lucide-react";
+import { FileSpreadsheet, Sparkles, X } from "lucide-react";
 import type { SQLNamespace } from "@codemirror/lang-sql";
-import { oxiBridge } from "../lib/bridge";
+import { isTauriRuntime, oxiBridge } from "../lib/bridge";
 import { createImeGate } from "../lib/ime";
 import { startPanelResizeDrag } from "../lib/resizeDrag";
 import { appendSqlHistory, loadSqlHistory } from "../lib/sqlHistory";
@@ -33,6 +33,11 @@ import {
 import { DB_PREFS_CHANGE_EVENT, loadDbPreferences } from "../lib/theme";
 import { ConnectionSidebar } from "./dev/ConnectionSidebar";
 import { EmptyWorkbenchState } from "./dev/EmptyWorkbenchState";
+import {
+  LocalDataFilePanel,
+  isSupportedLocalDataFile,
+} from "./dev/LocalDataFilePanel";
+import type { LocalDataFileTab } from "./dev/LocalDataFilePanel";
 import { MongoPanel } from "./dev/MongoPanel";
 import { RedisPanel } from "./dev/RedisPanel";
 import { SqlTabBar } from "./dev/SqlTabBar";
@@ -154,6 +159,12 @@ export function DevWorkbench({
   const [mongoTargetByConn, setMongoTargetByConn] = useState<
     Record<string, { database: string; collection: string }>
   >({});
+  // M3.3 本地数据文件即拖即查临时标签页状态
+  const [localFileTabs, setLocalFileTabs] = useState<LocalDataFileTab[]>([]);
+  const [activeLocalFileId, setActiveLocalFileId] = useState<string | null>(null);
+  const [isDraggingLocalFile, setIsDraggingLocalFile] = useState(false);
+  const [openingLocalFile, setOpeningLocalFile] = useState(false);
+  const localFileSessionsRef = useRef<string[]>([]);
   const [sessionMonitorOpen, setSessionMonitorOpen] = useState(false);
   const [erDiagramTarget, setErDiagramTarget] = useState<{
     conn: ConnectionSummary;
@@ -193,11 +204,116 @@ export function DevWorkbench({
   }, []);
 
   useEffect(() => {
+    localFileSessionsRef.current = localFileTabs.map((t) => t.session.sessionId);
+  }, [localFileTabs]);
+
+  useEffect(() => {
     return () => {
       dragCleanupRef.current?.();
       dragCleanupRef.current = null;
+      for (const sid of localFileSessionsRef.current) {
+        void oxiBridge.dbCloseLocalDataFile(sid);
+      }
     };
   }, []);
+
+  /** 打开本地 CSV / TSV / JSON / NDJSON / Parquet / SQLite 文件进入临时分析工作台。 */
+  const handleOpenLocalDataFile = useCallback(
+    async (filePath: string) => {
+      const cleaned = filePath.trim();
+      if (!cleaned) return;
+      if (!isSupportedLocalDataFile(cleaned)) {
+        onNotify("仅支持 .csv / .tsv / .json / .jsonl / .ndjson / .parquet / .sqlite / .db 文件");
+        return;
+      }
+      setOpeningLocalFile(true);
+      setError(null);
+      try {
+        const info = await oxiBridge.dbOpenLocalDataFile(cleaned);
+        setLocalFileTabs((prev) => [
+          ...prev,
+          {
+            session: info,
+            sql: info.defaultSql,
+            result: info.preview,
+            running: false,
+            error: null,
+          },
+        ]);
+        setActiveLocalFileId(info.sessionId);
+        onNotify(info.message);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setOpeningLocalFile(false);
+      }
+    },
+    [onNotify],
+  );
+
+  const handlePickLocalDataFile = useCallback(async () => {
+    const picked = await oxiBridge.pickOpenFile({
+      title: "选择要即查的本地数据文件",
+      filterName: "数据文件 (CSV/JSON/Parquet/SQLite)",
+      filterSpec: "csv,tsv,json,jsonl,ndjson,parquet,pq,sqlite,sqlite3,db,db3",
+    });
+    if (picked) {
+      await handleOpenLocalDataFile(picked);
+    }
+  }, [handleOpenLocalDataFile]);
+
+  const handleCloseLocalDataTab = useCallback((sessionId: string) => {
+    void oxiBridge.dbCloseLocalDataFile(sessionId);
+    setLocalFileTabs((prev) => {
+      const remaining = prev.filter((t) => t.session.sessionId !== sessionId);
+      setActiveLocalFileId((cur) => {
+        if (cur !== sessionId) return cur;
+        return remaining[remaining.length - 1]?.session.sessionId ?? null;
+      });
+      return remaining;
+    });
+  }, []);
+
+  // 监听 Tauri 2 窗口原生文件拖放事件，支持将本地 CSV / JSON / Parquet / SQLite 直接拖入工作台即查
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void import("@tauri-apps/api/webview")
+      .then(({ getCurrentWebview }) =>
+        getCurrentWebview().onDragDropEvent((evt) => {
+          if (disposed) return;
+          if (evt.payload.type === "over" || evt.payload.type === "enter") {
+            setIsDraggingLocalFile(true);
+          } else if (evt.payload.type === "leave") {
+            setIsDraggingLocalFile(false);
+          } else if (evt.payload.type === "drop") {
+            setIsDraggingLocalFile(false);
+            const supported = evt.payload.paths.filter(isSupportedLocalDataFile);
+            if (supported.length === 0) {
+              if (evt.payload.paths.length > 0) {
+                onNotify("拖入的文件暂不支持即查，请拖入 CSV / JSON / Parquet / SQLite 文件");
+              }
+              return;
+            }
+            for (const p of supported.slice(0, 5)) {
+              void handleOpenLocalDataFile(p);
+            }
+          }
+        }),
+      )
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {
+        // 非 Tauri Webview 环境忽略
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [handleOpenLocalDataFile, onNotify]);
 
   // Redis 状态（按连接 ID 隔离保活，切换 Postgres/MySQL 再切回时不清空已扫描键与命令结果）
   const [redisPattern, setRedisPattern] = useState("*");
@@ -2626,10 +2742,30 @@ export function DevWorkbench({
   const firstDbConn = dbConnections[0] ?? null;
 
   return (
-    <div className="flex min-h-0 flex-1 overflow-hidden bg-panel">
+    <div className="relative flex min-h-0 flex-1 overflow-hidden bg-panel">
+      {/* 拖入本地数据文件时的沉浸式高亮浮层 */}
+      {(isDraggingLocalFile || openingLocalFile) && (
+        <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-canvas/75 backdrop-blur-xs">
+          <div className="flex flex-col items-center gap-2 rounded-2xl border-2 border-dashed border-accent bg-panel/95 px-8 py-6 text-center shadow-2xl">
+            <FileSpreadsheet className="h-9 w-9 text-accent" />
+            <div className="text-sm font-semibold text-slate-100">
+              {openingLocalFile
+                ? "正在装载本地数据文件至临时查询引擎..."
+                : "松手即查本地数据文件"}
+            </div>
+            <div className="text-xs text-slate-400">
+              支持 .csv / .tsv / .json / .ndjson / .parquet / .sqlite（只读临时分析，不改动原文件）
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 左侧中性冷瓷融合连接与对象树侧栏 */}
       <ConnectionSidebar
-        onSelectConnection={onSelectConnection}
+        onSelectConnection={(id) => {
+          setActiveLocalFileId(null);
+          onSelectConnection(id);
+        }}
         onOpenNewConnection={onOpenNewConnection}
         onEditConnection={onEditConnection}
         onDeleteConnection={onDeleteConnection}
@@ -2663,6 +2799,13 @@ export function DevWorkbench({
         toggleGroup={toggleGroup}
         openTableViewer={openTableViewer}
         setSchemaContextMenu={setSchemaContextMenu}
+        onPickLocalFile={handlePickLocalDataFile}
+        localFilesCount={localFileTabs.length}
+        onActivateLocalFiles={() => {
+          if (localFileTabs.length > 0) {
+            setActiveLocalFileId(localFileTabs[0].session.sessionId);
+          }
+        }}
       />
 
       {/* 可拖拽侧栏分割条 */}
@@ -2687,8 +2830,29 @@ export function DevWorkbench({
       />
 
       {/* 右侧主工作区 */}
-      {!connection ? (
-        <EmptyWorkbenchState onOpenNewConnection={onOpenNewConnection} firstDbConn={firstDbConn} openConnection={openConnection} />
+      {activeLocalFileId && localFileTabs.length > 0 ? (
+        <LocalDataFilePanel
+          tabs={localFileTabs}
+          activeSessionId={activeLocalFileId}
+          dbPrefs={dbPrefs}
+          onSelectTab={setActiveLocalFileId}
+          onCloseTab={handleCloseLocalDataTab}
+          onUpdateTab={(sid, updater) =>
+            setLocalFileTabs((prev) =>
+              prev.map((t) => (t.session.sessionId === sid ? updater(t) : t)),
+            )
+          }
+          onPickLocalFile={handlePickLocalDataFile}
+          onReturnToConnections={connection ? () => setActiveLocalFileId(null) : undefined}
+          onNotify={onNotify}
+        />
+      ) : !connection ? (
+        <EmptyWorkbenchState
+          onOpenNewConnection={onOpenNewConnection}
+          firstDbConn={firstDbConn}
+          openConnection={openConnection}
+          onPickLocalFile={handlePickLocalDataFile}
+        />
       ) : (
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           {error && (

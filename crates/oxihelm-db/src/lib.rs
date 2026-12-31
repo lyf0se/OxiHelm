@@ -4,6 +4,7 @@ pub mod clickhouse;
 pub mod data_import;
 pub mod diagnostics;
 pub mod java_ser;
+pub mod local_file_query;
 pub mod mongodb_driver;
 pub mod mysql;
 pub mod pool;
@@ -17,9 +18,9 @@ pub mod sqlserver;
 use oxihelm_types::{
     ConnectionKind, ConnectionSummary, DbBatchTxResult, DbExplainResult, DbKillSessionResult,
     DbQueryResult, DbSchemaTree, DbSessionListResult, DbTableNode, DbTableStructure, DbTestResult,
-    MongoDeleteDocInput, MongoInsertDocInput, MongoMutationResult, MongoQueryInput,
-    MongoQueryResult, MongoUpdateDocInput, OxiError, OxiResult, RedisCommandResult, RedisKeyDetail,
-    RedisKeyEntry,
+    LocalDataQueryInput, LocalDataSessionInfo, MongoDeleteDocInput, MongoInsertDocInput,
+    MongoMutationResult, MongoQueryInput, MongoQueryResult, MongoUpdateDocInput, OxiError,
+    OxiResult, RedisCommandResult, RedisKeyDetail, RedisKeyEntry,
 };
 
 /// 当前已支持的数据库与缓存引擎清单。
@@ -333,6 +334,21 @@ pub async fn mongo_delete_document(
         ));
     }
     mongodb_driver::delete_document(conn_info, secret, input).await
+}
+
+/// 打开本地数据文件（CSV / TSV / JSON / NDJSON / Parquet / SQLite）建立临时分析会话。
+pub async fn open_local_data_file(file_path: String) -> OxiResult<LocalDataSessionInfo> {
+    local_file_query::open_local_data_file(file_path).await
+}
+
+/// 对已打开的本地数据文件临时会话执行只读 SQL 聚合查询。
+pub async fn query_local_data_file(input: LocalDataQueryInput) -> OxiResult<DbQueryResult> {
+    local_file_query::query_local_data_file(input).await
+}
+
+/// 关闭并释放指定本地数据文件临时会话。
+pub fn close_local_data_file(session_id: &str) -> bool {
+    local_file_query::close_local_data_file(session_id)
 }
 
 /// 扫描 Redis 键空间。

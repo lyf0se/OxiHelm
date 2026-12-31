@@ -24,6 +24,8 @@ import type {
   DbTableNode,
   DbTableStructure,
   DbTestResult,
+  LocalDataQueryInput,
+  LocalDataSessionInfo,
   MongoDeleteDocInput,
   MongoInsertDocInput,
   MongoMutationResult,
@@ -123,6 +125,21 @@ export const devBridge = {
   async mongoDeleteDocument(input: MongoDeleteDocInput): Promise<MongoMutationResult> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
     return invoke<MongoMutationResult>("mongo_delete_document", { input });
+  },
+
+  async dbOpenLocalDataFile(filePath: string): Promise<LocalDataSessionInfo> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<LocalDataSessionInfo>("db_open_local_data_file", { filePath });
+  },
+
+  async dbQueryLocalDataFile(input: LocalDataQueryInput): Promise<DbQueryResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<DbQueryResult>("db_query_local_data_file", { input });
+  },
+
+  async dbCloseLocalDataFile(sessionId: string): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("db_close_local_data_file", { sessionId });
   },
 
   async dbExecuteBatchTx(input: DbBatchTxInput): Promise<DbBatchTxResult> {

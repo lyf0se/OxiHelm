@@ -59,6 +59,7 @@ native-tls = "0.2"
 redis = { version = "1", default-features = false, features = ["tokio-comp", "tokio-native-tls-comp"] }
 mongodb = { version = "3.2", default-features = false, features = ["compat-3-0-0", "rustls-tls", "dns-resolver"] }
 tiberius = { version = "0.12", default-features = false, features = ["tds73", "native-tls", "chrono", "rust_decimal"] }
+parquet = { version = "55.2", default-features = false, features = ["snap", "flate2", "lz4"] }
 tokio-util = { version = "0.7", features = ["compat"] }
 # SSH / SFTP 纯 Rust 引擎（显式使用 ring 后端，避免 Windows 下触发 aws-lc-rs/cmake）
 russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }

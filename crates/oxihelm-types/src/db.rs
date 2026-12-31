@@ -648,3 +648,61 @@ pub struct MongoMutationResult {
     pub elapsed_ms: u64,
     pub message: String,
 }
+
+// ===========================================================================
+// 本地数据文件即拖即查（CSV / TSV / JSON / NDJSON / Parquet / SQLite，M3.3）
+// ===========================================================================
+
+/// 支持即拖即查的本地数据文件格式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LocalDataFileFormat {
+    Csv,
+    Tsv,
+    Json,
+    Ndjson,
+    Parquet,
+    Sqlite,
+}
+
+/// 本地数据文件推断或读取到的列定义。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalDataFileColumn {
+    pub name: String,
+    pub sql_type: String,
+}
+
+/// 打开本地数据文件后返回的临时查询会话与首屏预览数据。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalDataSessionInfo {
+    /// 后端内存查询会话 ID（关闭标签时调用释放）。
+    pub session_id: String,
+    pub file_path: String,
+    pub file_name: String,
+    pub format: LocalDataFileFormat,
+    pub file_size_bytes: u64,
+    /// 当前默认主表名（CSV/JSON/Parquet 同时创建通用别名视图 `data`）。
+    pub table_name: String,
+    /// 可供查询的表与视图列表。
+    #[serde(default)]
+    pub available_tables: Vec<String>,
+    #[serde(default)]
+    pub columns: Vec<LocalDataFileColumn>,
+    pub row_count: u64,
+    /// 超大文件是否仅载入了前 N 行。
+    pub truncated: bool,
+    pub default_sql: String,
+    pub preview: DbQueryResult,
+    pub elapsed_ms: u64,
+    pub message: String,
+}
+
+/// 对已打开的本地数据文件会话执行 SQL 聚合分析查询的输入参数。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalDataQueryInput {
+    pub session_id: String,
+    pub sql: String,
+}

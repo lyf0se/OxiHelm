@@ -1,10 +1,10 @@
-import { Database, Plus } from "lucide-react";
+import { Database, FileSpreadsheet, Plus } from "lucide-react";
 import { ConnectionBrandIcon } from "../../components/SoftwareBrandIcon";
 import { Button, EmptyState } from "../../components/ui";
 import type { ConnectionKind, ConnectionSummary } from "../../types/oxihelm";
 
 /**
- * 未选中开发连接时的空状态舞台：首连接快捷打开与新建连接入口。
+ * 未选中开发连接时的空状态舞台：首连接快捷打开、新建连接与本地文件即拖即查入口。
  *
  * 由 DevWorkbench 拆分出的子组件，状态与副作用仍由 DevWorkbench 统一编排。
  */
@@ -12,9 +12,15 @@ export interface EmptyWorkbenchStateProps {
   onOpenNewConnection: (defaultKind?: ConnectionKind) => void;
   firstDbConn: ConnectionSummary | null;
   openConnection: (conn: ConnectionSummary) => Promise<void>;
+  onPickLocalFile?: () => Promise<void>;
 }
 
-export function EmptyWorkbenchState({ onOpenNewConnection, firstDbConn, openConnection }: EmptyWorkbenchStateProps) {
+export function EmptyWorkbenchState({
+  onOpenNewConnection,
+  firstDbConn,
+  openConnection,
+  onPickLocalFile,
+}: EmptyWorkbenchStateProps) {
   return (
     <div className="oxi-velvet-stage flex flex-1 flex-col items-center justify-center overflow-y-auto p-8">
       <EmptyState
@@ -80,6 +86,18 @@ export function EmptyWorkbenchState({ onOpenNewConnection, firstDbConn, openConn
                 <span>{item.title}</span>
               </button>
             ))}
+          </div>
+        )}
+        {onPickLocalFile && (
+          <div className="mt-4 flex flex-col items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void onPickLocalFile()}
+              className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-dashed border-slate-700 bg-panel/75 px-4 py-2 text-xs font-medium text-slate-300 transition hover:border-accent/60 hover:bg-accent-soft/30 hover:text-accent"
+            >
+              <FileSpreadsheet className="h-4 w-4 text-emerald-400" />
+              <span>拖入或选择本地 CSV / JSON / Parquet / SQLite 文件即查</span>
+            </button>
           </div>
         )}
       </EmptyState>

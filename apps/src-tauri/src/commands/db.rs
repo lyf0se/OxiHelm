@@ -5,8 +5,8 @@ use oxihelm_types::{
     DbDumpSqlResult, DbExplainInput, DbExplainResult, DbImportDataInput, DbImportDataResult,
     DbImportSqlInput, DbImportSqlResult, DbKillSessionInput, DbKillSessionResult, DbQueryInput,
     DbQueryResult, DbSchemaTree, DbSessionListResult, DbTableNode, DbTableStructure, DbTestResult,
-    MongoDeleteDocInput, MongoInsertDocInput, MongoMutationResult, MongoQueryInput,
-    MongoQueryResult, MongoUpdateDocInput,
+    LocalDataQueryInput, LocalDataSessionInfo, MongoDeleteDocInput, MongoInsertDocInput,
+    MongoMutationResult, MongoQueryInput, MongoQueryResult, MongoUpdateDocInput,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -240,4 +240,33 @@ pub(crate) async fn mongo_delete_document(
         .mongo_delete_document(input)
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn db_open_local_data_file(
+    state: State<'_, AppState>,
+    file_path: String,
+) -> Result<LocalDataSessionInfo, String> {
+    state
+        .core
+        .db_open_local_data_file(file_path)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn db_query_local_data_file(
+    state: State<'_, AppState>,
+    input: LocalDataQueryInput,
+) -> Result<DbQueryResult, String> {
+    state
+        .core
+        .db_query_local_data_file(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) fn db_close_local_data_file(state: State<'_, AppState>, session_id: String) -> bool {
+    state.core.db_close_local_data_file(&session_id)
 }

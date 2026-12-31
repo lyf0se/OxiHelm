@@ -2,6 +2,7 @@ import {
   ChevronDown,
   ChevronRight,
   Database,
+  FolderOpen,
   Pencil,
   PlugZap,
   Plus,
@@ -71,6 +72,9 @@ export interface ConnectionSidebarProps {
     initialViewMode?: "data" | "structure" | "ddl",
   ) => void;
   setSchemaContextMenu: Dispatch<SetStateAction<SchemaContextMenuState | null>>;
+  onPickLocalFile?: () => Promise<void>;
+  localFilesCount?: number;
+  onActivateLocalFiles?: () => void;
 }
 
 export function ConnectionSidebar({
@@ -108,6 +112,9 @@ export function ConnectionSidebar({
   toggleGroup,
   openTableViewer,
   setSchemaContextMenu,
+  onPickLocalFile,
+  localFilesCount = 0,
+  onActivateLocalFiles,
 }: ConnectionSidebarProps) {
   return (
     <aside
@@ -130,6 +137,28 @@ export function ConnectionSidebar({
         >
           新建
         </Button>
+        {onPickLocalFile && (
+          <button
+            type="button"
+            title="打开本地 CSV / JSON / Parquet / SQLite 文件即查（也支持直接拖入工作台）"
+            aria-label="打开本地数据文件"
+            onClick={() => {
+              if (localFilesCount > 0 && onActivateLocalFiles) {
+                onActivateLocalFiles();
+              } else {
+                void onPickLocalFile();
+              }
+            }}
+            className="relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-panel text-slate-300 transition hover:border-accent/50 hover:bg-elevated hover:text-accent"
+          >
+            <FolderOpen className="h-3.5 w-3.5" />
+            {localFilesCount > 0 && (
+              <span className="absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-0.5 font-mono text-[9px] font-bold text-accent-fg">
+                {localFilesCount}
+              </span>
+            )}
+          </button>
+        )}
       </div>
 
       <div className="flex items-center justify-between px-3 py-1.5 text-2xs font-medium text-slate-400">

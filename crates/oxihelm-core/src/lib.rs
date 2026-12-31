@@ -27,16 +27,17 @@ use oxihelm_types::{
     GenerateTestCasesInput, GenerateTestCasesResult, HashDigestResult, HostMetricsSnapshot,
     HttpRequestInput, HttpResponseResult, HttpSpeedTestResult, IntranetTunnelOverview,
     IssueSslCertInput, IssueSslCertResult, JwtDecodeResult, KillProcessInput, KillProcessResult,
-    LoadTestInput, LoadTestResult, LocalRuntimeInfo, ManagedServiceConfig, ManagedServiceStatus,
-    McpClientConfigInfo, McpToolBrief, MitmCaInfo, MitmListFilter, MitmProxyStatus, MitmStartInput,
-    ModuleCapability, MongoDeleteDocInput, MongoInsertDocInput, MongoMutationResult,
-    MongoQueryInput, MongoQueryResult, MongoUpdateDocInput, NetworkDiagnoseResult,
-    NetworkEgressInfo, OxiError, OxiResult, ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo,
-    RedisCommandInput, RedisCommandResult, RedisDeleteKeyInput, RedisKeyDetail, RedisKeyEntry,
-    RedisSaveKeyInput, RedisScanInput, RegisterServiceConnectionInput, RemoteSitesOverview,
-    RiskAssessInput, RiskAssessment, RiskLevel, RunTestSuiteInput, RuntimeDeleteServiceInput,
-    RuntimeServiceAction, RuntimeServiceActionInput, RuntimeServiceLogsResult, SaveAiConfigInput,
-    SaveConnectionInput, SaveHttpRequestInput, SaveIntranetTunnelInput, SaveManagedServiceInput,
+    LoadTestInput, LoadTestResult, LocalDataQueryInput, LocalDataSessionInfo, LocalRuntimeInfo,
+    ManagedServiceConfig, ManagedServiceStatus, McpClientConfigInfo, McpToolBrief, MitmCaInfo,
+    MitmListFilter, MitmProxyStatus, MitmStartInput, ModuleCapability, MongoDeleteDocInput,
+    MongoInsertDocInput, MongoMutationResult, MongoQueryInput, MongoQueryResult,
+    MongoUpdateDocInput, NetworkDiagnoseResult, NetworkEgressInfo, OxiError, OxiResult,
+    ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo, RedisCommandInput, RedisCommandResult,
+    RedisDeleteKeyInput, RedisKeyDetail, RedisKeyEntry, RedisSaveKeyInput, RedisScanInput,
+    RegisterServiceConnectionInput, RemoteSitesOverview, RiskAssessInput, RiskAssessment,
+    RiskLevel, RunTestSuiteInput, RuntimeDeleteServiceInput, RuntimeServiceAction,
+    RuntimeServiceActionInput, RuntimeServiceLogsResult, SaveAiConfigInput, SaveConnectionInput,
+    SaveHttpRequestInput, SaveIntranetTunnelInput, SaveManagedServiceInput,
     SaveMonitorChannelInput, SaveTotpInput, SaveWebMonitorInput, SavedHttpRequest,
     ServiceTemplateItem, SftpChmodInput, SftpDeleteInput, SftpListResult, SftpRenameInput,
     SftpWriteTextInput, SoftwareCatalogItem, SoftwareConfigFile, SoftwareInstallDirInfo,
@@ -920,6 +921,27 @@ impl OxiHelmCore {
         )?;
         let conn = self.resolve_tunneled_db_conn(raw_conn).await?;
         oxihelm_db::mongo_delete_document(&conn, secret.as_deref(), &input).await
+    }
+
+    /// 打开本地 CSV / TSV / JSON / NDJSON / Parquet / SQLite 文件进行临时预览与 SQL 分析（只读安全）。
+    pub async fn db_open_local_data_file(
+        &self,
+        file_path: String,
+    ) -> OxiResult<LocalDataSessionInfo> {
+        oxihelm_db::open_local_data_file(file_path).await
+    }
+
+    /// 对本地数据文件临时会话执行只读 SQL 聚合查询。
+    pub async fn db_query_local_data_file(
+        &self,
+        input: LocalDataQueryInput,
+    ) -> OxiResult<DbQueryResult> {
+        oxihelm_db::query_local_data_file(input).await
+    }
+
+    /// 关闭并释放本地数据文件临时会话。
+    pub fn db_close_local_data_file(&self, session_id: &str) -> bool {
+        oxihelm_db::close_local_data_file(session_id)
     }
 
     /// 流式原子转储单表或整库为 `.sql` 文件（只读操作，支持实时进度与取消）。
