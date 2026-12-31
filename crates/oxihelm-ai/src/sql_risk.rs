@@ -1,21 +1,27 @@
-//! SQL 三级风险静态评估（按驱动切换 `sqlparser` 方言 + 词法归一化防绕过）。
+//! SQL 三级风险静态评估（按驱动切换 `sqlparser` 方言 + 双语义词法归一化防绕过）。
 //!
 //! 防御要点：
-//! - 按连接驱动选择方言（MySQL / PostgreSQL / SQLite / SQL Server / ClickHouse，其余回落 Generic）；
-//! - 轻量词法扫描跳过空白、注释与字符串字面量，并展开 `/*! ... */` 可执行注释，
-//!   使 `pg_terminate_backend (`、`DROP/**/TABLE`、`DROP\nTABLE`、`DROP\tTABLE` 等绕过全部命中；
-//! - 补齐高危函数（`lo_unlink` / `setval` / `dblink_exec` / `load_extension` 等）；
-//! - 无法解析的方言 SQL 走词法高危关键词兜底，绝不盲目放行。
+//! - 递归检查 `Statement::Query` 内 CTE 与 `SetExpr::Update/Insert`，以及 `EXPLAIN ANALYZE` 内部语句；
+//! - 同时按“标准 SQL”与“MySQL 反斜杠转义”两套词法语义扫描，规避 `'\\'`、`1--1` 解释差异绕过；
+//! - 识别并复评 MySQL `/*! ... */` / MariaDB `/*M! ... */` 可执行注释内的真实语句；
+//! - 词法归一化 SQL 二次 AST 解析，兜底注释/转义歧义下被解析器忽略的写操作；
+//! - 无法解析的方言 SQL 走词法高危关键词与 KILL 伪命令兜底，绝不盲目放行。
+
+use std::collections::HashSet;
 
 use oxihelm_types::{EnvironmentTag, RiskAssessment, RiskLevel};
-use sqlparser::ast::Statement;
+use sqlparser::ast::{SetExpr, Statement};
 use sqlparser::dialect::{
     ClickHouseDialect, Dialect, GenericDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect,
     SQLiteDialect,
 };
 use sqlparser::parser::Parser;
 
-use crate::{bump, finalize_assessment};
+use crate::finalize_assessment;
+use crate::sql_lex::{LexOptions, LexScan};
+
+/// 可执行注释递归复评的最大深度（防止恶意嵌套导致栈溢出）。
+const MAX_RECURSION_DEPTH: usize = 4;
 
 /// 高危函数（L2）：命中即升级为红灯红线拦截。
 const L2_FUNCTIONS: &[(&str, &str, &str)] = &[
@@ -85,222 +91,50 @@ const L1_FUNCTIONS: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// 无法解析时进行词法兜底的高危破坏关键词（L2）。
-const UNPARSED_HAZARD_WORDS: &[&str] = &[
-    "drop", "truncate", "alter", "grant", "revoke", "shutdown", "kill",
-];
-
-/// 归一化后的词法单元（注释与空白已剥离，标识符内容为小写）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum LexToken {
-    Word(String),
-    Punct(char),
-    Literal,
+/// 风险评估累计结果。
+struct Verdict {
+    level: RiskLevel,
+    reasons: Vec<String>,
+    actions: Vec<String>,
 }
 
-/// 轻量 SQL 词法扫描器：仅用于风控关键词 / 函数调用识别，不承担语法解析职责。
-struct LexScan {
-    tokens: Vec<LexToken>,
-    has_executable_comment: bool,
-}
-
-impl LexScan {
-    fn new(sql: &str) -> Self {
-        let chars: Vec<char> = sql.chars().collect();
-        let len = chars.len();
-        let mut tokens = Vec::new();
-        let mut has_executable_comment = false;
-        let mut i = 0usize;
-        while i < len {
-            let c = chars[i];
-            if c.is_whitespace() {
-                i += 1;
-                continue;
-            }
-            // 行注释：-- 与 #
-            if c == '-' && i + 1 < len && chars[i + 1] == '-' {
-                while i < len && chars[i] != '\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            if c == '#' {
-                while i < len && chars[i] != '\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            // 块注释；MySQL 可执行注释 `/*! ... */` 会被服务端执行，必须继续扫描其内容
-            if c == '/' && i + 1 < len && chars[i + 1] == '*' {
-                if i + 2 < len && chars[i + 2] == '!' {
-                    has_executable_comment = true;
-                    i += 3;
-                    while i < len && chars[i].is_ascii_digit() {
-                        i += 1;
-                    }
-                    continue;
-                }
-                i += 2;
-                while i + 1 < len && !(chars[i] == '*' && chars[i + 1] == '/') {
-                    i += 1;
-                }
-                i = (i + 2).min(len);
-                continue;
-            }
-            // 单引号字符串 / 双引号与反引号标识符 / SQL Server 方括号标识符
-            if c == '\'' {
-                i += 1;
-                while i < len {
-                    if chars[i] == '\\' && i + 1 < len {
-                        i += 2;
-                        continue;
-                    }
-                    if chars[i] == '\'' {
-                        if i + 1 < len && chars[i + 1] == '\'' {
-                            i += 2;
-                            continue;
-                        }
-                        i += 1;
-                        break;
-                    }
-                    i += 1;
-                }
-                tokens.push(LexToken::Literal);
-                continue;
-            }
-            if c == '"' || c == '`' {
-                let quote = c;
-                i += 1;
-                let mut word = String::new();
-                while i < len {
-                    if chars[i] == quote {
-                        if i + 1 < len && chars[i + 1] == quote {
-                            word.push(quote);
-                            i += 2;
-                            continue;
-                        }
-                        i += 1;
-                        break;
-                    }
-                    word.push(chars[i]);
-                    i += 1;
-                }
-                tokens.push(LexToken::Word(word.to_lowercase()));
-                continue;
-            }
-            if c == '[' {
-                i += 1;
-                let mut word = String::new();
-                while i < len && chars[i] != ']' {
-                    word.push(chars[i]);
-                    i += 1;
-                }
-                if i < len {
-                    i += 1;
-                }
-                tokens.push(LexToken::Word(word.to_lowercase()));
-                continue;
-            }
-            // PostgreSQL 美元引号 $tag$ ... $tag$
-            if c == '$' {
-                if let Some(tag_len) = dollar_quote_tag_len(&chars[i..]) {
-                    let tag: String = chars[i..i + tag_len].iter().collect();
-                    i += tag_len;
-                    let mut literal = String::new();
-                    while i < len {
-                        if chars[i..].starts_with(&tag.chars().collect::<Vec<_>>()) {
-                            i += tag_len;
-                            break;
-                        }
-                        literal.push(chars[i]);
-                        i += 1;
-                    }
-                    let _ = literal;
-                    tokens.push(LexToken::Literal);
-                    continue;
-                }
-            }
-            // 其他块注释结束残留 `*/`
-            if c == '*' && i + 1 < len && chars[i + 1] == '/' {
-                i += 2;
-                continue;
-            }
-            if c.is_alphanumeric() || c == '_' || c == '$' {
-                let mut word = String::new();
-                while i < len && (chars[i].is_alphanumeric() || matches!(chars[i], '_' | '$' | '#'))
-                {
-                    word.push(chars[i]);
-                    i += 1;
-                }
-                tokens.push(LexToken::Word(word.to_lowercase()));
-                continue;
-            }
-            tokens.push(LexToken::Punct(c));
-            i += 1;
-        }
+impl Verdict {
+    fn new() -> Self {
         Self {
-            tokens,
-            has_executable_comment,
+            level: RiskLevel::L0ReadOnly,
+            reasons: Vec::new(),
+            actions: Vec::new(),
         }
     }
 
-    /// 是否出现指定函数调用（忽略空白/注释，允许 `schema.fn(` 前缀）。
-    fn has_function_call(&self, name: &str) -> bool {
-        self.tokens.windows(2).any(|w| {
-            matches!(&w[0], LexToken::Word(word) if word == name)
-                && matches!(w[1], LexToken::Punct('('))
-        })
-    }
-
-    /// 是否存在完整词元匹配的关键词。
-    fn has_word(&self, keyword: &str) -> bool {
-        self.tokens
-            .iter()
-            .any(|t| matches!(t, LexToken::Word(word) if word == keyword))
-    }
-
-    /// 首个词元是否为指定关键词（用于 KILL / KILL QUERY 伪命令识别）。
-    fn first_word(&self) -> Option<&str> {
-        match self.tokens.first() {
-            Some(LexToken::Word(word)) => Some(word.as_str()),
-            _ => None,
+    fn bump(&mut self, level: RiskLevel) {
+        if level > self.level {
+            self.level = level;
         }
     }
 
-    fn second_word(&self) -> Option<&str> {
-        match self.tokens.get(1) {
-            Some(LexToken::Word(word)) => Some(word.as_str()),
-            _ => None,
+    fn add_action(&mut self, action: &str) {
+        if !self.actions.iter().any(|a| a == action) {
+            self.actions.push(action.to_string());
         }
     }
 
-    fn any_hazard_word(&self) -> Option<&'static str> {
-        for kw in UNPARSED_HAZARD_WORDS {
-            if self.has_word(kw) {
-                return Some(*kw);
-            }
+    fn add_reason(&mut self, reason: impl Into<String>) {
+        let reason = reason.into();
+        if !self.reasons.contains(&reason) {
+            self.reasons.push(reason);
         }
-        None
     }
-}
 
-/// 识别 `$tag$` 美元引号起始标记长度（`$$` 返回 2）。
-fn dollar_quote_tag_len(chars: &[char]) -> Option<usize> {
-    if chars.first() != Some(&'$') {
-        return None;
-    }
-    for (idx, &c) in chars.iter().enumerate().skip(1) {
-        if c == '$' {
-            return Some(idx + 1);
+    fn merge(&mut self, other: &Verdict) {
+        self.bump(other.level);
+        for reason in &other.reasons {
+            self.add_reason(reason.clone());
         }
-        if !(c.is_ascii_alphanumeric() || c == '_') {
-            return None;
-        }
-        if idx > 32 {
-            return None;
+        for action in &other.actions {
+            self.add_action(action);
         }
     }
-    None
 }
 
 /// 依据连接驱动名选择 `sqlparser` 方言。
@@ -320,6 +154,321 @@ fn sql_dialect(hint: Option<&str>) -> Box<dyn Dialect> {
     }
 }
 
+/// 构造两套语义扫描：标准 SQL（反斜杠非转义、`#` 非注释）与 MySQL 兼容语义。
+fn scan_variants(sql: &str) -> [LexScan; 2] {
+    [
+        LexScan::new(
+            sql,
+            LexOptions {
+                backslash_escapes: false,
+                hash_line_comment: false,
+            },
+        ),
+        LexScan::new(
+            sql,
+            LexOptions {
+                backslash_escapes: true,
+                hash_line_comment: true,
+            },
+        ),
+    ]
+}
+
+/// 跨双语义扫描检测高危函数调用。
+fn detect_functions(scans: &[LexScan; 2], verdict: &mut Verdict) -> bool {
+    let mut matched = false;
+    for (name, action, reason) in L2_FUNCTIONS {
+        if scans.iter().any(|scan| scan.has_function_call(name)) {
+            matched = true;
+            verdict.add_action(action);
+            verdict.bump(RiskLevel::L2Destructive);
+            verdict.add_reason(*reason);
+        }
+    }
+    for (name, action, reason) in L1_FUNCTIONS {
+        if scans.iter().any(|scan| scan.has_function_call(name)) {
+            matched = true;
+            verdict.add_action(action);
+            verdict.bump(RiskLevel::L1WriteChange);
+            verdict.add_reason(*reason);
+        }
+    }
+    matched
+}
+
+/// 评估 SQL 风险（含递归复评可执行注释）。
+fn assess_inner(sql: &str, dialect_hint: Option<&str>, depth: usize) -> Verdict {
+    let scans = scan_variants(sql);
+    let mut verdict = Verdict::new();
+    let matched_function = detect_functions(&scans, &mut verdict);
+
+    // 1. 双语义词法高危关键词检测：任何一套语义下出现破坏性关键词均按 L2 拦截
+    for scan in &scans {
+        if let Some(kw) = scan.any_hazard_word() {
+            verdict.add_action(&kw.to_uppercase());
+            verdict.bump(RiskLevel::L2Destructive);
+            verdict.add_reason(format!(
+                "词法扫描检测到高危破坏性关键词（{}）",
+                kw.to_uppercase()
+            ));
+        }
+    }
+
+    // 2. 可执行注释（MySQL /*! ... */ 与 MariaDB /*M! ... */）内部语句按真实执行语义复评
+    if depth < MAX_RECURSION_DEPTH {
+        let mut seen: HashSet<String> = HashSet::new();
+        for scan in &scans {
+            for fragment in &scan.executable_fragments {
+                if !seen.insert(fragment.clone()) {
+                    continue;
+                }
+                let sub = assess_inner(fragment, dialect_hint, depth + 1);
+                if sub.level != RiskLevel::L0ReadOnly {
+                    verdict.add_reason(
+                        "MySQL/MariaDB 可执行注释 `/*! ... */` 内检测到高风险语句，已按实际执行语义定级",
+                    );
+                    verdict.merge(&sub);
+                }
+            }
+        }
+    }
+
+    let dialect = sql_dialect(dialect_hint);
+    let raw_parsed = Parser::parse_sql(dialect.as_ref(), sql);
+    let raw_ok = matches!(&raw_parsed, Ok(stmts) if !stmts.is_empty());
+    if let Ok(statements) = &raw_parsed {
+        if !statements.is_empty() {
+            classify_statements(
+                statements,
+                &mut verdict,
+                matched_function,
+                dialect_hint,
+                depth,
+                true,
+            );
+        }
+    }
+
+    // 3. 词法归一化后的二次 AST 解析：兜底注释/转义歧义下被解析器忽略的写操作
+    let normalized = scans[0].to_normalized_sql();
+    if !normalized.is_empty() {
+        if let Ok(statements) = Parser::parse_sql(dialect.as_ref(), &normalized) {
+            if !statements.is_empty() {
+                classify_statements(
+                    &statements,
+                    &mut verdict,
+                    matched_function,
+                    dialect_hint,
+                    depth,
+                    !raw_ok,
+                );
+            }
+        }
+    }
+
+    // 4. 原始 SQL 无法解析时走 KILL / 高危关键词保守兜底
+    if !raw_ok {
+        classify_unparsed(&scans[0], &mut verdict, matched_function);
+    }
+    verdict
+}
+
+fn classify_statements(
+    statements: &[Statement],
+    verdict: &mut Verdict,
+    matched_function: bool,
+    dialect_hint: Option<&str>,
+    depth: usize,
+    note_multi: bool,
+) {
+    if note_multi && statements.len() > 1 {
+        verdict.add_reason(format!(
+            "检测到批量多语句执行（共 {} 条），系统将按最高风险语句定级",
+            statements.len()
+        ));
+    }
+    for stmt in statements {
+        classify_statement(stmt, verdict, matched_function, dialect_hint, depth);
+    }
+}
+
+fn classify_statement(
+    stmt: &Statement,
+    verdict: &mut Verdict,
+    matched_function: bool,
+    dialect_hint: Option<&str>,
+    depth: usize,
+) {
+    match stmt {
+        Statement::Query(query) => {
+            classify_query(query, verdict, matched_function, dialect_hint, depth);
+        }
+        Statement::Explain {
+            analyze, statement, ..
+        } => {
+            verdict.add_action("EXPLAIN");
+            if *analyze {
+                verdict.add_reason("EXPLAIN ANALYZE 会真实执行内部语句，按内部语句风险定级");
+                classify_statement(statement, verdict, matched_function, dialect_hint, depth);
+            }
+        }
+        Statement::ExplainTable { .. } => verdict.add_action("EXPLAIN"),
+        Statement::ShowTables { .. }
+        | Statement::ShowColumns { .. }
+        | Statement::ShowDatabases { .. }
+        | Statement::ShowCreate { .. }
+        | Statement::ShowVariable { .. }
+        | Statement::ShowVariables { .. }
+        | Statement::ShowStatus { .. }
+        | Statement::ShowCollation { .. }
+        | Statement::ShowFunctions { .. } => verdict.add_action("SHOW"),
+        Statement::Insert(_) => {
+            verdict.add_action("INSERT");
+            verdict.bump(RiskLevel::L1WriteChange);
+            verdict.add_reason("包含数据新增操作（INSERT），将写入目标表");
+        }
+        Statement::Update { selection, .. } => {
+            verdict.add_action("UPDATE");
+            if selection.is_none() {
+                verdict.bump(RiskLevel::L2Destructive);
+                verdict.add_reason("高危警告：UPDATE 语句缺少 WHERE 条件，可能篡改整张表数据！");
+            } else {
+                verdict.bump(RiskLevel::L1WriteChange);
+                verdict.add_reason("包含带条件的数据更新操作（UPDATE）");
+            }
+        }
+        Statement::Delete(del) => {
+            verdict.add_action("DELETE");
+            if del.selection.is_none() {
+                verdict.bump(RiskLevel::L2Destructive);
+                verdict.add_reason("高危警告：DELETE 语句缺少 WHERE 条件，可能清空整张表数据！");
+            } else {
+                verdict.bump(RiskLevel::L1WriteChange);
+                verdict.add_reason("包含带条件的数据删除操作（DELETE）");
+            }
+        }
+        Statement::Drop { .. } => {
+            verdict.add_action("DROP");
+            verdict.bump(RiskLevel::L2Destructive);
+            verdict.add_reason("高危破坏操作：DROP 将永久销毁库/表/对象结构");
+        }
+        Statement::Truncate { .. } => {
+            verdict.add_action("TRUNCATE");
+            verdict.bump(RiskLevel::L2Destructive);
+            verdict.add_reason("高危破坏操作：TRUNCATE 将不可逆清空整表数据");
+        }
+        Statement::AlterTable { .. }
+        | Statement::AlterIndex { .. }
+        | Statement::AlterView { .. } => {
+            verdict.add_action("ALTER");
+            verdict.bump(RiskLevel::L2Destructive);
+            verdict.add_reason("高危结构变更：ALTER 可能触发表锁或破坏现有兼容");
+        }
+        Statement::CreateTable(_)
+        | Statement::CreateIndex(_)
+        | Statement::CreateView { .. }
+        | Statement::CreateDatabase { .. } => {
+            verdict.add_action("CREATE");
+            verdict.bump(RiskLevel::L1WriteChange);
+            verdict.add_reason("包含 DDL 对象创建操作（CREATE）");
+        }
+        Statement::Grant { .. } | Statement::Revoke { .. } => {
+            verdict.add_action("PRIVILEGE");
+            verdict.bump(RiskLevel::L2Destructive);
+            verdict.add_reason("高危安全变更：涉及数据库权限授予或回收");
+        }
+        other_stmt => {
+            let stmt_upper = other_stmt.to_string().trim().to_uppercase();
+            if stmt_upper.starts_with("KILL QUERY ") {
+                verdict.add_action("CANCEL_QUERY");
+                verdict.bump(RiskLevel::L1WriteChange);
+                verdict.add_reason("会话控制操作：KILL QUERY 将中断目标会话当前正在执行的查询");
+            } else if stmt_upper.starts_with("KILL ") {
+                verdict.add_action("KILL_SESSION");
+                verdict.bump(RiskLevel::L2Destructive);
+                verdict
+                    .add_reason("高危会话终止操作：KILL 将强制断开目标数据库连接并回滚未提交事务");
+            } else {
+                verdict.add_action("OTHER_SQL");
+                verdict.bump(RiskLevel::L1WriteChange);
+                verdict.add_reason("非只读 SQL 语句，按安全保守原则要求二次确认");
+            }
+        }
+    }
+}
+
+/// 递归检查查询体内的 CTE 与写操作（`WITH ... UPDATE/INSERT` 等）。
+fn classify_query(
+    query: &sqlparser::ast::Query,
+    verdict: &mut Verdict,
+    matched_function: bool,
+    dialect_hint: Option<&str>,
+    depth: usize,
+) {
+    if let Some(with) = &query.with {
+        for cte in &with.cte_tables {
+            classify_query(&cte.query, verdict, matched_function, dialect_hint, depth);
+        }
+    }
+    classify_set_expr(&query.body, verdict, matched_function, dialect_hint, depth);
+}
+
+fn classify_set_expr(
+    body: &SetExpr,
+    verdict: &mut Verdict,
+    matched_function: bool,
+    dialect_hint: Option<&str>,
+    depth: usize,
+) {
+    match body {
+        SetExpr::Select(_) | SetExpr::Values(_) | SetExpr::Table(_) => {
+            if !matched_function {
+                verdict.add_action("SELECT");
+            }
+        }
+        SetExpr::Query(inner) => {
+            classify_query(inner, verdict, matched_function, dialect_hint, depth);
+        }
+        SetExpr::SetOperation { left, right, .. } => {
+            classify_set_expr(left, verdict, matched_function, dialect_hint, depth);
+            classify_set_expr(right, verdict, matched_function, dialect_hint, depth);
+        }
+        SetExpr::Insert(stmt) | SetExpr::Update(stmt) => {
+            classify_statement(stmt, verdict, matched_function, dialect_hint, depth);
+        }
+    }
+}
+
+/// 原始 SQL 解析失败时的保守兜底。
+fn classify_unparsed(scan: &LexScan, verdict: &mut Verdict, matched_function: bool) {
+    let first = scan.first_word();
+    if first == Some("kill") && scan.second_word() == Some("query") {
+        verdict.add_action("CANCEL_QUERY");
+        verdict.bump(RiskLevel::L1WriteChange);
+        verdict.add_reason("会话控制操作：KILL QUERY 将中断目标会话当前正在执行的查询");
+        return;
+    }
+    if first == Some("kill") || scan.any_kill_word() {
+        verdict.add_action("KILL_SESSION");
+        verdict.bump(RiskLevel::L2Destructive);
+        verdict.add_reason("高危会话终止操作：KILL 将强制断开目标数据库连接并回滚未提交事务");
+        return;
+    }
+    if let Some(kw) = scan.any_hazard_word() {
+        verdict.bump(RiskLevel::L2Destructive);
+        verdict.add_reason(format!(
+            "SQL 方言未能完全解析，但词法扫描检测到高危破坏性关键词（{}）",
+            kw.to_uppercase()
+        ));
+        return;
+    }
+    if !matched_function {
+        verdict.add_action("UNPARSED_SQL");
+    }
+    verdict.bump(RiskLevel::L1WriteChange);
+    verdict.add_reason("SQL 未能完全解析为标准只读 AST，保守要求二次确认");
+}
+
 /// 评估单条或多条 SQL 语句风险。
 pub(crate) fn assess_sql(
     sql: &str,
@@ -327,198 +476,12 @@ pub(crate) fn assess_sql(
     target_name: &str,
     dialect_hint: Option<&str>,
 ) -> RiskAssessment {
-    let scan = LexScan::new(sql);
-    let dialect = sql_dialect(dialect_hint);
-    let parsed = Parser::parse_sql(dialect.as_ref(), sql);
-
-    let mut level = RiskLevel::L0ReadOnly;
-    let mut reasons = Vec::new();
-    let mut actions = Vec::new();
-
-    // 1. 词法级高危函数识别：不依赖 AST 是否解析成功，空格/注释/换行均无法绕过
-    let mut matched_function = false;
-    for (name, action, reason) in L2_FUNCTIONS {
-        if scan.has_function_call(name) {
-            matched_function = true;
-            actions.push((*action).to_string());
-            bump(&mut level, RiskLevel::L2Destructive);
-            reasons.push((*reason).to_string());
-        }
-    }
-    for (name, action, reason) in L1_FUNCTIONS {
-        if scan.has_function_call(name) {
-            matched_function = true;
-            if !actions.iter().any(|a| a == action) {
-                actions.push((*action).to_string());
-            }
-            bump(&mut level, RiskLevel::L1WriteChange);
-            reasons.push((*reason).to_string());
-        }
-    }
-
-    // 2. MySQL 可执行注释 `/*! ... */` 内夹带高危关键词：无论 AST 是否识别都按 L2 拦截
-    if scan.has_executable_comment {
-        if let Some(kw) = scan.any_hazard_word() {
-            bump(&mut level, RiskLevel::L2Destructive);
-            reasons.push(format!(
-                "MySQL 可执行注释 `/*! ... */` 内检测到高危破坏性关键词（{}）",
-                kw.to_uppercase()
-            ));
-        }
-    }
-
-    match parsed {
-        Ok(statements) if !statements.is_empty() => {
-            if statements.len() > 1 {
-                reasons.push(format!(
-                    "检测到批量多语句执行（共 {} 条），系统将按最高风险语句定级",
-                    statements.len()
-                ));
-            }
-            for stmt in statements {
-                match stmt {
-                    Statement::Query(_) => {
-                        if !matched_function {
-                            actions.push("SELECT".to_string());
-                        }
-                    }
-                    Statement::Explain { .. } | Statement::ExplainTable { .. } => {
-                        actions.push("EXPLAIN".to_string());
-                    }
-                    Statement::ShowTables { .. }
-                    | Statement::ShowColumns { .. }
-                    | Statement::ShowDatabases { .. }
-                    | Statement::ShowCreate { .. }
-                    | Statement::ShowVariable { .. }
-                    | Statement::ShowVariables { .. }
-                    | Statement::ShowStatus { .. }
-                    | Statement::ShowCollation { .. }
-                    | Statement::ShowFunctions { .. } => {
-                        actions.push("SHOW".to_string());
-                    }
-                    Statement::Insert(_) => {
-                        actions.push("INSERT".to_string());
-                        bump(&mut level, RiskLevel::L1WriteChange);
-                        reasons.push("包含数据新增操作（INSERT），将写入目标表".to_string());
-                    }
-                    Statement::Update { selection, .. } => {
-                        actions.push("UPDATE".to_string());
-                        if selection.is_none() {
-                            bump(&mut level, RiskLevel::L2Destructive);
-                            reasons.push(
-                                "高危警告：UPDATE 语句缺少 WHERE 条件，可能篡改整张表数据！"
-                                    .to_string(),
-                            );
-                        } else {
-                            bump(&mut level, RiskLevel::L1WriteChange);
-                            reasons.push("包含带条件的数据更新操作（UPDATE）".to_string());
-                        }
-                    }
-                    Statement::Delete(del) => {
-                        actions.push("DELETE".to_string());
-                        if del.selection.is_none() {
-                            bump(&mut level, RiskLevel::L2Destructive);
-                            reasons.push(
-                                "高危警告：DELETE 语句缺少 WHERE 条件，可能清空整张表数据！"
-                                    .to_string(),
-                            );
-                        } else {
-                            bump(&mut level, RiskLevel::L1WriteChange);
-                            reasons.push("包含带条件的数据删除操作（DELETE）".to_string());
-                        }
-                    }
-                    Statement::Drop { .. } => {
-                        actions.push("DROP".to_string());
-                        bump(&mut level, RiskLevel::L2Destructive);
-                        reasons.push("高危破坏操作：DROP 将永久销毁库/表/对象结构".to_string());
-                    }
-                    Statement::Truncate { .. } => {
-                        actions.push("TRUNCATE".to_string());
-                        bump(&mut level, RiskLevel::L2Destructive);
-                        reasons.push("高危破坏操作：TRUNCATE 将不可逆清空整表数据".to_string());
-                    }
-                    Statement::AlterTable { .. }
-                    | Statement::AlterIndex { .. }
-                    | Statement::AlterView { .. } => {
-                        actions.push("ALTER".to_string());
-                        bump(&mut level, RiskLevel::L2Destructive);
-                        reasons.push("高危结构变更：ALTER 可能触发表锁或破坏现有兼容".to_string());
-                    }
-                    Statement::CreateTable(_)
-                    | Statement::CreateIndex(_)
-                    | Statement::CreateView { .. }
-                    | Statement::CreateDatabase { .. } => {
-                        actions.push("CREATE".to_string());
-                        bump(&mut level, RiskLevel::L1WriteChange);
-                        reasons.push("包含 DDL 对象创建操作（CREATE）".to_string());
-                    }
-                    Statement::Grant { .. } | Statement::Revoke { .. } => {
-                        actions.push("PRIVILEGE".to_string());
-                        bump(&mut level, RiskLevel::L2Destructive);
-                        reasons.push("高危安全变更：涉及数据库权限授予或回收".to_string());
-                    }
-                    other_stmt => {
-                        let stmt_upper = other_stmt.to_string().trim().to_uppercase();
-                        if stmt_upper.starts_with("KILL QUERY ") {
-                            actions.push("CANCEL_QUERY".to_string());
-                            bump(&mut level, RiskLevel::L1WriteChange);
-                            reasons.push(
-                                "会话控制操作：KILL QUERY 将中断目标会话当前正在执行的查询"
-                                    .to_string(),
-                            );
-                        } else if stmt_upper.starts_with("KILL ") {
-                            actions.push("KILL_SESSION".to_string());
-                            bump(&mut level, RiskLevel::L2Destructive);
-                            reasons.push(
-                                "高危会话终止操作：KILL 将强制断开目标数据库连接并回滚未提交事务"
-                                    .to_string(),
-                            );
-                        } else {
-                            actions.push("OTHER_SQL".to_string());
-                            bump(&mut level, RiskLevel::L1WriteChange);
-                            reasons.push("非只读 SQL 语句，按安全保守原则要求二次确认".to_string());
-                        }
-                    }
-                }
-            }
-        }
-        _ => {
-            // 无法解析的方言 SQL 绝不盲目当成只读放行：使用词法结果识别 KILL 与高危关键词
-            match scan.first_word() {
-                Some("kill") if scan.second_word() == Some("query") => {
-                    actions.push("CANCEL_QUERY".to_string());
-                    bump(&mut level, RiskLevel::L1WriteChange);
-                    reasons.push(
-                        "会话控制操作：KILL QUERY 将中断目标会话当前正在执行的查询".to_string(),
-                    );
-                }
-                Some("kill") => {
-                    actions.push("KILL_SESSION".to_string());
-                    bump(&mut level, RiskLevel::L2Destructive);
-                    reasons.push(
-                        "高危会话终止操作：KILL 将强制断开目标数据库连接并回滚未提交事务"
-                            .to_string(),
-                    );
-                }
-                _ => {
-                    if !matched_function {
-                        actions.push("UNPARSED_SQL".to_string());
-                    }
-                    if let Some(kw) = scan.any_hazard_word() {
-                        bump(&mut level, RiskLevel::L2Destructive);
-                        reasons.push(format!(
-                            "SQL 方言未能完全解析，但词法扫描检测到高危破坏性关键词（{}）",
-                            kw.to_uppercase()
-                        ));
-                    } else {
-                        bump(&mut level, RiskLevel::L1WriteChange);
-                        reasons
-                            .push("SQL 未能完全解析为标准只读 AST，保守要求二次确认".to_string());
-                    }
-                }
-            }
-        }
-    }
-
-    finalize_assessment(level, env, target_name, reasons, actions)
+    let verdict = assess_inner(sql, dialect_hint, 0);
+    finalize_assessment(
+        verdict.level,
+        env,
+        target_name,
+        verdict.reasons,
+        verdict.actions,
+    )
 }

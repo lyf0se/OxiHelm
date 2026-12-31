@@ -53,6 +53,7 @@ describe("P0-4 SqlResultPanel Excel 导出入口与显式报错", () => {
     vi.mocked(oxiBridge.dbExportExcel).mockResolvedValue({
       filePath: "C:/tmp/out.xlsx",
       rowCount: 5000,
+      truncated: false,
       elapsedMs: 12,
       message: "已导出 5000 行到 Excel（12 ms）",
     });
@@ -84,5 +85,25 @@ describe("P0-4 SqlResultPanel Excel 导出入口与显式报错", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("导出 Excel 失败：磁盘空间不足");
     expect(onNotify).toHaveBeenCalledWith("导出 Excel 失败：磁盘空间不足");
+  });
+
+  it("达到 max_rows 上限被截断时展示 truncation 状态提示", async () => {
+    vi.mocked(oxiBridge.pickSaveFile).mockResolvedValue("C:/tmp/out.xlsx");
+    vi.mocked(oxiBridge.dbExportExcel).mockResolvedValue({
+      filePath: "C:/tmp/out.xlsx",
+      rowCount: 1000,
+      truncated: true,
+      elapsedMs: 20,
+      message: "已导出 1000 行到 Excel（达到上限 1000 行，后续行已截断；20 ms）",
+    });
+    const { onNotify } = renderPanel();
+
+    fireEvent.click(screen.getByRole("button", { name: "导出 Excel" }));
+
+    const status = await screen.findByRole("status");
+    expect(status).toHaveTextContent("后续行已截断");
+    expect(onNotify).toHaveBeenCalledWith(
+      "已导出 1000 行到 Excel（达到上限 1000 行，后续行已截断；20 ms）",
+    );
   });
 });

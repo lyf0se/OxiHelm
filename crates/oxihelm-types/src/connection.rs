@@ -126,7 +126,8 @@ pub struct ConnectionSummary {
     #[serde(default)]
     pub ssl_cert_pem: Option<String>,
     /// 自定义 mTLS 客户端 PKCS#8 私钥 PEM（可选，严禁写入日志或审计）。
-    #[serde(default)]
+    /// 仅内核建连内部解密使用：任何 IPC / MCP 序列化输出均跳过该字段。
+    #[serde(default, skip_serializing)]
     pub ssl_key_pem: Option<String>,
     /// 是否关联了受加密保护的敏感凭证（密码/私钥/Token）。
     pub has_secret: bool,

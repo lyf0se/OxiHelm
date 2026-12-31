@@ -42,7 +42,7 @@ describe("P0-6 SSL PEM 驱动能力清单单一真相", () => {
     // 暂不支持自定义 PEM
     for (const kind of ["sqlserver", "mongodb", "oracle", "sqlite"] as const) {
       expect(getSslPemCapabilities(kind)).toEqual({ caPem: false, clientCertPem: false });
-      expect(sslPemCapabilityNotice(kind)).toContain("暂不支持自定义 CA");
+      expect(sslPemCapabilityNotice(kind)).toContain("暂不支持自定义 PEM 证书");
     }
   });
 });

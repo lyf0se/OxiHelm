@@ -172,15 +172,6 @@ impl OxiHelmCore {
             .map(|n| n as usize)
             .unwrap_or(DEFAULT_EXPORT_ROWS)
             .clamp(1, DEFAULT_EXPORT_ROWS);
-        let result = oxihelm_db::query_export::execute_query_export(
-            &conn,
-            secret.as_deref(),
-            input.database.as_deref(),
-            &sql,
-            max_rows,
-        )
-        .await?;
-        let row_count = result.rows.len() as u64;
         let out_path = std::path::PathBuf::from(path);
         let has_xlsx_ext = out_path
             .extension()
@@ -198,20 +189,35 @@ impl OxiHelmCore {
             .filter(|s| !s.is_empty())
             .unwrap_or("QueryResult")
             .to_string();
-        let cols = result.columns;
-        let rows = result.rows;
+        let mut sink = oxihelm_db::excel_io::XlsxExportSink::new(&sheet);
+        let summary = oxihelm_db::query_export::stream_query_export(
+            &conn,
+            secret.as_deref(),
+            input.database.as_deref(),
+            &sql,
+            max_rows,
+            &mut sink,
+        )
+        .await?;
         let fp = format!("{}", final_path.display());
-        tokio::task::spawn_blocking(move || {
-            oxihelm_db::excel_io::write_query_result_xlsx(&cols, &rows, &final_path, &sheet)
-        })
-        .await
-        .map_err(|e| OxiError::Execution(format!("导出任务异常: {e}")))??;
+        tokio::task::spawn_blocking(move || sink.save(&final_path))
+            .await
+            .map_err(|e| OxiError::Execution(format!("导出任务异常: {e}")))??;
         let elapsed_ms = start.elapsed().as_millis() as u64;
+        let message = if summary.truncated {
+            format!(
+                "已导出 {} 行到 Excel（达到上限 {max_rows} 行，后续行已截断；{elapsed_ms} ms）",
+                summary.row_count
+            )
+        } else {
+            format!("已导出 {} 行到 Excel（{elapsed_ms} ms）", summary.row_count)
+        };
         Ok(DbExportExcelResult {
             file_path: fp,
-            row_count,
+            row_count: summary.row_count,
+            truncated: summary.truncated,
             elapsed_ms,
-            message: format!("已导出 {row_count} 行到 Excel（{elapsed_ms} ms）"),
+            message,
         })
     }
 }

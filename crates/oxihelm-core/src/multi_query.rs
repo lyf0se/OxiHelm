@@ -63,12 +63,19 @@ impl OxiHelmCore {
     }
 
     /// 在已开启的手动事务会话中执行 SQL（写操作仍需 L1/L2 确认，返回全部结果集）。
+    ///
+    /// 事务会话必须与请求声明的 `connection_id` 严格一致，杜绝切换连接后用错误上下文操作旧事务。
     pub async fn db_execute_in_transaction(
         &self,
         input: DbTxExecuteInput,
     ) -> Result<DbMultiQueryResult, oxihelm_types::OxiError> {
         let start = Instant::now();
         let conn_id = oxihelm_db::multi_query::session_connection_id(&input.tx_id)?;
+        if conn_id != input.connection_id {
+            return Err(oxihelm_types::OxiError::Validation(
+                "事务会话不属于当前连接，请勿跨连接执行未提交事务".into(),
+            ));
+        }
         let (raw_conn, _) = self.load_conn_with_secret(&conn_id)?;
         self.enforce_risk_guard(
             ActionDomain::Sql,

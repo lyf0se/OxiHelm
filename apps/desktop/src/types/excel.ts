@@ -10,6 +10,7 @@ export interface DbExportExcelInput {
 export interface DbExportExcelResult {
   filePath: string;
   rowCount: number;
+  truncated: boolean;
   elapsedMs: number;
   message: string;
 }

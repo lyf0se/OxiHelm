@@ -97,16 +97,53 @@ fn test_effective_ssl_plan_covers_all_modes_and_ca_combinations() {
 #[test]
 fn test_mysql_ssl_opts_respects_plan() {
     let ca = "-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----";
+
+    // Disabled 即使配置 CA 也不得启用 TLS
     assert!(mysql_ssl_opts(
         effective_ssl_plan(Some(DbSslMode::Disabled), true),
         Some(ca)
     )
     .is_none());
-    assert!(mysql_ssl_opts(effective_ssl_plan(Some(DbSslMode::Preferred), false), None).is_some());
-    assert!(mysql_ssl_opts(
-        effective_ssl_plan(Some(DbSslMode::Required), true),
-        Some(ca)
+
+    // Preferred + 自定义 CA：必须严格校验证书链与域名（不得禁用校验），并挂载 CA 根证书
+    let preferred_ca = mysql_ssl_opts(
+        effective_ssl_plan(Some(DbSslMode::Preferred), true),
+        Some(ca),
     )
-    .is_some());
-    assert!(mysql_ssl_opts(effective_ssl_plan(Some(DbSslMode::VerifyCa), false), None).is_some());
+    .unwrap();
+    assert!(!preferred_ca.accept_invalid_certs());
+    assert!(!preferred_ca.skip_domain_validation());
+    assert_eq!(preferred_ca.root_certs().len(), 1);
+
+    // Preferred 无 CA：允许自签名（保持自动兼容），且不挂载自定义根证书
+    let preferred_no_ca =
+        mysql_ssl_opts(effective_ssl_plan(Some(DbSslMode::Preferred), false), None).unwrap();
+    assert!(preferred_no_ca.accept_invalid_certs());
+    assert!(preferred_no_ca.skip_domain_validation());
+    assert!(preferred_no_ca.root_certs().is_empty());
+
+    // Required + CA：严格校验；Required 无 CA：允许自签
+    let required_ca = mysql_ssl_opts(
+        effective_ssl_plan(Some(DbSslMode::Required), true),
+        Some(ca),
+    )
+    .unwrap();
+    assert!(!required_ca.accept_invalid_certs());
+    assert_eq!(required_ca.root_certs().len(), 1);
+    let required_no_ca =
+        mysql_ssl_opts(effective_ssl_plan(Some(DbSslMode::Required), false), None).unwrap();
+    assert!(required_no_ca.accept_invalid_certs());
+
+    // VerifyCa：始终严格校验，配置 CA 时使用自定义根证书
+    let verify_no_ca =
+        mysql_ssl_opts(effective_ssl_plan(Some(DbSslMode::VerifyCa), false), None).unwrap();
+    assert!(!verify_no_ca.accept_invalid_certs());
+    assert!(!verify_no_ca.skip_domain_validation());
+    let verify_ca = mysql_ssl_opts(
+        effective_ssl_plan(Some(DbSslMode::VerifyCa), true),
+        Some(ca),
+    )
+    .unwrap();
+    assert!(!verify_ca.accept_invalid_certs());
+    assert_eq!(verify_ca.root_certs().len(), 1);
 }

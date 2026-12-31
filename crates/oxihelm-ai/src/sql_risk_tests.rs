@@ -93,3 +93,59 @@ fn test_lexer_ignores_string_literals_and_comments() {
     ));
     assert_eq!(r.level, RiskLevel::L0ReadOnly);
 }
+
+#[test]
+fn test_cte_dml_and_explain_analyze_are_not_readonly() {
+    for cmd in [
+        "WITH cte AS (UPDATE users SET name = 'x' WHERE id = 1 RETURNING *) SELECT * FROM cte",
+        "WITH cte AS (DELETE FROM users RETURNING *) SELECT * FROM cte",
+        "WITH moved AS (INSERT INTO logs (msg) VALUES ('a') RETURNING id) SELECT * FROM moved",
+        "WITH cte AS (SELECT 1) UPDATE users SET name = 'x' WHERE id = 1",
+        "WITH cte AS (SELECT 1) DELETE FROM users",
+    ] {
+        let r = assess_command_risk(&sql_req(cmd).with_dialect("postgres"));
+        assert_ne!(r.level, RiskLevel::L0ReadOnly, "不得判为只读: {cmd}");
+    }
+    let explain_delete = assess_command_risk(&sql_req("EXPLAIN ANALYZE DELETE FROM users"));
+    assert_eq!(explain_delete.level, RiskLevel::L2Destructive);
+    let explain_update = assess_command_risk(&sql_req(
+        "EXPLAIN ANALYZE UPDATE users SET name = 'a' WHERE id = 1",
+    ));
+    assert_eq!(explain_update.level, RiskLevel::L1WriteChange);
+
+    // 不实际执行的普通 EXPLAIN 与纯只读 CTE 仍为 L0
+    let explain_plain = assess_command_risk(&sql_req("EXPLAIN DELETE FROM users"));
+    assert_eq!(explain_plain.level, RiskLevel::L0ReadOnly);
+    let plain_with = assess_command_risk(&sql_req("WITH cte AS (SELECT 1) SELECT * FROM cte"));
+    assert_eq!(plain_with.level, RiskLevel::L0ReadOnly);
+}
+
+#[test]
+fn test_lexical_semantics_mismatch_bypasses_are_blocked() {
+    let cases = [
+        (
+            "SELECT '\\'; SELECT pg_terminate_backend(1); -- '",
+            RiskLevel::L2Destructive,
+        ),
+        ("SELECT 1--1; DROP TABLE users;", RiskLevel::L2Destructive),
+        (
+            "SELECT 1 /*!50000 ; DELETE FROM users */",
+            RiskLevel::L2Destructive,
+        ),
+        (
+            "SELECT 1 /*M!100100 ; DROP TABLE users */",
+            RiskLevel::L2Destructive,
+        ),
+    ];
+    for (cmd, expected) in cases {
+        let r = assess_command_risk(&sql_req(cmd));
+        assert_eq!(
+            r.level, expected,
+            "复现用例应命中 {expected:?}: {cmd:?} -> {:?}",
+            r.level
+        );
+    }
+    // 无害可执行注释（内部仅为只读查询）仍为 L0
+    let harmless = assess_command_risk(&sql_req("SELECT 1 /*!50000 SELECT 1 */"));
+    assert_eq!(harmless.level, RiskLevel::L0ReadOnly);
+}

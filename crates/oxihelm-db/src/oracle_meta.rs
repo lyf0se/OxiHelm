@@ -9,9 +9,12 @@ use oracle_rs::Value;
 use oxihelm_types::{DbColumnMeta, DbTableNode, OxiError, OxiResult};
 
 /// 表 / 视图联合查询：显式携带 `TABLE_TYPE` 列，避免把视图误标为 `TABLE`。
+///
+/// 注意：oracle-rs 0.1.7 按 `:N` 出现次数登记绑定位，两条 UNION ALL 分支必须使用不同的
+/// `:1` / `:2` 并传入两个参数，否则运行期绑定位与参数数量不匹配。
 pub const LIST_TABLES_SQL: &str =
     "SELECT TABLE_NAME, 'TABLE' AS TABLE_TYPE FROM ALL_TABLES WHERE OWNER = :1 \
-UNION ALL SELECT VIEW_NAME AS TABLE_NAME, 'VIEW' AS TABLE_TYPE FROM ALL_VIEWS WHERE OWNER = :1 \
+UNION ALL SELECT VIEW_NAME AS TABLE_NAME, 'VIEW' AS TABLE_TYPE FROM ALL_VIEWS WHERE OWNER = :2 \
 ORDER BY TABLE_NAME";
 
 /// 例程 / 触发器 / 序列对象列表查询（绑定变量 `:1` 为 OWNER）。
@@ -54,10 +57,13 @@ fn sanitize_identifier(raw: &str, err_msg: &str) -> OxiResult<String> {
     Ok(up)
 }
 
-/// 构造按 OWNER 查询表与视图的 SQL 与绑定参数。
+/// 构造按 OWNER 查询表与视图的 SQL 与绑定参数（两个绑定位分别对应两条 UNION ALL 分支）。
 pub fn build_list_tables_query(owner_raw: &str) -> OxiResult<(&'static str, Vec<Value>)> {
     let owner = sanitize_owner(owner_raw)?;
-    Ok((LIST_TABLES_SQL, vec![Value::String(owner)]))
+    Ok((
+        LIST_TABLES_SQL,
+        vec![Value::String(owner.clone()), Value::String(owner)],
+    ))
 }
 
 /// 构造按 OWNER 查询例程/触发器/序列的 SQL 与绑定参数。
@@ -333,6 +339,50 @@ mod tests {
         let fallback = column_meta_from_parts("C", "", None, None, false);
         assert_eq!(fallback.data_type, "VARCHAR2");
         let (_, params) = build_list_tables_query("scott").unwrap();
-        assert_eq!(strings(&params), vec!["SCOTT"]);
+        assert_eq!(strings(&params), vec!["SCOTT", "SCOTT"]);
+    }
+
+    #[test]
+    fn test_bind_placeholder_count_matches_params_for_all_queries() {
+        fn bind_marker_count(sql: &str) -> usize {
+            let chars: Vec<char> = sql.chars().collect();
+            let mut count = 0usize;
+            let mut i = 0usize;
+            while i < chars.len() {
+                if chars[i] == ':' && chars.get(i + 1).is_some_and(|c| c.is_ascii_digit()) {
+                    count += 1;
+                    i += 2;
+                    while i < chars.len() && chars[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                    continue;
+                }
+                i += 1;
+            }
+            count
+        }
+
+        // oracle-rs 0.1.7 按 :N 出现次数登记绑定位，UNION ALL 两条分支必须各占一个参数
+        let (tables_sql, tables_params) = build_list_tables_query("scott").unwrap();
+        assert_eq!(bind_marker_count(tables_sql), 2);
+        assert_eq!(tables_params.len(), bind_marker_count(tables_sql));
+        assert_eq!(strings(&tables_params), vec!["SCOTT", "SCOTT"]);
+
+        let (objects_sql, objects_params) = build_list_objects_query("scott").unwrap();
+        assert_eq!(objects_params.len(), bind_marker_count(objects_sql));
+
+        for (db, table) in [(Some("scott"), "emp"), (None, "emp"), (None, "scott.emp")] {
+            let plan = resolve_table_structure(db, table).unwrap();
+            assert_eq!(
+                plan.columns_params.len(),
+                bind_marker_count(plan.columns_sql),
+                "列表查询绑定位数量不匹配: {db:?}/{table}"
+            );
+            assert_eq!(
+                plan.pk_params.len(),
+                bind_marker_count(plan.pk_sql),
+                "主键查询绑定位数量不匹配: {db:?}/{table}"
+            );
+        }
     }
 }

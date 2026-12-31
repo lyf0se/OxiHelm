@@ -22,6 +22,8 @@ pub struct DbExportExcelInput {
 pub struct DbExportExcelResult {
     pub file_path: String,
     pub row_count: u64,
+    /// 达到 max_rows 上限时是否存在未导出的后续行（截断标记）。
+    pub truncated: bool,
     pub elapsed_ms: u64,
     pub message: String,
 }

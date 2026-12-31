@@ -368,6 +368,21 @@ impl DumpConn {
     }
 }
 
+/// 判断 MySQL 列值是否应按原始二进制处理（避免 BIT / GEOMETRY / 二进制串被有损转 UTF-8）。
+fn is_mysql_binary_column(col_type: ColumnType, charset: u16) -> bool {
+    match col_type {
+        // BIT 与 GEOMETRY 恒为二进制负载（其字节通常不是合法 UTF-8）
+        ColumnType::MYSQL_TYPE_BIT | ColumnType::MYSQL_TYPE_GEOMETRY => true,
+        ColumnType::MYSQL_TYPE_BLOB
+        | ColumnType::MYSQL_TYPE_TINY_BLOB
+        | ColumnType::MYSQL_TYPE_MEDIUM_BLOB
+        | ColumnType::MYSQL_TYPE_LONG_BLOB
+        | ColumnType::MYSQL_TYPE_STRING
+        | ColumnType::MYSQL_TYPE_VAR_STRING => charset == MYSQL_BINARY_CHARSET,
+        _ => false,
+    }
+}
+
 fn mysql_value_to_dump_cell(
     value: mysql_async::Value,
     col_type: ColumnType,
@@ -377,17 +392,7 @@ fn mysql_value_to_dump_cell(
     match value {
         Mv::NULL => DumpCell::Null,
         Mv::Bytes(bytes) => {
-            let is_binary = charset == MYSQL_BINARY_CHARSET
-                && matches!(
-                    col_type,
-                    ColumnType::MYSQL_TYPE_BLOB
-                        | ColumnType::MYSQL_TYPE_TINY_BLOB
-                        | ColumnType::MYSQL_TYPE_MEDIUM_BLOB
-                        | ColumnType::MYSQL_TYPE_LONG_BLOB
-                        | ColumnType::MYSQL_TYPE_STRING
-                        | ColumnType::MYSQL_TYPE_VAR_STRING
-                );
-            if is_binary {
+            if is_mysql_binary_column(col_type, charset) {
                 DumpCell::Bytes(bytes)
             } else {
                 DumpCell::Text(String::from_utf8_lossy(&bytes).into_owned())
@@ -417,5 +422,45 @@ fn mysql_value_to_dump_cell(
                 DumpCell::Text(format!("{sign}{hours:02}:{mm:02}:{ss:02}.{micro:06}"))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_mysql_bit_geometry_and_binary_strings_stay_raw_bytes() {
+        let raw = vec![0x00, 0xff, 0xfe, 0x80];
+        for col_type in [
+            ColumnType::MYSQL_TYPE_BIT,
+            ColumnType::MYSQL_TYPE_GEOMETRY,
+            ColumnType::MYSQL_TYPE_BLOB,
+            ColumnType::MYSQL_TYPE_VAR_STRING,
+        ] {
+            assert!(is_mysql_binary_column(col_type, 63), "{col_type:?}");
+            assert_eq!(
+                mysql_value_to_dump_cell(
+                    mysql_async::Value::Bytes(raw.clone()),
+                    col_type,
+                    MYSQL_BINARY_CHARSET
+                ),
+                DumpCell::Bytes(raw.clone()),
+                "BIT/GEOMETRY/二进制串不得经 lossy UTF-8 破坏: {col_type:?}"
+            );
+        }
+        // 普通文本列仍按 UTF-8 文本处理
+        assert!(!is_mysql_binary_column(
+            ColumnType::MYSQL_TYPE_VAR_STRING,
+            33
+        ));
+        assert_eq!(
+            mysql_value_to_dump_cell(
+                mysql_async::Value::Bytes(b"hello".to_vec()),
+                ColumnType::MYSQL_TYPE_VAR_STRING,
+                33
+            ),
+            DumpCell::Text("hello".into())
+        );
     }
 }

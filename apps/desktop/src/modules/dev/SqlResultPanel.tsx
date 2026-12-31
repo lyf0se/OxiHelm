@@ -75,6 +75,7 @@ export function SqlResultPanel({
 }: SqlResultPanelProps) {
   const [exportingExcel, setExportingExcel] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
   const safeIdx =
     results.length > 0 ? Math.min(Math.max(0, activeResultIndex), results.length - 1) : 0;
   const activeEntry = results[safeIdx] ?? null;
@@ -131,6 +132,7 @@ export function SqlResultPanel({
   const handleExportExcel = async () => {
     if (!connectionId || !queryResult || !activeEntry?.sql) return;
     setExportError(null);
+    setExportNotice(null);
     setExportingExcel(true);
     try {
       const savePath = await oxiBridge.pickSaveFile({
@@ -148,6 +150,9 @@ export function SqlResultPanel({
         filePath: savePath,
         maxRows: null,
       });
+      if (res.truncated) {
+        setExportNotice(res.message);
+      }
       onNotify?.(res.message || `已导出 ${res.rowCount} 行到 Excel`);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -308,6 +313,11 @@ export function SqlResultPanel({
               {exportError}
             </div>
           )}
+          {exportNotice && (
+            <div role="status" className="shrink-0 border-b border-amber-500/30 bg-amber-500/10 px-4 py-1 text-2xs text-amber-300">
+              {exportNotice}
+            </div>
+          )}
 
           {queryResult.columns.length === 0 ? (
             <div className="p-4">
@@ -445,6 +455,7 @@ export function SqlResultPanel({
       )}
       {connectionId && connectionEnv && connectionName && (
         <MultiResultAndTxPanel
+          key={connectionId}
           connectionId={connectionId}
           database={database}
           defaultSql={activeEntry?.sql ?? ""}

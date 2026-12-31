@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Layers, Play, RotateCcw } from "lucide-react";
 import { oxiBridge } from "../../lib/bridge";
 import { RiskConfirmModal } from "../../components/RiskConfirmModal";
@@ -48,6 +48,21 @@ export function MultiResultAndTxPanel({
   const [txFeedback, setTxFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pendingRisk, setPendingRisk] = useState<PendingRiskConfirm | null>(null);
+  const txIdRef = useRef<string | null>(null);
+  const notifyRef = useRef(onNotify);
+  notifyRef.current = onNotify;
+
+  // 事务状态绑定当前连接：组件卸载（切换连接/关闭面板）时自动回滚未提交事务，避免隐藏泄漏
+  useEffect(() => {
+    return () => {
+      const active = txIdRef.current;
+      txIdRef.current = null;
+      if (active) {
+        void Promise.resolve(oxiBridge.dbRollbackTransaction(active)).catch(() => {});
+        notifyRef.current?.(`连接已切换或面板关闭，已自动回滚未提交事务 ${active}`);
+      }
+    };
+  }, []);
 
   const assessAndRun = async (
     sqlText: string,
@@ -110,6 +125,7 @@ export function MultiResultAndTxPanel({
       try {
         const res = await oxiBridge.dbExecuteInTransaction({
           txId,
+          connectionId,
           sql,
           confirmed,
           confirmPhrase: phrase ?? null,
@@ -128,6 +144,12 @@ export function MultiResultAndTxPanel({
     setError(null);
     try {
       const info = await oxiBridge.dbBeginTransaction(connectionId, database || null);
+      if (info.connectionId !== connectionId) {
+        // 极少数交叉竞态下立刻回滚，绝不复用其他连接的会话
+        void Promise.resolve(oxiBridge.dbRollbackTransaction(info.txId)).catch(() => {});
+        throw new Error("返回的事务会话不属于当前连接，已自动回滚");
+      }
+      txIdRef.current = info.txId;
       setTxId(info.txId);
       setTxFeedback(`已开启手动事务 ${info.txId}（15 分钟无操作自动回滚）`);
       onNotify?.("已开启手动事务会话");
@@ -147,6 +169,7 @@ export function MultiResultAndTxPanel({
       const res = commit
         ? await oxiBridge.dbCommitTransaction(txId)
         : await oxiBridge.dbRollbackTransaction(txId);
+      txIdRef.current = null;
       setTxId(null);
       setTxFeedback(res.message);
       onNotify?.(res.message);

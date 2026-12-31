@@ -43,20 +43,28 @@ pub(crate) fn build_client_and_url(
         conn_info.port
     };
 
-    let (base_url, is_https) =
-        if raw_host.starts_with("http://") || raw_host.starts_with("https://") {
-            let trimmed = raw_host.trim_end_matches('/');
-            let https = trimmed.starts_with("https://");
-            (trimmed.to_string(), https)
-        } else {
-            let use_https = match ssl_mode {
-                DbSslMode::Disabled => false,
-                DbSslMode::Required | DbSslMode::VerifyCa => true,
-                DbSslMode::Preferred => port == 8443 || port == 443,
-            };
-            let scheme = if use_https { "https" } else { "http" };
-            (format!("{scheme}://{raw_host}:{port}"), use_https)
+    let raw_lower = raw_host.to_ascii_lowercase();
+    let (base_url, is_https) = if raw_lower.starts_with("http://")
+        || raw_lower.starts_with("https://")
+    {
+        let trimmed = raw_host.trim_end_matches('/');
+        let https = raw_lower.starts_with("https://");
+        if !https && matches!(ssl_mode, DbSslMode::Required | DbSslMode::VerifyCa) {
+            return Err(OxiError::Validation(
+                    "强制 TLS 模式（Required/VerifyCa）下禁止使用明文 http:// 地址，请改用 https:// 或去掉协议前缀"
+                        .into(),
+                ));
+        }
+        (trimmed.to_string(), https)
+    } else {
+        let use_https = match ssl_mode {
+            DbSslMode::Disabled => false,
+            DbSslMode::Required | DbSslMode::VerifyCa => true,
+            DbSslMode::Preferred => port == 8443 || port == 443,
         };
+        let scheme = if use_https { "https" } else { "http" };
+        (format!("{scheme}://{raw_host}:{port}"), use_https)
+    };
 
     let client = crate::http_tls::build_reqwest_tls_client(conn_info, is_https, ssl_mode)?;
 

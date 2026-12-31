@@ -143,3 +143,60 @@ mod tests {
         assert!(err.to_string().contains("PKCS#8"));
     }
 }
+
+#[cfg(test)]
+mod clickhouse_url_tests {
+    use super::*;
+    use chrono::Utc;
+    use oxihelm_types::{ConnectionKind, EnvironmentTag};
+
+    fn ch_conn(host: &str, mode: DbSslMode) -> ConnectionSummary {
+        ConnectionSummary {
+            id: "ch-url".into(),
+            name: "ch-url".into(),
+            kind: ConnectionKind::Clickhouse,
+            env: EnvironmentTag::Dev,
+            host: host.into(),
+            port: 0,
+            username: Some("default".into()),
+            database: None,
+            color: None,
+            notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: Some(mode),
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
+            has_secret: false,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn test_required_and_verify_ca_reject_plaintext_http_url() {
+        for mode in [DbSslMode::Required, DbSslMode::VerifyCa] {
+            for host in ["http://10.0.0.1:8123", "HTTP://ch.internal:8123"] {
+                let err = crate::clickhouse::build_client_and_url(&ch_conn(host, mode))
+                    .expect_err("强制 TLS 模式不得接受明文 http:// 地址");
+                assert!(err.to_string().contains("http://"), "{}", err);
+            }
+            // https:// 与无协议前缀按 TLS 构造
+            let (_, https_url) =
+                crate::clickhouse::build_client_and_url(&ch_conn("https://ch.internal:8443", mode))
+                    .unwrap();
+            assert!(https_url.starts_with("https://"));
+            let (_, bare_url) =
+                crate::clickhouse::build_client_and_url(&ch_conn("ch.internal", mode)).unwrap();
+            assert!(bare_url.starts_with("https://"));
+        }
+        // Preferred 模式允许显式 http://（按设计允许降级明文）
+        let (_, pref_url) = crate::clickhouse::build_client_and_url(&ch_conn(
+            "http://10.0.0.1:8123",
+            DbSslMode::Preferred,
+        ))
+        .unwrap();
+        assert!(pref_url.starts_with("http://"));
+    }
+}

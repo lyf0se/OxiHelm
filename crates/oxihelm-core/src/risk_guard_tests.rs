@@ -312,6 +312,25 @@ async fn test_readonly_connection_begin_tx_rejected_and_vault_lock_reclaims_sess
     let ro_res = core.db_begin_transaction(&ro_id, None).await;
     assert!(matches!(ro_res, Err(OxiError::RiskBlocked(_))));
     assert_eq!(oxihelm_db::multi_query::active_session_count(), 0);
+    // 只读连接上的 CTE DML / EXPLAIN ANALYZE 写操作不得被判为 L0 绕过拦截
+    for sql in [
+        "WITH c AS (SELECT 1) UPDATE items SET name = 'x' WHERE id = 1",
+        "EXPLAIN ANALYZE DELETE FROM items",
+    ] {
+        let res = core
+            .db_execute_query(DbQueryInput {
+                connection_id: ro_id.clone(),
+                database: None,
+                sql: sql.into(),
+                confirmed: true,
+                confirm_phrase: Some("只读库".into()),
+            })
+            .await;
+        assert!(
+            matches!(res, Err(OxiError::RiskBlocked(_))),
+            "只读连接必须拦截 CTE/EXPLAIN ANALYZE 写操作: {sql}"
+        );
+    }
 
     // 2) 可写连接开启事务 + 本地文件分析会话，锁库后两者都归零
     let rw_db = dir.join("rw.db");
@@ -373,6 +392,7 @@ async fn test_excel_export_5000_rows_not_truncated_and_bigint_exact() {
         .await
         .unwrap();
     assert_eq!(res.row_count, 5000);
+    assert!(!res.truncated);
     assert_eq!(res.file_path, xlsx.to_string_lossy().to_string());
 
     let size = std::fs::metadata(&xlsx).unwrap().len();
@@ -401,6 +421,26 @@ async fn test_excel_export_5000_rows_not_truncated_and_bigint_exact() {
         "9007199254740993 经 Excel 导出往返不得失真"
     );
 
+    // 超过 max_rows 上限时必须透传 truncated 标记与截断提示
+    let clipped_xlsx = dir.join("clipped.xlsx");
+    let clipped = core
+        .db_export_excel(oxihelm_types::DbExportExcelInput {
+            connection_id: conn_id.clone(),
+            database: None,
+            sql: Some("SELECT id, val FROM big ORDER BY id".to_string()),
+            table: None,
+            file_path: clipped_xlsx.to_string_lossy().to_string(),
+            max_rows: Some(3),
+        })
+        .await
+        .unwrap();
+    assert_eq!(clipped.row_count, 3);
+    assert!(clipped.truncated, "达到 max_rows 上限应标记 truncated");
+    assert!(clipped.message.contains("截断"), "{}", clipped.message);
+    let clipped_preview =
+        oxihelm_db::excel_io::preview_excel(&clipped_xlsx, 1024, 10, true).unwrap();
+    assert_eq!(clipped_preview.rows.len(), 3);
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -415,9 +455,25 @@ async fn test_tx_execute_returns_all_result_sets_and_dialect_guard_applies() {
 
     // 1) 事务内执行多条查询返回全部结果集（不再丢弃第 2+ 个）
     let tx = core.db_begin_transaction(&conn_id, None).await.unwrap();
+    // 事务会话与连接强绑定：传入其他连接 ID 必须被拒绝
+    let other_id = save_sqlite(&core, &dir.join("other.db"), "其他库", false);
+    let mismatch = core
+        .db_execute_in_transaction(DbTxExecuteInput {
+            tx_id: tx.tx_id.clone(),
+            connection_id: other_id,
+            sql: "SELECT 1".to_string(),
+            confirmed: false,
+            confirm_phrase: None,
+        })
+        .await;
+    assert!(
+        matches!(mismatch, Err(OxiError::Validation(_))),
+        "跨连接执行事务必须被拒绝"
+    );
     let res = core
         .db_execute_in_transaction(DbTxExecuteInput {
             tx_id: tx.tx_id.clone(),
+            connection_id: conn_id.clone(),
             sql: "SELECT 1 AS a; SELECT NULL AS n, '' AS e;".to_string(),
             confirmed: false,
             confirm_phrase: None,
@@ -447,6 +503,7 @@ async fn test_tx_execute_returns_all_result_sets_and_dialect_guard_applies() {
     let blocked_tx = core
         .db_execute_in_transaction(DbTxExecuteInput {
             tx_id: tx2.tx_id.clone(),
+            connection_id: conn_id.clone(),
             sql: "DROP\nTABLE t".to_string(),
             confirmed: false,
             confirm_phrase: None,

@@ -6,7 +6,7 @@ use calamine::{open_workbook_auto, Data, Reader};
 use oxihelm_types::{
     DbDataFileFormat, DbDataPreviewColumn, DbDataPreviewResult, OxiError, OxiResult,
 };
-use rust_xlsxwriter::Workbook;
+use rust_xlsxwriter::{Workbook, Worksheet};
 use serde_json::{Map as JsonMap, Number as JsonNumber, Value as JsonValue};
 
 /// 单次导入最多装载的数据行数（防止超大型表格撑爆内存）。
@@ -242,6 +242,140 @@ pub fn preview_excel(
     })
 }
 
+/// 写入单个单元格（大整数转文本保真，供批量导出与流式导出共用）。
+fn write_xlsx_cell(ws: &mut Worksheet, r: u32, c: u16, cell: &JsonValue) -> OxiResult<()> {
+    let res = match cell {
+        JsonValue::Null => Ok(()),
+        JsonValue::Number(n) => {
+            // 2^53 以上整数转字符串写入，严禁经 as_f64 丢精度
+            if let Some(i) = n.as_i64() {
+                if i.unsigned_abs() > MAX_SAFE_SPREADSHEET_INT {
+                    ws.write_string(r, c, i.to_string()).map(|_| ())
+                } else {
+                    ws.write_number(r, c, i as f64).map(|_| ())
+                }
+            } else if let Some(u) = n.as_u64() {
+                if u > MAX_SAFE_SPREADSHEET_INT {
+                    ws.write_string(r, c, u.to_string()).map(|_| ())
+                } else {
+                    ws.write_number(r, c, u as f64).map(|_| ())
+                }
+            } else if let Some(f) = n.as_f64() {
+                ws.write_number(r, c, f).map(|_| ())
+            } else {
+                ws.write_string(r, c, format!("{n}")).map(|_| ())
+            }
+        }
+        JsonValue::Bool(b) => ws.write_boolean(r, c, *b).map(|_| ()),
+        JsonValue::String(text) => ws.write_string(r, c, text.as_str()).map(|_| ()),
+        other => ws.write_string(r, c, format!("{other}")).map(|_| ()),
+    };
+    res.map_err(|e| OxiError::Execution(format!("写入 Excel 单元格失败: {e}")))
+}
+
+/// 流式导出 sink：按批次写入常量内存模式 `.xlsx`，不在内存累积全量结果集。
+pub struct XlsxExportSink {
+    workbook: Workbook,
+    sheet_name: String,
+    started: bool,
+    next_row: u32,
+    col_count: usize,
+}
+
+impl XlsxExportSink {
+    /// 创建流式导出 sink（工作表名自动按 Excel 限制净化）。
+    pub fn new(sheet_name: &str) -> Self {
+        let safe_sheet: String = sheet_name
+            .chars()
+            .filter(|c| !matches!(c, '[' | ']' | '*' | '?' | '/' | '\\' | ':'))
+            .take(31)
+            .collect();
+        let trimmed = safe_sheet.trim();
+        Self {
+            workbook: Workbook::new(),
+            sheet_name: if trimmed.is_empty() {
+                "Data".to_string()
+            } else {
+                trimmed.to_string()
+            },
+            started: false,
+            next_row: 0,
+            col_count: 0,
+        }
+    }
+
+    /// 落盘保存 `.xlsx` 文件（扩展名大小写不敏感）。
+    pub fn save(mut self, path: &Path) -> OxiResult<()> {
+        if !self.started {
+            return Err(OxiError::Validation("没有可导出的列，请先执行查询".into()));
+        }
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                OxiError::Execution(format!("创建导出目录失败（{}）: {e}", parent.display()))
+            })?;
+        }
+        let mut target: PathBuf = path.to_path_buf();
+        let has_xlsx_ext = target
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("xlsx"));
+        if !has_xlsx_ext {
+            target.set_extension("xlsx");
+        }
+        self.workbook.save(&target).map_err(|e| {
+            OxiError::Execution(format!("保存 Excel 文件失败（{}）: {e}", target.display()))
+        })?;
+        Ok(())
+    }
+}
+
+impl crate::query_export::ExportSink for XlsxExportSink {
+    fn on_columns(&mut self, columns: &[String]) -> OxiResult<()> {
+        if columns.is_empty() {
+            return Err(OxiError::Validation("没有可导出的列，请先执行查询".into()));
+        }
+        if self.started {
+            return Err(OxiError::Execution("导出列头重复回调".into()));
+        }
+        let sheet_name = self.sheet_name.clone();
+        let ws = self
+            .workbook
+            .add_worksheet_with_constant_memory()
+            .map_err(|e| OxiError::Execution(format!("创建 Excel 工作表失败: {e}")))?;
+        ws.set_name(&sheet_name)
+            .map_err(|e| OxiError::Execution(format!("设置 Excel 工作表名称失败: {e}")))?;
+        for (col_idx, name) in columns.iter().enumerate() {
+            ws.write_string(0, col_idx as u16, name.as_str())
+                .map_err(|e| OxiError::Execution(format!("写入 Excel 表头失败: {e}")))?;
+        }
+        self.col_count = columns.len();
+        self.next_row = 1;
+        self.started = true;
+        Ok(())
+    }
+
+    fn on_rows(&mut self, rows: &[Vec<JsonValue>]) -> OxiResult<()> {
+        if !self.started {
+            return Err(OxiError::Execution("尚未收到导出列头".into()));
+        }
+        let start_row = self.next_row;
+        let col_count = self.col_count;
+        let ws = self
+            .workbook
+            .worksheet_from_index(0)
+            .map_err(|e| OxiError::Execution(format!("获取 Excel 工作表失败: {e}")))?;
+        let mut r = start_row;
+        for row in rows {
+            for (c_idx, cell) in row.iter().enumerate().take(col_count) {
+                write_xlsx_cell(ws, r, c_idx as u16, cell)?;
+            }
+            r += 1;
+        }
+        self.next_row = r;
+        Ok(())
+    }
+}
+
 /// 将查询结果写入本地 `.xlsx` 文件，返回写入行数。
 pub fn write_query_result_xlsx(
     columns: &[String],
@@ -284,34 +418,7 @@ pub fn write_query_result_xlsx(
     for (r_idx, row) in rows.iter().enumerate() {
         let r = (r_idx + 1) as u32;
         for (c_idx, cell) in row.iter().enumerate().take(columns.len()) {
-            let c = c_idx as u16;
-            let res = match cell {
-                JsonValue::Null => Ok(()),
-                JsonValue::Number(n) => {
-                    // 2^53 以上整数转字符串写入，严禁经 as_f64 丢精度
-                    if let Some(i) = n.as_i64() {
-                        if i.unsigned_abs() > MAX_SAFE_SPREADSHEET_INT {
-                            ws.write_string(r, c, i.to_string()).map(|_| ())
-                        } else {
-                            ws.write_number(r, c, i as f64).map(|_| ())
-                        }
-                    } else if let Some(u) = n.as_u64() {
-                        if u > MAX_SAFE_SPREADSHEET_INT {
-                            ws.write_string(r, c, u.to_string()).map(|_| ())
-                        } else {
-                            ws.write_number(r, c, u as f64).map(|_| ())
-                        }
-                    } else if let Some(f) = n.as_f64() {
-                        ws.write_number(r, c, f).map(|_| ())
-                    } else {
-                        ws.write_string(r, c, format!("{n}")).map(|_| ())
-                    }
-                }
-                JsonValue::Bool(b) => ws.write_boolean(r, c, *b).map(|_| ()),
-                JsonValue::String(text) => ws.write_string(r, c, text.as_str()).map(|_| ()),
-                other => ws.write_string(r, c, format!("{other}")).map(|_| ()),
-            };
-            res.map_err(|e| OxiError::Execution(format!("写入 Excel 单元格失败: {e}")))?;
+            write_xlsx_cell(ws, r, c_idx as u16, cell)?;
         }
     }
     let mut target: PathBuf = path.to_path_buf();

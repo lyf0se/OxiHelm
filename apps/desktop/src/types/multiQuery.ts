@@ -26,6 +26,8 @@ export interface DbTxSessionInfo {
 
 export interface DbTxExecuteInput {
   txId: string;
+  /** 事务会话所属连接 ID（必须透传当前连接，服务端校验绑定关系）。 */
+  connectionId: string;
   sql: string;
   confirmed: boolean;
   confirmPhrase?: string | null;

@@ -44,7 +44,7 @@ export function getSslPemCapabilities(kind: ConnectionKind): SslPemCapabilities 
 export function sslPemCapabilityNotice(kind: ConnectionKind): string | null {
   const caps = getSslPemCapabilities(kind);
   if (!caps.caPem && !caps.clientCertPem) {
-    return "当前引擎暂不支持自定义 CA 与客户端证书 PEM，连接将仅使用系统信任证书（不会读取下方 PEM 输入）。";
+    return "当前引擎暂不支持自定义 PEM 证书（自定义 CA 与客户端证书均不会生效），将沿用所选 SSL 模式的引擎默认证书校验策略。";
   }
   if (caps.caPem && !caps.clientCertPem) {
     return "当前引擎仅支持自定义 CA 证书，不支持客户端证书/私钥（mTLS）。";

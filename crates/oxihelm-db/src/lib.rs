@@ -12,6 +12,7 @@ pub mod multi_query;
 #[cfg(test)]
 mod multi_query_tests;
 pub mod mysql;
+pub(crate) mod mysql_import;
 pub mod oracle_driver;
 pub mod oracle_meta;
 pub mod pg_tls;
@@ -21,6 +22,8 @@ mod pool_tests;
 pub mod postgres;
 pub mod query_cancel;
 pub mod query_export;
+#[cfg(test)]
+mod query_export_tests;
 pub mod redis_driver;
 pub mod session_cleanup;
 pub mod sql_dump;

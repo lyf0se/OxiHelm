@@ -58,13 +58,57 @@ fn tokenize_redis_line(line: &str) -> Vec<String> {
     tokens
 }
 
+/// 与 `redis_driver::split_redis_commands` 一致：引号外丢弃 `\r` 并按 `\n` 切分，
+/// 避免 `EV\rAL` 在预检阶段被拆成无关命令、执行阶段移除 `\r` 后拼回 `EVAL` 的绕过。
+fn split_commands_for_risk(raw: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut in_quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in raw.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            continue;
+        }
+        match in_quote {
+            Some(q) => {
+                current.push(ch);
+                if ch == '\\' {
+                    escaped = true;
+                } else if ch == q {
+                    in_quote = None;
+                }
+            }
+            None => {
+                if ch == '\n' {
+                    lines.push(std::mem::take(&mut current));
+                } else if ch == '\r' {
+                    continue;
+                } else {
+                    if ch == '\'' || ch == '"' {
+                        in_quote = Some(ch);
+                    } else if ch == '\\' {
+                        escaped = true;
+                    }
+                    current.push(ch);
+                }
+            }
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
+        .into_iter()
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with("//"))
+        .collect()
+}
+
 /// 评估单条或多条 Redis 命令风险。
 pub(crate) fn assess_redis(cmd: &str, env: EnvironmentTag, target_name: &str) -> RiskAssessment {
-    let lines: Vec<&str> = cmd
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with("//"))
-        .collect();
+    let lines = split_commands_for_risk(cmd);
 
     if lines.is_empty() {
         return finalize_assessment(RiskLevel::L0ReadOnly, env, target_name, vec![], vec![]);
@@ -140,7 +184,7 @@ pub(crate) fn assess_redis(cmd: &str, env: EnvironmentTag, target_name: &str) ->
         ));
     }
 
-    for line in lines {
+    for line in &lines {
         let tokens = tokenize_redis_line(line);
         let op = tokens.first().map(|s| s.to_uppercase()).unwrap_or_default();
         let subop = tokens.get(1).map(|s| s.to_uppercase()).unwrap_or_default();
@@ -345,6 +389,25 @@ mod tests {
             EnvironmentTag::Dev,
         ));
         assert_eq!(quoted.level, RiskLevel::L2Destructive);
+    }
+
+    #[test]
+    fn test_redis_cr_injection_matches_execution_semantics() {
+        // 执行层 split_redis_commands 会移除引号外 \r，风控预检必须按同样语义归一化
+        for cmd in [
+            "EV\rAL return 1 0",
+            "EV\rALSHA abc 0",
+            "MOD\rULE LOAD /tmp/evil.so",
+            "FL\rUSHALL",
+            "PING\nEV\rAL return 1 0",
+        ] {
+            let r = assess_command_risk(&redis_req(cmd, EnvironmentTag::Dev));
+            assert_eq!(
+                r.level,
+                RiskLevel::L2Destructive,
+                "回车注入应命中 L2: {cmd:?}"
+            );
+        }
     }
 
     #[test]

@@ -132,6 +132,7 @@ describe("P0-3 MultiResultAndTxPanel 风控上下文透传与多结果集", () =
     await waitFor(() => {
       expect(oxiBridge.dbExecuteInTransaction).toHaveBeenCalledWith({
         txId: "tx_1",
+        connectionId: "conn-dev",
         sql: "SELECT name FROM users; SELECT 2 AS total;",
         confirmed: false,
         confirmPhrase: null,
@@ -144,5 +145,61 @@ describe("P0-3 MultiResultAndTxPanel 风控上下文透传与多结果集", () =
     fireEvent.click(tab2);
     const table = screen.getByRole("table");
     expect(within(table).getByText("2")).toBeInTheDocument();
+  });
+
+  it("事务会话绑定连接：切换连接卸载面板时自动回滚，不在新连接上下文复用旧事务", async () => {
+    vi.mocked(oxiBridge.assessCommandRisk).mockResolvedValue(l0Assessment);
+    vi.mocked(oxiBridge.dbBeginTransaction).mockResolvedValue({
+      txId: "tx_A",
+      connectionId: "conn-A",
+      database: null,
+    });
+    vi.mocked(oxiBridge.dbRollbackTransaction).mockResolvedValue({
+      txId: "tx_A",
+      action: "rollback",
+      message: "事务 tx_A 已回滚",
+    });
+
+    const viewA = render(
+      <MultiResultAndTxPanel
+        connectionId="conn-A"
+        defaultSql="SELECT 1"
+        connectionEnv="dev"
+        connectionName="dev_a"
+        connectionKind="sqlite"
+      />,
+    );
+    fireEvent.click(screen.getByText("原生多结果集 / 手动事务"));
+    fireEvent.click(screen.getByRole("button", { name: "开启事务 BEGIN" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "在事务中执行" })).toBeInTheDocument();
+    });
+
+    // 模拟切换到连接 B：按 connectionId 作为 key 重挂载，旧面板卸载触发自动回滚
+    viewA.unmount();
+    await waitFor(() => {
+      expect(oxiBridge.dbRollbackTransaction).toHaveBeenCalledWith("tx_A");
+    });
+    expect(oxiBridge.dbExecuteInTransaction).not.toHaveBeenCalled();
+
+    // 连接 B 的新面板不再持有 A 的事务，只能重新 BEGIN
+    vi.mocked(oxiBridge.dbBeginTransaction).mockResolvedValue({
+      txId: "tx_B",
+      connectionId: "conn-B",
+      database: null,
+    });
+    render(
+      <MultiResultAndTxPanel
+        key="conn-B"
+        connectionId="conn-B"
+        defaultSql="SELECT 2"
+        connectionEnv="dev"
+        connectionName="dev_b"
+        connectionKind="sqlite"
+      />,
+    );
+    fireEvent.click(screen.getByText("原生多结果集 / 手动事务"));
+    expect(screen.getByRole("button", { name: "开启事务 BEGIN" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "在事务中执行" })).not.toBeInTheDocument();
   });
 });

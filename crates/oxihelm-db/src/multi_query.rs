@@ -218,6 +218,8 @@ struct ActiveTxSession {
 static TX_SESSIONS: OnceLock<Mutex<HashMap<String, Arc<ActiveTxSession>>>> = OnceLock::new();
 static TX_SEQ: AtomicU64 = AtomicU64::new(1);
 static TX_REAPER_STARTED: OnceLock<()> = OnceLock::new();
+#[cfg(test)]
+pub(crate) static SESSION_TEST_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn sessions_map() -> &'static Mutex<HashMap<String, Arc<ActiveTxSession>>> {
     TX_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))

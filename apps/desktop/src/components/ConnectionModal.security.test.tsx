@@ -101,7 +101,7 @@ describe("P0-6 SSL PEM 驱动能力清单：不支持引擎不展示静默忽略
     expect(screen.queryByLabelText("CA 证书")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("客户端证书")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("客户端私钥")).not.toBeInTheDocument();
-    expect(screen.getByRole("note")).toHaveTextContent("当前引擎暂不支持自定义 CA 与客户端证书 PEM");
+    expect(screen.getByRole("note")).toHaveTextContent("当前引擎暂不支持自定义 PEM 证书");
 
     fireEvent.click(screen.getByRole("button", { name: "加密保存连接" }));
     await waitFor(() => {

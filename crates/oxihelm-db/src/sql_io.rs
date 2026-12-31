@@ -23,7 +23,6 @@ use oxihelm_types::{
 pub use crate::sql_dump::dump_sql_file;
 
 use crate::execute_sql;
-
 /// 导入执行统计。
 #[derive(Default)]
 struct ImportStats {
@@ -32,7 +31,6 @@ struct ImportStats {
     total_affected_rows: u64,
     errors: Vec<String>,
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SplitState {
     Normal,
@@ -43,7 +41,6 @@ enum SplitState {
     BlockComment,
     DollarQuote(String),
 }
-
 /// 常数内存流式 SQL 语句切分器（兼容 MySQL `DELIMITER` 与 PostgreSQL `$$`）。
 pub struct SqlStreamSplitter {
     delimiter: String,
@@ -68,7 +65,6 @@ impl SqlStreamSplitter {
             stmt_start_line: 1,
         }
     }
-
     /// 推入一行文本，返回本行内完整闭合的 SQL 语句列表。
     pub fn push_line(&mut self, raw_line: &str) -> Vec<String> {
         self.push_line_numbered(raw_line, 0)
@@ -76,7 +72,6 @@ impl SqlStreamSplitter {
             .map(|(_, stmt)| stmt)
             .collect()
     }
-
     /// 推入一行文本并返回 `(起始行号, 语句)` 列表（起始行号用于导入失败精确定位）。
     pub fn push_line_numbered(&mut self, raw_line: &str, line_no: usize) -> Vec<(usize, String)> {
         let mut line = raw_line;
@@ -254,12 +249,10 @@ impl SqlStreamSplitter {
         self.at_line_start = true;
         out
     }
-
     /// 结束输入流并冲刷剩余未带结尾分隔符的尾语句。
     pub fn finish(self) -> Option<String> {
         self.finish_numbered().map(|(_, stmt)| stmt)
     }
-
     /// 结束输入流并返回 `(起始行号, 尾语句)`。
     pub fn finish_numbered(mut self) -> Option<(usize, String)> {
         let rem = self.buf.trim().to_string();
@@ -290,7 +283,6 @@ fn parse_dollar_tag(s: &str) -> Option<String> {
     }
     None
 }
-
 /// 在事务会话或普通连接上执行单条导入语句，返回 `(是否成功, 影响行数, 错误信息)`。
 #[allow(clippy::too_many_arguments)]
 async fn run_one_statement(
@@ -350,7 +342,6 @@ async fn run_one_statement(
         }
     }
 }
-
 /// 流式切分并导入 `.sql` 脚本文件（单事务保护 + 行号定位 + 遇错继续/中止 + 实时进度取消）。
 pub async fn import_sql_file<F>(
     conn_info: &ConnectionSummary,
@@ -369,6 +360,20 @@ where
             "SQL 文件不存在：{}",
             file_path.display()
         )));
+    }
+    if matches!(
+        conn_info.kind,
+        ConnectionKind::Mysql | ConnectionKind::Mariadb
+    ) {
+        return crate::mysql_import::import_mysql_sql_file(
+            conn_info,
+            secret,
+            input,
+            task_id,
+            cancel_flag,
+            on_progress,
+        )
+        .await;
     }
     let total_bytes = fs::metadata(file_path).map(|m| m.len()).unwrap_or(0);
     let file = File::open(file_path)
@@ -552,14 +557,12 @@ where
         ),
     })
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::Utc;
     use oxihelm_types::EnvironmentTag;
     use std::path::PathBuf;
-
     #[test]
     fn test_sql_stream_splitter_handles_delimiter_comments_and_dollar_quotes() {
         // MySQL DELIMITER 与转义引号
@@ -589,7 +592,6 @@ mod tests {
         assert_eq!(pg_out.len(), 2);
         assert!(pg_out[0].contains("PERFORM 1; PERFORM 2;"));
     }
-
     #[test]
     fn test_splitter_reports_statement_line_numbers() {
         let mut s = SqlStreamSplitter::new(false);
@@ -630,9 +632,9 @@ mod tests {
             updated_at: Utc::now(),
         }
     }
-
     #[tokio::test]
     async fn test_sqlite_dump_and_import_roundtrip() {
+        let _serial = crate::multi_query::SESSION_TEST_SERIAL.lock().await;
         let base = std::env::temp_dir().join(format!(
             "oxihelm_sql_io_{}_{}",
             std::process::id(),
@@ -718,9 +720,9 @@ mod tests {
         let _ = fs::remove_file(dst_db);
         let _ = fs::remove_file(dump_file);
     }
-
     #[tokio::test]
     async fn test_import_sql_is_transactional_with_line_number_errors() {
+        let _serial = crate::multi_query::SESSION_TEST_SERIAL.lock().await;
         let base = std::env::temp_dir().join(format!(
             "oxihelm_sql_import_tx_{}_{}",
             std::process::id(),

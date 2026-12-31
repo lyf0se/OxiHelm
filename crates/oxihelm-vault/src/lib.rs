@@ -26,10 +26,10 @@ use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+mod tls_key;
 /// 保险库主密码校验魔术字（经主密钥加密后存入元数据表，不存密码原文）。
 const VAULT_VERIFIER_MAGIC: &[u8] = b"OXIHELM_VAULT_VERIFIER_V1";
 const VERIFIER_AAD: &[u8] = b"oxihelm:vault:verifier:v1";
-
 /// E2EE 加密备份文件格式标识、版本与 AAD。
 const VAULT_BACKUP_FORMAT: &str = "oxihelm-vault-backup";
 const VAULT_BACKUP_VERSION: u32 = 1;
@@ -37,11 +37,10 @@ const VAULT_BACKUP_AAD: &[u8] = b"oxihelm:vault:backup:v1";
 const BACKUP_KDF_MEMORY_KIB: u32 = 32 * 1024;
 const BACKUP_KDF_ITERATIONS: u32 = 2;
 const BACKUP_KDF_PARALLELISM: u32 = 1;
-
 /// 内存中受保护的 256-bit 主密钥，释放时自动擦除内存。
 #[derive(Zeroize, ZeroizeOnDrop)]
 struct MasterKey([u8; 32]);
-
+type UpdateConnectionRow = (String, Option<String>, Option<String>, Option<String>);
 /// 本地加密配置与凭证保险库。
 pub struct VaultStore {
     data_dir: PathBuf,
@@ -195,7 +194,6 @@ impl VaultStore {
             master_key: None,
         })
     }
-
     /// 返回当前保险库运行状态（不含任何密钥材料）。
     pub fn status(&self) -> OxiResult<VaultStatus> {
         let initialized = self.is_initialized()?;
@@ -214,7 +212,6 @@ impl VaultStore {
             connection_count,
         })
     }
-
     /// 检查是否已初始化主密码。
     pub fn is_initialized(&self) -> OxiResult<bool> {
         let exists: Option<i64> = self
@@ -226,7 +223,6 @@ impl VaultStore {
             .map_err(|e| OxiError::Storage(format!("查询保险库元数据失败: {e}")))?;
         Ok(exists.is_some())
     }
-
     /// 首次初始化主密码，并立即进入已解锁状态。
     pub fn initialize(&mut self, master_password: &str) -> OxiResult<VaultStatus> {
         if master_password.chars().count() < 6 {
@@ -256,7 +252,6 @@ impl VaultStore {
         self.master_key = Some(key);
         self.status()
     }
-
     /// 使用主密码解锁保险库。
     pub fn unlock(&mut self, master_password: &str) -> OxiResult<VaultStatus> {
         let meta: Option<(String, String, String)> = self
@@ -285,15 +280,14 @@ impl VaultStore {
         }
 
         self.master_key = Some(key);
+        tls_key::migrate_after_unlock(self)?;
         self.status()
     }
-
     /// 锁定保险库：立即丢弃并擦除内存中的主密钥。
     pub fn lock(&mut self) -> OxiResult<VaultStatus> {
         self.master_key = None;
         self.status()
     }
-
     /// 列出所有连接摘要（不返回任何明文敏感凭证）。
     pub fn list_connections(&self) -> OxiResult<Vec<ConnectionSummary>> {
         self.ensure_unlocked()?;
@@ -318,7 +312,8 @@ impl VaultStore {
                 let read_only = row.get::<_, i64>(12)? != 0;
                 let ssl_ca_pem: Option<String> = row.get(13)?;
                 let ssl_cert_pem: Option<String> = row.get(14)?;
-                let ssl_key_pem: Option<String> = row.get(15)?;
+                // 连接列表绝不返回 mTLS 私钥（即使库内为密文也不解密）
+                let _stored_ssl_key: Option<String> = row.get(15)?;
                 let secret_ct: Option<String> = row.get(16)?;
                 let created_str: String = row.get(17)?;
                 let updated_str: String = row.get(18)?;
@@ -339,7 +334,7 @@ impl VaultStore {
                     read_only,
                     ssl_ca_pem,
                     ssl_cert_pem,
-                    ssl_key_pem,
+                    _stored_ssl_key,
                     secret_ct.is_some(),
                     created_str,
                     updated_str,
@@ -365,7 +360,7 @@ impl VaultStore {
                 read_only,
                 ssl_ca_pem,
                 ssl_cert_pem,
-                ssl_key_pem,
+                _stored_ssl_key,
                 has_secret,
                 created_str,
                 updated_str,
@@ -401,7 +396,7 @@ impl VaultStore {
                 read_only,
                 ssl_ca_pem,
                 ssl_cert_pem,
-                ssl_key_pem,
+                ssl_key_pem: None,
                 has_secret,
                 created_at,
                 updated_at,
@@ -410,7 +405,6 @@ impl VaultStore {
 
         Ok(list)
     }
-
     /// 按 ID 读取单条连接摘要（不解密敏感凭证，供风控守卫快速判定只读开关）。
     pub fn get_connection_summary(&self, connection_id: &str) -> OxiResult<ConnectionSummary> {
         self.list_connections()?
@@ -418,7 +412,6 @@ impl VaultStore {
             .find(|c| c.id == connection_id)
             .ok_or_else(|| OxiError::NotFound(format!("连接 {connection_id}")))
     }
-
     /// 新建或更新一条连接配置；敏感凭证经 AES-256-GCM 加密后持久化。
     pub fn save_connection(&self, input: SaveConnectionInput) -> OxiResult<ConnectionSummary> {
         let key = self.require_master_key()?;
@@ -447,23 +440,28 @@ impl VaultStore {
         let read_only_int = i64::from(input.read_only);
         let ssl_ca_pem = normalize_optional_pem(input.ssl_ca_pem.as_deref());
         let ssl_cert_pem = normalize_optional_pem(input.ssl_cert_pem.as_deref());
-        let ssl_key_pem = normalize_optional_pem(input.ssl_key_pem.as_deref());
 
         if let Some(existing_id) = input.id.filter(|s| !s.trim().is_empty()) {
             // 读取旧记录以保留创建时间和未修改的密文
-            let existing: Option<(String, Option<String>, Option<String>)> = self
+            let existing: Option<UpdateConnectionRow> = self
                 .conn
                 .query_row(
-                    "SELECT created_at, secret_nonce_b64, secret_ct_b64 FROM connections WHERE id = ?1",
+                    "SELECT created_at, secret_nonce_b64, secret_ct_b64, ssl_key_pem FROM connections WHERE id = ?1",
                     params![existing_id],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 )
                 .optional()
                 .map_err(|e| OxiError::Storage(format!("查询待更新连接失败: {e}")))?;
 
-            let Some((created_str, old_nonce, old_ct)) = existing else {
+            let Some((created_str, old_nonce, old_ct, old_ssl_key)) = existing else {
                 return Err(OxiError::NotFound(format!("连接 {existing_id}")));
             };
+            let ssl_key_pem = tls_key::encrypt_ssl_key_for_save(
+                key,
+                &existing_id,
+                input.ssl_key_pem.as_deref(),
+                old_ssl_key.as_deref(),
+            )?;
 
             let (secret_nonce, secret_ct) = match input.secret_payload {
                 Some(ref raw) if !raw.is_empty() => {
@@ -528,13 +526,19 @@ impl VaultStore {
                 read_only: input.read_only,
                 ssl_ca_pem: ssl_ca_pem.clone(),
                 ssl_cert_pem: ssl_cert_pem.clone(),
-                ssl_key_pem,
+                ssl_key_pem: None,
                 has_secret: secret_ct.is_some(),
                 created_at,
                 updated_at: now,
             })
         } else {
             let new_id = Uuid::new_v4().to_string();
+            let ssl_key_pem = tls_key::encrypt_ssl_key_for_save(
+                key,
+                &new_id,
+                input.ssl_key_pem.as_deref(),
+                None,
+            )?;
             let (secret_nonce, secret_ct) = match input.secret_payload {
                 Some(ref raw) if !raw.is_empty() => {
                     let aad = connection_aad(&new_id);
@@ -594,14 +598,13 @@ impl VaultStore {
                 read_only: input.read_only,
                 ssl_ca_pem,
                 ssl_cert_pem,
-                ssl_key_pem,
+                ssl_key_pem: None,
                 has_secret: secret_ct.is_some(),
                 created_at: now,
                 updated_at: now,
             })
         }
     }
-
     /// 读取并解密指定连接的敏感凭证（仅供内部驱动建连使用，切勿直接暴露到前端日志）。
     pub fn read_connection_secret(&self, connection_id: &str) -> OxiResult<Option<String>> {
         let key = self.require_master_key()?;
@@ -631,7 +634,6 @@ impl VaultStore {
             _ => Ok(None),
         }
     }
-
     /// 读取指定连接的公开摘要与已解密敏感凭证（仅供内核驱动建连使用，严禁直接返回前端）。
     pub fn get_connection_with_secret(
         &self,
@@ -715,6 +717,7 @@ impl VaultStore {
             .unwrap_or_else(|_| Utc::now());
 
         let has_secret = ct_opt.is_some();
+        let ssl_key_pem = tls_key::decrypt_stored_ssl_key(key, &id, ssl_key_pem.as_deref())?;
         let secret = match (nonce_opt, ct_opt) {
             (Some(nonce_b64), Some(ct_b64)) => {
                 let aad = connection_aad(&id);
@@ -751,7 +754,6 @@ impl VaultStore {
         };
         Ok((summary, secret))
     }
-
     /// 列出所有已保存且已解密的 HTTP API 请求（敏感请求头与请求体存储在密文中）。
     pub fn list_http_requests(&self) -> OxiResult<Vec<SavedHttpRequest>> {
         let key = self.require_master_key()?;
@@ -805,7 +807,6 @@ impl VaultStore {
         }
         Ok(list)
     }
-
     /// 新建或更新一条 HTTP API 请求（请求头与请求体经 AES-256-GCM 加密落盘）。
     pub fn save_http_request(&self, input: SaveHttpRequestInput) -> OxiResult<SavedHttpRequest> {
         let key = self.require_master_key()?;
@@ -867,7 +868,6 @@ impl VaultStore {
             updated_at: now,
         })
     }
-
     /// 删除指定已保存的 HTTP API 请求。
     pub fn delete_http_request(&self, id: &str) -> OxiResult<()> {
         self.ensure_unlocked()?;
@@ -880,7 +880,6 @@ impl VaultStore {
         }
         Ok(())
     }
-
     /// 删除指定连接及其加密凭证。
     pub fn delete_connection(&self, connection_id: &str) -> OxiResult<()> {
         self.ensure_unlocked()?;
@@ -896,13 +895,11 @@ impl VaultStore {
         }
         Ok(())
     }
-
     /// 读取 BYOK AI 服务商配置脱敏视图（未配置时返回 DeepSeek 默认模板，绝不返回明文 Key）。
     pub fn get_ai_config_view(&self) -> OxiResult<AiConfigView> {
         let (view, _) = self.get_ai_config_with_secret()?;
         Ok(view)
     }
-
     /// 读取 BYOK AI 服务商配置及解密后的 API Key（仅供内核调用大模型使用）。
     pub fn get_ai_config_with_secret(&self) -> OxiResult<(AiConfigView, Option<String>)> {
         let key = self.require_master_key()?;
@@ -976,7 +973,6 @@ impl VaultStore {
             api_key,
         ))
     }
-
     /// 保存 BYOK AI 服务商配置；API Key 使用 AES-256-GCM 加密持久化。
     pub fn save_ai_config(&self, input: SaveAiConfigInput) -> OxiResult<AiConfigView> {
         let key = self.require_master_key()?;
@@ -1044,7 +1040,6 @@ impl VaultStore {
     // -----------------------------------------------------------------------
     // 2FA TOTP 账号与密钥零知识加密存储（Phase 2.1）
     // -----------------------------------------------------------------------
-
     /// 列出已保存的 2FA 账号脱敏视图（不包含密钥明文）。
     pub fn list_totp_entries(&self) -> OxiResult<Vec<TotpAccountView>> {
         self.ensure_unlocked()?;
@@ -1080,7 +1075,6 @@ impl VaultStore {
         }
         Ok(list)
     }
-
     /// 内部读取全部 2FA 账号及已解密的 Base32 密钥，仅用于内核实时计算动态口令。
     pub fn list_totp_entries_with_secret(&self) -> OxiResult<Vec<(TotpAccountView, String)>> {
         let key = self.require_master_key()?;
@@ -1121,7 +1115,6 @@ impl VaultStore {
         }
         Ok(list)
     }
-
     /// 新增或更新 2FA 账号（密钥使用 AES-256-GCM 绑定账号 ID AAD 加密落盘）。
     pub fn save_totp_entry(&self, input: SaveTotpInput) -> OxiResult<TotpAccountView> {
         let key = self.require_master_key()?;
@@ -1224,7 +1217,6 @@ impl VaultStore {
             created_at,
         })
     }
-
     /// 删除指定 2FA 账号。
     pub fn delete_totp_entry(&self, id: &str) -> OxiResult<()> {
         self.ensure_unlocked()?;
@@ -1237,7 +1229,6 @@ impl VaultStore {
     // -----------------------------------------------------------------------
     // E2EE 加密保险库导出与事务性恢复（.oxhvault，Phase 3.3）
     // -----------------------------------------------------------------------
-
     /// 使用独立备份口令导出完整 `.oxhvault` 端到端加密信封（外层零敏感明文）。
     pub fn export_encrypted_bundle(&self, backup_password: &str) -> OxiResult<VaultExportResult> {
         let key = self.require_master_key()?;
@@ -1417,7 +1408,6 @@ impl VaultStore {
             has_ai_config: payload.ai_config.is_some(),
         })
     }
-
     /// 校验并事务性导入 `.oxhvault` 加密备份（使用目标保险库主密钥重新加密，绝不覆盖 `vault_meta`）。
     pub fn import_encrypted_bundle(
         &mut self,
@@ -1563,7 +1553,12 @@ impl VaultStore {
                     i64::from(c.read_only),
                     normalize_optional_pem(c.ssl_ca_pem.as_deref()),
                     normalize_optional_pem(c.ssl_cert_pem.as_deref()),
-                    normalize_optional_pem(c.ssl_key_pem.as_deref()),
+                    tls_key::encrypt_ssl_key_for_save(
+                        &target_key,
+                        &c.id,
+                        c.ssl_key_pem.as_deref(),
+                        None,
+                    )?,
                     secret_nonce,
                     secret_ct,
                     c.created_at.to_rfc3339(),
@@ -1696,7 +1691,6 @@ impl VaultStore {
     // -----------------------------------------------------------------------
     // 主密码原子事务轮换与本地脱敏审计日志（Phase 3.4）
     // -----------------------------------------------------------------------
-
     /// 原子轮换保险库主密码：验证旧密码后用新随机盐派生新主密钥，在单个事务内重加密全部密文表。
     pub fn change_master_password(
         &mut self,
@@ -1864,10 +1858,13 @@ impl VaultStore {
             }
         }
 
+        let re_tls_keys = tls_key::prepare_reencrypt_tls_keys(&self.conn, &current_key, &new_key)?;
+
         let tx = self
             .conn
             .transaction()
             .map_err(|e| OxiError::Storage(format!("开启主密码轮换事务失败: {e}")))?;
+        tls_key::apply_reencrypt_tls_keys(&tx, re_tls_keys)?;
 
         tx.execute(
             "UPDATE vault_meta SET salt_b64 = ?1, verifier_nonce_b64 = ?2, verifier_ct_b64 = ?3 WHERE id = 1",
@@ -1911,7 +1908,6 @@ impl VaultStore {
         self.master_key = Some(new_key);
         self.status()
     }
-
     /// 追加一条已脱敏的本地安全审计日志，并自动裁剪仅保留最新 500 条。
     pub fn append_audit_log(
         &self,
@@ -1952,7 +1948,6 @@ impl VaultStore {
 
         Ok(())
     }
-
     /// 读取最新安全审计日志（强制解锁态，防止锁屏后泄露操作历史）。
     pub fn list_audit_logs(&self, limit: usize) -> OxiResult<Vec<AuditLogEntry>> {
         self.ensure_unlocked()?;
@@ -2054,13 +2049,11 @@ struct RawAiSettingsRow {
     nonce_opt: Option<String>,
     ct_opt: Option<String>,
 }
-
 #[derive(serde::Serialize, serde::Deserialize)]
 struct HttpRequestSecretPayload {
     headers: Vec<HttpHeader>,
     body: Option<String>,
 }
-
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct VaultBackupKdf {
@@ -2070,7 +2063,6 @@ struct VaultBackupKdf {
     parallelism: u32,
     salt_b64: String,
 }
-
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct VaultBackupEnvelope {
@@ -2083,7 +2075,6 @@ struct VaultBackupEnvelope {
     nonce_b64: String,
     ciphertext_b64: String,
 }
-
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BackupConnectionRecord {
@@ -2113,7 +2104,6 @@ struct BackupConnectionRecord {
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
-
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BackupAiConfigRecord {
@@ -2124,7 +2114,6 @@ struct BackupAiConfigRecord {
     api_key: Option<String>,
     updated_at: DateTime<Utc>,
 }
-
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BackupTotpRecord {
@@ -2137,7 +2126,6 @@ struct BackupTotpRecord {
     secret_base32: String,
     created_at: DateTime<Utc>,
 }
-
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct VaultBackupPayload {
@@ -2202,7 +2190,6 @@ fn mask_api_key(key: &str) -> String {
     let tail: String = chars[chars.len() - 4..].iter().collect();
     format!("{head}***{tail}")
 }
-
 /// 清洗审计日志文本：折叠换行制表、脱敏常见敏感片段并按字符安全截断至最多 200 字。
 fn sanitize_audit_preview(raw: &str) -> String {
     let collapsed = raw.replace(['\r', '\n', '\t'], " ");
@@ -2262,14 +2249,12 @@ fn parse_opt_ssl_mode(raw: Option<&str>) -> Option<DbSslMode> {
         .filter(|s| !s.is_empty())
         .and_then(|s| serde_json::from_str::<DbSslMode>(&format!("\"{s}\"")).ok())
 }
-
 /// 规范化可选 PEM 文本：纯空白视作未配置，其余保留原始内容以便驱动解析。
 fn normalize_optional_pem(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
 }
-
 /// 使用 Argon2id 从主密码与盐值派生 256-bit 密钥。
 fn derive_master_key(password: &str, salt: &[u8]) -> OxiResult<MasterKey> {
     // 兼顾本地解锁体验与抗暴力破解强度：32 MiB 内存、2 轮迭代、1 并发

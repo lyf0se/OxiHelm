@@ -5,6 +5,7 @@
 
 pub mod client;
 pub mod redis_risk;
+pub(crate) mod sql_lex;
 pub mod sql_risk;
 #[cfg(test)]
 mod sql_risk_tests;

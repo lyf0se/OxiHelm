@@ -124,22 +124,62 @@ fn format_text_literal(kind: ConnectionKind, text: &str) -> String {
     }
 }
 
-/// 按方言分派分页查询 SQL（MSSQL / Oracle 使用 `OFFSET … FETCH`，其余 `LIMIT/OFFSET`）。
+/// 构造稳定排序子句：优先主键列；无主键时按全部列排序，确保 OFFSET 分页不重复/漏行。
+pub fn build_order_by(
+    kind: ConnectionKind,
+    pk_columns: &[String],
+    all_columns: &[String],
+) -> String {
+    let chosen: &[String] = if !pk_columns.is_empty() {
+        pk_columns
+    } else {
+        all_columns
+    };
+    if chosen.is_empty() {
+        return "1".to_string();
+    }
+    chosen
+        .iter()
+        .map(|c| quote_ident(kind, c))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// 按方言分派分页查询 SQL（全方言统一带稳定 `ORDER BY`；MSSQL / Oracle 使用 `OFFSET … FETCH`）。
 pub fn build_page_select(
     kind: ConnectionKind,
     quoted_table: &str,
+    order_by: &str,
     offset: usize,
     page_size: usize,
 ) -> String {
+    let order = if order_by.trim().is_empty() {
+        "1"
+    } else {
+        order_by.trim()
+    };
     match kind {
         ConnectionKind::Sqlserver => format!(
-            "SELECT * FROM {quoted_table} ORDER BY (SELECT NULL) OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY"
+            "SELECT * FROM {quoted_table} ORDER BY {order} OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY"
         ),
         ConnectionKind::Oracle => format!(
-            "SELECT * FROM {quoted_table} OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY"
+            "SELECT * FROM {quoted_table} ORDER BY {order} OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY"
         ),
-        _ => format!("SELECT * FROM {quoted_table} LIMIT {page_size} OFFSET {offset}"),
+        _ => format!(
+            "SELECT * FROM {quoted_table} ORDER BY {order} LIMIT {page_size} OFFSET {offset}"
+        ),
     }
+}
+
+/// 判断 SQL Server 表是否包含 IDENTITY 列（导出数据时必须包裹 `SET IDENTITY_INSERT ON/OFF`）。
+pub fn table_uses_identity_insert(
+    kind: ConnectionKind,
+    columns: &[oxihelm_types::DbColumnMeta],
+) -> bool {
+    kind == ConnectionKind::Sqlserver
+        && columns
+            .iter()
+            .any(|c| c.extra.as_deref() == Some("IDENTITY"))
 }
 
 /// 导出快照事务开启语句（MySQL / PostgreSQL 启用只读一致性快照，其余返回 None）。
@@ -280,9 +320,15 @@ where
                     .map_err(|e| OxiError::Execution(format!("写入 DROP 语句失败: {e}")))?;
             }
 
+            // 结构信息同时用于 DDL、稳定排序键与 SQL Server IDENTITY_INSERT 判定
+            let structure = fetch_table_structure(conn_info, secret, db_opt, tbl).await?;
             if input.include_schema {
-                let st = fetch_table_structure(conn_info, secret, db_opt, tbl).await?;
-                if let Some(ddl) = st.ddl.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(ddl) = structure
+                    .ddl
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     if ddl.ends_with(';') {
                         writeln!(writer, "{ddl}\n")
                     } else {
@@ -291,15 +337,35 @@ where
                     .map_err(|e| OxiError::Execution(format!("写入 DDL 失败: {e}")))?;
                 }
             }
+            let pk_columns: Vec<String> = structure
+                .columns
+                .iter()
+                .filter(|c| c.is_primary_key)
+                .map(|c| c.name.clone())
+                .collect();
+            let all_columns: Vec<String> =
+                structure.columns.iter().map(|c| c.name.clone()).collect();
+            let order_by = build_order_by(conn_info.kind, &pk_columns, &all_columns);
+            let identity_insert = table_uses_identity_insert(conn_info.kind, &structure.columns);
 
             if let Some(conn) = dump_conn.as_mut() {
+                if identity_insert {
+                    writeln!(writer, "SET IDENTITY_INSERT {q_tbl} ON;").map_err(|e| {
+                        OxiError::Execution(format!("写入 IDENTITY_INSERT 失败: {e}"))
+                    })?;
+                }
                 let mut offset = 0usize;
                 loop {
                     if cancel_flag.load(Ordering::SeqCst) {
                         return Err(OxiError::Execution("用户已取消 SQL 导出任务".to_string()));
                     }
-                    let page_sql =
-                        build_page_select(conn_info.kind, &q_tbl, offset, DUMP_PAGE_SIZE);
+                    let page_sql = build_page_select(
+                        conn_info.kind,
+                        &q_tbl,
+                        &order_by,
+                        offset,
+                        DUMP_PAGE_SIZE,
+                    );
                     let page = conn.fetch_page(&page_sql).await?;
                     if page.rows.is_empty() || page.columns.is_empty() {
                         break;
@@ -334,6 +400,11 @@ where
                         break;
                     }
                     offset += page.rows.len();
+                }
+                if identity_insert {
+                    writeln!(writer, "SET IDENTITY_INSERT {q_tbl} OFF;").map_err(|e| {
+                        OxiError::Execution(format!("写入 IDENTITY_INSERT 失败: {e}"))
+                    })?;
                 }
                 writeln!(writer).map_err(|e| OxiError::Execution(format!("写入换行失败: {e}")))?;
             }

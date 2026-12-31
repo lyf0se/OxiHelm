@@ -55,6 +55,7 @@ async fn test_native_multi_result_and_manual_tx_sessions() {
     let tx1 = core.db_begin_transaction(&conn.id, None).await.unwrap();
     core.db_execute_in_transaction(DbTxExecuteInput {
         tx_id: tx1.tx_id.clone(),
+        connection_id: conn.id.clone(),
         sql: "INSERT INTO t (v) VALUES ('rollback-me')".into(),
         confirmed: true,
         confirm_phrase: None,
@@ -79,6 +80,7 @@ async fn test_native_multi_result_and_manual_tx_sessions() {
     let tx2 = core.db_begin_transaction(&conn.id, None).await.unwrap();
     core.db_execute_in_transaction(DbTxExecuteInput {
         tx_id: tx2.tx_id.clone(),
+        connection_id: conn.id.clone(),
         sql: "INSERT INTO t (v) VALUES ('committed')".into(),
         confirmed: true,
         confirm_phrase: None,
@@ -103,6 +105,7 @@ async fn test_native_multi_result_and_manual_tx_sessions() {
     assert!(core
         .db_execute_in_transaction(DbTxExecuteInput {
             tx_id: tx2.tx_id.clone(),
+            connection_id: conn.id.clone(),
             sql: "SELECT 1".into(),
             confirmed: false,
             confirm_phrase: None,

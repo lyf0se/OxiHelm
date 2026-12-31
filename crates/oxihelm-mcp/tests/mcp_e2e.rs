@@ -362,3 +362,64 @@ fn mcp_vault_sqlite_readonly_vs_allow_write_guard() {
     rw.close();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn mcp_list_connections_redacts_mtls_private_key() {
+    let dir = make_temp_dir("list_redact");
+    let pw = "McpVaultPass#2026";
+    let fake_key = "FAKE-MTLS-KEY-MATERIAL-123";
+
+    {
+        let core = OxiHelmCore::open_at(&dir).unwrap();
+        core.vault_initialize(pw).unwrap();
+        core.save_connection(SaveConnectionInput {
+            id: None,
+            name: "mTLS 生产库".into(),
+            kind: ConnectionKind::Postgres,
+            env: EnvironmentTag::Prod,
+            host: "127.0.0.1".into(),
+            port: 5432,
+            username: Some("app".into()),
+            database: Some("app".into()),
+            color: None,
+            notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: Some(oxihelm_types::DbSslMode::VerifyCa),
+            read_only: false,
+            ssl_ca_pem: Some("-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----".into()),
+            ssl_cert_pem: Some(
+                "-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----".into(),
+            ),
+            ssl_key_pem: Some(fake_key.into()),
+            secret_payload: Some("db-secret".into()),
+        })
+        .unwrap();
+    }
+
+    let mut session = McpSession::spawn(&dir, Some(pw), false);
+    let _ = session.call(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": { "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }
+    }));
+    let res = session.call(&json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": { "name": "oxihelm_list_connections", "arguments": {} }
+    }));
+    let text = res["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("mTLS 生产库"));
+    assert!(
+        !text.contains(fake_key),
+        "MCP list_connections 不得返回 mTLS 私钥: {text}"
+    );
+    assert!(
+        !text.contains("sslKeyPem"),
+        "ConnectionSummary 序列化应跳过 sslKeyPem 字段: {text}"
+    );
+    assert!(!text.contains("db-secret"), "不得返回明文密码");
+    session.close();
+    let _ = std::fs::remove_dir_all(&dir);
+}

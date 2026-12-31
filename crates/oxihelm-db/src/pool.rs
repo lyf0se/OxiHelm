@@ -139,7 +139,8 @@ pub(crate) fn mysql_ssl_opts(plan: SslPlan, custom_ca: Option<&str>) -> Option<S
     let mut opts = SslOpts::default();
     let (verify_chain, use_custom_ca) = match plan {
         SslPlan::Plaintext => return None,
-        SslPlan::Opportunistic { use_custom_ca } => (!use_custom_ca, use_custom_ca),
+        // Preferred：配置自定义 CA 时按 CA 严格校验证书链与域名；未配置时才允许自签名
+        SslPlan::Opportunistic { use_custom_ca } => (use_custom_ca, use_custom_ca),
         SslPlan::Required {
             verify_chain,
             use_custom_ca,

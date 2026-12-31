@@ -40,6 +40,8 @@ pub struct DbTxSessionInfo {
 #[serde(rename_all = "camelCase")]
 pub struct DbTxExecuteInput {
     pub tx_id: String,
+    /// 事务会话所属连接 ID（前端必须透传当前连接；服务端校验与 tx 绑定关系，防止跨连接误执行）。
+    pub connection_id: String,
     pub sql: String,
     pub confirmed: bool,
     pub confirm_phrase: Option<String>,

@@ -54,6 +54,7 @@ fn test_split_sql_simple_reuses_lexer() {
 
 #[tokio::test]
 async fn test_sqlite_tx_multi_result_sets_and_session_cap_and_cleanup() {
+    let _serial = crate::multi_query::SESSION_TEST_SERIAL.lock().await;
     let base = std::env::temp_dir().join(format!(
         "oxihelm_tx_multi_{}_{}",
         std::process::id(),
