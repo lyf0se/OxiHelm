@@ -153,7 +153,19 @@ export function SchemaDiffModal({
       if (cancelled) return;
       setTargetDb((cur) => {
         if (cur) return cur;
-        return list.find((n) => n !== sourceDb) ?? list[0] ?? "";
+        const nonSys = list.filter(
+          (n) =>
+            !["information_schema", "performance_schema", "mysql", "sys", "system", "template0", "template1"].includes(
+              n.toLowerCase(),
+            ),
+        );
+        const preferred =
+          nonSys.find((n) => n !== sourceDb) ??
+          nonSys[0] ??
+          list.find((n) => n !== sourceDb) ??
+          list[0] ??
+          "";
+        return preferred;
       });
     });
     return () => {
@@ -417,16 +429,22 @@ export function SchemaDiffModal({
 
           <button
             type="button"
-            disabled={comparing}
+            disabled={comparing || loadingDbsFor[sourceConnId] || loadingDbsFor[targetConnId]}
             onClick={() => void handleRunCompare()}
             className="mb-0.5 inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-50"
           >
-            {comparing ? (
+            {comparing || loadingDbsFor[sourceConnId] || loadingDbsFor[targetConnId] ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
               <GitCompare className="h-3.5 w-3.5" />
             )}
-            <span>{comparing ? "对比中..." : "开始对比"}</span>
+            <span>
+              {comparing
+                ? "对比中..."
+                : loadingDbsFor[sourceConnId] || loadingDbsFor[targetConnId]
+                  ? "加载库中..."
+                  : "开始对比"}
+            </span>
           </button>
         </div>
 
