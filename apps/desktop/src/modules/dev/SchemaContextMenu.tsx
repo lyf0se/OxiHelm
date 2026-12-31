@@ -5,7 +5,9 @@ import {
   Download,
   Eraser,
   FilePlus2,
+  GitCompare,
   KeyRound,
+  Network,
   Pencil,
   Plus,
   RefreshCw,
@@ -46,6 +48,8 @@ export interface SchemaContextMenuProps {
   onCreateTable?: (conn: ConnectionSummary, database: string) => void;
   onDesignTable?: (conn: ConnectionSummary, database: string, tableName: string) => Promise<void>;
   onOpenDataImport?: (conn: ConnectionSummary, database: string, tableName: string) => void;
+  onOpenErDiagram?: (conn: ConnectionSummary, database: string) => void;
+  onOpenSchemaDiff?: (conn: ConnectionSummary, database: string) => void;
 }
 
 export function SchemaContextMenu({
@@ -60,6 +64,8 @@ export function SchemaContextMenu({
   onCreateTable,
   onDesignTable,
   onOpenDataImport,
+  onOpenErDiagram,
+  onOpenSchemaDiff,
 }: SchemaContextMenuProps) {
   const { conn, target } = menu;
   const dismiss = () => setMenu(null);
@@ -104,6 +110,34 @@ export function SchemaContextMenu({
           >
             <Plus className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
             <span>可视化新建表</span>
+          </button>
+        )}
+        {onOpenErDiagram && conn.kind !== "mongodb" && (
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              dismiss();
+              onOpenErDiagram(conn, database);
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+          >
+            <Network className="h-3.5 w-3.5 shrink-0 text-accent" />
+            <span>查看 ER 关系图 (SVG)</span>
+          </button>
+        )}
+        {onOpenSchemaDiff && conn.kind !== "mongodb" && (
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              dismiss();
+              onOpenSchemaDiff(conn, database);
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+          >
+            <GitCompare className="h-3.5 w-3.5 shrink-0 text-accent" />
+            <span>Schema 结构对比 (Diff)</span>
           </button>
         )}
         <button

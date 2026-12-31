@@ -160,6 +160,6 @@
 | **Phase 2** | **M2.2** | 可视化表结构设计器（建表 / 改列 / 索引 / 外键 + 风控 DDL 预览） | ✅ 已完成 | `c153b86` |
 | **Phase 2** | **M2.3** | CSV / JSON 向导式数据导入到表 | ✅ 已完成 | `a62c627` |
 | **Phase 2** | **M2.4** | EXPLAIN 执行计划可视化 + AI 索引建议 + 活跃会话监控 | ✅ 已完成 | `ba3a5b7` / `1010201` |
-| **Phase 3** | **M3.1** | MongoDB / ClickHouse / SQL Server 原生驱动 | ✅ 已完成 | 已合入 `main` |
-| **Phase 3** | **M3.2** | ER 关系图（SVG）与 Schema Diff 结构对比 | ⬜ 待开始 | - |
+| **Phase 3** | **M3.1** | MongoDB / ClickHouse / SQL Server 原生驱动 | ✅ 已完成 | `2c83f82` |
+| **Phase 3** | **M3.2** | ER 关系图（SVG）与 Schema Diff 结构对比 | ✅ 已完成 | 已合入 `main` |
 | **Phase 3** | **M3.3** | 本地 CSV / JSON / Parquet 文件拖拽即查 | ⬜ 待开始 | - |

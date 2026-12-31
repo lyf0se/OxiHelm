@@ -45,6 +45,8 @@ import { SqlHistoryModal } from "./dev/SqlHistoryModal";
 import { SqlSnippetsModal } from "./dev/SqlSnippetsModal";
 import { TableDesignerModal } from "./dev/TableDesignerModal";
 import { DataImportModal } from "./dev/DataImportModal";
+import { ErDiagramModal } from "./dev/ErDiagramModal";
+import { SchemaDiffModal } from "./dev/SchemaDiffModal";
 import {
   buildExplainAiPrompt,
   extractSqlSuggestionsFromAiReply,
@@ -153,6 +155,14 @@ export function DevWorkbench({
     Record<string, { database: string; collection: string }>
   >({});
   const [sessionMonitorOpen, setSessionMonitorOpen] = useState(false);
+  const [erDiagramTarget, setErDiagramTarget] = useState<{
+    conn: ConnectionSummary;
+    database: string;
+  } | null>(null);
+  const [schemaDiffTarget, setSchemaDiffTarget] = useState<{
+    conn: ConnectionSummary;
+    database: string;
+  } | null>(null);
   const [runningSql, setRunningSql] = useState(false);
   const [aiConverting, setAiConverting] = useState(false);
   const [aiDiagnosing, setAiDiagnosing] = useState(false);
@@ -2780,6 +2790,12 @@ export function DevWorkbench({
                 handleNewQueryTab={handleNewQueryTab}
                 handleCloseTab={handleCloseTab}
                 onOpenSessionMonitor={() => setSessionMonitorOpen(true)}
+                onOpenErDiagram={() =>
+                  setErDiagramTarget({ conn: connection, database: activeDatabase })
+                }
+                onOpenSchemaDiff={() =>
+                  setSchemaDiffTarget({ conn: connection, database: activeDatabase })
+                }
               />
 
               {activeTab?.kind === "table" ? (
@@ -2935,6 +2951,33 @@ export function DevWorkbench({
           onOpenDataImport={(c, db, tbl) =>
             setDataImportModal({ conn: c, database: db, tableName: tbl })
           }
+          onOpenErDiagram={(c, db) => setErDiagramTarget({ conn: c, database: db })}
+          onOpenSchemaDiff={(c, db) => setSchemaDiffTarget({ conn: c, database: db })}
+        />
+      )}
+
+      {erDiagramTarget && (
+        <ErDiagramModal
+          connection={erDiagramTarget.conn}
+          database={erDiagramTarget.database}
+          onClose={() => setErDiagramTarget(null)}
+          onNotify={onNotify}
+          onLocateTable={(c, db, tbl) => openTableViewer(c, db, tbl, "TABLE", "data")}
+        />
+      )}
+
+      {schemaDiffTarget && (
+        <SchemaDiffModal
+          connections={connections}
+          initialSourceConn={schemaDiffTarget.conn}
+          initialSourceDb={schemaDiffTarget.database}
+          onClose={() => setSchemaDiffTarget(null)}
+          onNotify={onNotify}
+          onCopyText={handleCopyText}
+          onOpenSqlInNewTab={(targetConn, targetDb, sql) =>
+            handleNewQueryInDatabase(targetConn, targetDb, sql)
+          }
+          onRequestRisk={(req, assessment, run) => setPendingRisk({ req, assessment, run })}
         />
       )}
 
