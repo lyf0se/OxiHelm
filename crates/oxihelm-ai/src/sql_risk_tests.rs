@@ -135,13 +135,20 @@ fn test_cte_dml_and_explain_analyze_are_not_readonly() {
         assess_command_risk(&sql_req("EXPLAIN (ANALYZE false) DELETE FROM users"));
     assert_eq!(explain_analyze_false.level, RiskLevel::L0ReadOnly);
 
-    // 合法关闭写法（off/字符串 'off'/0/no）不得被误判为 EXPLAIN ANALYZE 执行
+    // 合法关闭写法（off/0/no 及其唯一前缀/字符串）不得被误判为 EXPLAIN ANALYZE 执行
     for cmd in [
+        "EXPLAIN (ANALYZE false) DELETE FROM users",
         "EXPLAIN (ANALYZE off) DELETE FROM users",
         "EXPLAIN (ANALYZE 'off') DELETE FROM users",
         "EXPLAIN (ANALYZE 0) DELETE FROM users",
         "EXPLAIN (ANALYZE no) DELETE FROM users",
         "EXPLAIN (ANALYZE 'false') DELETE FROM users",
+        "EXPLAIN (ANALYZE f) DELETE FROM users",
+        "EXPLAIN (ANALYZE fa) DELETE FROM users",
+        "EXPLAIN (ANALYZE fals) DELETE FROM users",
+        "EXPLAIN (ANALYZE of) DELETE FROM users",
+        "EXPLAIN (ANALYZE n) DELETE FROM users",
+        "EXPLAIN (ANALYZE 'f') DELETE FROM users",
     ] {
         let r = assess_command_risk(&sql_req(cmd).with_dialect("postgres"));
         assert_eq!(
@@ -151,13 +158,27 @@ fn test_cte_dml_and_explain_analyze_are_not_readonly() {
             r.level
         );
     }
-    // 字符串/关键字形式的启用写法仍必须按真实执行定级
+    // 按 PostgreSQL 布尔唯一前缀规则：tr/tru/y/ye 及带引号写法都是有效真值，会真实执行
     for cmd in [
         "EXPLAIN (ANALYZE on) DELETE FROM users",
         "EXPLAIN (ANALYZE 'on') DELETE FROM users",
+        "EXPLAIN (ANALYZE tr) DELETE FROM users",
+        "EXPLAIN (ANALYZE tru) DELETE FROM users",
+        "EXPLAIN (ANALYZE y) DELETE FROM users",
+        "EXPLAIN (ANALYZE ye) DELETE FROM users",
+        "EXPLAIN (ANALYZE 'tr') DELETE FROM users",
+        "EXPLAIN (ANALYZE 'tru') DELETE FROM users",
+        "EXPLAIN (ANALYZE 'y') DELETE FROM users",
+        "EXPLAIN (ANALYZE 'ye') DELETE FROM users",
+        "EXPLAIN (ANALYZE 1) DELETE FROM users",
     ] {
         let r = assess_command_risk(&sql_req(cmd).with_dialect("postgres"));
-        assert_eq!(r.level, RiskLevel::L2Destructive, "{cmd}");
+        assert_eq!(
+            r.level,
+            RiskLevel::L2Destructive,
+            "PostgreSQL 布尔真值前缀必须命中 L2: {cmd} -> {:?}",
+            r.level
+        );
     }
 
     // 不实际执行的普通 EXPLAIN 与纯只读 CTE 仍为 L0

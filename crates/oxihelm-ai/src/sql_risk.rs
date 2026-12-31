@@ -405,25 +405,57 @@ fn explain_analyze_enabled(
     })
 }
 
-/// PostgreSQL EXPLAIN 布尔选项解析：仅显式 true/on/yes/1 才视为启用 ANALYZE，
-/// 未识别或 false/off/0/no 均不视为实际执行（避免 `ANALYZE off` 等合法写法被误判）。
+/// 按 PostgreSQL 布尔解析规则（`parse_bool_with_len`）解析文本：
+/// 接受 `true/false`、`yes/no`、`on/off` 及其**唯一前缀**（如 `t`/`tr`/`tru`/`y`/`ye`/`f`/`fa`/`fals`/`of`），
+/// 并接受 `1`/`0`；歧义前缀（如 `o`）与未识别文本返回 `None`。
+fn parse_pg_bool(raw: &str) -> Option<bool> {
+    let token = raw.trim().to_ascii_lowercase();
+    if token.is_empty() {
+        return None;
+    }
+    if token == "1" {
+        return Some(true);
+    }
+    if token == "0" {
+        return Some(false);
+    }
+    if "true".starts_with(&token) {
+        return Some(true);
+    }
+    if "false".starts_with(&token) {
+        return Some(false);
+    }
+    if "yes".starts_with(&token) {
+        return Some(true);
+    }
+    if "no".starts_with(&token) {
+        return Some(false);
+    }
+    if token == "on" {
+        return Some(true);
+    }
+    // `o` 同时是 on/off 的前缀，PostgreSQL 视为歧义；`of`/`off` 为唯一 false 前缀
+    if token.len() >= 2 && "off".starts_with(&token) {
+        return Some(false);
+    }
+    None
+}
+
+/// 解析 PostgreSQL EXPLAIN 布尔选项：仅按真实规则判定为真值时才视为实际执行 ANALYZE，
+/// 假值与未识别参数不误报（归一化 AST 中字符串字面量统一为 `'x'`，解析失败即 false）。
 fn utility_arg_truthy(arg: Option<&sqlparser::ast::Expr>) -> bool {
     use sqlparser::ast::{Expr, Value};
-    let is_truthy_keyword = |raw: &str| {
-        matches!(
-            raw.trim().to_ascii_lowercase().as_str(),
-            "true" | "on" | "yes" | "1" | "t"
-        )
-    };
     match arg {
         None => true,
         Some(Expr::Value(value)) => match value {
             Value::Boolean(flag) => *flag,
-            Value::Number(n, _) => n.trim() == "1",
-            Value::SingleQuotedString(s) | Value::DoubleQuotedString(s) => is_truthy_keyword(s),
+            Value::Number(n, _) => parse_pg_bool(n).unwrap_or(false),
+            Value::SingleQuotedString(s) | Value::DoubleQuotedString(s) => {
+                parse_pg_bool(s).unwrap_or(false)
+            }
             _ => false,
         },
-        Some(Expr::Identifier(ident)) => is_truthy_keyword(&ident.value),
+        Some(Expr::Identifier(ident)) => parse_pg_bool(&ident.value).unwrap_or(false),
         // 无法识别的选项参数（如函数调用/复合标识符）不会被解析为合法 ANALYZE 开关
         Some(_) => false,
     }

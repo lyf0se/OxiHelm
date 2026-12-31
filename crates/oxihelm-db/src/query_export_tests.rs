@@ -1,7 +1,8 @@
 //! 流式导出通道回归测试（批次回调、截断标记、ClickHouse 分块解析）。
 
 use crate::oracle_export::{
-    pump_oracle_cursor, OracleBatchFuture, OracleCursorBatch, OracleCursorSource,
+    fetched_batch_has_more, initial_batch_has_more, pump_oracle_cursor, OracleBatchFuture,
+    OracleCursorBatch, OracleCursorSource, ORACLE_INITIAL_PREFETCH_ROWS,
 };
 use crate::query_export::{stream_query_export, ChStreamEvent, ClickHouseLineStream, ExportSink};
 use chrono::Utc;
@@ -195,7 +196,7 @@ fn oracle_batch(ids: std::ops::Range<i64>, has_more: bool) -> OracleCursorBatch 
 }
 
 #[tokio::test]
-async fn test_oracle_cursor_streams_sequentially_and_truncates_without_overfetch() {
+async fn test_oracle_cursor_streams_sequentially_and_truncates_with_exact_boundary_probe() {
     let mut cursor = FakeOracleCursor {
         batches: vec![
             oracle_batch(1..4, true),
@@ -210,23 +211,36 @@ async fn test_oracle_cursor_streams_sequentially_and_truncates_without_overfetch
     assert_eq!(summary.row_count, 5);
     assert!(summary.truncated, "超过上限应标记截断");
     assert_eq!(sink.rows.len(), 5);
-    // 只按游标顺序读取了 2 批（第二批读到超限行即停止），没有重新执行查询或继续 fetch_more
+    // 按游标顺序消费 2 批（第二批超限行即停止），剩余批次不再继续消费
     assert_eq!(cursor.fetch_sizes.len(), 2);
     assert_eq!(cursor.batches.len(), 1, "剩余批次不应被继续消费");
 
-    // 恰好达到上限且游标声明 has_more：无需再 fetch 下一批即可判定截断
-    let mut exact = FakeOracleCursor {
+    // 恰好达到上限且下一批仍有行：探测下一批确认截断
+    let mut exact_with_more = FakeOracleCursor {
         batches: vec![oracle_batch(1..4, true), oracle_batch(4..7, false)],
         fetch_sizes: Vec::new(),
     };
     let mut sink_exact = CollectSink::default();
-    let summary = pump_oracle_cursor(&mut exact, 3, &mut sink_exact)
+    let summary = pump_oracle_cursor(&mut exact_with_more, 3, &mut sink_exact)
         .await
         .unwrap();
     assert_eq!(summary.row_count, 3);
     assert!(summary.truncated);
-    assert_eq!(exact.fetch_sizes.len(), 1, "达到上限后不得额外 fetch_more");
-    assert_eq!(exact.batches.len(), 1);
+    assert_eq!(exact_with_more.fetch_sizes.len(), 2);
+    assert_eq!(sink_exact.rows.len(), 3);
+
+    // 恰好达到上限但下一批为空（游标实际结束）：不得误报截断
+    let mut exact_at_end = FakeOracleCursor {
+        batches: vec![oracle_batch(1..4, true), oracle_batch(4..4, false)],
+        fetch_sizes: Vec::new(),
+    };
+    let mut sink_end = CollectSink::default();
+    let summary = pump_oracle_cursor(&mut exact_at_end, 3, &mut sink_end)
+        .await
+        .unwrap();
+    assert_eq!(summary.row_count, 3);
+    assert!(!summary.truncated);
+    assert_eq!(exact_at_end.fetch_sizes.len(), 2);
 
     // 不足上限且 has_more=false：完整读取、不截断
     let mut small = FakeOracleCursor {
@@ -240,4 +254,48 @@ async fn test_oracle_cursor_streams_sequentially_and_truncates_without_overfetch
     assert_eq!(summary.row_count, 2);
     assert!(!summary.truncated);
     assert_eq!(small.fetch_sizes.len(), 1);
+}
+
+#[test]
+fn test_oracle_real_adapter_has_more_detection_ignores_hardcoded_false() {
+    // 复现 oracle-rs 0.1.7 初始查询硬编码 has_more_rows=false、固定预取 100 行：
+    // 首批 100 行 + 非零 cursor_id 必须判定仍可能有更多行，触发后续 fetch_more，避免静默截断。
+    assert_eq!(ORACLE_INITIAL_PREFETCH_ROWS, 100);
+    assert!(
+        initial_batch_has_more(false, 100, 7),
+        "满 100 行且存在游标句柄时即使 has_more_rows=false 也必须继续 fetch_more"
+    );
+    assert!(initial_batch_has_more(false, 100, 1));
+    assert!(!initial_batch_has_more(false, 99, 7));
+    assert!(!initial_batch_has_more(false, 100, 0));
+    assert!(initial_batch_has_more(true, 10, 0));
+    assert!(!initial_batch_has_more(false, 0, 0));
+
+    // fetch_more 批次：返回行数达到请求数（满批）即继续；不足一批视为游标结束
+    assert!(fetched_batch_has_more(false, 1000, 1000));
+    assert!(fetched_batch_has_more(true, 10, 1000));
+    assert!(!fetched_batch_has_more(false, 50, 1000));
+    assert!(!fetched_batch_has_more(false, 0, 1000));
+    assert!(!fetched_batch_has_more(true, 0, 1000));
+}
+
+#[tokio::test]
+async fn test_oracle_adapter_detection_streams_past_initial_100_rows() {
+    // 用真实适配判定函数驱动假游标：首批 100 行 + hardcoded has_more=false + cursor_id=7
+    let initial_has_more = initial_batch_has_more(false, ORACLE_INITIAL_PREFETCH_ROWS, 7);
+    let mut cursor = FakeOracleCursor {
+        batches: vec![
+            oracle_batch(1..101, initial_has_more),
+            oracle_batch(101..151, fetched_batch_has_more(false, 50, 1000)),
+        ],
+        fetch_sizes: Vec::new(),
+    };
+    let mut sink = CollectSink::default();
+    let summary = pump_oracle_cursor(&mut cursor, 1000, &mut sink)
+        .await
+        .unwrap();
+    assert_eq!(summary.row_count, 150, "超过首批 100 行的数据不得静默丢失");
+    assert!(!summary.truncated);
+    assert_eq!(sink.rows.len(), 150);
+    assert_eq!(cursor.fetch_sizes.len(), 2, "首批后必须继续 fetch_more");
 }

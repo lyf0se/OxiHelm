@@ -15,6 +15,39 @@ use crate::query_export::{ExportSink, ExportSummary, BATCH_SIZE};
 
 /// `fetch_more` 每次向 Oracle 请求的行数上限。
 const ORACLE_EXPORT_FETCH_SIZE: usize = 1000;
+/// oracle-rs 0.1.7 初始查询固定预取行数（`execute_query_with_params` 硬编码 100）。
+pub(crate) const ORACLE_INITIAL_PREFETCH_ROWS: usize = 100;
+
+/// 判定 oracle-rs 0.1.7 初始查询是否可能还有更多行。
+///
+/// 该版本 `parse_query_response_with_columns` 把 `has_more_rows` 硬编码为 `false`，
+/// 仅返回 `cursor_id`；因此当首批满 100 行且存在游标句柄时必须继续 `fetch_more`，
+/// 否则超过首批的数据会被静默丢弃。
+pub(crate) fn initial_batch_has_more(
+    has_more_flag: bool,
+    rows_returned: usize,
+    cursor_id: u16,
+) -> bool {
+    has_more_flag || (rows_returned >= ORACLE_INITIAL_PREFETCH_ROWS && cursor_id != 0)
+}
+
+/// 判定 `fetch_more` 批次之后是否可能还有更多行：
+/// 返回行数达到请求数（满批）或驱动报告 has_more 时继续，返回空批/不足一批视为游标结束。
+pub(crate) fn fetched_batch_has_more(
+    has_more_flag: bool,
+    rows_returned: usize,
+    requested: usize,
+) -> bool {
+    rows_returned > 0 && (has_more_flag || rows_returned >= requested)
+}
+
+/// 游标耗尽类 Oracle 错误（ORA-01002 fetch out of sequence / ORA-01403 no data found）。
+fn oracle_cursor_exhausted(err: &oracle_rs::Error) -> bool {
+    matches!(
+        err,
+        oracle_rs::Error::OracleError { code, .. } if matches!(*code, 1002 | 1403)
+    )
+}
 
 /// 游标批次抽象（便于离线单测流式截断/顺序语义）。
 pub(crate) struct OracleCursorBatch {
@@ -62,7 +95,9 @@ impl OracleCursorSource for OracleRsCursor<'_> {
         if !self.initial_consumed {
             self.initial_consumed = true;
             let rows = self.convert_rows(&self.pending_rows);
-            let has_more = self.has_more;
+            let has_more =
+                initial_batch_has_more(self.has_more, self.pending_rows.len(), self.cursor_id);
+            self.has_more = has_more;
             let columns = self.columns.clone();
             self.pending_rows.clear();
             return Box::pin(async move {
@@ -86,20 +121,35 @@ impl OracleCursorSource for OracleRsCursor<'_> {
         let conn = self.conn;
         let column_info = self.column_info.clone();
         let cursor_id = self.cursor_id;
+        let requested = fetch_size as usize;
         Box::pin(async move {
-            let page = conn
-                .fetch_more(cursor_id, &column_info, fetch_size)
-                .await
-                .map_err(|e| OxiError::Execution(format!("Oracle 导出流式读取失败: {e}")))?;
+            let page = match conn.fetch_more(cursor_id, &column_info, fetch_size).await {
+                Ok(page) => page,
+                Err(err) if oracle_cursor_exhausted(&err) => {
+                    self.has_more = false;
+                    return Ok(OracleCursorBatch {
+                        columns: self.columns.clone(),
+                        rows: Vec::new(),
+                        has_more: false,
+                    });
+                }
+                Err(err) => {
+                    return Err(OxiError::Execution(format!(
+                        "Oracle 导出流式读取失败: {err}"
+                    )));
+                }
+            };
             if page.cursor_id != 0 {
                 self.cursor_id = page.cursor_id;
             }
-            self.has_more = page.has_more_rows;
+            let returned = page.rows.len();
             let rows = self.convert_rows(&page.rows);
+            let has_more = fetched_batch_has_more(page.has_more_rows, returned, requested);
+            self.has_more = has_more;
             Ok(OracleCursorBatch {
                 columns: self.columns.clone(),
                 rows,
-                has_more: self.has_more,
+                has_more,
             })
         })
     }
@@ -137,12 +187,15 @@ pub(crate) async fn pump_oracle_cursor<S: ExportSink, C: OracleCursorSource>(
         if truncated {
             break;
         }
-        // 当前批已读满上限且游标声明还有更多行：直接判定截断，不再发起后续 fetch_more
-        if total >= limit as u64 && page.has_more {
-            truncated = true;
+        // 若当前批恰好读满上限且游标仍可能还有更多行：继续探测下一批
+        // （下一批有行则首行触发超限截断；无行则确认未截断，避免边界误报）
+        if total >= limit as u64 && !page.has_more {
             break;
         }
-        if !page.has_more || page_len == 0 {
+        if page_len == 0 {
+            break;
+        }
+        if !page.has_more {
             break;
         }
     }

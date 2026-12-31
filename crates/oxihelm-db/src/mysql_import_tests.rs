@@ -53,6 +53,47 @@ fn test_statement_kind_classification_accurate_implicit_commit_semantics() {
         classify_statement_kind("/*M!100300 ALTER TABLE `t` ADD COLUMN b INT */"),
         StatementKind::ImplicitCommit
     );
+    // 对象/列名包含 temporary 不得被误判为临时表（按语法位置判定）
+    for stmt in [
+        "CREATE TABLE `temporary` (id INT)",
+        "CREATE TABLE t (`temporary` INT)",
+        "CREATE TABLE t (temporary INT)",
+        "DROP TABLE `temporary`",
+    ] {
+        assert_eq!(
+            classify_statement_kind(stmt),
+            StatementKind::ImplicitCommit,
+            "{stmt}"
+        );
+    }
+    assert_eq!(
+        classify_statement_kind("DROP TEMPORARY TABLE tmp"),
+        StatementKind::SessionNeutral
+    );
+    // 字符串/用户变量内容里的 password / SET 字样不得触发隐式提交误判
+    for stmt in [
+        "SET @x='password'",
+        "SET @sql='SET autocommit=1'",
+        "SET @password='x'",
+        "SET @autocommit = 1",
+    ] {
+        assert_eq!(
+            classify_statement_kind(stmt),
+            StatementKind::SessionNeutral,
+            "{stmt}"
+        );
+    }
+    for stmt in [
+        "SET @@autocommit = 1",
+        "SET SESSION autocommit=ON",
+        "SET autocommit='1'",
+    ] {
+        assert_eq!(
+            classify_statement_kind(stmt),
+            StatementKind::ImplicitCommit,
+            "{stmt}"
+        );
+    }
     // 非隐式提交的 SET 变体
     assert_eq!(
         classify_statement_kind("SET autocommit = 1"),
@@ -302,5 +343,99 @@ fn test_planner_respects_explicit_transaction_control_and_ddl_only_files() {
             TraceEvent::Exec("INSERT INTO t VALUES (1)".into(), true),
             TraceEvent::Exec("COMMIT".into(), false),
         ]
+    );
+}
+
+#[test]
+fn test_splitter_preserves_mariadb_executable_comments_through_classification_chain() {
+    let script = "-- header\n/*M!100300 CREATE TABLE maria_t (id INT) */;\nINSERT INTO maria_t VALUES (1);\nSET @sql='SET autocommit=1';\n/*!50003 ALTER TABLE maria_t ADD COLUMN b INT */;\nINSERT INTO maria_t VALUES (2);\n";
+    let mut splitter = crate::sql_io::SqlStreamSplitter::new(true);
+    let mut statements = Vec::new();
+    for (idx, line) in script.lines().enumerate() {
+        for (_, stmt) in splitter.push_line_numbered(&format!("{line}\n"), idx + 1) {
+            statements.push(stmt);
+        }
+    }
+    if let Some((_, tail)) = splitter.finish_numbered() {
+        statements.push(tail);
+    }
+    assert_eq!(statements.len(), 5, "statements: {statements:?}");
+    assert!(
+        statements[0].contains("/*M!100300 CREATE TABLE maria_t"),
+        "MariaDB 可执行注释语句必须由 splitter 原样保留: {}",
+        statements[0]
+    );
+    assert_eq!(
+        classify_statement_kind(&statements[0]),
+        StatementKind::ImplicitCommit
+    );
+    assert_eq!(
+        classify_statement_kind(&statements[1]),
+        StatementKind::Transactional
+    );
+    assert_eq!(
+        classify_statement_kind(&statements[2]),
+        StatementKind::SessionNeutral
+    );
+    assert_eq!(
+        classify_statement_kind(&statements[3]),
+        StatementKind::ImplicitCommit
+    );
+    assert_eq!(
+        classify_statement_kind(&statements[4]),
+        StatementKind::Transactional
+    );
+
+    let mut planner = MysqlImportPlanner::default();
+    let mut trace = Vec::new();
+    for stmt in &statements {
+        let step = planner.plan(stmt);
+        if let Some(action) = step.tx_before {
+            trace.push(TraceEvent::Tx(action));
+        }
+        trace.push(TraceEvent::Exec(stmt.clone(), step.in_transaction));
+    }
+    if let Some(action) = planner.finish_action() {
+        trace.push(TraceEvent::Tx(action));
+    }
+    assert_eq!(
+        trace,
+        vec![
+            TraceEvent::Exec(statements[0].clone(), false),
+            TraceEvent::Tx(TxAction::Begin),
+            TraceEvent::Exec(statements[1].clone(), true),
+            // SET @sql='SET autocommit=1' 内容含关键字但不隐式提交
+            TraceEvent::Exec(statements[2].clone(), false),
+            // MariaDB 可执行注释内 ALTER 触发隐式提交
+            TraceEvent::Tx(TxAction::Commit),
+            TraceEvent::Exec(statements[3].clone(), false),
+            TraceEvent::Tx(TxAction::Begin),
+            TraceEvent::Exec(statements[4].clone(), true),
+            TraceEvent::Tx(TxAction::Commit),
+        ]
+    );
+}
+
+#[test]
+fn test_splitter_keeps_executable_comment_internal_semicolon_whole() {
+    let mut splitter = crate::sql_io::SqlStreamSplitter::new(true);
+    let lines = [
+        "/*M!100300 CREATE TRIGGER trg BEFORE INSERT ON t FOR EACH ROW BEGIN SET @a=1; END */;\n",
+        "SELECT 1;\n",
+    ];
+    let mut out = Vec::new();
+    for (idx, line) in lines.iter().enumerate() {
+        for (_, stmt) in splitter.push_line_numbered(line, idx + 1) {
+            out.push(stmt);
+        }
+    }
+    if let Some((_, tail)) = splitter.finish_numbered() {
+        out.push(tail);
+    }
+    assert_eq!(out.len(), 2, "可执行注释内部的分号不得拆句: {out:?}");
+    assert!(out[0].contains("SET @a=1; END"));
+    assert_eq!(
+        classify_statement_kind(&out[0]),
+        StatementKind::ImplicitCommit
     );
 }

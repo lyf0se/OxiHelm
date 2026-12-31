@@ -36,6 +36,7 @@ pub(crate) mod sql_dump_conn;
 mod sql_dump_tests;
 pub mod sql_io;
 pub mod sql_split;
+pub mod sql_stream_splitter;
 pub mod sqlite;
 pub mod sqlserver;
 use futures_util::stream::{self, StreamExt};
