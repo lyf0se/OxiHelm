@@ -45,6 +45,7 @@ export interface SchemaContextMenuProps {
   onCopyText: (text: string, label: string) => Promise<void>;
   onCreateTable?: (conn: ConnectionSummary, database: string) => void;
   onDesignTable?: (conn: ConnectionSummary, database: string, tableName: string) => Promise<void>;
+  onOpenDataImport?: (conn: ConnectionSummary, database: string, tableName: string) => void;
 }
 
 export function SchemaContextMenu({
@@ -58,6 +59,7 @@ export function SchemaContextMenu({
   onCopyText,
   onCreateTable,
   onDesignTable,
+  onOpenDataImport,
 }: SchemaContextMenuProps) {
   const { conn, target } = menu;
   const dismiss = () => setMenu(null);
@@ -295,6 +297,20 @@ export function SchemaContextMenu({
         >
           <Download className="h-3.5 w-3.5 shrink-0 text-slate-400" />
           <span>导出此表 SQL</span>
+        </button>
+      )}
+      {!isView && onOpenDataImport && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            dismiss();
+            onOpenDataImport(conn, database, tableName);
+          }}
+          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+        >
+          <Upload className="h-3.5 w-3.5 shrink-0 text-accent" />
+          <span>导入 CSV / JSON 数据</span>
         </button>
       )}
       <div className="my-1 border-t border-slate-800" />

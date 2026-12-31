@@ -17,7 +17,8 @@ use oxihelm_test::MitmProxyManager;
 use oxihelm_types::{
     ActionDomain, AiChatInput, AiChatReply, AiConfigView, AppOverview, AuditLogEntry,
     CapturedHttpDetail, CapturedHttpSummary, ConnectionSummary, DbBatchTxInput, DbBatchTxResult,
-    DbDumpSqlInput, DbDumpSqlResult, DbImportSqlInput, DbImportSqlResult, DbQueryInput,
+    DbDataPreviewInput, DbDataPreviewResult, DbDumpSqlInput, DbDumpSqlResult, DbImportDataInput,
+    DbImportDataResult, DbImportSqlInput, DbImportSqlResult, DbQueryInput,
     DbQueryResult, DbSchemaTree, DbSqlIoProgress, DbTableNode, DbTableStructure, DbTestResult,
     DeploySiteInput, DeploySiteResult, DockerContainerAction, DockerContainerActionInput,
     DockerContainerLogsInput, DockerContainerLogsResult, DockerContainerSummary,
@@ -841,6 +842,63 @@ impl OxiHelmCore {
             guard.insert(task_id.clone(), Arc::clone(&cancel_flag));
         }
         let res = oxihelm_db::sql_io::import_sql_file(
+            &conn,
+            secret.as_deref(),
+            &input,
+            &task_id,
+            cancel_flag,
+            on_progress,
+        )
+        .await;
+        if let Ok(mut guard) = self.sql_io_cancels.lock() {
+            guard.remove(&task_id);
+        }
+        res
+    }
+
+    /// 预览本地 CSV / JSON / NDJSON 文件结构、前 N 行与推断列类型（纯本地只读操作）。
+    pub fn db_preview_data_file(
+        &self,
+        input: DbDataPreviewInput,
+    ) -> OxiResult<DbDataPreviewResult> {
+        oxihelm_db::data_import::preview_data_file(&input)
+    }
+
+    /// 向导式分批事务导入 CSV / JSON / NDJSON 数据到目标表（强制经服务端风控复核，支持进度与取消）。
+    pub async fn db_import_data_file<F>(
+        &self,
+        input: DbImportDataInput,
+        task_id: String,
+        on_progress: F,
+    ) -> OxiResult<DbImportDataResult>
+    where
+        F: FnMut(DbSqlIoProgress),
+    {
+        let (raw_conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        let table_trimmed = input.table.trim();
+        let pseudo_cmd = format!(
+            "INSERT INTO {} /* IMPORT DATA FILE {} */",
+            if table_trimmed.is_empty() {
+                "unknown_table"
+            } else {
+                table_trimmed
+            },
+            input.file_path.trim()
+        );
+        self.enforce_risk_guard(
+            ActionDomain::Sql,
+            &pseudo_cmd,
+            raw_conn.env,
+            &raw_conn.name,
+            input.confirmed,
+            input.confirm_phrase.as_deref(),
+        )?;
+        let conn = self.resolve_tunneled_db_conn(raw_conn).await?;
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        if let Ok(mut guard) = self.sql_io_cancels.lock() {
+            guard.insert(task_id.clone(), Arc::clone(&cancel_flag));
+        }
+        let res = oxihelm_db::data_import::import_data_file(
             &conn,
             secret.as_deref(),
             &input,

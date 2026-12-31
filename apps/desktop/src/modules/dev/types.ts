@@ -161,3 +161,11 @@ export interface TableDesignerState {
   database: string;
   structure?: DbTableStructure | null;
 }
+
+/** CSV / JSON 向导式数据导入弹窗状态。 */
+export interface DataImportModalState {
+  conn: ConnectionSummary;
+  database: string;
+  tableName: string;
+  structure?: DbTableStructure | null;
+}

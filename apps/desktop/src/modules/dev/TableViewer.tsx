@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Code2, Download, Filter, Plus, RefreshCw, RotateCcw, Table2, Trash2 } from "lucide-react";
+import { Code2, Download, Filter, Plus, RefreshCw, RotateCcw, Table2, Trash2, Upload } from "lucide-react";
 import { buildBatchRowInsertStatements, buildBatchRowUpdateStatements } from "../devSqlMutation";
 import { buildTableSelectSql, exportResultCsv, exportResultJson, formatCellValue } from "./helpers";
 import { CellInspectorDrawer } from "./CellInspectorDrawer";
@@ -116,6 +116,12 @@ export interface TableViewerProps {
     nextIsNull: boolean,
   ) => void;
   onEditTableStructure?: (conn: ConnectionSummary, database: string, tableName: string) => void;
+  onOpenDataImport?: (
+    conn: ConnectionSummary,
+    database: string,
+    tableName: string,
+    structure?: DbTableStructure | null,
+  ) => void;
 }
 
 export function TableViewer({
@@ -159,6 +165,7 @@ export function TableViewer({
   setInspectedCell,
   handleStageInspectorEdit,
   onEditTableStructure,
+  onOpenDataImport,
 }: TableViewerProps) {
   const [visualFilterOpenByTab, setVisualFilterOpenByTab] = useState<Record<string, boolean>>({});
   const [visualFilterRulesByTab, setVisualFilterRulesByTab] = useState<
@@ -526,6 +533,19 @@ export function TableViewer({
                 <Download className="h-3 w-3" />
                 JSON
               </button>
+              {!tab.isView && onOpenDataImport && (
+                <button
+                  type="button"
+                  title="向导式导入 CSV / JSON / NDJSON 数据到此表"
+                  onClick={() =>
+                    onOpenDataImport(conn, tab.database, tab.tableName, tab.structure)
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent-soft/50 px-2 py-1 text-2xs font-medium text-accent hover:bg-accent-soft"
+                >
+                  <Upload className="h-3 w-3" />
+                  导入
+                </button>
+              )}
               {!tab.isView && (
                 <button
                   type="button"

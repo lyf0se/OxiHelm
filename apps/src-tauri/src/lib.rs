@@ -232,6 +232,8 @@ pub fn run() {
             commands::db::db_execute_batch_tx,
             commands::db::db_dump_sql,
             commands::db::db_import_sql,
+            commands::db::db_preview_data_file,
+            commands::db::db_import_data_file,
             commands::db::db_cancel_sql_io,
             commands::dialogs::pick_open_file,
             commands::dialogs::pick_save_file,

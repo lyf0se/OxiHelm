@@ -4,8 +4,12 @@ import { listen } from "@tauri-apps/api/event";
 import type {
   DbBatchTxInput,
   DbBatchTxResult,
+  DbDataPreviewInput,
+  DbDataPreviewResult,
   DbDumpSqlInput,
   DbDumpSqlResult,
+  DbImportDataInput,
+  DbImportDataResult,
   DbImportSqlInput,
   DbImportSqlResult,
   DbQueryInput,
@@ -105,6 +109,29 @@ export const devBridge = {
       : null;
     try {
       return await invoke<DbImportSqlResult>("db_import_sql", { input, taskId });
+    } finally {
+      unlisten?.();
+    }
+  },
+
+  async dbPreviewDataFile(input: DbDataPreviewInput): Promise<DbDataPreviewResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<DbDataPreviewResult>("db_preview_data_file", { input });
+  },
+
+  async dbImportDataFile(
+    input: DbImportDataInput,
+    taskId: string,
+    onProgress?: (p: DbSqlIoProgress) => void,
+  ): Promise<DbImportDataResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    const unlisten = onProgress
+      ? await listen<DbSqlIoProgress>("db-sql-io-progress", (evt) => {
+          if (evt.payload.taskId === taskId) onProgress(evt.payload);
+        })
+      : null;
+    try {
+      return await invoke<DbImportDataResult>("db_import_data_file", { input, taskId });
     } finally {
       unlisten?.();
     }

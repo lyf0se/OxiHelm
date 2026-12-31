@@ -259,10 +259,72 @@ export interface DbImportSqlResult {
 
 export interface DbSqlIoProgress {
   taskId: string;
-  phase: "dump" | "import" | string;
+  phase: "dump" | "import" | "data_import" | string;
   current: number;
   total: number;
   currentItem: string;
+  message: string;
+}
+
+export type DbDataFileFormat = "csv" | "json" | "ndjson";
+
+export type DbDataImportConflictMode = "abort" | "skip" | "replace";
+
+export interface DbDataPreviewInput {
+  filePath: string;
+  format?: DbDataFileFormat | null;
+  delimiter?: string | null;
+  hasHeader?: boolean | null;
+  maxRows?: number | null;
+}
+
+export interface DbDataPreviewColumn {
+  name: string;
+  inferredType: "integer" | "float" | "boolean" | "json" | "text" | "null" | string;
+  sampleValues: string[];
+}
+
+export interface DbDataPreviewResult {
+  filePath: string;
+  format: DbDataFileFormat;
+  delimiter: string;
+  hasHeader: boolean;
+  fileSizeBytes: number;
+  encoding: string;
+  columns: DbDataPreviewColumn[];
+  rows: unknown[][];
+  estimatedTotalRows?: number | null;
+}
+
+export interface DbColumnMapping {
+  sourceColumn: string;
+  targetColumn: string;
+  emptyAsNull: boolean;
+}
+
+export interface DbImportDataInput {
+  connectionId: string;
+  database?: string | null;
+  table: string;
+  filePath: string;
+  format?: DbDataFileFormat | null;
+  delimiter?: string | null;
+  hasHeader?: boolean | null;
+  mappings: DbColumnMapping[];
+  batchSize?: number | null;
+  conflictMode: DbDataImportConflictMode;
+  continueOnError: boolean;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}
+
+export interface DbImportDataResult {
+  importedRows: number;
+  skippedRows: number;
+  failedRows: number;
+  batchesExecuted: number;
+  elapsedMs: number;
+  errors: string[];
   message: string;
 }
 

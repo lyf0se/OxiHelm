@@ -1,9 +1,9 @@
 //! 关系型数据库连接、查询、结构巡检与 SQL 导入导出 IPC 命令。
 
 use oxihelm_types::{
-    DbBatchTxInput, DbBatchTxResult, DbDumpSqlInput, DbDumpSqlResult, DbImportSqlInput,
-    DbImportSqlResult, DbQueryInput, DbQueryResult, DbSchemaTree, DbTableNode, DbTableStructure,
-    DbTestResult,
+    DbBatchTxInput, DbBatchTxResult, DbDataPreviewInput, DbDataPreviewResult, DbDumpSqlInput,
+    DbDumpSqlResult, DbImportDataInput, DbImportDataResult, DbImportSqlInput, DbImportSqlResult,
+    DbQueryInput, DbQueryResult, DbSchemaTree, DbTableNode, DbTableStructure, DbTestResult,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -104,6 +104,33 @@ pub(crate) async fn db_import_sql(
     state
         .core
         .db_import_sql(input, task_id, move |progress| {
+            let _ = app.emit("db-sql-io-progress", progress);
+        })
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) fn db_preview_data_file(
+    state: State<'_, AppState>,
+    input: DbDataPreviewInput,
+) -> Result<DbDataPreviewResult, String> {
+    state
+        .core
+        .db_preview_data_file(input)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn db_import_data_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: DbImportDataInput,
+    task_id: String,
+) -> Result<DbImportDataResult, String> {
+    state
+        .core
+        .db_import_data_file(input, task_id, move |progress| {
             let _ = app.emit("db-sql-io-progress", progress);
         })
         .await

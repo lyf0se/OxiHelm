@@ -43,6 +43,7 @@ import { SchemaContextMenu } from "./dev/SchemaContextMenu";
 import { SqlHistoryModal } from "./dev/SqlHistoryModal";
 import { SqlSnippetsModal } from "./dev/SqlSnippetsModal";
 import { TableDesignerModal } from "./dev/TableDesignerModal";
+import { DataImportModal } from "./dev/DataImportModal";
 import { WorkbenchModals } from "./dev/WorkbenchModals";
 import type { SqlEditorHandle } from "./dev/SqlCodeMirror";
 import type { SqlResultEntry } from "./dev/SqlResultPanel";
@@ -72,6 +73,7 @@ import type {
 import type {
   ActiveInlineCell,
   ColumnFilterState,
+  DataImportModalState,
   InspectedCellState,
   PendingRiskState,
   RedisEditorState,
@@ -233,6 +235,7 @@ export function DevWorkbench({
 
   // SQL 流式导入 / 转储弹窗与可取消查询 ID
   const [sqlIoModal, setSqlIoModal] = useState<SqlIoModalState | null>(null);
+  const [dataImportModal, setDataImportModal] = useState<DataImportModalState | null>(null);
   const activeQueryIdRef = useRef<string | null>(null);
 
   // 表数据行选中态（用于顶部「删除」按钮与右键菜单，无需占用额外操作列）
@@ -2619,6 +2622,9 @@ export function DevWorkbench({
                   setInspectedCell={setInspectedCell}
                   handleStageInspectorEdit={handleStageInspectorEdit}
                   onEditTableStructure={(c, db, tbl) => void handleOpenAlterTable(c, db, tbl)}
+                  onOpenDataImport={(c, db, tbl, st) =>
+                    setDataImportModal({ conn: c, database: db, tableName: tbl, structure: st })
+                  }
                 />
               ) : (
                 <>
@@ -2696,6 +2702,34 @@ export function DevWorkbench({
           onCopyText={handleCopyText}
           onCreateTable={handleOpenCreateTable}
           onDesignTable={handleOpenAlterTable}
+          onOpenDataImport={(c, db, tbl) =>
+            setDataImportModal({ conn: c, database: db, tableName: tbl })
+          }
+        />
+      )}
+
+      {dataImportModal && (
+        <DataImportModal
+          connection={dataImportModal.conn}
+          database={dataImportModal.database}
+          tableName={dataImportModal.tableName}
+          initialStructure={dataImportModal.structure}
+          onClose={() => setDataImportModal(null)}
+          onRequestRisk={(req, assessment, run) => setPendingRisk({ req, assessment, run })}
+          onSuccess={(msg) => {
+            onNotify(msg);
+            const targetConn = dataImportModal.conn;
+            const targetDb = dataImportModal.database;
+            const targetTbl = dataImportModal.tableName;
+            void handleRefreshDatabaseTables(targetConn, targetDb);
+            const openedTab = (tabsByConn[targetConn.id] ?? []).find(
+              (t): t is TableViewerTab =>
+                t.kind === "table" && t.database === targetDb && t.tableName === targetTbl,
+            );
+            if (openedTab) {
+              void runTableQuery(targetConn, openedTab);
+            }
+          }}
         />
       )}
 
