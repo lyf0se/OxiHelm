@@ -20,11 +20,13 @@
 - **Phase 3：多引擎生态、关系建模与本地文件分析（M3.1 – M3.3）**
   - **MongoDB / ClickHouse / SQL Server 原生驱动（M3.1）**：新增纯 Rust `mongodb 3.11`（含专属文档集合工作台、筛选/排序/投影与文档 CRUD）、ClickHouse HTTP `JSONCompact` 查询引擎与 `tiberius 0.12` SQL Server 原生驱动，原生数据库驱动扩充至 8 种（连接类型扩充至 15 种）。
   - **纯 SVG ER 关系图与跨库 Schema Diff（M3.2）**：基于外键关系自动布局生成可缩放/拖拽/导出 SVG 的零依赖 ER 关系图；支持同库或跨连接、跨数据库的结构对比（新增/删除/变更表与列、索引差异）并一键生成目标方言迁移 DDL 脚本。
-  - **本地数据文件即拖即查（M3.3）**：采用纯 Rust `parquet 55.2` 读取器与内存 `rusqlite` 引擎，无需建库即可直接打开本地 `CSV` / `TSV` / `JSON` / `NDJSON` / `Parquet` / `SQLite` 文件，自动推断 Schema 并运行只读 SQL 查询与聚合分析。
+  - **本地数据文件即拖即查（M3.3）**：采用纯 Rust `parquet 60.3` 读取器与内存 `rusqlite` 引擎，无需建库即可直接打开本地 `CSV` / `TSV` / `JSON` / `NDJSON` / `Parquet` / `SQLite` 文件，自动推断 Schema 并运行只读 SQL 查询与聚合分析。
 
 ### 修复与安全
 
-- **依赖安全升级**：将工作区 `rusqlite` 由 `0.32` 升级至 `0.44`（捆绑 `libsqlite3-sys 0.41.0`），彻底修复 `cargo-audit` 告警 `RUSTSEC-2026-0459`（`CVE-2026-119375`），同步将工作区 Rust MSRV 提升至 `1.89+`。
+- **依赖安全升级**：
+  - 将工作区 `rusqlite` 由 `0.32` 升级至 `0.44`（捆绑 `libsqlite3-sys 0.41.0`），彻底修复 `cargo-audit` 告警 `RUSTSEC-2026-0459`（`CVE-2026-119375`），同步将工作区 Rust MSRV 提升至 `1.89+`。
+  - 将 `parquet` 升级至 `60.3`，移除旧版 `thrift 0.17.0` 传递依赖，同步修复 `RUSTSEC-2026-0435`（高危）与 `RUSTSEC-2026-0595` 安全告警。
 - **会话监控修复**：优化 PostgreSQL 活跃会话监控中系统后台进程的排序规则与慢查询判定逻辑，避免长驻后台进程误判为慢查询。
 - **Schema Diff 体验修复**：对比弹窗默认优先选择非系统数据库，并在目标库列表加载期间禁用「开始对比」按钮防止竞态误触发。
 - **更新管理界面精简**：默认开箱启用官方国内加速镜像与 GitHub Releases 自动回退，移除普通用户无需填写的「自定义更新源」输入框，界面更清爽直观。
