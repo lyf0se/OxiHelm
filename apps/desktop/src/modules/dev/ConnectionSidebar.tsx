@@ -244,6 +244,14 @@ export function ConnectionSidebar({
                             PROD
                           </span>
                         )}
+                        {conn.readOnly && (
+                          <span
+                            title="只读连接：服务端强制禁止写入与 DDL"
+                            className="shrink-0 rounded bg-amber-500/15 px-1 py-0.5 text-[9px] font-bold text-amber-400"
+                          >
+                            只读
+                          </span>
+                        )}
                       </div>
                       <div className="mt-0.5 truncate font-mono text-2xs text-slate-500">
                         {conn.host}

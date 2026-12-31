@@ -1,12 +1,49 @@
-import { ChevronDown, ChevronRight, Database, Eye, RefreshCw, Table2 } from "lucide-react";
+import {
+  CalendarClock,
+  ChevronDown,
+  ChevronRight,
+  Database,
+  Eye,
+  FunctionSquare,
+  Hash,
+  RefreshCw,
+  Table2,
+  Workflow,
+  Zap,
+} from "lucide-react";
+import { createContext, useContext } from "react";
 import type { DevTab } from "./helpers";
 import type { DbPreferences } from "../../lib/theme";
-import type { ConnectionSummary, DbSchemaTree } from "../../types/oxihelm";
+import type { ConnectionSummary, DbObjectNode, DbSchemaTree } from "../../types/oxihelm";
 import type { SchemaContextMenuState } from "./types";
 import type { Dispatch, SetStateAction } from "react";
 
+/** 按 objectType 映射的额外对象分组元数据（顺序即树中展示顺序）。 */
+export const OBJECT_TYPE_META = [
+  { objectType: "FUNCTION", label: "函数", emptyText: "暂无函数", icon: FunctionSquare, iconClass: "text-sky-400" },
+  { objectType: "PROCEDURE", label: "存储过程", emptyText: "暂无存储过程", icon: Workflow, iconClass: "text-amber-400" },
+  { objectType: "TRIGGER", label: "触发器", emptyText: "暂无触发器", icon: Zap, iconClass: "text-orange-400" },
+  { objectType: "SEQUENCE", label: "序列", emptyText: "暂无序列", icon: Hash, iconClass: "text-emerald-400" },
+  { objectType: "EVENT", label: "事件", emptyText: "暂无事件", icon: CalendarClock, iconClass: "text-pink-400" },
+] as const;
+
+export const OBJECT_TYPE_LABELS: Record<string, string> = Object.fromEntries(
+  OBJECT_TYPE_META.map((meta) => [meta.objectType, meta.label]),
+);
+
+export type OpenObjectDefinitionHandler = (
+  conn: ConnectionSummary,
+  database: string,
+  obj: DbObjectNode,
+) => void;
+
 /**
- * 连接下的对象树：库节点双击展开/收起、表与视图分组展示，非预加载库懒加载。
+ * 由 DevWorkbench 提供的回调上下文，避免中间层 ConnectionSidebar 透传。
+ */
+export const OpenObjectDefinitionContext = createContext<OpenObjectDefinitionHandler | null>(null);
+
+/**
+ * 连接下的对象树：库节点双击展开/收起、表/视图与其他数据库对象分组展示，非预加载库懒加载。
  *
  * 由 DevWorkbench 拆分出的子组件，状态与副作用仍由 DevWorkbench 统一编排。
  */
@@ -32,6 +69,7 @@ export interface SchemaTreeProps {
     tableType?: string,
     initialViewMode?: "data" | "structure" | "ddl",
   ) => void;
+  onOpenObjectDefinition?: OpenObjectDefinitionHandler;
   setSchemaContextMenu: Dispatch<SetStateAction<SchemaContextMenuState | null>>;
 }
 
@@ -51,8 +89,11 @@ export function SchemaTree({
   toggleDatabase,
   toggleGroup,
   openTableViewer,
+  onOpenObjectDefinition,
   setSchemaContextMenu,
 }: SchemaTreeProps) {
+  const contextOpenObjectDefinition = useContext(OpenObjectDefinitionContext);
+  const openObjectDefinition = onOpenObjectDefinition ?? contextOpenObjectDefinition;
   const tree = schemasByConn[conn.id];
   if (!tree || conn.kind === "redis") return null;
 
@@ -272,6 +313,59 @@ export function SchemaTree({
                         </div>
                       )}
                     </div>
+
+                    {/* 函数 / 存储过程 / 触发器 / 序列 / 事件分组（默认折叠，避免树过密） */}
+                    {OBJECT_TYPE_META.map(({ objectType, label, emptyText, icon: Icon, iconClass }) => {
+                      const objects = (db.objects ?? []).filter(
+                        (obj) => obj.objectType.toUpperCase() === objectType,
+                      );
+                      const groupKey = `${dbKey}::objects::${objectType}`;
+                      const groupOpen = Boolean(expandedGroups[groupKey]);
+                      return (
+                        <div key={objectType}>
+                          <button
+                            type="button"
+                            onClick={() => toggleGroup(groupKey)}
+                            className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-2xs font-medium text-slate-300 hover:bg-elevated"
+                          >
+                            {groupOpen ? (
+                              <ChevronDown className="h-3 w-3 shrink-0 text-slate-500" />
+                            ) : (
+                              <ChevronRight className="h-3 w-3 shrink-0 text-slate-500" />
+                            )}
+                            <Icon className={`h-3.5 w-3.5 shrink-0 ${iconClass}`} />
+                            <span>{label} {objects.length}</span>
+                          </button>
+                          {groupOpen && (
+                            <div className="ml-4 mt-0.5 space-y-0.5 border-l border-slate-800 pl-1.5">
+                              {objects.length === 0 ? (
+                                <div className="px-1.5 py-0.5 text-2xs text-slate-500">
+                                  {emptyText}
+                                </div>
+                              ) : (
+                                objects.map((obj) => (
+                                  <button
+                                    key={`${obj.objectType}::${obj.name}`}
+                                    type="button"
+                                    onClick={() => openObjectDefinition?.(conn, db.name, obj)}
+                                    title={obj.comment || obj.objectType}
+                                    className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-2xs text-slate-300 transition hover:bg-elevated hover:text-slate-100"
+                                  >
+                                    <Icon className={`h-3 w-3 shrink-0 ${iconClass}`} />
+                                    <span className="truncate font-mono">{obj.name}</span>
+                                    {dbPrefs.showTableComments && obj.comment && (
+                                      <span className="truncate text-2xs text-slate-500">
+                                        {obj.comment}
+                                      </span>
+                                    )}
+                                  </button>
+                                ))
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </>
                 )}
               </div>

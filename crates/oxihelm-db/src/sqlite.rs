@@ -5,8 +5,8 @@
 use std::time::Instant;
 
 use oxihelm_types::{
-    DbBatchTxResult, DbColumnMeta, DbDatabaseNode, DbForeignKeyMeta, DbIndexMeta, DbQueryResult,
-    DbSchemaTree, DbTableNode, DbTableStructure, DbTestResult, OxiError, OxiResult,
+    DbBatchTxResult, DbColumnMeta, DbDatabaseNode, DbForeignKeyMeta, DbIndexMeta, DbObjectNode,
+    DbQueryResult, DbSchemaTree, DbTableNode, DbTableStructure, DbTestResult, OxiError, OxiResult,
 };
 use rusqlite::types::ValueRef;
 use rusqlite::Connection;
@@ -69,15 +69,49 @@ pub async fn fetch_schema_tree(path: String) -> OxiResult<DbSchemaTree> {
             });
         }
 
+        let objects = query_trigger_objects(&conn);
+
         Ok(DbSchemaTree {
             databases: vec![DbDatabaseNode {
                 name: "main".to_string(),
                 tables,
+                objects,
             }],
         })
     })
     .await
     .map_err(|e| OxiError::Execution(format!("SQLite 任务执行异常: {e}")))?
+}
+
+/// 读取 SQLite `sqlite_master` 中的触发器定义（查询失败时降级为空列表）。
+fn query_trigger_objects(conn: &Connection) -> Vec<DbObjectNode> {
+    let mut stmt = match conn.prepare(
+        "SELECT name, sql, tbl_name FROM sqlite_master
+         WHERE type = 'trigger' AND name NOT LIKE 'sqlite_%'
+         ORDER BY name ASC",
+    ) {
+        Ok(stmt) => stmt,
+        Err(_) => return Vec::new(),
+    };
+    let rows = match stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, Option<String>>(2)?,
+        ))
+    }) {
+        Ok(rows) => rows,
+        Err(_) => return Vec::new(),
+    };
+    rows.filter_map(Result::ok)
+        .map(|(name, definition, parent_table)| DbObjectNode {
+            name,
+            object_type: "TRIGGER".into(),
+            definition: definition.filter(|s| !s.trim().is_empty()),
+            comment: None,
+            parent_table,
+        })
+        .collect()
 }
 
 /// 按库读取 SQLite 表与视图列表（统一返回 `main` 库）。
@@ -89,6 +123,16 @@ pub async fn list_database_tables(path: String, _database: String) -> OxiResult<
         .next()
         .map(|d| d.tables)
         .unwrap_or_default())
+}
+
+/// 按库读取 SQLite 表/视图与触发器等对象元数据。
+pub async fn list_database_objects(path: String, _database: String) -> OxiResult<DbDatabaseNode> {
+    let tree = fetch_schema_tree(path).await?;
+    Ok(tree.databases.into_iter().next().unwrap_or(DbDatabaseNode {
+        name: "main".into(),
+        tables: Vec::new(),
+        objects: Vec::new(),
+    }))
 }
 
 /// 读取 SQLite 指定表或视图的字段结构与 DDL。

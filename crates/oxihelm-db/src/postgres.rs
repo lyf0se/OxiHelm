@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use oxihelm_types::{
     ConnectionSummary, DbBatchTxResult, DbColumnMeta, DbDatabaseNode, DbForeignKeyMeta,
-    DbIndexMeta, DbQueryResult, DbSchemaTree, DbSslMode, DbTableNode, DbTableStructure,
-    DbTestResult, OxiError, OxiResult,
+    DbIndexMeta, DbObjectNode, DbQueryResult, DbSchemaTree, DbSslMode, DbTableNode,
+    DbTableStructure, DbTestResult, OxiError, OxiResult,
 };
 use postgres_native_tls::MakeTlsConnector;
 use serde_json::Value as JsonValue;
@@ -109,9 +109,42 @@ async fn open_client(
         client
     } else {
         let mut tls_builder = native_tls::TlsConnector::builder();
-        if matches!(ssl_mode, DbSslMode::Preferred | DbSslMode::Required) {
+        let custom_ca = conn_info
+            .ssl_ca_pem
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if matches!(ssl_mode, DbSslMode::Preferred | DbSslMode::Required) && custom_ca.is_none() {
             tls_builder.danger_accept_invalid_certs(true);
             tls_builder.danger_accept_invalid_hostnames(true);
+        }
+        if let Some(ca_pem) = custom_ca {
+            let cert = native_tls::Certificate::from_pem(ca_pem.as_bytes()).map_err(|e| {
+                OxiError::Execution(format!("解析自定义 PostgreSQL CA 证书失败: {e}"))
+            })?;
+            tls_builder.add_root_certificate(cert);
+        }
+        if let (Some(cert_pem), Some(key_pem)) = (
+            conn_info
+                .ssl_cert_pem
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            conn_info
+                .ssl_key_pem
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        ) {
+            let identity =
+                native_tls::Identity::from_pkcs8(cert_pem.as_bytes(), key_pem.as_bytes()).map_err(
+                    |e| {
+                        OxiError::Execution(format!(
+                            "解析 PostgreSQL 客户端 PKCS#8 证书/私钥失败（需 PEM 格式）: {e}"
+                        ))
+                    },
+                )?;
+            tls_builder.identity(identity);
         }
         let tls_connector = tls_builder
             .build()
@@ -205,6 +238,152 @@ async fn query_current_db_tables(client: &Client) -> OxiResult<Vec<DbTableNode>>
         .collect())
 }
 
+/// 读取当前已连接 PostgreSQL 库下的函数/过程/聚合/窗口函数、触发器与序列元数据。
+/// 任一组查询失败均降级为空列表，不阻断表列表。
+async fn query_current_db_objects(client: &Client) -> Vec<DbObjectNode> {
+    let mut objects = Vec::new();
+
+    // 例程：pg_proc + pg_namespace，pg_get_functiondef 读取完整定义
+    if let Ok(rows) = client
+        .query(
+            "SELECT p.proname,
+                    n.nspname,
+                    p.prokind::text,
+                    pg_catalog.pg_get_functiondef(p.oid) AS definition,
+                    pg_catalog.obj_description(p.oid, 'pg_proc') AS comment
+             FROM pg_catalog.pg_proc p
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+             WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+               AND n.nspname NOT LIKE 'pg_toast%'
+             ORDER BY n.nspname ASC, p.prokind ASC, p.proname ASC",
+            &[],
+        )
+        .await
+    {
+        for row in rows {
+            let relname: String = row.try_get(0).unwrap_or_default();
+            if relname.is_empty() {
+                continue;
+            }
+            let schema: String = row.try_get(1).unwrap_or_default();
+            let kind: String = row.try_get(2).unwrap_or_default();
+            let object_type = match kind.as_str() {
+                "f" => "FUNCTION",
+                "p" => "PROCEDURE",
+                "a" => "AGGREGATE",
+                "w" => "WINDOW",
+                _ => continue,
+            };
+            let display_name = if schema == "public" {
+                relname
+            } else {
+                format!("{schema}.{relname}")
+            };
+            objects.push(DbObjectNode {
+                name: display_name,
+                object_type: object_type.into(),
+                definition: row
+                    .try_get::<_, Option<String>>(3)
+                    .ok()
+                    .flatten()
+                    .filter(|s| !s.trim().is_empty()),
+                comment: row
+                    .try_get::<_, Option<String>>(4)
+                    .ok()
+                    .flatten()
+                    .filter(|s| !s.is_empty()),
+                parent_table: None,
+            });
+        }
+    }
+
+    // 触发器：pg_trigger + pg_class + pg_namespace
+    if let Ok(rows) = client
+        .query(
+            "SELECT t.tgname,
+                    n.nspname,
+                    pg_catalog.pg_get_triggerdef(t.oid) AS definition,
+                    c.relname AS parent_table
+             FROM pg_catalog.pg_trigger t
+             JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE NOT t.tgisinternal
+               AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+               AND n.nspname NOT LIKE 'pg_toast%'
+             ORDER BY n.nspname ASC, t.tgname ASC",
+            &[],
+        )
+        .await
+    {
+        for row in rows {
+            let relname: String = row.try_get(0).unwrap_or_default();
+            if relname.is_empty() {
+                continue;
+            }
+            let schema: String = row.try_get(1).unwrap_or_default();
+            let display_name = if schema == "public" {
+                relname
+            } else {
+                format!("{schema}.{relname}")
+            };
+            objects.push(DbObjectNode {
+                name: display_name,
+                object_type: "TRIGGER".into(),
+                definition: row
+                    .try_get::<_, Option<String>>(2)
+                    .ok()
+                    .flatten()
+                    .filter(|s| !s.trim().is_empty()),
+                comment: None,
+                parent_table: row.try_get::<_, String>(3).ok(),
+            });
+        }
+    }
+
+    // 序列：pg_class relkind = 'S'
+    if let Ok(rows) = client
+        .query(
+            "SELECT c.relname,
+                    n.nspname,
+                    pg_catalog.obj_description(c.oid, 'pg_class') AS comment
+             FROM pg_catalog.pg_class c
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE c.relkind = 'S'
+               AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+               AND n.nspname NOT LIKE 'pg_toast%'
+             ORDER BY n.nspname ASC, c.relname ASC",
+            &[],
+        )
+        .await
+    {
+        for row in rows {
+            let relname: String = row.try_get(0).unwrap_or_default();
+            if relname.is_empty() {
+                continue;
+            }
+            let schema: String = row.try_get(1).unwrap_or_default();
+            let display_name = if schema == "public" {
+                relname
+            } else {
+                format!("{schema}.{relname}")
+            };
+            objects.push(DbObjectNode {
+                name: display_name,
+                object_type: "SEQUENCE".into(),
+                definition: None,
+                comment: row
+                    .try_get::<_, Option<String>>(2)
+                    .ok()
+                    .flatten()
+                    .filter(|s| !s.is_empty()),
+                parent_table: None,
+            });
+        }
+    }
+
+    objects
+}
+
 /// 读取 PostgreSQL 数据库列表及当前目标库下的用户表与视图对象树。
 pub async fn fetch_schema_tree(
     conn_info: &ConnectionSummary,
@@ -232,16 +411,21 @@ pub async fn fetch_schema_tree(
         .map_err(|e| OxiError::Execution(format!("获取 PostgreSQL 数据库列表失败: {e}")))?;
 
     let current_tables = query_current_db_tables(&client).await.unwrap_or_default();
+    let current_objects = query_current_db_objects(&client).await;
 
     let mut databases = Vec::with_capacity(db_rows.len());
     for row in db_rows {
         let name: String = row.try_get(0).unwrap_or_default();
-        let tables = if name == current_db {
-            current_tables.clone()
+        let (tables, objects) = if name == current_db {
+            (current_tables.clone(), current_objects.clone())
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
-        databases.push(DbDatabaseNode { name, tables });
+        databases.push(DbDatabaseNode {
+            name,
+            tables,
+            objects,
+        });
     }
 
     Ok(DbSchemaTree { databases })
@@ -259,6 +443,26 @@ pub async fn list_database_tables(
     }
     let client = open_client(conn_info, password, Some(target)).await?;
     query_current_db_tables(&client).await
+}
+
+/// 按库懒加载指定 PostgreSQL 数据库的表/视图与例程/触发器/序列元数据。
+pub async fn list_database_objects(
+    conn_info: &ConnectionSummary,
+    password: Option<&str>,
+    database: &str,
+) -> OxiResult<DbDatabaseNode> {
+    let target = database.trim();
+    if target.is_empty() {
+        return Err(OxiError::Validation("数据库名不能为空".to_string()));
+    }
+    let client = open_client(conn_info, password, Some(target)).await?;
+    let tables = query_current_db_tables(&client).await.unwrap_or_default();
+    let objects = query_current_db_objects(&client).await;
+    Ok(DbDatabaseNode {
+        name: target.into(),
+        tables,
+        objects,
+    })
 }
 
 /// 将 PostgreSQL 标识符以双引号包裹并翻倍内部双引号。
@@ -1216,6 +1420,10 @@ mod tests {
             notes: None,
             ssh_tunnel_connection_id: None,
             ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
             has_secret: false,
             created_at: Utc::now(),
             updated_at: Utc::now(),

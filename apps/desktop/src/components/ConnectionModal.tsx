@@ -331,6 +331,11 @@ export function ConnectionModal({
     initial?.sshTunnelConnectionId ?? "",
   );
   const [sslMode, setSslMode] = useState<DbSslMode>(initial?.sslMode ?? "preferred");
+  const [readOnly, setReadOnly] = useState<boolean>(initial?.readOnly ?? false);
+  const [sslCaPem, setSslCaPem] = useState(initial?.sslCaPem ?? "");
+  const [sslCertPem, setSslCertPem] = useState(initial?.sslCertPem ?? "");
+  const [sslKeyPem, setSslKeyPem] = useState(initial?.sslKeyPem ?? "");
+  const [showSslKey, setShowSslKey] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testingConn, setTestingConn] = useState(false);
   const [testResult, setTestResult] = useState<DbTestResult | null>(null);
@@ -578,6 +583,10 @@ export function ConnectionModal({
           ? sshTunnelConnectionId.trim()
           : null,
       sslMode: supportsNetworkDbSecurity ? sslMode : null,
+      readOnly,
+      sslCaPem: supportsNetworkDbSecurity ? sslCaPem.trim() || null : null,
+      sslCertPem: supportsNetworkDbSecurity ? sslCertPem.trim() || null : null,
+      sslKeyPem: supportsNetworkDbSecurity ? sslKeyPem.trim() || null : null,
       secretPayload: finalSecret,
     };
   };
@@ -1052,69 +1061,177 @@ export function ConnectionModal({
               </div>
             )}
 
-            {/* 数据库 / Redis 网络安全：SSH 跳板机隧道与 SSL/TLS 加密模式 */}
-            {supportsNetworkDbSecurity && (
-              <div className="rounded-xl border border-slate-800 bg-elevated/35 p-3">
-                <div className="mb-2 text-2xs font-semibold text-slate-300">
-                  网络安全与跳板机隧道（可选）
-                </div>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label
-                      htmlFor="conn-ssh-tunnel"
-                      className="mb-1 block text-xs text-slate-400"
-                    >
-                      SSH 跳板机隧道
-                    </label>
-                    <select
-                      id="conn-ssh-tunnel"
-                      aria-label="SSH 跳板机隧道"
-                      value={sshTunnelConnectionId}
-                      onChange={(e) => {
-                        setSshTunnelConnectionId(e.target.value);
-                        clearTestState();
-                      }}
-                      className="w-full rounded-lg border border-slate-700 bg-panel px-2.5 py-2 text-xs text-slate-100 outline-none focus:border-accent"
-                    >
-                      <option value="">直连（不使用跳板机）</option>
-                      {sshBastionOptions.map((ssh) => (
-                        <option key={ssh.id} value={ssh.id}>
-                          {ssh.name} ({ssh.host}:{ssh.port})
-                        </option>
-                      ))}
-                    </select>
-                    {sshBastionOptions.length === 0 && (
-                      <p className="mt-1 text-2xs text-slate-500">
-                        先新建 SSH 服务器连接后，即可在此选为跳板机
-                      </p>
-                    )}
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="conn-ssl-mode"
-                      className="mb-1 block text-xs text-slate-400"
-                    >
-                      SSL / TLS 模式
-                    </label>
-                    <select
-                      id="conn-ssl-mode"
-                      aria-label="SSL / TLS 模式"
-                      value={sslMode}
-                      onChange={(e) => {
-                        setSslMode(e.target.value as DbSslMode);
-                        clearTestState();
-                      }}
-                      className="w-full rounded-lg border border-slate-700 bg-panel px-2.5 py-2 text-xs text-slate-100 outline-none focus:border-accent"
-                    >
-                      <option value="preferred">优先 TLS（默认，自动兼容明文）</option>
-                      <option value="disabled">关闭（明文直连）</option>
-                      <option value="required">强制 TLS（允许自签名/隧道）</option>
-                      <option value="verify_ca">严格校验 CA 证书</option>
-                    </select>
-                  </div>
-                </div>
+            {/* 高级网络：SSH 跳板机隧道、SSL/TLS 自定义 PEM 与连接级只读保护 */}
+            <div className="rounded-xl border border-slate-800 bg-elevated/35 p-3">
+              <div className="mb-2 text-2xs font-semibold text-slate-300">
+                高级网络与只读保护（可选）
               </div>
-            )}
+              {supportsNetworkDbSecurity && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label
+                        htmlFor="conn-ssh-tunnel"
+                        className="mb-1 block text-xs text-slate-400"
+                      >
+                        SSH 跳板机隧道
+                      </label>
+                      <select
+                        id="conn-ssh-tunnel"
+                        aria-label="SSH 跳板机隧道"
+                        value={sshTunnelConnectionId}
+                        onChange={(e) => {
+                          setSshTunnelConnectionId(e.target.value);
+                          clearTestState();
+                        }}
+                        className="w-full rounded-lg border border-slate-700 bg-panel px-2.5 py-2 text-xs text-slate-100 outline-none focus:border-accent"
+                      >
+                        <option value="">直连（不使用跳板机）</option>
+                        {sshBastionOptions.map((ssh) => (
+                          <option key={ssh.id} value={ssh.id}>
+                            {ssh.name} ({ssh.host}:{ssh.port})
+                          </option>
+                        ))}
+                      </select>
+                      {sshBastionOptions.length === 0 && (
+                        <p className="mt-1 text-2xs text-slate-500">
+                          先新建 SSH 服务器连接后，即可在此选为跳板机
+                        </p>
+                      )}
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="conn-ssl-mode"
+                        className="mb-1 block text-xs text-slate-400"
+                      >
+                        SSL / TLS 模式
+                      </label>
+                      <select
+                        id="conn-ssl-mode"
+                        aria-label="SSL / TLS 模式"
+                        value={sslMode}
+                        onChange={(e) => {
+                          setSslMode(e.target.value as DbSslMode);
+                          clearTestState();
+                        }}
+                        className="w-full rounded-lg border border-slate-700 bg-panel px-2.5 py-2 text-xs text-slate-100 outline-none focus:border-accent"
+                      >
+                        <option value="preferred">优先 TLS（默认，自动兼容明文）</option>
+                        <option value="disabled">关闭（明文直连）</option>
+                        <option value="required">强制 TLS（允许自签名/隧道）</option>
+                        <option value="verify_ca">严格校验 CA 证书</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label
+                        htmlFor="conn-ssl-ca-pem"
+                        className="mb-1 block text-xs text-slate-400"
+                      >
+                        CA 证书
+                      </label>
+                      <textarea
+                        id="conn-ssl-ca-pem"
+                        rows={2}
+                        value={sslCaPem}
+                        onChange={(e) => {
+                          setSslCaPem(e.target.value);
+                          clearTestState();
+                        }}
+                        placeholder="留空则使用系统证书（可选）；粘贴 CA 根证书 PEM"
+                        className="w-full rounded-lg border border-slate-700 bg-panel p-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="conn-ssl-cert-pem"
+                        className="mb-1 block text-xs text-slate-400"
+                      >
+                        客户端证书
+                      </label>
+                      <textarea
+                        id="conn-ssl-cert-pem"
+                        rows={2}
+                        value={sslCertPem}
+                        onChange={(e) => {
+                          setSslCertPem(e.target.value);
+                          clearTestState();
+                        }}
+                        placeholder="客户端证书 PEM（可选，mTLS 需与客户端私钥同时配置）"
+                        className="w-full rounded-lg border border-slate-700 bg-panel p-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="conn-ssl-key-pem"
+                      className="mb-1 block text-xs text-slate-400"
+                    >
+                      客户端私钥
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="conn-ssl-key-pem"
+                        type={showSslKey ? "text" : "password"}
+                        value={sslKeyPem}
+                        onChange={(e) => {
+                          setSslKeyPem(e.target.value);
+                          clearTestState();
+                        }}
+                        onPaste={(e) => {
+                          const text = e.clipboardData.getData("text");
+                          if (text.includes("\n")) {
+                            e.preventDefault();
+                            setSslKeyPem(text);
+                            clearTestState();
+                          }
+                        }}
+                        placeholder="客户端证书支持 PKCS#8 PEM（PostgreSQL）；留空则不使用 mTLS"
+                        className="w-full rounded-lg border border-slate-700 bg-panel py-2 pl-3 pr-9 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                        autoComplete="off"
+                      />
+                      <button
+                        type="button"
+                        aria-label={showSslKey ? "隐藏客户端私钥" : "显示客户端私钥"}
+                        onClick={() => setShowSslKey((v) => !v)}
+                        className="absolute right-2.5 top-2 rounded p-0.5 text-slate-500 hover:text-slate-200"
+                      >
+                        {showSslKey ? (
+                          <EyeOff className="h-3.5 w-3.5" />
+                        ) : (
+                          <Eye className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+              <label
+                htmlFor="conn-read-only"
+                className={`flex cursor-pointer items-start gap-2.5 ${
+                  supportsNetworkDbSecurity ? "mt-3 border-t border-slate-800 pt-3" : ""
+                }`}
+              >
+                <input
+                  id="conn-read-only"
+                  type="checkbox"
+                  aria-label="只读连接"
+                  checked={readOnly}
+                  onChange={(e) => {
+                    setReadOnly(e.target.checked);
+                    clearTestState();
+                  }}
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-amber-500"
+                />
+                <span className="leading-tight">
+                  <span className="block text-xs font-medium text-slate-200">只读连接</span>
+                  <span className="block text-2xs text-slate-500">
+                    开启后服务端强制禁止写入与 DDL，保护生产/分析库
+                  </span>
+                </span>
+              </label>
+            </div>
 
             {/* 凭证加密区 */}
             {kind !== "serial" && (

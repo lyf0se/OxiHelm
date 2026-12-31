@@ -16,11 +16,11 @@ pub mod sqlite;
 pub mod sqlserver;
 
 use oxihelm_types::{
-    ConnectionKind, ConnectionSummary, DbBatchTxResult, DbExplainResult, DbKillSessionResult,
-    DbQueryResult, DbSchemaTree, DbSessionListResult, DbTableNode, DbTableStructure, DbTestResult,
-    LocalDataQueryInput, LocalDataSessionInfo, MongoDeleteDocInput, MongoInsertDocInput,
-    MongoMutationResult, MongoQueryInput, MongoQueryResult, MongoUpdateDocInput, OxiError,
-    OxiResult, RedisCommandResult, RedisKeyDetail, RedisKeyEntry,
+    ConnectionKind, ConnectionSummary, DbBatchTxResult, DbDatabaseNode, DbExplainResult,
+    DbKillSessionResult, DbQueryResult, DbSchemaTree, DbSessionListResult, DbTableNode,
+    DbTableStructure, DbTestResult, LocalDataQueryInput, LocalDataSessionInfo, MongoDeleteDocInput,
+    MongoInsertDocInput, MongoMutationResult, MongoQueryInput, MongoQueryResult,
+    MongoUpdateDocInput, OxiError, OxiResult, RedisCommandResult, RedisKeyDetail, RedisKeyEntry,
 };
 
 /// 当前已支持的数据库与缓存引擎清单。
@@ -136,6 +136,37 @@ pub async fn list_database_tables(
         }
         other => Err(OxiError::NotImplemented(format!(
             "{other:?} 不支持按库读取表列表"
+        ))),
+    }
+}
+
+/// 按库懒加载指定数据库的表/视图与例程/触发器/序列/事件对象元数据。
+pub async fn list_database_objects(
+    conn_info: &ConnectionSummary,
+    secret: Option<&str>,
+    database: &str,
+) -> OxiResult<DbDatabaseNode> {
+    match conn_info.kind {
+        ConnectionKind::Sqlite => {
+            sqlite::list_database_objects(conn_info.host.clone(), database.to_string()).await
+        }
+        ConnectionKind::Mysql | ConnectionKind::Mariadb => {
+            mysql::list_database_objects(conn_info, secret, database).await
+        }
+        ConnectionKind::Postgres => {
+            postgres::list_database_objects(conn_info, secret, database).await
+        }
+        ConnectionKind::Mongodb => {
+            mongodb_driver::list_database_objects(conn_info, secret, database).await
+        }
+        ConnectionKind::Clickhouse => {
+            clickhouse::list_database_objects(conn_info, secret, database).await
+        }
+        ConnectionKind::Sqlserver => {
+            sqlserver::list_database_objects(conn_info, secret, database).await
+        }
+        other => Err(OxiError::NotImplemented(format!(
+            "{other:?} 不支持按库读取对象元数据"
         ))),
     }
 }
@@ -531,6 +562,74 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(after.rows[0][0], serde_json::json!("mars"));
+
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[tokio::test]
+    async fn test_sqlite_list_database_objects_trigger() {
+        let db_path = std::env::temp_dir().join(format!(
+            "oxihelm_sqlite_objects_{}_{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path_str = db_path.to_string_lossy().to_string();
+
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+                 CREATE TRIGGER trg_users_audit AFTER INSERT ON users
+                 BEGIN
+                     INSERT INTO users (id, name) VALUES (NEW.id, NEW.name);
+                 END;",
+            )
+            .unwrap();
+        }
+
+        let conn_info = ConnectionSummary {
+            id: "sqlite-objects".into(),
+            name: "SQLite Objects".into(),
+            kind: ConnectionKind::Sqlite,
+            env: oxihelm_types::EnvironmentTag::Dev,
+            host: path_str.clone(),
+            port: 0,
+            username: None,
+            database: None,
+            color: None,
+            notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
+            has_secret: false,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        };
+
+        let node = list_database_objects(&conn_info, None, "main")
+            .await
+            .unwrap();
+        assert_eq!(node.name, "main");
+        assert_eq!(node.tables.len(), 1);
+        assert_eq!(node.tables[0].name, "users");
+        assert_eq!(node.objects.len(), 1);
+        let trigger = &node.objects[0];
+        assert_eq!(trigger.name, "trg_users_audit");
+        assert_eq!(trigger.object_type, "TRIGGER");
+        assert!(trigger
+            .definition
+            .as_deref()
+            .is_some_and(|sql| sql.contains("CREATE TRIGGER trg_users_audit")));
+
+        let tree = fetch_schema_tree(&conn_info, None).await.unwrap();
+        assert_eq!(tree.databases[0].objects.len(), 1);
+        assert_eq!(tree.databases[0].objects[0].name, "trg_users_audit");
 
         let _ = std::fs::remove_file(&db_path);
     }

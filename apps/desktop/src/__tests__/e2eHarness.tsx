@@ -163,6 +163,7 @@ export const mocks = {
   })),
   dbSchemaTree: vi.fn(),
   dbListDatabaseTables: vi.fn(),
+  dbListDatabaseObjects: vi.fn(),
   dbTableStructure: vi.fn(),
   dbExecuteQuery: vi.fn(),
   httpSendRequest: vi.fn(),
@@ -333,6 +334,7 @@ export const bridgeMock = {
     })),
     dbSchemaTree: mocks.dbSchemaTree,
     dbListDatabaseTables: mocks.dbListDatabaseTables,
+    dbListDatabaseObjects: mocks.dbListDatabaseObjects,
     dbTableStructure: mocks.dbTableStructure,
     dbExecuteQuery: mocks.dbExecuteQuery,
     dbCancelQuery: vi.fn(async () => true),
@@ -788,6 +790,11 @@ export function resetE2EState() {
     ],
   });
   mocks.dbListDatabaseTables.mockResolvedValue([]);
+  mocks.dbListDatabaseObjects.mockImplementation(async (connectionId, database) => ({
+    name: database,
+    tables: await mocks.dbListDatabaseTables(connectionId, database),
+    objects: [],
+  }));
   mocks.dbTableStructure.mockResolvedValue({
     database: "main",
     table: "users",

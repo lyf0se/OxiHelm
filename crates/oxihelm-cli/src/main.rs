@@ -1370,6 +1370,10 @@ async fn handle_conn(
                     ssh_tunnel_connection_id: None,
                     ssl_mode: None,
                     secret_payload,
+                    read_only: false,
+                    ssl_ca_pem: None,
+                    ssl_cert_pem: None,
+                    ssl_key_pem: None,
                 })
                 .map_err(map_err)?;
             if json_mode {

@@ -1,12 +1,13 @@
 //! 关系型数据库连接、查询、结构巡检与 SQL 导入导出 IPC 命令。
 
 use oxihelm_types::{
-    DbBatchTxInput, DbBatchTxResult, DbDataPreviewInput, DbDataPreviewResult, DbDumpSqlInput,
-    DbDumpSqlResult, DbExplainInput, DbExplainResult, DbImportDataInput, DbImportDataResult,
-    DbImportSqlInput, DbImportSqlResult, DbKillSessionInput, DbKillSessionResult, DbQueryInput,
-    DbQueryResult, DbSchemaTree, DbSessionListResult, DbTableNode, DbTableStructure, DbTestResult,
-    LocalDataQueryInput, LocalDataSessionInfo, MongoDeleteDocInput, MongoInsertDocInput,
-    MongoMutationResult, MongoQueryInput, MongoQueryResult, MongoUpdateDocInput,
+    DbBatchTxInput, DbBatchTxResult, DbDataPreviewInput, DbDataPreviewResult, DbDatabaseNode,
+    DbDumpSqlInput, DbDumpSqlResult, DbExplainInput, DbExplainResult, DbImportDataInput,
+    DbImportDataResult, DbImportSqlInput, DbImportSqlResult, DbKillSessionInput,
+    DbKillSessionResult, DbQueryInput, DbQueryResult, DbSchemaTree, DbSessionListResult,
+    DbTableNode, DbTableStructure, DbTestResult, LocalDataQueryInput, LocalDataSessionInfo,
+    MongoDeleteDocInput, MongoInsertDocInput, MongoMutationResult, MongoQueryInput,
+    MongoQueryResult, MongoUpdateDocInput,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -45,6 +46,19 @@ pub(crate) async fn db_list_database_tables(
     state
         .core
         .db_list_database_tables(&connection_id, &database)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn db_list_database_objects(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: String,
+) -> Result<DbDatabaseNode, String> {
+    state
+        .core
+        .db_list_database_objects(&connection_id, &database)
         .await
         .map_err(|e| e.to_string())
 }

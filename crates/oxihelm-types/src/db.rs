@@ -32,6 +32,22 @@ pub struct DbTableNode {
     pub comment: Option<String>,
 }
 
+/// 数据库对象树中的例程/触发器/序列/事件节点（只读浏览）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbObjectNode {
+    pub name: String,
+    /// `FUNCTION` | `PROCEDURE` | `TRIGGER` | `SEQUENCE` | `EVENT`
+    pub object_type: String,
+    #[serde(default)]
+    pub definition: Option<String>,
+    #[serde(default)]
+    pub comment: Option<String>,
+    /// 触发器所属表名（仅触发器节点填充，便于在表结构中关联展示）。
+    #[serde(default)]
+    pub parent_table: Option<String>,
+}
+
 /// 数据库对象树中的库节点。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,6 +56,9 @@ pub struct DbDatabaseNode {
     pub name: String,
     /// 该库下的表和视图列表。
     pub tables: Vec<DbTableNode>,
+    /// 该库下的例程/触发器/序列/事件列表（按需填充，向后兼容默认空）。
+    #[serde(default)]
+    pub objects: Vec<DbObjectNode>,
 }
 
 /// 完整数据库 Schema 对象树。

@@ -6,6 +6,7 @@ import type {
   DbBatchTxResult,
   DbDataPreviewInput,
   DbDataPreviewResult,
+  DbDatabaseNode,
   DbDumpSqlInput,
   DbDumpSqlResult,
   DbExplainInput,
@@ -56,6 +57,16 @@ export const devBridge = {
   async dbListDatabaseTables(connectionId: string, database: string): Promise<DbTableNode[]> {
     if (!isTauriRuntime()) return [];
     return invoke<DbTableNode[]>("db_list_database_tables", { connectionId, database });
+  },
+
+  dbListDatabaseObjects: (
+    connectionId: string,
+    database: string,
+  ): Promise<DbDatabaseNode> => {
+    if (!isTauriRuntime()) {
+      return Promise.resolve({ name: database, tables: [], objects: [] });
+    }
+    return invoke<DbDatabaseNode>("db_list_database_objects", { connectionId, database });
   },
 
   async dbTableStructure(

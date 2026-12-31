@@ -86,7 +86,7 @@ impl EnvironmentTag {
     }
 }
 
-/// 连接配置公开信息（不含任何明文密码或私钥，可安全展示在列表与日志中）。
+/// 连接配置公开信息（不含密码与 SSH 私钥；可能包含用户配置的 TLS PEM，严禁输出到日志或审计）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionSummary {
@@ -116,6 +116,18 @@ pub struct ConnectionSummary {
     /// 可选数据库/Redis TLS 加密模式（为空时等效 `Preferred`）。
     #[serde(default)]
     pub ssl_mode: Option<DbSslMode>,
+    /// 连接级只读开关（服务端强制拒绝所有非 L0 操作，不可被前端确认绕过）。
+    #[serde(default)]
+    pub read_only: bool,
+    /// 自定义 TLS 根 CA 证书 PEM（留空使用系统信任证书；严禁写入日志或审计）。
+    #[serde(default)]
+    pub ssl_ca_pem: Option<String>,
+    /// 自定义 mTLS 客户端证书 PEM（可选，需与 `ssl_key_pem` 同时配置）。
+    #[serde(default)]
+    pub ssl_cert_pem: Option<String>,
+    /// 自定义 mTLS 客户端 PKCS#8 私钥 PEM（可选，严禁写入日志或审计）。
+    #[serde(default)]
+    pub ssl_key_pem: Option<String>,
     /// 是否关联了受加密保护的敏感凭证（密码/私钥/Token）。
     pub has_secret: bool,
     /// 创建时间（UTC）。
@@ -154,6 +166,18 @@ pub struct SaveConnectionInput {
     /// 可选数据库/Redis TLS 加密模式。
     #[serde(default)]
     pub ssl_mode: Option<DbSslMode>,
+    /// 是否开启连接级只读模式（服务端强制拒绝所有非 L0 操作）。
+    #[serde(default)]
+    pub read_only: bool,
+    /// 自定义 TLS 根 CA 证书 PEM（留空使用系统信任证书；严禁写入日志或审计）。
+    #[serde(default)]
+    pub ssl_ca_pem: Option<String>,
+    /// 自定义 mTLS 客户端证书 PEM（可选，需与 `ssl_key_pem` 同时配置）。
+    #[serde(default)]
+    pub ssl_cert_pem: Option<String>,
+    /// 自定义 mTLS 客户端 PKCS#8 私钥 PEM（可选，严禁写入日志或审计）。
+    #[serde(default)]
+    pub ssl_key_pem: Option<String>,
     /// 敏感凭证 JSON 或明文密码/私钥；仅在本地通过 AES-256-GCM 加密落盘。
     /// 更新连接时若传 `None`，表示保留原有加密凭证不变。
     pub secret_payload: Option<String>,

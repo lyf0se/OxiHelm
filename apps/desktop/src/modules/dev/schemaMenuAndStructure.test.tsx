@@ -98,6 +98,63 @@ describe("M2.1 表索引/外键结构视图与对象树右键菜单", () => {
     expect(screen.getByText("fk_orders_user")).toBeInTheDocument();
     expect(screen.getByText("users(id)")).toBeInTheDocument();
     expect(screen.getByText("CASCADE")).toBeInTheDocument();
+    expect(screen.getByText("触发器（0）")).toBeInTheDocument();
+  });
+
+  it("TableStructureView 展示当前表关联触发器及定义并可复制", () => {
+    const tab: TableViewerTab = {
+      id: "t-orders",
+      kind: "table",
+      title: "orders",
+      database: "shop",
+      tableName: "orders",
+      whereClause: "",
+      orderByClause: "",
+      page: 1,
+      pageSize: 100,
+      viewMode: "structure",
+      result: null,
+      loading: false,
+      loadingStructure: false,
+      lastSql: "",
+      structure: {
+        database: "shop",
+        table: "orders",
+        columns: [
+          {
+            name: "id",
+            dataType: "bigint",
+            nullable: false,
+            isPrimaryKey: true,
+            defaultValue: null,
+            extra: "auto_increment",
+            comment: null,
+          },
+        ],
+        indexes: [],
+        foreignKeys: [],
+        ddl: null,
+      },
+    };
+    const copy = vi.fn().mockResolvedValue(undefined);
+    render(
+      <TableStructureView
+        handleCopyText={copy}
+        tab={tab}
+        triggers={[
+          {
+            name: "trg_orders_ai",
+            objectType: "TRIGGER",
+            parentTable: "orders",
+            definition: "CREATE TRIGGER trg_orders_ai AFTER INSERT ON orders FOR EACH ROW ...",
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByText("触发器（1）")).toBeInTheDocument();
+    expect(screen.getByText("trg_orders_ai")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "复制定义" }));
+    expect(copy).toHaveBeenCalledWith(expect.stringContaining("CREATE TRIGGER trg_orders_ai"), "触发器定义");
   });
 
   it("SchemaContextMenu 支持表节点查看结构、生成 SELECT 与触发 L2 清空/删表", () => {

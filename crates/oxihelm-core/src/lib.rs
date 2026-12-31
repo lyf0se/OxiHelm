@@ -17,27 +17,27 @@ use oxihelm_test::MitmProxyManager;
 use oxihelm_types::{
     ActionDomain, AiChatInput, AiChatReply, AiConfigView, AppOverview, AuditLogEntry,
     CapturedHttpDetail, CapturedHttpSummary, ConnectionSummary, DbBatchTxInput, DbBatchTxResult,
-    DbDataPreviewInput, DbDataPreviewResult, DbDumpSqlInput, DbDumpSqlResult, DbExplainInput,
-    DbExplainResult, DbImportDataInput, DbImportDataResult, DbImportSqlInput, DbImportSqlResult,
-    DbKillSessionInput, DbKillSessionResult, DbQueryInput, DbQueryResult, DbSchemaTree,
-    DbSessionListResult, DbSqlIoProgress, DbTableNode, DbTableStructure, DbTestResult,
-    DeploySiteInput, DeploySiteResult, DockerContainerAction, DockerContainerActionInput,
-    DockerContainerLogsInput, DockerContainerLogsResult, DockerContainerSummary,
-    DockerImageSummary, DockerOverview, DockerRemoveImageInput, EnvironmentTag,
-    GenerateTestCasesInput, GenerateTestCasesResult, HashDigestResult, HostMetricsSnapshot,
-    HttpRequestInput, HttpResponseResult, HttpSpeedTestResult, IntranetTunnelOverview,
-    IssueSslCertInput, IssueSslCertResult, JwtDecodeResult, KillProcessInput, KillProcessResult,
-    LoadTestInput, LoadTestResult, LocalDataQueryInput, LocalDataSessionInfo, LocalRuntimeInfo,
-    ManagedServiceConfig, ManagedServiceStatus, McpClientConfigInfo, McpToolBrief, MitmCaInfo,
-    MitmListFilter, MitmProxyStatus, MitmStartInput, ModuleCapability, MongoDeleteDocInput,
-    MongoInsertDocInput, MongoMutationResult, MongoQueryInput, MongoQueryResult,
-    MongoUpdateDocInput, NetworkDiagnoseResult, NetworkEgressInfo, OxiError, OxiResult,
-    ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo, RedisCommandInput, RedisCommandResult,
-    RedisDeleteKeyInput, RedisKeyDetail, RedisKeyEntry, RedisSaveKeyInput, RedisScanInput,
-    RegisterServiceConnectionInput, RemoteSitesOverview, RiskAssessInput, RiskAssessment,
-    RiskLevel, RunTestSuiteInput, RuntimeDeleteServiceInput, RuntimeServiceAction,
-    RuntimeServiceActionInput, RuntimeServiceLogsResult, SaveAiConfigInput, SaveConnectionInput,
-    SaveHttpRequestInput, SaveIntranetTunnelInput, SaveManagedServiceInput,
+    DbDataPreviewInput, DbDataPreviewResult, DbDatabaseNode, DbDumpSqlInput, DbDumpSqlResult,
+    DbExplainInput, DbExplainResult, DbImportDataInput, DbImportDataResult, DbImportSqlInput,
+    DbImportSqlResult, DbKillSessionInput, DbKillSessionResult, DbQueryInput, DbQueryResult,
+    DbSchemaTree, DbSessionListResult, DbSqlIoProgress, DbTableNode, DbTableStructure,
+    DbTestResult, DeploySiteInput, DeploySiteResult, DockerContainerAction,
+    DockerContainerActionInput, DockerContainerLogsInput, DockerContainerLogsResult,
+    DockerContainerSummary, DockerImageSummary, DockerOverview, DockerRemoveImageInput,
+    EnvironmentTag, GenerateTestCasesInput, GenerateTestCasesResult, HashDigestResult,
+    HostMetricsSnapshot, HttpRequestInput, HttpResponseResult, HttpSpeedTestResult,
+    IntranetTunnelOverview, IssueSslCertInput, IssueSslCertResult, JwtDecodeResult,
+    KillProcessInput, KillProcessResult, LoadTestInput, LoadTestResult, LocalDataQueryInput,
+    LocalDataSessionInfo, LocalRuntimeInfo, ManagedServiceConfig, ManagedServiceStatus,
+    McpClientConfigInfo, McpToolBrief, MitmCaInfo, MitmListFilter, MitmProxyStatus, MitmStartInput,
+    ModuleCapability, MongoDeleteDocInput, MongoInsertDocInput, MongoMutationResult,
+    MongoQueryInput, MongoQueryResult, MongoUpdateDocInput, NetworkDiagnoseResult,
+    NetworkEgressInfo, OxiError, OxiResult, ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo,
+    RedisCommandInput, RedisCommandResult, RedisDeleteKeyInput, RedisKeyDetail, RedisKeyEntry,
+    RedisSaveKeyInput, RedisScanInput, RegisterServiceConnectionInput, RemoteSitesOverview,
+    RiskAssessInput, RiskAssessment, RiskLevel, RunTestSuiteInput, RuntimeDeleteServiceInput,
+    RuntimeServiceAction, RuntimeServiceActionInput, RuntimeServiceLogsResult, SaveAiConfigInput,
+    SaveConnectionInput, SaveHttpRequestInput, SaveIntranetTunnelInput, SaveManagedServiceInput,
     SaveMonitorChannelInput, SaveTotpInput, SaveWebMonitorInput, SavedHttpRequest,
     ServiceTemplateItem, SftpChmodInput, SftpDeleteInput, SftpListResult, SftpRenameInput,
     SftpWriteTextInput, SoftwareCatalogItem, SoftwareConfigFile, SoftwareInstallDirInfo,
@@ -278,6 +278,7 @@ impl OxiHelmCore {
             pseudo_cmd,
             EnvironmentTag::Dev,
             "REPLACE_VAULT",
+            None,
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -445,12 +446,28 @@ impl OxiHelmCore {
     }
 
     /// 服务端强制风控守卫：绝不信任前端单方面放行，确保 L1/L2 未授权无法穿透执行。
+    fn ensure_connection_writable(&self, connection_id: &str) -> OxiResult<()> {
+        let conn = self
+            .vault
+            .lock()
+            .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?
+            .get_connection_summary(connection_id)?;
+        if conn.read_only {
+            return Err(OxiError::RiskBlocked(
+                "该连接已开启只读模式，禁止写入或 DDL 操作".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn enforce_risk_guard(
         &self,
         domain: ActionDomain,
         command: &str,
         env: EnvironmentTag,
         target_name: &str,
+        connection_id: Option<&str>,
         confirmed: bool,
         confirm_phrase: Option<&str>,
     ) -> OxiResult<()> {
@@ -460,6 +477,19 @@ impl OxiHelmCore {
             env,
             target_name: target_name.to_string(),
         });
+
+        if assessment.level != RiskLevel::L0ReadOnly {
+            if let Some(conn_id) = connection_id {
+                if let Err(err) = self.ensure_connection_writable(conn_id) {
+                    let msg = match &err {
+                        OxiError::RiskBlocked(m) => m.clone(),
+                        _ => "该连接已开启只读模式，禁止写入或 DDL 操作".to_string(),
+                    };
+                    self.record_audit(domain, target_name, assessment.level, command, false, &msg);
+                    return Err(err);
+                }
+            }
+        }
 
         match assessment.level {
             RiskLevel::L0ReadOnly => Ok(()),
@@ -627,6 +657,10 @@ impl OxiHelmCore {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
             ssl_mode: input.ssl_mode,
+            read_only: input.read_only,
+            ssl_ca_pem: input.ssl_ca_pem.clone(),
+            ssl_cert_pem: input.ssl_cert_pem.clone(),
+            ssl_key_pem: input.ssl_key_pem.clone(),
             has_secret: secret.is_some(),
             created_at: now,
             updated_at: now,
@@ -744,6 +778,16 @@ impl OxiHelmCore {
         oxihelm_db::list_database_tables(&conn, secret.as_deref(), database).await
     }
 
+    /// 按库懒加载指定数据库的表/视图与例程/触发器/序列/事件对象元数据。
+    pub async fn db_list_database_objects(
+        &self,
+        connection_id: &str,
+        database: &str,
+    ) -> OxiResult<DbDatabaseNode> {
+        let (conn, secret) = self.load_db_conn_with_secret(connection_id).await?;
+        oxihelm_db::list_database_objects(&conn, secret.as_deref(), database).await
+    }
+
     /// 读取指定表的字段结构与 DDL。
     pub async fn db_table_structure(
         &self,
@@ -772,6 +816,7 @@ impl OxiHelmCore {
             &input.sql,
             raw_conn.env,
             &raw_conn.name,
+            Some(&raw_conn.id),
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -829,6 +874,7 @@ impl OxiHelmCore {
             &sql,
             raw_conn.env,
             &raw_conn.name,
+            Some(&raw_conn.id),
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -868,6 +914,7 @@ impl OxiHelmCore {
             &risk_cmd,
             raw_conn.env,
             &raw_conn.name,
+            Some(&raw_conn.id),
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -892,6 +939,7 @@ impl OxiHelmCore {
             &risk_cmd,
             raw_conn.env,
             &raw_conn.name,
+            Some(&raw_conn.id),
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -916,6 +964,7 @@ impl OxiHelmCore {
             &risk_cmd,
             raw_conn.env,
             &raw_conn.name,
+            Some(&raw_conn.id),
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -991,6 +1040,7 @@ impl OxiHelmCore {
             &pseudo_cmd,
             raw_conn.env,
             &raw_conn.name,
+            Some(&raw_conn.id),
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -1048,6 +1098,7 @@ impl OxiHelmCore {
             &pseudo_cmd,
             raw_conn.env,
             &raw_conn.name,
+            Some(&raw_conn.id),
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -1108,6 +1159,7 @@ impl OxiHelmCore {
             &combined,
             conn.env,
             &conn.name,
+            Some(&conn.id),
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -1184,6 +1236,7 @@ impl OxiHelmCore {
             &input.command,
             raw_conn.env,
             &raw_conn.name,
+            Some(&raw_conn.id),
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -1210,6 +1263,7 @@ impl OxiHelmCore {
             &pseudo_cmd,
             raw_conn.env,
             &raw_conn.name,
+            Some(&raw_conn.id),
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -1238,6 +1292,7 @@ impl OxiHelmCore {
             &pseudo_cmd,
             raw_conn.env,
             &raw_conn.name,
+            Some(&raw_conn.id),
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -1269,6 +1324,7 @@ impl OxiHelmCore {
             &pseudo_cmd,
             input.env,
             target,
+            None,
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -1331,6 +1387,7 @@ impl OxiHelmCore {
             &pseudo_cmd,
             input.env,
             target,
+            None,
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -1408,6 +1465,7 @@ impl OxiHelmCore {
             "certutil -user -addstore Root oxihelm-ca.crt",
             EnvironmentTag::Dev,
             "OxiHelm Local MITM Root CA",
+            None,
             confirmed,
             confirm_phrase,
         )?;
@@ -1491,6 +1549,7 @@ impl OxiHelmCore {
             &pseudo_cmd,
             input.env,
             target,
+            None,
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -1551,6 +1610,7 @@ impl OxiHelmCore {
             &input.command,
             conn.env,
             &conn.name,
+            Some(&conn.id),
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -1592,6 +1652,7 @@ impl OxiHelmCore {
             &pseudo_cmd,
             conn.env,
             &conn.name,
+            Some(&conn.id),
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -1645,6 +1706,7 @@ impl OxiHelmCore {
             &pseudo_cmd,
             conn.env,
             &conn.name,
+            Some(&conn.id),
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -1661,6 +1723,7 @@ impl OxiHelmCore {
             &pseudo_cmd,
             conn.env,
             &conn.name,
+            Some(&conn.id),
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -1681,6 +1744,7 @@ impl OxiHelmCore {
             &pseudo_cmd,
             conn.env,
             &conn.name,
+            Some(&conn.id),
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -1832,6 +1896,7 @@ impl OxiHelmCore {
             &pseudo_cmd,
             EnvironmentTag::Dev,
             &target_name,
+            None,
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -2122,6 +2187,7 @@ impl OxiHelmCore {
                 &pseudo_cmd,
                 conn.env,
                 target_name,
+                None,
                 input.confirmed,
                 input.confirm_phrase.as_deref(),
             )?;
@@ -2139,6 +2205,7 @@ impl OxiHelmCore {
                 &pseudo_cmd,
                 EnvironmentTag::Dev,
                 target_name,
+                None,
                 input.confirmed,
                 input.confirm_phrase.as_deref(),
             )?;
@@ -2199,6 +2266,7 @@ impl OxiHelmCore {
                 &pseudo_cmd,
                 conn.env,
                 target_name,
+                None,
                 input.confirmed,
                 input.confirm_phrase.as_deref(),
             )?;
@@ -2215,6 +2283,7 @@ impl OxiHelmCore {
                 &pseudo_cmd,
                 EnvironmentTag::Dev,
                 target_name,
+                None,
                 input.confirmed,
                 input.confirm_phrase.as_deref(),
             )?;
@@ -2247,6 +2316,7 @@ impl OxiHelmCore {
             &pseudo_cmd,
             conn.env,
             &conn.name,
+            Some(&conn.id),
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -2284,6 +2354,7 @@ impl OxiHelmCore {
             &pseudo_cmd,
             conn.env,
             &conn.name,
+            Some(&conn.id),
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -2406,6 +2477,7 @@ impl OxiHelmCore {
             &pseudo_cmd,
             EnvironmentTag::Dev,
             &cfg.name,
+            None,
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -2427,6 +2499,7 @@ impl OxiHelmCore {
             &pseudo_cmd,
             EnvironmentTag::Dev,
             &cfg.name,
+            None,
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -2456,6 +2529,10 @@ impl OxiHelmCore {
             notes: Some("由本地软件服务管理中心一键注册".to_string()),
             ssh_tunnel_connection_id: None,
             ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
             secret_payload: input.password,
         };
         self.save_connection(conn_input)
@@ -2497,6 +2574,7 @@ impl OxiHelmCore {
             &pseudo_cmd,
             EnvironmentTag::Dev,
             &input.software_id,
+            None,
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -2521,6 +2599,7 @@ impl OxiHelmCore {
             &pseudo_cmd,
             EnvironmentTag::Dev,
             &input.software_id,
+            None,
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
@@ -2798,6 +2877,10 @@ mod tests {
                 notes: None,
                 ssh_tunnel_connection_id: None,
                 ssl_mode: None,
+                read_only: false,
+                ssl_ca_pem: None,
+                ssl_cert_pem: None,
+                ssl_key_pem: None,
                 secret_payload: Some("redis-pass".to_string()),
             })
             .unwrap();
@@ -2846,6 +2929,10 @@ mod tests {
                 notes: None,
                 ssh_tunnel_connection_id: None,
                 ssl_mode: None,
+                read_only: false,
+                ssl_ca_pem: None,
+                ssl_cert_pem: None,
+                ssl_key_pem: None,
                 secret_payload: None,
             })
             .unwrap();
@@ -2943,6 +3030,10 @@ mod tests {
                 notes: None,
                 ssh_tunnel_connection_id: None,
                 ssl_mode: None,
+                read_only: false,
+                ssl_ca_pem: None,
+                ssl_cert_pem: None,
+                ssl_key_pem: None,
                 secret_payload: Some("dummy-pass".to_string()),
             })
             .unwrap();

@@ -46,6 +46,9 @@ import { SqlResultPanel } from "./dev/SqlResultPanel";
 import { TableViewer } from "./dev/TableViewer";
 import { TableContextMenu } from "./dev/TableContextMenu";
 import { SchemaContextMenu } from "./dev/SchemaContextMenu";
+import { OpenObjectDefinitionContext } from "./dev/SchemaTree";
+import { DbObjectDefinitionModal } from "./dev/DbObjectDefinitionModal";
+import { buildRenameObjectSql } from "./dev/renameSchemaObject";
 import { SqlHistoryModal } from "./dev/SqlHistoryModal";
 import { SqlSnippetsModal } from "./dev/SqlSnippetsModal";
 import { TableDesignerModal } from "./dev/TableDesignerModal";
@@ -76,7 +79,9 @@ import type {
   ConnectionKind,
   ConnectionSummary,
   DbColumnMeta,
+  DbObjectNode,
   DbSchemaTree,
+  DbTableNode,
   DbTableStructure,
   DbTestResult,
   RedisCommandResult,
@@ -114,7 +119,7 @@ interface DevWorkbenchProps {
 /**
  * 开发工作台：
  * - 连接与数据库节点均支持双击打开/关闭及点击箭头展开/收起；
- * - 对象树按「表 N」「视图 N」分级展示，非预加载库在展开时懒加载；
+ * - 对象树按「表 N」「视图 N」及函数/存储过程/触发器/序列/事件分组展示，非预加载库在展开时懒加载；
  * - 点击具体表直接打开独立「表查看器」标签页，支持数据筛选、分页、表结构与 DDL 视图。
  */
 export function DevWorkbench({
@@ -173,6 +178,11 @@ export function DevWorkbench({
   const [schemaDiffTarget, setSchemaDiffTarget] = useState<{
     conn: ConnectionSummary;
     database: string;
+  } | null>(null);
+  const [objectDefinitionTarget, setObjectDefinitionTarget] = useState<{
+    conn: ConnectionSummary;
+    database: string;
+    object: DbObjectNode;
   } | null>(null);
   const [runningSql, setRunningSql] = useState(false);
   const [aiConverting, setAiConverting] = useState(false);
@@ -835,7 +845,15 @@ export function DevWorkbench({
         setLoadingDbs((prev) => ({ ...prev, [dbKey]: true }));
         setError(null);
         try {
-          const tables = await oxiBridge.dbListDatabaseTables(conn.id, dbName);
+          let tables: DbTableNode[];
+          let objects: DbObjectNode[] | undefined;
+          try {
+            const node = await oxiBridge.dbListDatabaseObjects(conn.id, dbName);
+            tables = node.tables;
+            objects = node.objects;
+          } catch {
+            tables = await oxiBridge.dbListDatabaseTables(conn.id, dbName);
+          }
           setSchemasByConn((prev) => {
             const tree = prev[conn.id];
             if (!tree) return prev;
@@ -843,7 +861,9 @@ export function DevWorkbench({
               ...prev,
               [conn.id]: {
                 databases: tree.databases.map((db) =>
-                  db.name === dbName ? { ...db, tables } : db,
+                  db.name === dbName
+                    ? { ...db, tables, objects: objects ?? db.objects }
+                    : db,
                 ),
               },
             };
@@ -862,6 +882,13 @@ export function DevWorkbench({
   const toggleGroup = useCallback((groupKey: string) => {
     setExpandedGroups((prev) => ({ ...prev, [groupKey]: !prev[groupKey] }));
   }, []);
+
+  const onOpenObjectDefinition = useCallback(
+    (conn: ConnectionSummary, database: string, object: DbObjectNode) => {
+      setObjectDefinitionTarget({ conn, database, object });
+    },
+    [],
+  );
 
   const executeSqlStatementsDirect = async (
     conn: ConnectionSummary,
@@ -943,6 +970,7 @@ export function DevWorkbench({
           await loadSchemaForConn(conn, false);
         }
       }
+      return collected.length > 0;
     } finally {
       activeQueryIdRef.current = null;
       setRunningSql(false);
@@ -1006,8 +1034,9 @@ export function DevWorkbench({
       setPendingRisk({
         req: previewReq,
         assessment: highestAssessment,
-        run: (phrase) =>
-          executeSqlStatementsDirect(connection, statements, activeDatabase, true, phrase),
+        run: async (phrase) => {
+          await executeSqlStatementsDirect(connection, statements, activeDatabase, true, phrase);
+        },
       });
       return;
     }
@@ -2123,6 +2152,80 @@ export function DevWorkbench({
     [onSelectConnection, loadSchemaForConn],
   );
 
+  /** 表/视图重命名（L1）：按方言生成安全 DDL，经 oxihelm-core 风控确认后执行并同步对象树与已打开标签。 */
+  const handleRenameSchemaObject = useCallback(
+    async (
+      conn: ConnectionSummary,
+      database: string,
+      tableName: string,
+      tableType: string,
+      newName: string,
+    ) => {
+      let sql: string;
+      try {
+        sql = buildRenameObjectSql({
+          kind: conn.kind,
+          database,
+          tableName,
+          newName,
+          isView: tableType.toUpperCase() === "VIEW",
+        });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        return;
+      }
+      onSelectConnection(conn.id);
+      setActiveDbByConn((prev) => ({ ...prev, [conn.id]: database }));
+      const req: RiskAssessInput = {
+        domain: "sql",
+        command: sql,
+        env: conn.env,
+        targetName: conn.name,
+      };
+      try {
+        const assessment = await oxiBridge.assessCommandRisk(req);
+        const execConfirmed = async (phrase?: string) => {
+          const ok = await executeSqlStatementsDirect(conn, [sql], database, true, phrase);
+          if (!ok) return;
+          setTabsByConn((prev) => {
+            const list = prev[conn.id];
+            if (!list) return prev;
+            return {
+              ...prev,
+              [conn.id]: list.map((t) =>
+                t.kind === "table" && t.database === database && t.tableName === tableName
+                  ? { ...t, title: newName, tableName: newName, structure: null }
+                  : t,
+              ),
+            };
+          });
+          await handleRefreshDatabaseTables(conn, database);
+          for (const tab of tabsByConn[conn.id] ?? []) {
+            if (tab.kind !== "table" || tab.database !== database || tab.tableName !== tableName) {
+              continue;
+            }
+            void loadTableStructure(conn, tab.id, database, newName);
+            void runTableQuery(conn, { ...tab, tableName: newName });
+          }
+        };
+        if (assessment.requiresConfirmation) {
+          setPendingRisk({ req, assessment, run: execConfirmed });
+          return;
+        }
+        await execConfirmed();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [
+      onSelectConnection,
+      handleRefreshDatabaseTables,
+      tabsByConn,
+      loadTableStructure,
+      runTableQuery,
+    ],
+  );
+
   /** 打开「可视化新建表」设计器。 */
   const handleOpenCreateTable = useCallback(
     (conn: ConnectionSummary, database: string) => {
@@ -2741,6 +2844,19 @@ export function DevWorkbench({
 
   const firstDbConn = dbConnections[0] ?? null;
 
+  const activeTableTriggers =
+    connection && activeTab?.kind === "table"
+      ? (schemasByConn[connection.id]?.databases.find((d) => d.name === activeTab.database)
+          ?.objects ?? []
+        ).filter(
+          (obj) =>
+            obj.objectType === "TRIGGER" &&
+            (obj.parentTable === activeTab.tableName ||
+              obj.parentTable === `${activeTab.database}.${activeTab.tableName}` ||
+              (obj.definition?.includes(activeTab.tableName) ?? false)),
+        )
+      : [];
+
   return (
     <div className="relative flex min-h-0 flex-1 overflow-hidden bg-panel">
       {/* 拖入本地数据文件时的沉浸式高亮浮层 */}
@@ -2761,52 +2877,54 @@ export function DevWorkbench({
       )}
 
       {/* 左侧中性冷瓷融合连接与对象树侧栏 */}
-      <ConnectionSidebar
-        onSelectConnection={(id) => {
-          setActiveLocalFileId(null);
-          onSelectConnection(id);
-        }}
-        onOpenNewConnection={onOpenNewConnection}
-        onEditConnection={onEditConnection}
-        onDeleteConnection={onDeleteConnection}
-        connQuery={connQuery}
-        setConnQuery={setConnQuery}
-        testInfoMap={testInfoMap}
-        openConns={openConns}
-        connectingConns={connectingConns}
-        schemasByConn={schemasByConn}
-        loadedDbs={loadedDbs}
-        loadingDbs={loadingDbs}
-        expandedDbs={expandedDbs}
-        expandedGroups={expandedGroups}
-        activeDbByConn={activeDbByConn}
-        setActiveDbByConn={setActiveDbByConn}
-        sidebarWidth={sidebarWidth}
-        sidebarAsideRef={sidebarAsideRef}
-        dbPrefs={dbPrefs}
-        redisKeysByConn={redisKeysByConn}
-        redisDbByConn={redisDbByConn}
-        redisKeyspaceByConn={redisKeyspaceByConn}
-        dbConnections={dbConnections}
-        connection={connection}
-        connectedCount={connectedCount}
-        activeTab={activeTab}
-        testing={testing}
-        loadSchemaForConn={loadSchemaForConn}
-        handleSwitchRedisDb={handleSwitchRedisDb}
-        toggleConnection={toggleConnection}
-        toggleDatabase={toggleDatabase}
-        toggleGroup={toggleGroup}
-        openTableViewer={openTableViewer}
-        setSchemaContextMenu={setSchemaContextMenu}
-        onPickLocalFile={handlePickLocalDataFile}
-        localFilesCount={localFileTabs.length}
-        onActivateLocalFiles={() => {
-          if (localFileTabs.length > 0) {
-            setActiveLocalFileId(localFileTabs[0].session.sessionId);
-          }
-        }}
-      />
+      <OpenObjectDefinitionContext.Provider value={onOpenObjectDefinition}>
+        <ConnectionSidebar
+          onSelectConnection={(id) => {
+            setActiveLocalFileId(null);
+            onSelectConnection(id);
+          }}
+          onOpenNewConnection={onOpenNewConnection}
+          onEditConnection={onEditConnection}
+          onDeleteConnection={onDeleteConnection}
+          connQuery={connQuery}
+          setConnQuery={setConnQuery}
+          testInfoMap={testInfoMap}
+          openConns={openConns}
+          connectingConns={connectingConns}
+          schemasByConn={schemasByConn}
+          loadedDbs={loadedDbs}
+          loadingDbs={loadingDbs}
+          expandedDbs={expandedDbs}
+          expandedGroups={expandedGroups}
+          activeDbByConn={activeDbByConn}
+          setActiveDbByConn={setActiveDbByConn}
+          sidebarWidth={sidebarWidth}
+          sidebarAsideRef={sidebarAsideRef}
+          dbPrefs={dbPrefs}
+          redisKeysByConn={redisKeysByConn}
+          redisDbByConn={redisDbByConn}
+          redisKeyspaceByConn={redisKeyspaceByConn}
+          dbConnections={dbConnections}
+          connection={connection}
+          connectedCount={connectedCount}
+          activeTab={activeTab}
+          testing={testing}
+          loadSchemaForConn={loadSchemaForConn}
+          handleSwitchRedisDb={handleSwitchRedisDb}
+          toggleConnection={toggleConnection}
+          toggleDatabase={toggleDatabase}
+          toggleGroup={toggleGroup}
+          openTableViewer={openTableViewer}
+          setSchemaContextMenu={setSchemaContextMenu}
+          onPickLocalFile={handlePickLocalDataFile}
+          localFilesCount={localFileTabs.length}
+          onActivateLocalFiles={() => {
+            if (localFileTabs.length > 0) {
+              setActiveLocalFileId(localFileTabs[0].session.sessionId);
+            }
+          }}
+        />
+      </OpenObjectDefinitionContext.Provider>
 
       {/* 可拖拽侧栏分割条 */}
       <div
@@ -3007,6 +3125,7 @@ export function DevWorkbench({
                   onOpenDataImport={(c, db, tbl, st) =>
                     setDataImportModal({ conn: c, database: db, tableName: tbl, structure: st })
                   }
+                  tableTriggers={activeTableTriggers}
                 />
               ) : (
                 <>
@@ -3110,6 +3229,7 @@ export function DevWorkbench({
           }
           onRunDangerSql={handleRunSchemaDangerSql}
           onCopyText={handleCopyText}
+          onRenameObject={handleRenameSchemaObject}
           onCreateTable={handleOpenCreateTable}
           onDesignTable={handleOpenAlterTable}
           onOpenDataImport={(c, db, tbl) =>
@@ -3182,6 +3302,16 @@ export function DevWorkbench({
               void runTableQuery(targetConn, openedTab);
             }
           }}
+        />
+      )}
+
+      {objectDefinitionTarget && (
+        <DbObjectDefinitionModal
+          conn={objectDefinitionTarget.conn}
+          database={objectDefinitionTarget.database}
+          object={objectDefinitionTarget.object}
+          onCopyText={handleCopyText}
+          onClose={() => setObjectDefinitionTarget(null)}
         />
       )}
 

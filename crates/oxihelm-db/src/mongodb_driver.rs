@@ -286,10 +286,25 @@ pub async fn fetch_schema_tree(
         databases.push(DbDatabaseNode {
             name: db_name,
             tables,
+            objects: vec![],
         });
     }
 
     Ok(DbSchemaTree { databases })
+}
+
+/// 按库懒加载 MongoDB 集合列表（暂无额外对象元数据）。
+pub async fn list_database_objects(
+    conn_info: &ConnectionSummary,
+    password: Option<&str>,
+    database: &str,
+) -> OxiResult<DbDatabaseNode> {
+    let tables = list_database_tables(conn_info, password, database).await?;
+    Ok(DbDatabaseNode {
+        name: database.trim().into(),
+        tables,
+        objects: vec![],
+    })
 }
 
 /// 按库懒加载 MongoDB 集合列表（作为对象树节点展示）。
@@ -673,6 +688,10 @@ mod tests {
             database: None,
             color: None,
             notes: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
             has_secret: true,
             ssh_tunnel_connection_id: None,
             ssl_mode: None,

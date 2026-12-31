@@ -2,9 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   buildAlterTableDdl,
   buildCreateTableDdl,
+  buildForeignKeyDdl,
   structureToDesignerDraft,
 } from "./ddlBuilder";
-import type { DesignerColumnDraft, DesignerIndexDraft } from "./ddlBuilder";
+import type {
+  DesignerColumnDraft,
+  DesignerForeignKeyDraft,
+  DesignerIndexDraft,
+} from "./ddlBuilder";
 import type { DbTableStructure } from "../../types/oxihelm";
 
 describe("ddlBuilder 多方言建表与改表 DDL 引擎", () => {
@@ -199,5 +204,165 @@ describe("ddlBuilder 多方言建表与改表 DDL 引擎", () => {
     expect(out.statements).toHaveLength(0);
     expect(out.warnings).toHaveLength(1);
     expect(out.warnings[0]).toContain("SQLite 原生 ALTER TABLE 不支持原地修改列");
+  });
+
+  it("多方言生成外键 ALTER TABLE ADD CONSTRAINT 与 DROP 语句", () => {
+    const fk: DesignerForeignKeyDraft = {
+      id: "fk1",
+      name: "fk_orders_user",
+      columns: ["user_id"],
+      referencedTable: "users",
+      referencedColumns: ["id"],
+      onDelete: "CASCADE",
+      onUpdate: "RESTRICT",
+    };
+
+    const mysql = buildForeignKeyDdl("mysql", "shop", "orders", fk);
+    expect(mysql.statements).toEqual([
+      "ALTER TABLE `shop`.`orders` ADD CONSTRAINT `fk_orders_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE ON UPDATE RESTRICT;",
+    ]);
+
+    const pg = buildForeignKeyDdl("postgres", "app", "orders", fk);
+    expect(pg.statements).toEqual([
+      'ALTER TABLE "orders" ADD CONSTRAINT "fk_orders_user" FOREIGN KEY ("user_id") REFERENCES "users" ("id") ON DELETE CASCADE ON UPDATE RESTRICT;',
+    ]);
+
+    const sqlserver = buildForeignKeyDdl("sqlserver", "app", "orders", fk);
+    expect(sqlserver.statements[0]).toContain("ALTER TABLE [orders] ADD CONSTRAINT [fk_orders_user]");
+    expect(sqlserver.statements[0]).toContain("REFERENCES [users] ([id])");
+  });
+
+  it("已有外键修改生成先 DROP 再 ADD，删除仅生成 DROP", () => {
+    const orig: DbTableStructure = {
+      database: "shop",
+      table: "orders",
+      columns: [],
+      indexes: [],
+      foreignKeys: [
+        {
+          name: "fk_orders_user",
+          columns: ["user_id"],
+          referencedTable: "users",
+          referencedColumns: ["id"],
+          onDelete: "RESTRICT",
+          onUpdate: "NO ACTION",
+        },
+      ],
+      ddl: null,
+    };
+    const draft = structureToDesignerDraft(orig);
+    expect(draft.foreignKeys).toHaveLength(1);
+    draft.foreignKeys[0] = {
+      ...draft.foreignKeys[0],
+      onDelete: "CASCADE",
+    };
+
+    const changed = buildAlterTableDdl(
+      "mysql",
+      "shop",
+      "orders",
+      orig,
+      draft.columns,
+      draft.indexes,
+      draft.foreignKeys,
+    );
+    expect(changed.statements).toEqual([
+      "ALTER TABLE `shop`.`orders` DROP FOREIGN KEY `fk_orders_user`;",
+      "ALTER TABLE `shop`.`orders` ADD CONSTRAINT `fk_orders_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE ON UPDATE NO ACTION;",
+    ]);
+
+    const untouched = buildAlterTableDdl(
+      "mysql",
+      "shop",
+      "orders",
+      orig,
+      draft.columns,
+      draft.indexes,
+      structureToDesignerDraft(orig).foreignKeys,
+    );
+    expect(untouched.statements).toEqual([]);
+
+    const deleted = buildAlterTableDdl(
+      "postgres",
+      "shop",
+      "orders",
+      orig,
+      draft.columns,
+      draft.indexes,
+      [{ ...draft.foreignKeys[0], deleted: true }],
+    );
+    expect(deleted.statements).toEqual(['ALTER TABLE "orders" DROP CONSTRAINT "fk_orders_user";']);
+  });
+
+  it("CREATE TABLE 随表生成表级 FOREIGN KEY 子句，并拦截非法引用动作", () => {
+    const cols: DesignerColumnDraft[] = [
+      {
+        id: "1",
+        name: "id",
+        dataType: "BIGINT",
+        nullable: false,
+        isPrimaryKey: true,
+        autoIncrement: true,
+        defaultValue: "",
+        comment: "",
+      },
+      {
+        id: "2",
+        name: "user_id",
+        dataType: "BIGINT",
+        nullable: false,
+        isPrimaryKey: false,
+        autoIncrement: false,
+        defaultValue: "",
+        comment: "",
+      },
+    ];
+    const fk: DesignerForeignKeyDraft = {
+      id: "fk1",
+      name: "fk_orders_user",
+      columns: ["user_id"],
+      referencedTable: "users",
+      referencedColumns: ["id"],
+      onDelete: "CASCADE",
+      onUpdate: "SET NULL",
+    };
+    const out = buildCreateTableDdl("mysql", "shop", "orders", cols, [], [fk]);
+    expect(out.statements[0]).toContain(
+      "CONSTRAINT `fk_orders_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE ON UPDATE SET NULL",
+    );
+
+    const badAction = buildForeignKeyDdl("mysql", "shop", "orders", {
+      ...fk,
+      onDelete: "CASCADE; DROP TABLE users",
+    });
+    expect(badAction.statements).toEqual([]);
+    expect(badAction.warnings[0]).toContain("不合法");
+  });
+
+  it("SQLite 外键修改被安全拦截并提示重建表", () => {
+    const fk: DesignerForeignKeyDraft = {
+      id: "fk1",
+      name: "fk_orders_user",
+      columns: ["user_id"],
+      referencedTable: "users",
+      referencedColumns: ["id"],
+      onDelete: "CASCADE",
+      onUpdate: "NO ACTION",
+    };
+    const out = buildForeignKeyDdl("sqlite", "main", "orders", fk);
+    expect(out.statements).toEqual([]);
+    expect(out.warnings).toEqual(["SQLite 不支持直接修改外键，请重建表"]);
+
+    const orig: DbTableStructure = {
+      database: "main",
+      table: "orders",
+      columns: [],
+      indexes: [],
+      foreignKeys: [],
+      ddl: null,
+    };
+    const alter = buildAlterTableDdl("sqlite", "main", "orders", orig, [], [], [fk]);
+    expect(alter.statements).toEqual([]);
+    expect(alter.warnings).toContain("SQLite 不支持直接修改外键，请重建表");
   });
 });

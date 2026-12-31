@@ -1,19 +1,23 @@
-import { Copy, KeyRound, Link2, Pencil, RefreshCw } from "lucide-react";
+import { Copy, KeyRound, Link2, Pencil, RefreshCw, Zap } from "lucide-react";
+import type { DbObjectNode } from "../../types/oxihelm";
 import type { TableViewerTab } from "./helpers";
 
 /**
- * 表查看器的表结构（字段 / 索引 / 外键）与 DDL 视图。
+ * 表查看器的表结构（字段 / 索引 / 外键 / 触发器）与 DDL 视图。
  */
 export interface TableStructureViewProps {
   handleCopyText: (text: string, label: string) => Promise<void>;
   tab: TableViewerTab;
   onEditStructure?: () => void;
+  /** 当前表关联的触发器（来自对象树元数据） */
+  triggers?: DbObjectNode[];
 }
 
 export function TableStructureView({
   handleCopyText,
   tab,
   onEditStructure,
+  triggers = [],
 }: TableStructureViewProps) {
   const indexes = tab.structure?.indexes ?? [];
   const foreignKeys = tab.structure?.foreignKeys ?? [];
@@ -214,6 +218,47 @@ export function TableStructureView({
                         ))}
                       </tbody>
                     </table>
+                  </div>
+                )}
+              </section>
+
+              {/* 4. 关联触发器 */}
+              <section aria-label="触发器列表">
+                <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+                  <Zap className="h-3.5 w-3.5 text-amber-400" />
+                  <span>触发器（{triggers.length}）</span>
+                </div>
+                {triggers.length === 0 ? (
+                  <div className="rounded-lg border border-slate-800 bg-panel px-3 py-2 text-2xs text-slate-500">
+                    该表未定义触发器
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {triggers.map((trg) => (
+                      <div
+                        key={trg.name}
+                        className="rounded-lg border border-slate-800 bg-panel px-3 py-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-xs text-amber-300">{trg.name}</span>
+                          {trg.definition && (
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyText(trg.definition ?? "", "触发器定义")}
+                              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs text-slate-400 hover:bg-elevated hover:text-slate-100"
+                            >
+                              <Copy className="h-3 w-3" />
+                              复制定义
+                            </button>
+                          )}
+                        </div>
+                        {trg.definition && (
+                          <pre className="mt-1.5 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded bg-code px-2 py-1.5 font-mono text-2xs text-slate-400">
+                            {trg.definition}
+                          </pre>
+                        )}
+                      </div>
+                    ))}
                   </div>
                 )}
               </section>

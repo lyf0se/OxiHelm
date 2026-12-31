@@ -13,7 +13,7 @@ import type { VisualFilterCombinator, VisualFilterRule } from "./gridFormatters"
 import type { PendingInsertRowSpec, PendingRowEditsMap } from "../devSqlMutation";
 import type { TableViewerTab } from "./helpers";
 import type { DbPreferences } from "../../lib/theme";
-import type { ConnectionSummary, DbColumnMeta, DbTableStructure } from "../../types/oxihelm";
+import type { ConnectionSummary, DbColumnMeta, DbObjectNode, DbTableStructure } from "../../types/oxihelm";
 import type { ImeGate } from "../../lib/ime";
 import type {
   ActiveInlineCell,
@@ -122,6 +122,8 @@ export interface TableViewerProps {
     tableName: string,
     structure?: DbTableStructure | null,
   ) => void;
+  /** 当前表关联的触发器（来自对象树元数据） */
+  tableTriggers?: DbObjectNode[];
 }
 
 export function TableViewer({
@@ -166,6 +168,7 @@ export function TableViewer({
   handleStageInspectorEdit,
   onEditTableStructure,
   onOpenDataImport,
+  tableTriggers = [],
 }: TableViewerProps) {
   const [visualFilterOpenByTab, setVisualFilterOpenByTab] = useState<Record<string, boolean>>({});
   const [visualFilterRulesByTab, setVisualFilterRulesByTab] = useState<
@@ -685,6 +688,7 @@ export function TableViewer({
       <TableStructureView
         handleCopyText={handleCopyText}
         tab={tab}
+        triggers={tableTriggers}
         onEditStructure={
           onEditTableStructure
             ? () => onEditTableStructure(conn, tab.database, tab.tableName)

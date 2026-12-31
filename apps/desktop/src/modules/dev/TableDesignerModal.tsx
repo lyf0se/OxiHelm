@@ -1,5 +1,17 @@
 import { useMemo, useState } from "react";
-import { AlertTriangle, Code2, Copy, KeyRound, Play, Plus, RotateCcw, Table2, Trash2, X } from "lucide-react";
+import {
+  AlertTriangle,
+  Code2,
+  Copy,
+  KeyRound,
+  Link2,
+  Play,
+  Plus,
+  RotateCcw,
+  Table2,
+  Trash2,
+  X,
+} from "lucide-react";
 import { ModalBackdrop } from "../../components/ModalBackdrop";
 import {
   buildAlterTableDdl,
@@ -8,11 +20,18 @@ import {
   defaultInitialColumns,
   structureToDesignerDraft,
 } from "./ddlBuilder";
-import type { DesignerColumnDraft, DesignerIndexDraft } from "./ddlBuilder";
+import type {
+  DesignerColumnDraft,
+  DesignerForeignKeyDraft,
+  DesignerIndexDraft,
+} from "./ddlBuilder";
 import type { ConnectionSummary, DbTableStructure } from "../../types/oxihelm";
 
+const FK_REFERENTIAL_ACTIONS = ["", "NO ACTION", "RESTRICT", "CASCADE", "SET NULL", "SET DEFAULT"];
+const SQLITE_FK_WARNING = "SQLite 不支持直接修改外键，请重建表";
+
 /**
- * 可视化表结构设计器弹窗（新建表 / 编辑表结构 + 索引管理 + 实时 DDL 预览）。
+ * 可视化表结构设计器弹窗（新建表 / 编辑表结构 + 索引管理 + 外键管理 + 实时 DDL 预览）。
  *
  * 所有变更均生成标准 SQL 并经父级 `onExecuteDdl` 统一走服务端 L1/L2 风控弹窗确认后执行。
  */
@@ -47,6 +66,7 @@ export function TableDesignerModal({
     return {
       columns: defaultInitialColumns(conn.kind),
       indexes: [] as DesignerIndexDraft[],
+      foreignKeys: [] as DesignerForeignKeyDraft[],
     };
   }, [mode, initialStructure, conn.kind]);
 
@@ -55,7 +75,8 @@ export function TableDesignerModal({
   );
   const [columns, setColumns] = useState<DesignerColumnDraft[]>(initDraft.columns);
   const [indexes, setIndexes] = useState<DesignerIndexDraft[]>(initDraft.indexes);
-  const [activeTab, setActiveTab] = useState<"columns" | "indexes">("columns");
+  const [foreignKeys, setForeignKeys] = useState<DesignerForeignKeyDraft[]>(initDraft.foreignKeys);
+  const [activeTab, setActiveTab] = useState<"columns" | "indexes" | "foreignKeys">("columns");
   const [submitting, setSubmitting] = useState(false);
 
   const typeOptions = useMemo(() => commonTypesForKind(conn.kind), [conn.kind]);
@@ -63,10 +84,18 @@ export function TableDesignerModal({
     () => columns.filter((c) => !c.deleted && c.name.trim()).map((c) => c.name.trim()),
     [columns],
   );
+  const fkColOptions = useMemo(
+    () =>
+      Array.from(
+        new Set([...activeColNames, ...foreignKeys.flatMap((fk) => fk.columns.map((c) => c.trim()))]),
+      ).filter(Boolean),
+    [activeColNames, foreignKeys],
+  );
+  const sqliteAlterFkDisabled = conn.kind === "sqlite" && mode === "alter";
 
   const ddlResult = useMemo(() => {
     if (mode === "create") {
-      return buildCreateTableDdl(conn.kind, database, tableName, columns, indexes);
+      return buildCreateTableDdl(conn.kind, database, tableName, columns, indexes, foreignKeys);
     }
     if (!initialStructure) {
       return { statements: [], warnings: [] };
@@ -78,10 +107,12 @@ export function TableDesignerModal({
       initialStructure,
       columns,
       indexes,
+      foreignKeys,
     );
-  }, [mode, conn.kind, database, tableName, initialStructure, columns, indexes]);
+  }, [mode, conn.kind, database, tableName, initialStructure, columns, indexes, foreignKeys]);
 
   const previewSql = ddlResult.statements.join("\n\n");
+  const sqliteFkBlocked = ddlResult.warnings.includes(SQLITE_FK_WARNING);
 
   const handleAddColumn = () => {
     setColumns((prev) => [
@@ -137,8 +168,38 @@ export function TableDesignerModal({
     }
   };
 
+  const handleAddForeignKey = () => {
+    const firstCol = activeColNames[0] ?? "";
+    const baseName = tableName.trim() || "tbl";
+    setForeignKeys((prev) => [
+      ...prev,
+      {
+        id: `fk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: `fk_${baseName}_${firstCol || prev.length + 1}`,
+        columns: firstCol ? [firstCol] : [],
+        referencedTable: "",
+        referencedColumns: [],
+        onDelete: "NO ACTION",
+        onUpdate: "NO ACTION",
+      },
+    ]);
+  };
+
+  const handleUpdateForeignKey = (id: string, patch: Partial<DesignerForeignKeyDraft>) => {
+    setForeignKeys((prev) => prev.map((fk) => (fk.id === id ? { ...fk, ...patch } : fk)));
+  };
+
+  const handleRemoveOrToggleForeignKey = (fk: DesignerForeignKeyDraft) => {
+    if (sqliteAlterFkDisabled) return;
+    if (fk.originalName) {
+      handleUpdateForeignKey(fk.id, { deleted: !fk.deleted });
+    } else {
+      setForeignKeys((prev) => prev.filter((item) => item.id !== fk.id));
+    }
+  };
+
   const handleSubmit = async () => {
-    if (ddlResult.statements.length === 0) return;
+    if (sqliteFkBlocked || ddlResult.statements.length === 0) return;
     setSubmitting(true);
     try {
       await onExecuteDdl(
@@ -226,7 +287,19 @@ export function TableDesignerModal({
               <KeyRound className="h-3 w-3" />
               <span>索引 ({indexes.filter((i) => !i.deleted).length})</span>
             </button>
-            {activeTab === "columns" ? (
+            <button
+              type="button"
+              onClick={() => setActiveTab("foreignKeys")}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition ${
+                activeTab === "foreignKeys"
+                  ? "bg-accent-soft text-accent"
+                  : "text-slate-400 hover:bg-elevated hover:text-slate-100"
+              }`}
+            >
+              <Link2 className="h-3 w-3" />
+              <span>外键 ({foreignKeys.filter((fk) => !fk.deleted).length})</span>
+            </button>
+            {activeTab === "columns" && (
               <button
                 type="button"
                 onClick={handleAddColumn}
@@ -235,7 +308,8 @@ export function TableDesignerModal({
                 <Plus className="h-3.5 w-3.5" />
                 <span>添加字段</span>
               </button>
-            ) : (
+            )}
+            {activeTab === "indexes" && (
               <button
                 type="button"
                 disabled={activeColNames.length === 0}
@@ -244,6 +318,18 @@ export function TableDesignerModal({
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>添加索引</span>
+              </button>
+            )}
+            {activeTab === "foreignKeys" && (
+              <button
+                type="button"
+                disabled={activeColNames.length === 0 || sqliteAlterFkDisabled}
+                title={sqliteAlterFkDisabled ? SQLITE_FK_WARNING : "新增外键约束"}
+                onClick={handleAddForeignKey}
+                className="ml-2 inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-40"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>添加外键</span>
               </button>
             )}
           </div>
@@ -393,7 +479,7 @@ export function TableDesignerModal({
                 </tbody>
               </table>
             </div>
-          ) : (
+          ) : activeTab === "indexes" ? (
             <div className="space-y-2">
               {indexes.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-slate-800 py-8 text-center text-xs text-slate-500">
@@ -469,9 +555,157 @@ export function TableDesignerModal({
                 ))
               )}
             </div>
+          ) : (
+            <div className="space-y-2">
+              {sqliteAlterFkDisabled && (
+                <div className="flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-2.5 text-2xs text-amber-300">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{SQLITE_FK_WARNING}，外键编辑已禁用。</span>
+                </div>
+              )}
+              {foreignKeys.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-800 py-8 text-center text-xs text-slate-500">
+                  暂无外键约束，点击右上角「添加外键」即可创建。
+                </div>
+              ) : (
+                foreignKeys.map((fk, i) => {
+                  const disabled = fk.deleted || sqliteAlterFkDisabled;
+                  return (
+                    <div
+                      key={fk.id}
+                      className={`space-y-2 rounded-xl border border-slate-800 bg-panel/70 p-3 text-xs ${
+                        fk.deleted ? "opacity-55 line-through" : ""
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="flex items-center gap-1.5 text-2xs text-slate-400">
+                          <span>约束名</span>
+                          <input
+                            type="text"
+                            aria-label={`外键 ${i + 1} 约束名`}
+                            disabled={disabled}
+                            value={fk.name}
+                            onChange={(e) =>
+                              handleUpdateForeignKey(fk.id, { name: e.target.value })
+                            }
+                            placeholder="fk_orders_user"
+                            className="w-44 rounded-lg border border-slate-700 bg-surface px-2.5 py-1 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+                          />
+                        </label>
+                        <label className="flex items-center gap-1.5 text-2xs text-slate-400">
+                          <span>目标表</span>
+                          <input
+                            type="text"
+                            aria-label={`外键 ${i + 1} 目标表`}
+                            disabled={disabled}
+                            value={fk.referencedTable}
+                            onChange={(e) =>
+                              handleUpdateForeignKey(fk.id, { referencedTable: e.target.value })
+                            }
+                            placeholder="users"
+                            className="w-40 rounded-lg border border-slate-700 bg-surface px-2.5 py-1 font-mono text-xs text-sky-300 outline-none focus:border-accent"
+                          />
+                        </label>
+                        <label className="flex items-center gap-1.5 text-2xs text-slate-400">
+                          <span>目标列</span>
+                          <input
+                            type="text"
+                            aria-label={`外键 ${i + 1} 目标列`}
+                            disabled={disabled}
+                            value={fk.referencedColumns.join(", ")}
+                            onChange={(e) =>
+                              handleUpdateForeignKey(fk.id, {
+                                referencedColumns: e.target.value
+                                  .split(",")
+                                  .map((c) => c.trim())
+                                  .filter(Boolean),
+                              })
+                            }
+                            placeholder="id（逗号分隔，可留空引用主键）"
+                            className="w-52 rounded-lg border border-slate-700 bg-surface px-2.5 py-1 font-mono text-xs text-sky-300 outline-none focus:border-accent"
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          title={fk.deleted ? "撤销删除" : "删除外键"}
+                          disabled={sqliteAlterFkDisabled}
+                          onClick={() => handleRemoveOrToggleForeignKey(fk)}
+                          className="ml-auto rounded p-1 text-slate-400 hover:bg-red-500/15 hover:text-red-400 disabled:opacity-40"
+                        >
+                          {fk.deleted ? (
+                            <RotateCcw className="h-3.5 w-3.5 text-amber-400" />
+                          ) : (
+                            <Trash2 className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-2xs text-slate-400">
+                        <span>本表列</span>
+                        <div className="flex flex-1 flex-wrap items-center gap-1">
+                          {fkColOptions.map((colName) => {
+                            const checked = fk.columns.includes(colName);
+                            return (
+                              <button
+                                key={colName}
+                                type="button"
+                                disabled={disabled}
+                                aria-label={`外键 ${i + 1} 列 ${colName}`}
+                                onClick={() => {
+                                  const nextCols = checked
+                                    ? fk.columns.filter((c) => c !== colName)
+                                    : [...fk.columns, colName];
+                                  handleUpdateForeignKey(fk.id, { columns: nextCols });
+                                }}
+                                className={`rounded-md border px-2 py-0.5 font-mono text-2xs transition ${
+                                  checked
+                                    ? "border-accent bg-accent-soft font-semibold text-accent"
+                                    : "border-slate-700 bg-surface text-slate-400 hover:text-slate-200"
+                                }`}
+                              >
+                                {colName}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <select
+                          aria-label={`外键 ${i + 1} ON DELETE`}
+                          disabled={disabled}
+                          value={fk.onDelete}
+                          onChange={(e) =>
+                            handleUpdateForeignKey(fk.id, { onDelete: e.target.value })
+                          }
+                          className="rounded-lg border border-slate-700 bg-surface px-2 py-1 font-mono text-2xs text-slate-200 outline-none focus:border-accent"
+                        >
+                          {FK_REFERENTIAL_ACTIONS.map((action) => (
+                            <option key={action || "none"} value={action}>
+                              {action ? `ON DELETE ${action}` : "ON DELETE（默认）"}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          aria-label={`外键 ${i + 1} ON UPDATE`}
+                          disabled={disabled}
+                          value={fk.onUpdate}
+                          onChange={(e) =>
+                            handleUpdateForeignKey(fk.id, { onUpdate: e.target.value })
+                          }
+                          className="rounded-lg border border-slate-700 bg-surface px-2 py-1 font-mono text-2xs text-slate-200 outline-none focus:border-accent"
+                        >
+                          {FK_REFERENTIAL_ACTIONS.map((action) => (
+                            <option key={action || "none"} value={action}>
+                              {action ? `ON UPDATE ${action}` : "ON UPDATE（默认）"}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
           )}
 
-          {/* 警告提示（如 SQLite 不支持原地改列） */}
+          {/* 警告提示（如 SQLite 不支持原地改列 / 修改外键） */}
           {ddlResult.warnings.length > 0 && (
             <div className="mt-3 space-y-1 rounded-xl border border-amber-500/35 bg-amber-500/10 p-2.5 text-2xs text-amber-300">
               {ddlResult.warnings.map((w) => (
@@ -525,7 +759,7 @@ export function TableDesignerModal({
             </button>
             <button
               type="button"
-              disabled={submitting || ddlResult.statements.length === 0}
+              disabled={submitting || sqliteFkBlocked || ddlResult.statements.length === 0}
               onClick={() => void handleSubmit()}
               className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-1.5 font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-45"
             >

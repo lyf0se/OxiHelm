@@ -7,8 +7,8 @@ use mysql_async::prelude::*;
 use mysql_async::{Conn, Row, TxOpts, Value as MysqlValue};
 use oxihelm_types::{
     ConnectionSummary, DbBatchTxResult, DbColumnMeta, DbDatabaseNode, DbForeignKeyMeta,
-    DbIndexMeta, DbQueryResult, DbSchemaTree, DbTableNode, DbTableStructure, DbTestResult,
-    OxiError, OxiResult,
+    DbIndexMeta, DbObjectNode, DbQueryResult, DbSchemaTree, DbTableNode, DbTableStructure,
+    DbTestResult, OxiError, OxiResult,
 };
 use serde_json::Value as JsonValue;
 
@@ -82,6 +82,122 @@ async fn query_db_tables(conn: &mut Conn, db_name: &str) -> OxiResult<Vec<DbTabl
         .collect())
 }
 
+/// 读取指定 MySQL 库下的函数、存储过程、触发器与事件元数据（任一项失败均降级为空，不阻断表列表）。
+async fn query_db_objects(conn: &mut Conn, db_name: &str) -> Vec<DbObjectNode> {
+    let mut objects = Vec::new();
+
+    // 函数与存储过程（过滤系统库，参数化绑定库名）
+    if let Ok(rows) = conn
+        .exec::<Row, _, _>(
+            "SELECT ROUTINE_NAME, ROUTINE_TYPE, ROUTINE_DEFINITION, ROUTINE_COMMENT
+             FROM information_schema.ROUTINES
+             WHERE ROUTINE_SCHEMA = ?
+               AND ROUTINE_SCHEMA NOT IN ('information_schema', 'performance_schema', 'mysql', 'sys')
+             ORDER BY ROUTINE_TYPE ASC, ROUTINE_NAME ASC",
+            (db_name,),
+        )
+        .await
+    {
+        for row in &rows {
+            let name = mysql_row_string(row, 0).unwrap_or_default();
+            if name.is_empty() {
+                continue;
+            }
+            let raw_type = mysql_row_string(row, 1).unwrap_or_default();
+            let object_type = match raw_type.to_uppercase().as_str() {
+                "FUNCTION" => "FUNCTION",
+                "PROCEDURE" => "PROCEDURE",
+                _ => continue,
+            };
+            objects.push(DbObjectNode {
+                name,
+                object_type: object_type.into(),
+                definition: mysql_row_string(row, 2).filter(|s| !s.trim().is_empty()),
+                comment: mysql_row_string(row, 3).filter(|s| !s.is_empty()),
+                parent_table: None,
+            });
+        }
+    }
+
+    // 触发器（拼装可读的 CREATE TRIGGER 定义）
+    if let Ok(rows) = conn
+        .exec::<Row, _, _>(
+            "SELECT TRIGGER_NAME, ACTION_STATEMENT, ACTION_TIMING,
+                    EVENT_MANIPULATION, EVENT_OBJECT_TABLE
+             FROM information_schema.TRIGGERS
+             WHERE TRIGGER_SCHEMA = ?
+               AND TRIGGER_SCHEMA NOT IN ('information_schema', 'performance_schema', 'mysql', 'sys')
+             ORDER BY TRIGGER_NAME ASC",
+            (db_name,),
+        )
+        .await
+    {
+        for row in &rows {
+            let name = mysql_row_string(row, 0).unwrap_or_default();
+            if name.is_empty() {
+                continue;
+            }
+            let statement = mysql_row_string(row, 1).unwrap_or_default();
+            let timing = mysql_row_string(row, 2).unwrap_or_default();
+            let event = mysql_row_string(row, 3).unwrap_or_default();
+            let table = mysql_row_string(row, 4).unwrap_or_default();
+            let definition = if statement.trim().is_empty() {
+                None
+            } else {
+                Some(format!(
+                    "CREATE TRIGGER {} {} {} ON {} FOR EACH ROW\n{}",
+                    quote_mysql_ident(&name),
+                    timing,
+                    event,
+                    quote_mysql_ident(&table),
+                    statement
+                ))
+            };
+            objects.push(DbObjectNode {
+                name,
+                object_type: "TRIGGER".into(),
+                definition,
+                comment: None,
+                parent_table: Some(table),
+            });
+        }
+    }
+
+    // 定时事件
+    if let Ok(rows) = conn
+        .exec::<Row, _, _>(
+            "SELECT EVENT_NAME, EVENT_DEFINITION, EVENT_COMMENT
+             FROM information_schema.EVENTS
+             WHERE EVENT_SCHEMA = ?
+               AND EVENT_SCHEMA NOT IN ('information_schema', 'performance_schema', 'mysql', 'sys')
+             ORDER BY EVENT_NAME ASC",
+            (db_name,),
+        )
+        .await
+    {
+        for row in &rows {
+            let name = mysql_row_string(row, 0).unwrap_or_default();
+            if name.is_empty() {
+                continue;
+            }
+            objects.push(DbObjectNode {
+                name,
+                object_type: "EVENT".into(),
+                definition: mysql_row_string(row, 1).filter(|s| !s.trim().is_empty()),
+                comment: mysql_row_string(row, 2).filter(|s| !s.is_empty()),
+                parent_table: None,
+            });
+        }
+    }
+
+    objects.sort_by(|a, b| {
+        a.object_type
+            .cmp(&b.object_type)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    objects
+}
+
 /// 读取 MySQL 数据库列表及表/视图对象树。
 pub async fn fetch_schema_tree(
     conn_info: &ConnectionSummary,
@@ -112,18 +228,23 @@ pub async fn fetch_schema_tree(
 
     let mut databases = Vec::with_capacity(db_names.len());
     for db_name in db_names {
-        let tables = if target_dbs.contains(&db_name) {
-            query_db_tables(&mut conn, &db_name)
+        if target_dbs.contains(&db_name) {
+            let tables = query_db_tables(&mut conn, &db_name)
                 .await
-                .unwrap_or_default()
+                .unwrap_or_default();
+            let objects = query_db_objects(&mut conn, &db_name).await;
+            databases.push(DbDatabaseNode {
+                name: db_name,
+                tables,
+                objects,
+            });
         } else {
-            vec![]
-        };
-
-        databases.push(DbDatabaseNode {
-            name: db_name,
-            tables,
-        });
+            databases.push(DbDatabaseNode {
+                name: db_name,
+                tables: vec![],
+                objects: vec![],
+            });
+        }
     }
 
     drop(conn);
@@ -144,6 +265,27 @@ pub async fn list_database_tables(
     let tables = query_db_tables(&mut conn, target).await?;
     drop(conn);
     Ok(tables)
+}
+
+/// 按库懒加载指定 MySQL 数据库的表/视图与例程/触发器/事件元数据。
+pub async fn list_database_objects(
+    conn_info: &ConnectionSummary,
+    password: Option<&str>,
+    database: &str,
+) -> OxiResult<DbDatabaseNode> {
+    let target = database.trim();
+    if target.is_empty() {
+        return Err(OxiError::Validation("数据库名不能为空".to_string()));
+    }
+    let tables = list_database_tables(conn_info, password, target).await?;
+    let mut conn = open_conn(conn_info, password, Some(target)).await?;
+    let objects = query_db_objects(&mut conn, target).await;
+    drop(conn);
+    Ok(DbDatabaseNode {
+        name: target.into(),
+        tables,
+        objects,
+    })
 }
 
 /// 读取 MySQL 协议行中指定列的文本值（兼容 NULL 与 Bytes）。

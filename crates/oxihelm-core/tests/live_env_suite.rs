@@ -103,6 +103,10 @@ async fn live_mysql_full_flow() {
             notes: None,
             ssh_tunnel_connection_id: None,
             ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
             secret_payload: Some(pass.clone()),
         })
         .unwrap();
@@ -380,6 +384,10 @@ async fn live_redis_full_flow() {
             notes: None,
             ssh_tunnel_connection_id: None,
             ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
             secret_payload: pass,
         })
         .unwrap();
@@ -639,6 +647,10 @@ async fn live_ssh_and_sftp_full_flow() {
             notes: None,
             ssh_tunnel_connection_id: None,
             ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
             secret_payload: Some(pem.clone()),
         })
         .unwrap();
@@ -675,6 +687,10 @@ async fn live_ssh_and_sftp_full_flow() {
         notes: None,
         ssh_tunnel_connection_id: None,
         ssl_mode: None,
+        read_only: false,
+        ssl_ca_pem: None,
+        ssl_cert_pem: None,
+        ssl_key_pem: None,
         secret_payload: Some(json_secret),
     })
     .unwrap();
@@ -1135,6 +1151,10 @@ async fn live_postgres_full_flow() {
             port,
             username: Some(user),
             database: Some(db.clone()),
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
             secret_payload: pass.clone(),
             color: Some("#336791".to_string()),
             notes: None,

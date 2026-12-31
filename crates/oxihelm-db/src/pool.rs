@@ -83,6 +83,15 @@ pub(crate) fn compute_conn_fingerprint(
     };
     hasher.update(ssl_tag.as_bytes());
     hasher.update([0u8]);
+    for pem in [
+        conn_info.ssl_ca_pem.as_deref(),
+        conn_info.ssl_cert_pem.as_deref(),
+        conn_info.ssl_key_pem.as_deref(),
+    ] {
+        let digest = Sha256::digest(pem.unwrap_or("").trim().as_bytes());
+        hasher.update(digest);
+        hasher.update([0u8]);
+    }
     hasher.update(secret.unwrap_or("").as_bytes());
     let digest = hasher.finalize();
     let mut hex = String::with_capacity(64);
@@ -122,16 +131,28 @@ fn build_mysql_pool(
     if let Some(db) = effective_db.filter(|s| !s.trim().is_empty()) {
         builder = builder.db_name(Some(db.to_string()));
     }
+    let custom_ca = conn_info
+        .ssl_ca_pem
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     match conn_info.ssl_mode {
         Some(DbSslMode::Required) => {
-            builder = builder.ssl_opts(
-                SslOpts::default()
-                    .with_danger_accept_invalid_certs(true)
-                    .with_danger_skip_domain_validation(true),
-            );
+            let mut opts = SslOpts::default()
+                .with_danger_accept_invalid_certs(true)
+                .with_danger_skip_domain_validation(true);
+            if let Some(ca) = custom_ca {
+                // 自定义 CA 优先于跳过证书校验，确保自签证书链真实生效
+                opts = SslOpts::default().with_root_certs(vec![ca.as_bytes().to_vec().into()]);
+            }
+            builder = builder.ssl_opts(opts);
         }
         Some(DbSslMode::VerifyCa) => {
-            builder = builder.ssl_opts(SslOpts::default());
+            let mut opts = SslOpts::default();
+            if let Some(ca) = custom_ca {
+                opts = opts.with_root_certs(vec![ca.as_bytes().to_vec().into()]);
+            }
+            builder = builder.ssl_opts(opts);
         }
         Some(DbSslMode::Disabled) | Some(DbSslMode::Preferred) | None => {}
     }
@@ -277,12 +298,19 @@ async fn connect_redis_fresh(
         rci = rci.set_password(pass);
     }
 
+    let custom_ca = conn_info
+        .ssl_ca_pem
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.as_bytes().to_vec());
     let use_tls = matches!(
         conn_info.ssl_mode,
         Some(DbSslMode::Required | DbSslMode::VerifyCa)
-    );
+    ) || custom_ca.is_some();
     let info: ConnectionInfo = if use_tls {
-        let insecure = matches!(conn_info.ssl_mode, Some(DbSslMode::Required));
+        let insecure =
+            matches!(conn_info.ssl_mode, Some(DbSslMode::Required)) && custom_ca.is_none();
         ConnectionAddr::TcpTls {
             host: conn_info.host.clone(),
             port,
@@ -299,8 +327,18 @@ async fn connect_redis_fresh(
             .set_redis_settings(rci)
     };
 
-    let client = Client::open(info)
-        .map_err(|e| OxiError::Execution(format!("构造 Redis 客户端失败: {e}")))?;
+    let client = if let Some(root_cert) = custom_ca {
+        Client::build_with_tls(
+            info,
+            redis::TlsCertificates {
+                client_tls: None,
+                root_cert: Some(root_cert),
+            },
+        )
+    } else {
+        Client::open(info)
+    }
+    .map_err(|e| OxiError::Execution(format!("构造 Redis 客户端失败: {e}")))?;
 
     tokio::time::timeout(CONNECT_TIMEOUT, client.get_multiplexed_async_connection())
         .await
@@ -447,6 +485,10 @@ mod tests {
             notes: None,
             ssh_tunnel_connection_id: None,
             ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
             has_secret: true,
             created_at: Utc::now(),
             updated_at: Utc::now(),
@@ -468,5 +510,13 @@ mod tests {
         assert_ne!(f1, f3);
         assert_ne!(f1, f4);
         assert!(!f1.contains("pass1"));
+
+        let mut with_ca = sample_conn("127.0.0.1");
+        with_ca.ssl_ca_pem =
+            Some("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----".to_string());
+        assert_ne!(f1, compute_conn_fingerprint(&with_ca, Some("pass1"), "app"));
+        with_ca.ssl_ca_pem = None;
+        with_ca.read_only = true;
+        assert_eq!(f1, compute_conn_fingerprint(&with_ca, Some("pass1"), "app"));
     }
 }

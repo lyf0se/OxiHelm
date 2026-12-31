@@ -85,6 +85,10 @@ impl VaultStore {
                 notes TEXT,
                 ssh_tunnel_connection_id TEXT,
                 ssl_mode TEXT,
+                read_only INTEGER NOT NULL DEFAULT 0,
+                ssl_ca_pem TEXT,
+                ssl_cert_pem TEXT,
+                ssl_key_pem TEXT,
                 secret_nonce_b64 TEXT,
                 secret_ct_b64 TEXT,
                 created_at TEXT NOT NULL,
@@ -159,6 +163,30 @@ impl VaultStore {
         if !existing_cols.iter().any(|c| c == "ssl_mode") {
             conn.execute("ALTER TABLE connections ADD COLUMN ssl_mode TEXT", [])
                 .map_err(|e| OxiError::Storage(format!("迁移 ssl_mode 列失败: {e}")))?;
+        }
+        // P0 连接安全增强：只读开关与自定义 SSL PEM 列，兼容既有的加密保险库文件
+        for (col, ddl) in [
+            (
+                "read_only",
+                "ALTER TABLE connections ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "ssl_ca_pem",
+                "ALTER TABLE connections ADD COLUMN ssl_ca_pem TEXT",
+            ),
+            (
+                "ssl_cert_pem",
+                "ALTER TABLE connections ADD COLUMN ssl_cert_pem TEXT",
+            ),
+            (
+                "ssl_key_pem",
+                "ALTER TABLE connections ADD COLUMN ssl_key_pem TEXT",
+            ),
+        ] {
+            if !existing_cols.iter().any(|c| c == col) {
+                conn.execute(ddl, [])
+                    .map_err(|e| OxiError::Storage(format!("迁移 {col} 列失败: {e}")))?;
+            }
         }
 
         Ok(Self {
@@ -274,7 +302,8 @@ impl VaultStore {
             .conn
             .prepare(
                 "SELECT id, name, kind, env, host, port, username, database_name, color, notes,
-                        ssh_tunnel_connection_id, ssl_mode, secret_ct_b64, created_at, updated_at
+                        ssh_tunnel_connection_id, ssl_mode, read_only, ssl_ca_pem, ssl_cert_pem,
+                        ssl_key_pem, secret_ct_b64, created_at, updated_at
                  FROM connections
                  ORDER BY updated_at DESC",
             )
@@ -286,9 +315,13 @@ impl VaultStore {
                 let env_str: String = row.get(3)?;
                 let ssh_tunnel_connection_id: Option<String> = row.get(10)?;
                 let ssl_mode_str: Option<String> = row.get(11)?;
-                let secret_ct: Option<String> = row.get(12)?;
-                let created_str: String = row.get(13)?;
-                let updated_str: String = row.get(14)?;
+                let read_only = row.get::<_, i64>(12)? != 0;
+                let ssl_ca_pem: Option<String> = row.get(13)?;
+                let ssl_cert_pem: Option<String> = row.get(14)?;
+                let ssl_key_pem: Option<String> = row.get(15)?;
+                let secret_ct: Option<String> = row.get(16)?;
+                let created_str: String = row.get(17)?;
+                let updated_str: String = row.get(18)?;
 
                 Ok((
                     row.get::<_, String>(0)?,
@@ -303,6 +336,10 @@ impl VaultStore {
                     row.get::<_, Option<String>>(9)?,
                     ssh_tunnel_connection_id,
                     ssl_mode_str,
+                    read_only,
+                    ssl_ca_pem,
+                    ssl_cert_pem,
+                    ssl_key_pem,
                     secret_ct.is_some(),
                     created_str,
                     updated_str,
@@ -325,6 +362,10 @@ impl VaultStore {
                 notes,
                 ssh_tunnel_connection_id,
                 ssl_mode_str,
+                read_only,
+                ssl_ca_pem,
+                ssl_cert_pem,
+                ssl_key_pem,
                 has_secret,
                 created_str,
                 updated_str,
@@ -357,6 +398,10 @@ impl VaultStore {
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty()),
                 ssl_mode,
+                read_only,
+                ssl_ca_pem,
+                ssl_cert_pem,
+                ssl_key_pem,
                 has_secret,
                 created_at,
                 updated_at,
@@ -364,6 +409,14 @@ impl VaultStore {
         }
 
         Ok(list)
+    }
+
+    /// 按 ID 读取单条连接摘要（不解密敏感凭证，供风控守卫快速判定只读开关）。
+    pub fn get_connection_summary(&self, connection_id: &str) -> OxiResult<ConnectionSummary> {
+        self.list_connections()?
+            .into_iter()
+            .find(|c| c.id == connection_id)
+            .ok_or_else(|| OxiError::NotFound(format!("连接 {connection_id}")))
     }
 
     /// 新建或更新一条连接配置；敏感凭证经 AES-256-GCM 加密后持久化。
@@ -391,6 +444,10 @@ impl VaultStore {
             Some(ref m) => Some(enum_to_snake(m)?),
             None => None,
         };
+        let read_only_int = i64::from(input.read_only);
+        let ssl_ca_pem = normalize_optional_pem(input.ssl_ca_pem.as_deref());
+        let ssl_cert_pem = normalize_optional_pem(input.ssl_cert_pem.as_deref());
+        let ssl_key_pem = normalize_optional_pem(input.ssl_key_pem.as_deref());
 
         if let Some(existing_id) = input.id.filter(|s| !s.trim().is_empty()) {
             // 读取旧记录以保留创建时间和未修改的密文
@@ -423,8 +480,10 @@ impl VaultStore {
                      SET name = ?1, kind = ?2, env = ?3, host = ?4, port = ?5,
                          username = ?6, database_name = ?7, color = ?8, notes = ?9,
                          ssh_tunnel_connection_id = ?10, ssl_mode = ?11,
-                         secret_nonce_b64 = ?12, secret_ct_b64 = ?13, updated_at = ?14
-                     WHERE id = ?15",
+                         read_only = ?12, ssl_ca_pem = ?13, ssl_cert_pem = ?14,
+                         ssl_key_pem = ?15,
+                         secret_nonce_b64 = ?16, secret_ct_b64 = ?17, updated_at = ?18
+                     WHERE id = ?19",
                     params![
                         trimmed_name,
                         kind_str,
@@ -437,6 +496,10 @@ impl VaultStore {
                         input.notes,
                         ssh_tunnel_connection_id,
                         ssl_mode_str,
+                        read_only_int,
+                        ssl_ca_pem,
+                        ssl_cert_pem,
+                        ssl_key_pem,
                         secret_nonce,
                         secret_ct,
                         now_str,
@@ -462,6 +525,10 @@ impl VaultStore {
                 notes: input.notes,
                 ssh_tunnel_connection_id,
                 ssl_mode: input.ssl_mode,
+                read_only: input.read_only,
+                ssl_ca_pem: ssl_ca_pem.clone(),
+                ssl_cert_pem: ssl_cert_pem.clone(),
+                ssl_key_pem,
                 has_secret: secret_ct.is_some(),
                 created_at,
                 updated_at: now,
@@ -482,8 +549,10 @@ impl VaultStore {
                     "INSERT INTO connections (
                         id, name, kind, env, host, port, username, database_name,
                         color, notes, ssh_tunnel_connection_id, ssl_mode,
+                        read_only, ssl_ca_pem, ssl_cert_pem, ssl_key_pem,
                         secret_nonce_b64, secret_ct_b64, created_at, updated_at
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+                              ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
                     params![
                         new_id,
                         trimmed_name,
@@ -497,6 +566,10 @@ impl VaultStore {
                         input.notes,
                         ssh_tunnel_connection_id,
                         ssl_mode_str,
+                        read_only_int,
+                        ssl_ca_pem,
+                        ssl_cert_pem,
+                        ssl_key_pem,
                         secret_nonce,
                         secret_ct,
                         now_str,
@@ -518,6 +591,10 @@ impl VaultStore {
                 notes: input.notes,
                 ssh_tunnel_connection_id,
                 ssl_mode: input.ssl_mode,
+                read_only: input.read_only,
+                ssl_ca_pem,
+                ssl_cert_pem,
+                ssl_key_pem,
                 has_secret: secret_ct.is_some(),
                 created_at: now,
                 updated_at: now,
@@ -566,8 +643,8 @@ impl VaultStore {
             .conn
             .query_row(
                 "SELECT id, name, kind, env, host, port, username, database_name, color, notes,
-                        ssh_tunnel_connection_id, ssl_mode,
-                        secret_nonce_b64, secret_ct_b64, created_at, updated_at
+                        ssh_tunnel_connection_id, ssl_mode, read_only, ssl_ca_pem, ssl_cert_pem,
+                        ssl_key_pem, secret_nonce_b64, secret_ct_b64, created_at, updated_at
                  FROM connections
                  WHERE id = ?1",
                 params![connection_id],
@@ -585,10 +662,14 @@ impl VaultStore {
                         notes: row.get(9)?,
                         ssh_tunnel_connection_id: row.get(10)?,
                         ssl_mode_str: row.get(11)?,
-                        nonce_opt: row.get(12)?,
-                        ct_opt: row.get(13)?,
-                        created_str: row.get(14)?,
-                        updated_str: row.get(15)?,
+                        read_only: row.get::<_, i64>(12)? != 0,
+                        ssl_ca_pem: row.get(13)?,
+                        ssl_cert_pem: row.get(14)?,
+                        ssl_key_pem: row.get(15)?,
+                        nonce_opt: row.get(16)?,
+                        ct_opt: row.get(17)?,
+                        created_str: row.get(18)?,
+                        updated_str: row.get(19)?,
                     })
                 },
             )
@@ -608,6 +689,10 @@ impl VaultStore {
             notes,
             ssh_tunnel_connection_id,
             ssl_mode_str,
+            read_only,
+            ssl_ca_pem,
+            ssl_cert_pem,
+            ssl_key_pem,
             nonce_opt,
             ct_opt,
             created_str,
@@ -656,6 +741,10 @@ impl VaultStore {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
             ssl_mode,
+            read_only,
+            ssl_ca_pem,
+            ssl_cert_pem,
+            ssl_key_pem,
             has_secret,
             created_at,
             updated_at,
@@ -1176,6 +1265,10 @@ impl VaultStore {
                 notes: full.notes,
                 ssh_tunnel_connection_id: full.ssh_tunnel_connection_id,
                 ssl_mode: full.ssl_mode,
+                read_only: full.read_only,
+                ssl_ca_pem: full.ssl_ca_pem,
+                ssl_cert_pem: full.ssl_cert_pem,
+                ssl_key_pem: full.ssl_key_pem,
                 secret_payload,
                 created_at: full.created_at,
                 updated_at: full.updated_at,
@@ -1431,8 +1524,10 @@ impl VaultStore {
                 "INSERT INTO connections (
                     id, name, kind, env, host, port, username, database_name,
                     color, notes, ssh_tunnel_connection_id, ssl_mode,
+                    read_only, ssl_ca_pem, ssl_cert_pem, ssl_key_pem,
                     secret_nonce_b64, secret_ct_b64, created_at, updated_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+                          ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
                 ON CONFLICT(id) DO UPDATE SET
                     name = excluded.name,
                     kind = excluded.kind,
@@ -1445,6 +1540,10 @@ impl VaultStore {
                     notes = excluded.notes,
                     ssh_tunnel_connection_id = excluded.ssh_tunnel_connection_id,
                     ssl_mode = excluded.ssl_mode,
+                    read_only = excluded.read_only,
+                    ssl_ca_pem = excluded.ssl_ca_pem,
+                    ssl_cert_pem = excluded.ssl_cert_pem,
+                    ssl_key_pem = excluded.ssl_key_pem,
                     secret_nonce_b64 = excluded.secret_nonce_b64,
                     secret_ct_b64 = excluded.secret_ct_b64,
                     updated_at = excluded.updated_at",
@@ -1461,6 +1560,10 @@ impl VaultStore {
                     c.notes,
                     c.ssh_tunnel_connection_id,
                     ssl_mode_str,
+                    i64::from(c.read_only),
+                    normalize_optional_pem(c.ssl_ca_pem.as_deref()),
+                    normalize_optional_pem(c.ssl_cert_pem.as_deref()),
+                    normalize_optional_pem(c.ssl_key_pem.as_deref()),
                     secret_nonce,
                     secret_ct,
                     c.created_at.to_rfc3339(),
@@ -1933,6 +2036,10 @@ struct RawConnectionRow {
     notes: Option<String>,
     ssh_tunnel_connection_id: Option<String>,
     ssl_mode_str: Option<String>,
+    read_only: bool,
+    ssl_ca_pem: Option<String>,
+    ssl_cert_pem: Option<String>,
+    ssl_key_pem: Option<String>,
     nonce_opt: Option<String>,
     ct_opt: Option<String>,
     created_str: String,
@@ -1994,6 +2101,14 @@ struct BackupConnectionRecord {
     ssh_tunnel_connection_id: Option<String>,
     #[serde(default)]
     ssl_mode: Option<DbSslMode>,
+    #[serde(default)]
+    read_only: bool,
+    #[serde(default)]
+    ssl_ca_pem: Option<String>,
+    #[serde(default)]
+    ssl_cert_pem: Option<String>,
+    #[serde(default)]
+    ssl_key_pem: Option<String>,
     secret_payload: Option<String>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -2148,6 +2263,13 @@ fn parse_opt_ssl_mode(raw: Option<&str>) -> Option<DbSslMode> {
         .and_then(|s| serde_json::from_str::<DbSslMode>(&format!("\"{s}\"")).ok())
 }
 
+/// 规范化可选 PEM 文本：纯空白视作未配置，其余保留原始内容以便驱动解析。
+fn normalize_optional_pem(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 /// 使用 Argon2id 从主密码与盐值派生 256-bit 密钥。
 fn derive_master_key(password: &str, salt: &[u8]) -> OxiResult<MasterKey> {
     // 兼顾本地解锁体验与抗暴力破解强度：32 MiB 内存、2 轮迭代、1 并发
@@ -2296,6 +2418,10 @@ mod tests {
                 notes: Some("只读优先".to_string()),
                 ssh_tunnel_connection_id: Some("ssh-bastion-1".to_string()),
                 ssl_mode: Some(DbSslMode::Required),
+                read_only: false,
+                ssl_ca_pem: None,
+                ssl_cert_pem: None,
+                ssl_key_pem: None,
                 secret_payload: Some("my-ultra-secret-password".to_string()),
             })
             .unwrap();
@@ -2334,6 +2460,10 @@ mod tests {
                 notes: None,
                 ssh_tunnel_connection_id: None,
                 ssl_mode: None,
+                read_only: false,
+                ssl_ca_pem: None,
+                ssl_cert_pem: None,
+                ssl_key_pem: None,
                 secret_payload: None,
             })
             .unwrap();
@@ -2531,6 +2661,10 @@ mod tests {
                 notes: Some("备份测试".to_string()),
                 ssh_tunnel_connection_id: Some("ssh-bak-1".to_string()),
                 ssl_mode: Some(DbSslMode::VerifyCa),
+                read_only: false,
+                ssl_ca_pem: None,
+                ssl_cert_pem: None,
+                ssl_key_pem: None,
                 secret_payload: Some(conn_secret.to_string()),
             })
             .unwrap();
@@ -2608,6 +2742,10 @@ mod tests {
             notes: None,
             ssh_tunnel_connection_id: None,
             ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
             secret_payload: None,
         })
         .unwrap();
@@ -2715,6 +2853,10 @@ mod tests {
                 notes: None,
                 ssh_tunnel_connection_id: None,
                 ssl_mode: None,
+                read_only: false,
+                ssl_ca_pem: None,
+                ssl_cert_pem: None,
+                ssl_key_pem: None,
                 secret_payload: Some(conn_secret.to_string()),
             })
             .unwrap();
@@ -2903,6 +3045,10 @@ mod tests {
                 notes: None,
                 ssh_tunnel_connection_id: Some("ssh-legacy-1".to_string()),
                 ssl_mode: Some(DbSslMode::VerifyCa),
+                read_only: false,
+                ssl_ca_pem: None,
+                ssl_cert_pem: None,
+                ssl_key_pem: None,
                 secret_payload: None,
             })
             .unwrap();

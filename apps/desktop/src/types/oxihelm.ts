@@ -56,6 +56,14 @@ export interface ConnectionSummary {
   notes?: string | null;
   sshTunnelConnectionId?: string | null;
   sslMode?: DbSslMode | null;
+  /** 连接级只读开关（服务端强制拒绝所有非 L0 操作）。 */
+  readOnly?: boolean;
+  /** 自定义 TLS 根 CA 证书 PEM（留空使用系统信任证书；严禁输出日志）。 */
+  sslCaPem?: string | null;
+  /** 自定义 mTLS 客户端证书 PEM（需与 sslKeyPem 同时配置）。 */
+  sslCertPem?: string | null;
+  /** 自定义 mTLS 客户端 PKCS#8 私钥 PEM（严禁输出日志）。 */
+  sslKeyPem?: string | null;
   hasSecret: boolean;
   createdAt: string;
   updatedAt: string;
@@ -74,6 +82,10 @@ export interface SaveConnectionInput {
   notes?: string | null;
   sshTunnelConnectionId?: string | null;
   sslMode?: DbSslMode | null;
+  readOnly?: boolean;
+  sslCaPem?: string | null;
+  sslCertPem?: string | null;
+  sslKeyPem?: string | null;
   secretPayload?: string | null;
 }
 
@@ -144,9 +156,18 @@ export interface DbTableNode {
   comment?: string | null;
 }
 
+export interface DbObjectNode {
+  name: string;
+  objectType: string;
+  definition?: string | null;
+  comment?: string | null;
+  parentTable?: string | null;
+}
+
 export interface DbDatabaseNode {
   name: string;
   tables: DbTableNode[];
+  objects?: DbObjectNode[];
 }
 
 export interface DbSchemaTree {

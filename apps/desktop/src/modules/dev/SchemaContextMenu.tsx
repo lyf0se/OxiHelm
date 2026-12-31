@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import {
   Code2,
   Copy,
@@ -17,13 +18,14 @@ import {
 } from "lucide-react";
 import { quoteColumnIdent, quoteTableIdent } from "../devSqlMutation";
 import { isSystemDb } from "./helpers";
+import { validateRenameTarget } from "./renameSchemaObject";
 import type { ConnectionSummary } from "../../types/oxihelm";
 import type { SchemaContextMenuState } from "./types";
 import type { Dispatch, SetStateAction } from "react";
 
 /**
  * 左侧对象树右键快捷菜单：覆盖库节点与表/视图节点常用管理动作，
- * 危险动作（清空表 / 删表 / 删视图 / 删库）统一经 SQL 执行入口走 L2 风控口令弹窗。
+ * 重命名表/视图走 L1 风控确认，危险动作（清空表 / 删表 / 删视图 / 删库）统一经 L2 风控口令弹窗。
  */
 export interface SchemaContextMenuProps {
   menu: SchemaContextMenuState;
@@ -45,6 +47,13 @@ export interface SchemaContextMenuProps {
   ) => void;
   onRunDangerSql: (conn: ConnectionSummary, database: string, sql: string) => Promise<void>;
   onCopyText: (text: string, label: string) => Promise<void>;
+  onRenameObject?: (
+    conn: ConnectionSummary,
+    database: string,
+    tableName: string,
+    tableType: string,
+    newName: string,
+  ) => Promise<void>;
   onCreateTable?: (conn: ConnectionSummary, database: string) => void;
   onDesignTable?: (conn: ConnectionSummary, database: string, tableName: string) => Promise<void>;
   onOpenDataImport?: (conn: ConnectionSummary, database: string, tableName: string) => void;
@@ -61,6 +70,7 @@ export function SchemaContextMenu({
   onOpenSqlIo,
   onRunDangerSql,
   onCopyText,
+  onRenameObject,
   onCreateTable,
   onDesignTable,
   onOpenDataImport,
@@ -69,6 +79,15 @@ export function SchemaContextMenu({
 }: SchemaContextMenuProps) {
   const { conn, target } = menu;
   const dismiss = () => setMenu(null);
+  const [renameMode, setRenameMode] = useState(false);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [renameError, setRenameError] = useState("");
+
+  useEffect(() => {
+    setRenameMode(false);
+    setRenameDraft("");
+    setRenameError("");
+  }, [menu.x, menu.y, menu.target]);
 
   if (target.kind === "database") {
     const { database } = target;
@@ -219,6 +238,69 @@ export function SchemaContextMenu({
     conn.kind === "sqlite" ? `DELETE FROM ${qTable};` : `TRUNCATE TABLE ${qTable};`;
   const dropSql = isView ? `DROP VIEW ${qTable};` : `DROP TABLE ${qTable};`;
 
+  if (renameMode && onRenameObject) {
+    const submitRename = async () => {
+      const validationError = validateRenameTarget(renameDraft, tableName);
+      if (validationError) {
+        setRenameError(validationError);
+        return;
+      }
+      dismiss();
+      await onRenameObject(conn, database, tableName, tableType, renameDraft.trim());
+    };
+    return (
+      <div
+        role="menu"
+        aria-label={isView ? "重命名视图" : "重命名表"}
+        style={{ left: menu.x, top: menu.y }}
+        onMouseDown={(e) => e.stopPropagation()}
+        className="fixed z-50 w-64 overflow-hidden rounded-xl border border-slate-700/90 bg-surface p-3 text-xs shadow-xl"
+      >
+        <div className="mb-2 truncate font-mono text-2xs text-slate-400">
+          {isView ? "重命名视图（L1）" : "重命名表（L1）"} · {tableName}
+        </div>
+        <input
+          type="text"
+          aria-label={isView ? "新视图名" : "新表名"}
+          value={renameDraft}
+          onChange={(e) => {
+            setRenameDraft(e.target.value);
+            setRenameError("");
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void submitRename();
+            if (e.key === "Escape") dismiss();
+          }}
+          placeholder="输入新名称"
+          className="w-full rounded-lg border border-slate-700 bg-panel px-2.5 py-1.5 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+        />
+        {renameError && (
+          <div role="alert" className="mt-1.5 text-2xs text-amber-400">
+            {renameError}
+          </div>
+        )}
+        <div className="mt-2.5 flex items-center justify-end gap-1.5">
+          <button
+            type="button"
+            role="menuitem"
+            onClick={dismiss}
+            className="rounded-md border border-slate-700 bg-panel px-2.5 py-1 text-slate-300 hover:bg-elevated"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => void submitRename()}
+            className="rounded-md bg-accent px-2.5 py-1 font-semibold text-accent-fg hover:bg-accent-hover"
+          >
+            确认重命名（L1）
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       role="menu"
@@ -319,6 +401,21 @@ export function SchemaContextMenu({
         <Copy className="h-3.5 w-3.5 shrink-0 text-slate-400" />
         <span>复制表名</span>
       </button>
+      {onRenameObject && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setRenameDraft(tableName);
+            setRenameError("");
+            setRenameMode(true);
+          }}
+          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+        >
+          <Pencil className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+          <span>{isView ? "重命名视图（L1）" : "重命名表（L1）"}</span>
+        </button>
+      )}
       {!isView && (
         <button
           type="button"

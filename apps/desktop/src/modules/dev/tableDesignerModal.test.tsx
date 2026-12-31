@@ -58,4 +58,155 @@ describe("M2.2 TableDesignerModal 可视化建表与改表交互", () => {
       expect(onClose).toHaveBeenCalled();
     });
   });
+
+  it("外键页签支持新增外键并随 CREATE TABLE 生成表级约束", async () => {
+    const onExecuteDdl = vi.fn().mockResolvedValue(undefined);
+    render(
+      <TableDesignerModal
+        mode="create"
+        conn={sampleMysql}
+        database="shop"
+        onExecuteDdl={onExecuteDdl}
+        onCopyText={vi.fn().mockResolvedValue(undefined)}
+        onClose={vi.fn()}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("表名"), { target: { value: "orders" } });
+    fireEvent.click(screen.getByRole("button", { name: /外键/ }));
+    fireEvent.click(screen.getByRole("button", { name: "添加外键" }));
+    fireEvent.change(screen.getByLabelText("外键 1 约束名"), {
+      target: { value: "fk_orders_user" },
+    });
+    fireEvent.change(screen.getByLabelText("外键 1 目标表"), { target: { value: "users" } });
+    fireEvent.change(screen.getByLabelText("外键 1 目标列"), { target: { value: "id" } });
+    fireEvent.change(screen.getByLabelText("外键 1 ON DELETE"), {
+      target: { value: "CASCADE" },
+    });
+
+    expect(screen.getByText(/CONSTRAINT `fk_orders_user` FOREIGN KEY/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "执行建表" }));
+    await waitFor(() => {
+      expect(onExecuteDdl).toHaveBeenCalledWith(
+        sampleMysql,
+        "shop",
+        expect.arrayContaining([
+          expect.stringContaining(
+            "CONSTRAINT `fk_orders_user` FOREIGN KEY (`id`) REFERENCES `users` (`id`) ON DELETE CASCADE",
+          ),
+        ]),
+        "orders",
+      );
+    });
+  });
+
+  it("alter 模式从表结构预填外键草稿，修改后生成 DROP + ADD", async () => {
+    const onExecuteDdl = vi.fn().mockResolvedValue(undefined);
+    const structure = {
+      database: "shop",
+      table: "orders",
+      columns: [
+        {
+          name: "id",
+          dataType: "bigint",
+          nullable: false,
+          isPrimaryKey: true,
+          defaultValue: null,
+          extra: "auto_increment",
+          comment: null,
+        },
+        {
+          name: "user_id",
+          dataType: "bigint",
+          nullable: false,
+          isPrimaryKey: false,
+          defaultValue: null,
+          extra: null,
+          comment: null,
+        },
+      ],
+      indexes: [],
+      foreignKeys: [
+        {
+          name: "fk_orders_user",
+          columns: ["user_id"],
+          referencedTable: "users",
+          referencedColumns: ["id"],
+          onDelete: "RESTRICT",
+          onUpdate: "NO ACTION",
+        },
+      ],
+      ddl: null,
+    };
+
+    render(
+      <TableDesignerModal
+        mode="alter"
+        conn={sampleMysql}
+        database="shop"
+        initialStructure={structure}
+        onExecuteDdl={onExecuteDdl}
+        onCopyText={vi.fn().mockResolvedValue(undefined)}
+        onClose={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /外键/ }));
+    expect(screen.getByLabelText("外键 1 约束名")).toHaveValue("fk_orders_user");
+    expect(screen.getByLabelText("外键 1 目标表")).toHaveValue("users");
+    fireEvent.change(screen.getByLabelText("外键 1 ON DELETE"), {
+      target: { value: "CASCADE" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "应用结构变更" }));
+    await waitFor(() => {
+      expect(onExecuteDdl).toHaveBeenCalledWith(
+        sampleMysql,
+        "shop",
+        [
+          "ALTER TABLE `shop`.`orders` DROP FOREIGN KEY `fk_orders_user`;",
+          "ALTER TABLE `shop`.`orders` ADD CONSTRAINT `fk_orders_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE ON UPDATE NO ACTION;",
+        ],
+        "orders",
+      );
+    });
+  });
+
+  it("SQLite alter 模式禁用外键写操作并提示重建表", () => {
+    const sqliteConn: ConnectionSummary = { ...sampleMysql, id: "sqlite-1", kind: "sqlite" };
+    const structure = {
+      database: "main",
+      table: "orders",
+      columns: [
+        {
+          name: "id",
+          dataType: "INTEGER",
+          nullable: false,
+          isPrimaryKey: true,
+          defaultValue: null,
+          extra: null,
+          comment: null,
+        },
+      ],
+      indexes: [],
+      foreignKeys: [],
+      ddl: null,
+    };
+    render(
+      <TableDesignerModal
+        mode="alter"
+        conn={sqliteConn}
+        database="main"
+        initialStructure={structure}
+        onExecuteDdl={vi.fn()}
+        onCopyText={vi.fn().mockResolvedValue(undefined)}
+        onClose={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /外键/ }));
+    expect(screen.getByText(/SQLite 不支持直接修改外键，请重建表/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "添加外键" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "应用结构变更" })).toBeDisabled();
+  });
 });

@@ -64,3 +64,117 @@ describe("M1.3 ConnectionModal SSH 跳板机隧道与 SSL 模式配置", () => {
     });
   });
 });
+
+const CA_PEM = "-----BEGIN CERTIFICATE-----\nCA-ROOT-DATA\n-----END CERTIFICATE-----";
+const CERT_PEM = "-----BEGIN CERTIFICATE-----\nCLIENT-CERT-DATA\n-----END CERTIFICATE-----";
+const KEY_PEM = "DUMMY-PKCS8-KEY-FOR-TEST";
+
+describe("P0-5 / P0-6 只读连接与自定义 SSL PEM 配置", () => {
+  it("编辑连接时回填只读开关与 3 个 PEM 字段，并随保存提交且不打印 PEM 日志", async () => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const onSave = vi.fn().mockResolvedValue(undefined);
+
+    try {
+      render(
+        <ConnectionModal
+          initial={{
+            id: "pg-prod-ro",
+            name: "生产分析库",
+            kind: "postgres",
+            env: "prod",
+            host: "10.20.0.8",
+            port: 5432,
+            username: "analyst",
+            database: "analytics",
+            color: "#336791",
+            notes: null,
+            hasSecret: true,
+            readOnly: true,
+            sslMode: "verify_ca",
+            sslCaPem: CA_PEM,
+            sslCertPem: CERT_PEM,
+            sslKeyPem: KEY_PEM,
+            createdAt: "2026-12-30T00:00:00Z",
+            updatedAt: "2026-12-30T00:00:00Z",
+          }}
+          onClose={vi.fn()}
+          onSave={onSave}
+        />,
+      );
+
+      const readOnlyToggle = screen.getByLabelText("只读连接") as HTMLInputElement;
+      expect(readOnlyToggle.checked).toBe(true);
+      expect(screen.getByText("开启后服务端强制禁止写入与 DDL，保护生产/分析库")).toBeInTheDocument();
+      expect(screen.getByLabelText("CA 证书")).toHaveValue(CA_PEM);
+      expect(screen.getByLabelText("客户端证书")).toHaveValue(CERT_PEM);
+      const keyInput = screen.getByLabelText("客户端私钥") as HTMLInputElement;
+      expect(keyInput).toHaveAttribute("type", "password");
+      expect(keyInput).toHaveValue(KEY_PEM);
+
+      fireEvent.click(screen.getByRole("button", { name: "显示客户端私钥" }));
+      expect(keyInput).toHaveAttribute("type", "text");
+      fireEvent.click(screen.getByRole("button", { name: "隐藏客户端私钥" }));
+      expect(keyInput).toHaveAttribute("type", "password");
+
+      fireEvent.click(screen.getByRole("button", { name: "加密保存连接" }));
+
+      await waitFor(() => {
+        expect(onSave).toHaveBeenCalledWith(
+          expect.objectContaining({
+            id: "pg-prod-ro",
+            readOnly: true,
+            sslMode: "verify_ca",
+            sslCaPem: CA_PEM,
+            sslCertPem: CERT_PEM,
+            sslKeyPem: KEY_PEM,
+          }),
+        );
+      });
+      expect(JSON.stringify(logSpy.mock.calls)).not.toContain(KEY_PEM);
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
+  it("新建连接时可开启只读开关并填写 3 个 PEM 字段随保存提交", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <ConnectionModal
+        defaultKind="postgres"
+        onClose={vi.fn()}
+        onSave={onSave}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "下一步" }));
+
+    const readOnlyToggle = screen.getByLabelText("只读连接") as HTMLInputElement;
+    expect(readOnlyToggle.checked).toBe(false);
+    expect(screen.getByLabelText("CA 证书")).toHaveValue("");
+    expect(screen.getByLabelText("客户端证书")).toHaveValue("");
+    expect(screen.getByLabelText("客户端私钥")).toHaveValue("");
+
+    fireEvent.click(readOnlyToggle);
+    fireEvent.change(screen.getByLabelText("CA 证书"), { target: { value: CA_PEM } });
+    fireEvent.change(screen.getByLabelText("客户端证书"), { target: { value: CERT_PEM } });
+    fireEvent.change(screen.getByLabelText("客户端私钥"), { target: { value: KEY_PEM } });
+    fireEvent.change(screen.getByPlaceholderText("例如：本地测试 MySQL / 线上香港节点"), {
+      target: { value: "只读分析库" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "加密保存连接" }));
+
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "只读分析库",
+          kind: "postgres",
+          readOnly: true,
+          sslCaPem: CA_PEM,
+          sslCertPem: CERT_PEM,
+          sslKeyPem: KEY_PEM,
+        }),
+      );
+    });
+  });
+});

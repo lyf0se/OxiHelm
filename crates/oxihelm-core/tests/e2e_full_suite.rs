@@ -91,6 +91,10 @@ fn e2e_vault_lifecycle_and_zero_plaintext_disk() {
         notes: None,
         ssh_tunnel_connection_id: None,
         ssl_mode: None,
+        read_only: false,
+        ssl_ca_pem: None,
+        ssl_cert_pem: None,
+        ssl_key_pem: None,
         secret_payload: Some(db_pass.to_string()),
     })
     .unwrap();
@@ -180,6 +184,10 @@ async fn e2e_sqlite_full_workbench_and_prod_guard() {
             notes: None,
             ssh_tunnel_connection_id: None,
             ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
             secret_payload: None,
         })
         .unwrap();
@@ -198,6 +206,10 @@ async fn e2e_sqlite_full_workbench_and_prod_guard() {
             notes: None,
             ssh_tunnel_connection_id: None,
             ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
             secret_payload: None,
         })
         .unwrap();
@@ -429,6 +441,10 @@ async fn e2e_redis_resp_protocol_loopback_and_risk_guard() {
             notes: None,
             ssh_tunnel_connection_id: None,
             ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
             secret_payload: Some("pass@word:123".to_string()),
         })
         .unwrap();
@@ -829,6 +845,10 @@ async fn e2e_real_russh_server_terminal_exec_metrics_and_auth() {
             notes: None,
             ssh_tunnel_connection_id: None,
             ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
             secret_payload: Some("oxi-ssh-pass".to_string()),
         })
         .unwrap();
@@ -859,6 +879,10 @@ async fn e2e_real_russh_server_terminal_exec_metrics_and_auth() {
             notes: None,
             ssh_tunnel_connection_id: None,
             ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
             secret_payload: Some(key_payload),
         })
         .unwrap();
@@ -1012,6 +1036,10 @@ async fn e2e_byok_ai_to_real_sqlite_execution_loop() {
             notes: None,
             ssh_tunnel_connection_id: None,
             ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
             secret_payload: Some(conn_secret.to_string()),
         })
         .unwrap();
@@ -1862,6 +1890,10 @@ fn e2e_vault_e2ee_backup_restore_and_mcp_config() {
         notes: None,
         ssh_tunnel_connection_id: None,
         ssl_mode: None,
+        read_only: false,
+        ssl_ca_pem: None,
+        ssl_cert_pem: None,
+        ssl_key_pem: None,
         secret_payload: Some(secret.to_string()),
     })
     .unwrap();
@@ -1886,6 +1918,10 @@ fn e2e_vault_e2ee_backup_restore_and_mcp_config() {
         notes: None,
         ssh_tunnel_connection_id: None,
         ssl_mode: None,
+        read_only: false,
+        ssl_ca_pem: None,
+        ssl_cert_pem: None,
+        ssl_key_pem: None,
         secret_payload: None,
     })
     .unwrap();
@@ -1978,6 +2014,10 @@ async fn e2e_change_master_password_and_audit_trail() {
             notes: None,
             ssh_tunnel_connection_id: None,
             ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
             secret_payload: Some("AuditDbSecret!55".to_string()),
         })
         .unwrap();
@@ -2127,6 +2167,10 @@ async fn test_e2e_db_via_real_ssh_direct_tcpip_tunnel() {
             notes: None,
             ssh_tunnel_connection_id: None,
             ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
             secret_payload: Some("tunnel-pass-99".to_string()),
         })
         .unwrap();
@@ -2145,6 +2189,10 @@ async fn test_e2e_db_via_real_ssh_direct_tcpip_tunnel() {
             notes: None,
             ssh_tunnel_connection_id: Some(bastion.id.clone()),
             ssl_mode: Some(oxihelm_types::DbSslMode::Disabled),
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
             secret_payload: None,
         })
         .unwrap();
@@ -2185,6 +2233,10 @@ async fn test_e2e_db_via_real_ssh_direct_tcpip_tunnel() {
             notes: None,
             ssh_tunnel_connection_id: Some(bastion.id.clone()),
             ssl_mode: Some(oxihelm_types::DbSslMode::Disabled),
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
             secret_payload: None,
         })
         .await
@@ -2194,5 +2246,123 @@ async fn test_e2e_db_via_real_ssh_direct_tcpip_tunnel() {
 
     core.vault_lock().unwrap();
     shutdown.shutdown("test done".to_string());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ===========================================================================
+// 只读连接：服务端强制阻断一切写入与 DDL，放行 L0
+// ===========================================================================
+
+#[tokio::test]
+async fn e2e_read_only_connection_blocks_write_even_with_confirmation() {
+    let dir = unique_temp_dir("readonly");
+    let db_file = dir.join("readonly.sqlite");
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("Readonly#2026").unwrap();
+
+    let rw = core
+        .save_connection(SaveConnectionInput {
+            id: None,
+            name: "可写连接".to_string(),
+            kind: ConnectionKind::Sqlite,
+            env: EnvironmentTag::Dev,
+            host: db_file.to_string_lossy().to_string(),
+            port: 0,
+            username: None,
+            database: None,
+            color: None,
+            notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
+            secret_payload: None,
+        })
+        .unwrap();
+    let ro = core
+        .save_connection(SaveConnectionInput {
+            id: None,
+            name: "只读连接".to_string(),
+            kind: ConnectionKind::Sqlite,
+            env: EnvironmentTag::Dev,
+            host: db_file.to_string_lossy().to_string(),
+            port: 0,
+            username: None,
+            database: None,
+            color: None,
+            notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
+            read_only: true,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
+            secret_payload: None,
+        })
+        .unwrap();
+
+    core.db_execute_query(DbQueryInput {
+        connection_id: rw.id.clone(),
+        database: None,
+        sql: "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT);".to_string(),
+        confirmed: true,
+        confirm_phrase: None,
+    })
+    .await
+    .unwrap();
+    core.db_execute_query(DbQueryInput {
+        connection_id: rw.id.clone(),
+        database: None,
+        sql: "INSERT INTO items (name) VALUES ('apple');".to_string(),
+        confirmed: true,
+        confirm_phrase: None,
+    })
+    .await
+    .unwrap();
+
+    // L0 查询放行
+    let rows = core
+        .db_execute_query(DbQueryInput {
+            connection_id: ro.id.clone(),
+            database: None,
+            sql: "SELECT COUNT(*) FROM items;".to_string(),
+            confirmed: false,
+            confirm_phrase: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(rows.rows.len(), 1);
+
+    // 即便 confirmed=true，只读连接写入仍被服务端拒绝
+    let err = core
+        .db_execute_query(DbQueryInput {
+            connection_id: ro.id.clone(),
+            database: None,
+            sql: "INSERT INTO items (name) VALUES ('banana');".to_string(),
+            confirmed: true,
+            confirm_phrase: Some("只读连接".to_string()),
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("只读模式"),
+        "unexpected error: {err}"
+    );
+
+    // 确认数据未被写入
+    let rows = core
+        .db_execute_query(DbQueryInput {
+            connection_id: rw.id.clone(),
+            database: None,
+            sql: "SELECT COUNT(*) FROM items;".to_string(),
+            confirmed: false,
+            confirm_phrase: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(rows.rows[0][0], serde_json::json!(1));
+
     let _ = std::fs::remove_dir_all(&dir);
 }
