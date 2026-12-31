@@ -3236,6 +3236,10 @@ export function DevWorkbench({
                   <SqlResultPanel
                     connectionId={connection.id}
                     database={activeDatabase}
+                    connectionEnv={connection.env}
+                    connectionName={connection.name}
+                    connectionKind={connection.kind}
+                    onNotify={onNotify}
                     dbPrefs={dbPrefs}
                     results={queryResults}
                     activeResultIndex={activeResultIdx}

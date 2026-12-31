@@ -1,20 +1,32 @@
 import { useState } from "react";
-import { Check, Layers, Play, RotateCcw, X } from "lucide-react";
+import { Check, Layers, Play, RotateCcw } from "lucide-react";
 import { oxiBridge } from "../../lib/bridge";
+import { RiskConfirmModal } from "../../components/RiskConfirmModal";
 import type { DbMultiQueryResult } from "../../types/multiQuery";
-import type { DbQueryResult, RiskAssessInput, RiskAssessment } from "../../types/oxihelm";
+import type {
+  ConnectionKind,
+  EnvironmentTag,
+  RiskAssessInput,
+  RiskAssessment,
+} from "../../types/oxihelm";
 
 export interface MultiResultAndTxPanelProps {
   connectionId: string;
   database?: string;
   defaultSql: string;
+  /** 真实连接环境标签（禁止前端硬编码 `dev`，用于服务端风控确认上下文）。 */
+  connectionEnv: EnvironmentTag;
+  /** 真实连接名称（用于 L2 高危确认口令与弹窗展示）。 */
+  connectionName: string;
+  /** 连接驱动类型（用于 SQL 方言解析，如 `postgres` / `mysql` / `sqlite`）。 */
+  connectionKind?: ConnectionKind;
+  onNotify?: (message: string) => void;
 }
 
-interface PendingConfirm {
-  message: string;
-  level: RiskAssessment["level"];
-  confirmPhraseRequired?: string | null;
-  onConfirm: (phrase?: string) => Promise<void>;
+interface PendingRiskConfirm {
+  request: RiskAssessInput;
+  assessment: RiskAssessment;
+  run: (confirmed: boolean, phrase?: string) => Promise<void>;
 }
 
 /** 原生多结果集与手动事务（BEGIN/COMMIT/ROLLBACK）操作面板。 */
@@ -22,6 +34,10 @@ export function MultiResultAndTxPanel({
   connectionId,
   database,
   defaultSql,
+  connectionEnv,
+  connectionName,
+  connectionKind,
+  onNotify,
 }: MultiResultAndTxPanelProps) {
   const [open, setOpen] = useState(false);
   const [sql, setSql] = useState(defaultSql);
@@ -31,8 +47,7 @@ export function MultiResultAndTxPanel({
   const [txId, setTxId] = useState<string | null>(null);
   const [txFeedback, setTxFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [confirmState, setConfirmState] = useState<PendingConfirm | null>(null);
-  const [phraseInput, setPhraseInput] = useState("");
+  const [pendingRisk, setPendingRisk] = useState<PendingRiskConfirm | null>(null);
 
   const assessAndRun = async (
     sqlText: string,
@@ -41,32 +56,33 @@ export function MultiResultAndTxPanel({
     setError(null);
     setBusy(true);
     try {
-      const req: RiskAssessInput = {
+      const request: RiskAssessInput = {
         domain: "sql",
         command: sqlText,
-        env: "dev",
-        targetName: "当前数据库",
+        env: connectionEnv,
+        targetName: connectionName,
+        dialect: connectionKind ?? null,
       };
-      const assessment = await oxiBridge.assessCommandRisk(req);
+      const assessment = await oxiBridge.assessCommandRisk(request);
       if (assessment.requiresConfirmation) {
-        setPhraseInput("");
-        setConfirmState({
-          message: assessment.summary || "该 SQL 需要风控确认",
-          level: assessment.level,
-          confirmPhraseRequired: assessment.requiredConfirmPhrase,
-          onConfirm: async (phrase) => {
-            await executor(true, phrase);
-          },
-        });
+        setPendingRisk({ request, assessment, run: executor });
         setBusy(false);
       } else {
         await executor(false);
         setBusy(false);
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      setError(msg);
+      onNotify?.(`执行失败：${msg}`);
       setBusy(false);
     }
+  };
+
+  const showResultSets = (res: DbMultiQueryResult, feedback: string) => {
+    setMultiResult(res);
+    setActiveSet(0);
+    setTxFeedback(feedback);
   };
 
   const runMulti = () => {
@@ -79,11 +95,11 @@ export function MultiResultAndTxPanel({
           confirmed,
           confirmPhrase: phrase ?? null,
         });
-        setMultiResult(res);
-        setActiveSet(0);
-        setTxFeedback(res.message);
+        showResultSets(res, res.message);
       } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
+        const msg = e instanceof Error ? e.message : String(e);
+        setError(msg);
+        onNotify?.(`执行失败：${msg}`);
       }
     });
   };
@@ -92,15 +108,17 @@ export function MultiResultAndTxPanel({
     if (!txId) return;
     void assessAndRun(sql, async (confirmed, phrase) => {
       try {
-        const res: DbQueryResult = await oxiBridge.dbExecuteInTransaction({
+        const res = await oxiBridge.dbExecuteInTransaction({
           txId,
           sql,
           confirmed,
           confirmPhrase: phrase ?? null,
         });
-        setTxFeedback(`${res.message}${res.rows.length > 0 ? ` · 首行: ${JSON.stringify(res.rows[0])}` : ""}`);
+        showResultSets(res, res.message);
       } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
+        const msg = e instanceof Error ? e.message : String(e);
+        setError(msg);
+        onNotify?.(`事务内执行失败：${msg}`);
       }
     });
   };
@@ -112,8 +130,11 @@ export function MultiResultAndTxPanel({
       const info = await oxiBridge.dbBeginTransaction(connectionId, database || null);
       setTxId(info.txId);
       setTxFeedback(`已开启手动事务 ${info.txId}（15 分钟无操作自动回滚）`);
+      onNotify?.("已开启手动事务会话");
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      setError(msg);
+      onNotify?.(`开启事务失败：${msg}`);
     } finally {
       setBusy(false);
     }
@@ -128,8 +149,11 @@ export function MultiResultAndTxPanel({
         : await oxiBridge.dbRollbackTransaction(txId);
       setTxId(null);
       setTxFeedback(res.message);
+      onNotify?.(res.message);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      setError(msg);
+      onNotify?.(`事务结束失败：${msg}`);
     } finally {
       setBusy(false);
     }
@@ -251,7 +275,7 @@ export function MultiResultAndTxPanel({
                       </tr>
                     </thead>
                     <tbody>
-                      {multiResult.results[activeSet].rows.slice(0, 50).map((row, ri) => (
+                      {multiResult.results[activeSet].rows.map((row, ri) => (
                         <tr key={ri} className="border-b border-slate-800/50 text-slate-200">
                           {row.map((cell, ci) => (
                             <td key={ci} className="px-2 py-1">
@@ -273,56 +297,18 @@ export function MultiResultAndTxPanel({
         </div>
       )}
 
-      {confirmState && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-md space-y-3 rounded-xl border border-slate-700 bg-surface p-4 text-xs shadow-xl">
-            <div className="flex items-center justify-between">
-              <h4 className="font-semibold text-slate-100">执行 SQL 风控确认</h4>
-              <button
-                type="button"
-                aria-label="取消风控确认"
-                onClick={() => setConfirmState(null)}
-                className="text-slate-400 hover:text-slate-100"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            <p className="text-slate-300">{confirmState.message}</p>
-            <pre className="max-h-32 overflow-auto rounded bg-code p-2 font-mono text-2xs text-slate-400">{sql}</pre>
-            {confirmState.level === "l2_destructive" && (
-              <input
-                aria-label="L2 确认口令"
-                placeholder="请输入确认口令"
-                value={phraseInput}
-                onChange={(e) => setPhraseInput(e.target.value)}
-                className="w-full rounded border border-slate-700 bg-elevated px-2 py-1.5 text-slate-100"
-              />
-            )}
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmState(null)}
-                className="rounded border border-slate-700 px-3 py-1 text-slate-300"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const pending = confirmState;
-                  setConfirmState(null);
-                  setBusy(true);
-                  void pending
-                    .onConfirm(phraseInput || undefined)
-                    .finally(() => setBusy(false));
-                }}
-                className="rounded bg-accent px-3 py-1 font-medium text-accent-fg"
-              >
-                确认执行
-              </button>
-            </div>
-          </div>
-        </div>
+      {pendingRisk && (
+        <RiskConfirmModal
+          request={pendingRisk.request}
+          assessment={pendingRisk.assessment}
+          onCancel={() => setPendingRisk(null)}
+          onConfirm={(phrase) => {
+            const pending = pendingRisk;
+            setPendingRisk(null);
+            setBusy(true);
+            void pending.run(true, phrase).finally(() => setBusy(false));
+          }}
+        />
       )}
     </div>
   );

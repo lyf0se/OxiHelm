@@ -3,18 +3,32 @@ pub mod clickhouse;
 pub mod data_import;
 pub mod diagnostics;
 pub mod excel_io;
+pub mod http_tls;
 pub mod java_ser;
 pub mod local_file_query;
 pub mod mongo_admin;
 pub mod mongodb_driver;
 pub mod multi_query;
+#[cfg(test)]
+mod multi_query_tests;
 pub mod mysql;
 pub mod oracle_driver;
+pub mod oracle_meta;
+pub mod pg_tls;
 pub mod pool;
+#[cfg(test)]
+mod pool_tests;
 pub mod postgres;
 pub mod query_cancel;
+pub mod query_export;
 pub mod redis_driver;
+pub mod session_cleanup;
+pub mod sql_dump;
+pub(crate) mod sql_dump_conn;
+#[cfg(test)]
+mod sql_dump_tests;
 pub mod sql_io;
+pub mod sql_split;
 pub mod sqlite;
 pub mod sqlserver;
 use futures_util::stream::{self, StreamExt};

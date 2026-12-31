@@ -6,8 +6,6 @@
 //! - 支持 `query_id` 原生慢查询中断（`KILL QUERY WHERE query_id = '...'`）、`system.databases` / `system.tables`
 //!   对象树、`system.columns` + `SHOW CREATE TABLE` 结构与 DDL 浏览，以及 `system.processes` 活跃会话监控。
 
-use std::time::{Duration, Instant};
-
 use oxihelm_types::{
     ConnectionSummary, DbActiveSession, DbBatchTxResult, DbColumnMeta, DbDatabaseNode, DbIndexMeta,
     DbQueryResult, DbSchemaTree, DbSessionListResult, DbSslMode, DbTableNode, DbTableStructure,
@@ -15,18 +13,19 @@ use oxihelm_types::{
 };
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::Value as JsonValue;
+use std::time::Instant;
 
 use crate::diagnostics::SLOW_QUERY_THRESHOLD_SECS;
 
-/// 默认建连与查询超时时间。
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 单次查询最大预览行数。
 const MAX_PREVIEW_ROWS: usize = 2000;
 /// 对象树自动展开表信息的非系统库数量上限。
 const MAX_SCHEMA_DBS: usize = 10;
 
 /// 构造 ClickHouse HTTP 基础 URL 与客户端。
-fn build_client_and_url(conn_info: &ConnectionSummary) -> OxiResult<(reqwest::Client, String)> {
+pub(crate) fn build_client_and_url(
+    conn_info: &ConnectionSummary,
+) -> OxiResult<(reqwest::Client, String)> {
     let raw_host = conn_info.host.trim();
     if raw_host.is_empty() {
         return Err(OxiError::Validation(
@@ -59,22 +58,12 @@ fn build_client_and_url(conn_info: &ConnectionSummary) -> OxiResult<(reqwest::Cl
             (format!("{scheme}://{raw_host}:{port}"), use_https)
         };
 
-    let mut builder = reqwest::Client::builder()
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(Duration::from_secs(120))
-        .no_proxy();
-    if is_https && matches!(ssl_mode, DbSslMode::Required | DbSslMode::Preferred) {
-        builder = builder.danger_accept_invalid_certs(true);
-    }
-
-    let client = builder
-        .build()
-        .map_err(|e| OxiError::Execution(format!("初始化 ClickHouse HTTP 客户端失败: {e}")))?;
+    let client = crate::http_tls::build_reqwest_tls_client(conn_info, is_https, ssl_mode)?;
 
     Ok((client, base_url))
 }
 
-fn build_auth_headers(
+pub(crate) fn build_auth_headers(
     conn_info: &ConnectionSummary,
     password: Option<&str>,
     database: Option<&str>,

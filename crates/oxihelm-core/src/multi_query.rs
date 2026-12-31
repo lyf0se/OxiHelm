@@ -3,8 +3,8 @@
 use std::time::Instant;
 
 use oxihelm_types::{
-    ActionDomain, DbMultiQueryInput, DbMultiQueryResult, DbQueryResult, DbTxActionResult,
-    DbTxExecuteInput, DbTxSessionInfo,
+    ActionDomain, DbMultiQueryInput, DbMultiQueryResult, DbTxActionResult, DbTxExecuteInput,
+    DbTxSessionInfo,
 };
 
 use crate::OxiHelmCore;
@@ -43,13 +43,14 @@ impl OxiHelmCore {
         })
     }
 
-    /// 开启手动事务会话（连接独立持有，闲置 15 分钟自动回滚回收）。
+    /// 开启手动事务会话（连接独立持有，闲置 15 分钟自动回滚回收；只读连接直接拒绝）。
     pub async fn db_begin_transaction(
         &self,
         connection_id: &str,
         database: Option<String>,
     ) -> Result<DbTxSessionInfo, oxihelm_types::OxiError> {
         let (raw_conn, secret) = self.load_conn_with_secret(connection_id)?;
+        self.ensure_connection_writable(&raw_conn.id)?;
         let conn = self.resolve_tunneled_db_conn(raw_conn).await?;
         let tx_id =
             oxihelm_db::multi_query::begin_session(&conn, secret.as_deref(), database.as_deref())
@@ -61,11 +62,12 @@ impl OxiHelmCore {
         })
     }
 
-    /// 在已开启的手动事务会话中执行 SQL（写操作仍需 L1/L2 确认，只读连接禁止写）。
+    /// 在已开启的手动事务会话中执行 SQL（写操作仍需 L1/L2 确认，返回全部结果集）。
     pub async fn db_execute_in_transaction(
         &self,
         input: DbTxExecuteInput,
-    ) -> Result<DbQueryResult, oxihelm_types::OxiError> {
+    ) -> Result<DbMultiQueryResult, oxihelm_types::OxiError> {
+        let start = Instant::now();
         let conn_id = oxihelm_db::multi_query::session_connection_id(&input.tx_id)?;
         let (raw_conn, _) = self.load_conn_with_secret(&conn_id)?;
         self.enforce_risk_guard(
@@ -77,7 +79,14 @@ impl OxiHelmCore {
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
-        oxihelm_db::multi_query::exec_in_session(&input.tx_id, &input.sql).await
+        let results = oxihelm_db::multi_query::exec_in_session(&input.tx_id, &input.sql).await?;
+        let n = results.len();
+        let elapsed_ms = start.elapsed().as_millis() as u64;
+        Ok(DbMultiQueryResult {
+            results,
+            elapsed_ms,
+            message: format!("事务内执行完成（未提交，共 {n} 个结果集，{elapsed_ms} ms）"),
+        })
     }
 
     pub async fn db_commit_transaction(

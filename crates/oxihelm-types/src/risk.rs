@@ -41,6 +41,34 @@ pub struct RiskAssessInput {
     pub env: EnvironmentTag,
     /// 目标名称（如库名或主机名），用于生成高危解锁确认词。
     pub target_name: String,
+    /// 可选 SQL 方言提示（如 `mysql` / `postgres` / `sqlite` / `sqlserver` / `clickhouse` / `oracle`）。
+    /// 服务端执行链路会自动按连接驱动填充；前端预评估可显式透传。
+    #[serde(default)]
+    pub dialect: Option<String>,
+}
+
+impl RiskAssessInput {
+    /// 构造不带方言提示的风控评估输入。
+    pub fn new(
+        domain: ActionDomain,
+        command: impl Into<String>,
+        env: EnvironmentTag,
+        target_name: impl Into<String>,
+    ) -> Self {
+        Self {
+            domain,
+            command: command.into(),
+            env,
+            target_name: target_name.into(),
+            dialect: None,
+        }
+    }
+
+    /// 附带 SQL 方言提示（驱动类型名，如 `postgres` / `mysql`）。
+    pub fn with_dialect(mut self, dialect: impl Into<String>) -> Self {
+        self.dialect = Some(dialect.into());
+        self
+    }
 }
 
 /// 风控评估结果：前端据此渲染绿色只读、黄色二次确认或红色高危拦截弹窗。

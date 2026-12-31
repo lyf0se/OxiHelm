@@ -95,7 +95,7 @@ async fn test_backup_job_save_run_and_restore() {
             file_path: run.file_path.clone(),
             continue_on_error: false,
             confirmed: true,
-            confirm_phrase: None,
+            confirm_phrase: Some("恢复目标".to_string()),
         })
         .await
         .unwrap();

@@ -42,7 +42,6 @@ export type NavModuleId =
   | "settings";
 
 export type DbSslMode = "disabled" | "preferred" | "required" | "verify_ca";
-
 export interface ConnectionSummary {
   id: string;
   name: string;
@@ -127,6 +126,8 @@ export interface RiskAssessInput {
   command: string;
   env: EnvironmentTag;
   targetName: string;
+  /** 可选 SQL 方言提示（连接类型，如 postgres / mysql / sqlite）。 */
+  dialect?: string | null;
 }
 
 export interface RiskAssessment {
@@ -293,10 +294,9 @@ export interface DbSqlIoProgress {
   message: string;
 }
 
-export type DbDataFileFormat = "csv" | "json" | "ndjson" | "xlsx";
+export type DbDataFileFormat = "csv" | "json" | "ndjson" | "xlsx" | "xls" | "ods";
 
 export type DbDataImportConflictMode = "abort" | "skip" | "replace";
-
 export interface DbDataPreviewInput {
   filePath: string;
   format?: DbDataFileFormat | null;

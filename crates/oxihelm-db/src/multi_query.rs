@@ -6,14 +6,14 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use mysql_async::prelude::Queryable;
-use oxihelm_types::{
-    ConnectionKind, ConnectionSummary, DbQueryResult, DbResultSetItem, OxiError, OxiResult,
-};
+use oxihelm_types::{ConnectionKind, ConnectionSummary, DbResultSetItem, OxiError, OxiResult};
 use serde_json::Value as JsonValue;
 use tokio_postgres::SimpleQueryMessage;
 
 const MAX_RESULT_ROWS: usize = 2000;
 const TX_IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// 全局手动事务会话数量上限，防止泄漏或恶意堆积耗尽数据库连接。
+pub(crate) const MAX_TX_SESSIONS: usize = 16;
 
 fn mysql_val_to_json(v: &mysql_async::Value) -> JsonValue {
     use mysql_async::Value as Mv;
@@ -47,57 +47,9 @@ fn mysql_val_to_json(v: &mysql_async::Value) -> JsonValue {
     }
 }
 
-/// 按分号切分 SQL（忽略单/双引号与行注释内的分号）。
+/// 按分号切分 SQL：复用与前端 `sqlSplit.ts` 同语义的词法切分器（识别引号 / 注释 / 美元引号）。
 pub fn split_sql_simple(sql: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut buf = String::new();
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut in_line_comment = false;
-    let chars: Vec<char> = sql.chars().collect();
-    let mut i = 0usize;
-    while i < chars.len() {
-        let c = chars[i];
-        if in_line_comment {
-            if c == '\n' {
-                in_line_comment = false;
-                buf.push(c);
-            }
-            i += 1;
-            continue;
-        }
-        if !in_single && !in_double && c == '-' && i + 1 < chars.len() && chars[i + 1] == '-' {
-            in_line_comment = true;
-            i += 2;
-            continue;
-        }
-        if c == '\'' && !in_double {
-            if in_single && i + 1 < chars.len() && chars[i + 1] == '\'' {
-                buf.push(c);
-                buf.push(c);
-                i += 2;
-                continue;
-            }
-            in_single = !in_single;
-        } else if c == '"' && !in_single {
-            in_double = !in_double;
-        }
-        if c == ';' && !in_single && !in_double {
-            let s = buf.trim();
-            if !s.is_empty() {
-                out.push(s.to_string());
-            }
-            buf.clear();
-        } else {
-            buf.push(c);
-        }
-        i += 1;
-    }
-    let tail = buf.trim();
-    if !tail.is_empty() {
-        out.push(tail.to_string());
-    }
-    out
+    crate::sql_split::split_sql_statements(sql)
 }
 
 async fn execute_mysql_multi(
@@ -170,11 +122,9 @@ async fn execute_pg_multi(
                 if cur_rows.len() >= MAX_RESULT_ROWS {
                     continue;
                 }
+                // PG Simple Query 的 NULL 与空字符串必须严格区分：Option<&str> -> JsonValue::Null
                 let vals = (0..cur_cols.len())
-                    .map(|i| {
-                        let s: &str = row.get(i).unwrap_or("");
-                        JsonValue::String(s.to_string())
-                    })
+                    .map(|i| pg_text_to_json(row.get(i)))
                     .collect();
                 cur_rows.push(vals);
             }
@@ -190,7 +140,22 @@ async fn execute_pg_multi(
             _ => {}
         }
     }
+    if sets.is_empty() {
+        sets.push(DbResultSetItem {
+            columns: Vec::new(),
+            rows: Vec::new(),
+            affected_rows: 0,
+        });
+    }
     Ok(sets)
+}
+
+/// 将 PG 文本协议单元格转为 JSON：`None` 保留为 `NULL`，`Some("")` 保留为空字符串。
+pub(crate) fn pg_text_to_json(cell: Option<&str>) -> JsonValue {
+    match cell {
+        Some(text) => JsonValue::String(text.to_string()),
+        None => JsonValue::Null,
+    }
 }
 
 async fn execute_sqlite_multi(path: &str, sql: &str) -> OxiResult<Vec<DbResultSetItem>> {
@@ -317,6 +282,16 @@ pub async fn begin_session(
     database: Option<&str>,
 ) -> OxiResult<String> {
     ensure_reaper();
+    {
+        let map = sessions_map()
+            .lock()
+            .map_err(|_| OxiError::Execution("事务会话锁异常".into()))?;
+        if map.len() >= MAX_TX_SESSIONS {
+            return Err(OxiError::Validation(format!(
+                "当前手动事务会话数量已达上限（{MAX_TX_SESSIONS} 个），请先提交或回滚不再使用的事务"
+            )));
+        }
+    }
     let backend = match conn_info.kind {
         ConnectionKind::Mysql | ConnectionKind::Mariadb => {
             let mut c = crate::mysql::open_conn(conn_info, password, database).await?;
@@ -360,10 +335,40 @@ pub async fn begin_session(
         backend: tokio::sync::Mutex::new(backend),
         last_used: Mutex::new(Instant::now()),
     });
-    if let Ok(mut map) = sessions_map().lock() {
+    {
+        let mut map = sessions_map()
+            .lock()
+            .map_err(|_| OxiError::Execution("事务会话锁异常".into()))?;
+        if map.len() >= MAX_TX_SESSIONS {
+            return Err(OxiError::Validation(format!(
+                "当前手动事务会话数量已达上限（{MAX_TX_SESSIONS} 个），请先提交或回滚不再使用的事务"
+            )));
+        }
         map.insert(tx_id.clone(), session);
     }
     Ok(tx_id)
+}
+
+/// 回收并回滚全部活跃手动事务会话（保险库锁定或应用退出时调用）。
+pub fn clear_all_sessions() -> usize {
+    let drained: Vec<Arc<ActiveTxSession>> = match sessions_map().lock() {
+        Ok(mut map) => map.drain().map(|(_, v)| v).collect(),
+        Err(_) => return 0,
+    };
+    let count = drained.len();
+    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+        rt.spawn(async move {
+            for session in drained {
+                rollback_backend(&session.backend).await;
+            }
+        });
+    }
+    count
+}
+
+/// 当前活跃手动事务会话数量（用于泄漏防护与单测断言）。
+pub fn active_session_count() -> usize {
+    sessions_map().lock().map(|m| m.len()).unwrap_or(0)
 }
 
 fn get_session(tx_id: &str) -> OxiResult<Arc<ActiveTxSession>> {
@@ -379,124 +384,92 @@ pub fn session_connection_id(tx_id: &str) -> OxiResult<String> {
     Ok(get_session(tx_id)?.connection_id.clone())
 }
 
-pub async fn exec_in_session(tx_id: &str, sql: &str) -> OxiResult<DbQueryResult> {
+/// 在已开启的事务会话内执行一条或多条 SQL，返回全部结果集（不再丢弃第 2+ 个结果集）。
+pub async fn exec_in_session(tx_id: &str, sql: &str) -> OxiResult<Vec<DbResultSetItem>> {
     let session = get_session(tx_id)?;
     if let Ok(mut t) = session.last_used.lock() {
         *t = Instant::now();
     }
-    let start = Instant::now();
     let mut guard = session.backend.lock().await;
     match &mut *guard {
-        TxBackend::Mysql(c) => {
-            let sets = execute_mysql_multi(c, sql).await?;
-            let first = sets.into_iter().next().unwrap_or(DbResultSetItem {
-                columns: Vec::new(),
-                rows: Vec::new(),
-                affected_rows: 0,
-            });
-            let rows_len = first.rows.len() as u64;
-            Ok(DbQueryResult {
-                columns: first.columns,
-                rows: first.rows,
-                affected_rows: if first.affected_rows > 0 {
-                    first.affected_rows
-                } else {
-                    rows_len
-                },
-                elapsed_ms: start.elapsed().as_millis() as u64,
-                truncated: false,
-                message: format!(
-                    "事务内执行完成（未提交，影响 {} 行）",
-                    first.affected_rows.max(rows_len)
-                ),
-            })
-        }
-        TxBackend::Pg(client) => {
-            let sets = execute_pg_multi(client, sql).await?;
-            let first = sets.into_iter().next().unwrap_or(DbResultSetItem {
-                columns: Vec::new(),
-                rows: Vec::new(),
-                affected_rows: 0,
-            });
-            let affected = first.affected_rows;
-            let rows_len = first.rows.len() as u64;
-            Ok(DbQueryResult {
-                columns: first.columns,
-                rows: first.rows,
-                affected_rows: if affected > 0 { affected } else { rows_len },
-                elapsed_ms: start.elapsed().as_millis() as u64,
-                truncated: false,
-                message: format!("事务内执行完成（未提交，影响 {affected} 行）"),
-            })
-        }
+        TxBackend::Mysql(c) => execute_mysql_multi(c, sql).await,
+        TxBackend::Pg(client) => execute_pg_multi(client, sql).await,
         TxBackend::Sqlite(c) => {
             let conn = c.clone();
             let sql_owned = sql.to_string();
             tokio::task::spawn_blocking(move || {
-                let start_ms = start.elapsed().as_millis() as u64;
                 let g = conn
                     .lock()
                     .map_err(|_| OxiError::Execution("SQLite 事务连接锁异常".into()))?;
-                let mut stmt = g
-                    .prepare(&sql_owned)
-                    .map_err(|e| OxiError::Execution(format!("SQL 解析失败: {e}")))?;
-                let col_count = stmt.column_count();
-                if col_count == 0 {
-                    let affected = stmt
-                        .execute([])
-                        .map_err(|e| OxiError::Execution(format!("执行失败: {e}")))?
-                        as u64;
-                    return Ok(DbQueryResult {
-                        columns: Vec::new(),
-                        rows: Vec::new(),
-                        affected_rows: affected,
-                        elapsed_ms: start_ms,
-                        truncated: false,
-                        message: format!("事务内执行完成（未提交，影响 {affected} 行）"),
+                let statements = split_sql_simple(&sql_owned);
+                let mut sets = Vec::new();
+                for stmt in statements {
+                    let mut prepared = g
+                        .prepare(&stmt)
+                        .map_err(|e| OxiError::Execution(format!("SQL 解析失败（{stmt}）: {e}")))?;
+                    let col_count = prepared.column_count();
+                    if col_count == 0 {
+                        let affected = prepared
+                            .execute([])
+                            .map_err(|e| OxiError::Execution(format!("执行失败: {e}")))?
+                            as u64;
+                        sets.push(DbResultSetItem {
+                            columns: Vec::new(),
+                            rows: Vec::new(),
+                            affected_rows: affected,
+                        });
+                        continue;
+                    }
+                    let columns: Vec<String> = prepared.column_names().map(str::to_owned).collect();
+                    let mut cur = prepared
+                        .query([])
+                        .map_err(|e| OxiError::Execution(format!("查询失败: {e}")))?;
+                    let mut rows = Vec::new();
+                    while let Some(row) = cur
+                        .next()
+                        .map_err(|e| OxiError::Execution(format!("读取行失败: {e}")))?
+                    {
+                        if rows.len() >= MAX_RESULT_ROWS {
+                            break;
+                        }
+                        let mut vals = Vec::with_capacity(col_count);
+                        for i in 0..col_count {
+                            let v: rusqlite::types::Value =
+                                row.get(i).unwrap_or(rusqlite::types::Value::Null);
+                            vals.push(sqlite_value_to_json(v));
+                        }
+                        rows.push(vals);
+                    }
+                    sets.push(DbResultSetItem {
+                        columns,
+                        rows,
+                        affected_rows: 0,
                     });
                 }
-                let columns: Vec<String> = stmt.column_names().map(str::to_owned).collect();
-                let mut cur = stmt
-                    .query([])
-                    .map_err(|e| OxiError::Execution(format!("查询失败: {e}")))?;
-                let mut rows = Vec::new();
-                while let Some(row) = cur
-                    .next()
-                    .map_err(|e| OxiError::Execution(format!("读取行失败: {e}")))?
-                {
-                    if rows.len() >= MAX_RESULT_ROWS {
-                        break;
-                    }
-                    let mut vals = Vec::with_capacity(col_count);
-                    for i in 0..col_count {
-                        let v: rusqlite::types::Value =
-                            row.get(i).unwrap_or(rusqlite::types::Value::Null);
-                        vals.push(match v {
-                            rusqlite::types::Value::Null => JsonValue::Null,
-                            rusqlite::types::Value::Integer(n) => JsonValue::Number(n.into()),
-                            rusqlite::types::Value::Real(f) => serde_json::Number::from_f64(f)
-                                .map(JsonValue::Number)
-                                .unwrap_or(JsonValue::Null),
-                            rusqlite::types::Value::Text(t) => JsonValue::String(t),
-                            rusqlite::types::Value::Blob(b) => {
-                                JsonValue::String(format!("<BLOB {}B>", b.len()))
-                            }
-                        });
-                    }
-                    rows.push(vals);
+                if sets.is_empty() {
+                    sets.push(DbResultSetItem {
+                        columns: Vec::new(),
+                        rows: Vec::new(),
+                        affected_rows: 0,
+                    });
                 }
-                Ok(DbQueryResult {
-                    columns,
-                    rows,
-                    affected_rows: 0,
-                    elapsed_ms: start_ms,
-                    truncated: false,
-                    message: "事务内查询完成（未提交）".into(),
-                })
+                Ok(sets)
             })
             .await
             .map_err(|e| OxiError::Execution(format!("SQLite 执行异常: {e}")))?
         }
+    }
+}
+
+fn sqlite_value_to_json(v: rusqlite::types::Value) -> JsonValue {
+    match v {
+        rusqlite::types::Value::Null => JsonValue::Null,
+        rusqlite::types::Value::Integer(n) => JsonValue::Number(n.into()),
+        rusqlite::types::Value::Real(f) => serde_json::Number::from_f64(f)
+            .map(JsonValue::Number)
+            .unwrap_or(JsonValue::Null),
+        rusqlite::types::Value::Text(t) => JsonValue::String(t),
+        rusqlite::types::Value::Blob(b) => JsonValue::String(format!("<BLOB {}B>", b.len())),
     }
 }
 

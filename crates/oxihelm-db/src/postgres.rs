@@ -7,23 +7,19 @@
 //! - 多语句脚本自动降级到 Simple Query 协议返回统一结果。
 
 use std::error::Error;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use oxihelm_types::{
     ConnectionSummary, DbBatchTxResult, DbColumnMeta, DbDatabaseNode, DbForeignKeyMeta,
-    DbIndexMeta, DbObjectNode, DbQueryResult, DbSchemaTree, DbSslMode, DbTableNode,
-    DbTableStructure, DbTestResult, OxiError, OxiResult,
+    DbIndexMeta, DbObjectNode, DbQueryResult, DbSchemaTree, DbTableNode, DbTableStructure,
+    DbTestResult, OxiError, OxiResult,
 };
-use postgres_native_tls::MakeTlsConnector;
 use serde_json::Value as JsonValue;
-use tokio_postgres::config::SslMode;
 use tokio_postgres::types::{FromSql, Type};
-use tokio_postgres::{Client, Config, NoTls, Row, SimpleQueryMessage};
+use tokio_postgres::{Client, Row, SimpleQueryMessage};
 use uuid::Uuid;
 
-/// 默认建连与查询超时时间。
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 单次查询最大预览行数。
 const MAX_PREVIEW_ROWS: usize = 2000;
 /// JavaScript `Number.MAX_SAFE_INTEGER`（2^53 - 1），超出范围的 64 位整数保留字符串避免前端丢精度。
@@ -42,135 +38,7 @@ impl<'a> FromSql<'a> for PgRawBytes {
     }
 }
 
-/// 建立单个 PostgreSQL 异步连接（自动驱动后台 I/O 任务）。
-pub(crate) async fn open_client(
-    conn_info: &ConnectionSummary,
-    password: Option<&str>,
-    db_override: Option<&str>,
-) -> OxiResult<Client> {
-    let ssl_mode = conn_info.ssl_mode.unwrap_or(DbSslMode::Preferred);
-    let pg_ssl_mode = match ssl_mode {
-        DbSslMode::Disabled => SslMode::Disable,
-        DbSslMode::Preferred => SslMode::Prefer,
-        DbSslMode::Required | DbSslMode::VerifyCa => SslMode::Require,
-    };
-
-    let mut cfg = Config::new();
-    cfg.host(conn_info.host.trim())
-        .port(if conn_info.port == 0 {
-            5432
-        } else {
-            conn_info.port
-        })
-        .connect_timeout(CONNECT_TIMEOUT)
-        .application_name("OxiHelm")
-        .ssl_mode(pg_ssl_mode);
-
-    let user = conn_info
-        .username
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("postgres");
-    cfg.user(user);
-
-    if let Some(pass) = password.filter(|s| !s.is_empty()) {
-        cfg.password(pass);
-    }
-
-    let dbname = db_override
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            conn_info
-                .database
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        })
-        .unwrap_or("postgres");
-    cfg.dbname(dbname);
-
-    let client = if matches!(ssl_mode, DbSslMode::Disabled) {
-        let (client, connection) = tokio::time::timeout(CONNECT_TIMEOUT, cfg.connect(NoTls))
-            .await
-            .map_err(|_| {
-                OxiError::Execution(format!(
-                    "连接 PostgreSQL {}:{} 超时（{}秒）",
-                    conn_info.host,
-                    conn_info.port,
-                    CONNECT_TIMEOUT.as_secs()
-                ))
-            })?
-            .map_err(|e| OxiError::Execution(format!("连接 PostgreSQL 失败: {e}")))?;
-        tokio::spawn(async move {
-            let _ = connection.await;
-        });
-        client
-    } else {
-        let mut tls_builder = native_tls::TlsConnector::builder();
-        let custom_ca = conn_info
-            .ssl_ca_pem
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        if matches!(ssl_mode, DbSslMode::Preferred | DbSslMode::Required) && custom_ca.is_none() {
-            tls_builder.danger_accept_invalid_certs(true);
-            tls_builder.danger_accept_invalid_hostnames(true);
-        }
-        if let Some(ca_pem) = custom_ca {
-            let cert = native_tls::Certificate::from_pem(ca_pem.as_bytes()).map_err(|e| {
-                OxiError::Execution(format!("解析自定义 PostgreSQL CA 证书失败: {e}"))
-            })?;
-            tls_builder.add_root_certificate(cert);
-        }
-        if let (Some(cert_pem), Some(key_pem)) = (
-            conn_info
-                .ssl_cert_pem
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty()),
-            conn_info
-                .ssl_key_pem
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty()),
-        ) {
-            let identity =
-                native_tls::Identity::from_pkcs8(cert_pem.as_bytes(), key_pem.as_bytes()).map_err(
-                    |e| {
-                        OxiError::Execution(format!(
-                            "解析 PostgreSQL 客户端 PKCS#8 证书/私钥失败（需 PEM 格式）: {e}"
-                        ))
-                    },
-                )?;
-            tls_builder.identity(identity);
-        }
-        let tls_connector = tls_builder
-            .build()
-            .map_err(|e| OxiError::Execution(format!("初始化 PostgreSQL TLS 连接器失败: {e}")))?;
-        let tls = MakeTlsConnector::new(tls_connector);
-
-        let (client, connection) = tokio::time::timeout(CONNECT_TIMEOUT, cfg.connect(tls))
-            .await
-            .map_err(|_| {
-                OxiError::Execution(format!(
-                    "连接 PostgreSQL {}:{} 超时（{}秒）",
-                    conn_info.host,
-                    conn_info.port,
-                    CONNECT_TIMEOUT.as_secs()
-                ))
-            })?
-            .map_err(|e| OxiError::Execution(format!("连接 PostgreSQL 失败: {e}")))?;
-
-        tokio::spawn(async move {
-            let _ = connection.await;
-        });
-        client
-    };
-
-    Ok(client)
-}
+pub(crate) use crate::pg_tls::open_client;
 
 /// 测试 PostgreSQL 连通性并返回服务端版本信息。
 pub async fn test_connection(
@@ -781,15 +649,14 @@ pub async fn execute_query_cancellable(
     let client = open_client(conn_info, password, database).await?;
     let _cancel_guard = if query_id.is_some() {
         let token = client.cancel_token();
+        let conn_info_for_cancel = conn_info.clone();
         crate::query_cancel::QueryCancelGuard::register(
             query_id,
             Box::new(move || {
                 if let Ok(rt) = tokio::runtime::Handle::try_current() {
                     rt.spawn(async move {
-                        if let Ok(connector) = native_tls::TlsConnector::builder().build() {
-                            let tls = MakeTlsConnector::new(connector);
-                            let _ = token.cancel_query(tls).await;
-                        }
+                        // 复用与主连接一致的 TLS 策略（NoTls / 自定义 CA / mTLS 证书）
+                        crate::pg_tls::cancel_query(token, &conn_info_for_cancel).await;
                     });
                 }
             }),
@@ -1016,7 +883,7 @@ fn safe_i64_to_json(i: i64) -> JsonValue {
 }
 
 /// 依据 PostgreSQL 列 `Type` 将单格数据转换为无精度损失的 JSON 值。
-fn pg_cell_to_json(row: &Row, idx: usize, ty: &Type) -> JsonValue {
+pub(crate) fn pg_cell_to_json(row: &Row, idx: usize, ty: &Type) -> JsonValue {
     match *ty {
         Type::BOOL => match row.try_get::<_, Option<bool>>(idx) {
             Ok(Some(b)) => JsonValue::Bool(b),

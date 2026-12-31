@@ -4,6 +4,10 @@
 //! 均须经过本模块的三级静态风险评估（L0 只读 / L1 变更二次确认 / L2 高危红线拦截）。
 
 pub mod client;
+pub mod redis_risk;
+pub mod sql_risk;
+#[cfg(test)]
+mod sql_risk_tests;
 
 pub use client::{
     chat_completion, chat_completion_stream, extract_suggested_actions, generate_ai_test_cases,
@@ -11,11 +15,10 @@ pub use client::{
 };
 
 use oxihelm_types::{ActionDomain, EnvironmentTag, RiskAssessInput, RiskAssessment, RiskLevel};
-use sqlparser::ast::Statement;
-use sqlparser::dialect::GenericDialect;
-use sqlparser::parser::Parser;
 
 /// 对任意待执行命令进行本地离线安全风险评估。
+///
+/// SQL 领域会按 `input.dialect`（连接驱动名）切换 `sqlparser` 方言，并叠加词法归一化防绕过扫描。
 pub fn assess_command_risk(input: &RiskAssessInput) -> RiskAssessment {
     let command = input.command.trim();
     if command.is_empty() {
@@ -30,183 +33,16 @@ pub fn assess_command_risk(input: &RiskAssessInput) -> RiskAssessment {
     }
 
     match input.domain {
-        ActionDomain::Sql => assess_sql(command, input.env, &input.target_name),
+        ActionDomain::Sql => sql_risk::assess_sql(
+            command,
+            input.env,
+            &input.target_name,
+            input.dialect.as_deref(),
+        ),
         ActionDomain::Shell => assess_shell(command, input.env, &input.target_name),
-        ActionDomain::Redis => assess_redis(command, input.env, &input.target_name),
+        ActionDomain::Redis => redis_risk::assess_redis(command, input.env, &input.target_name),
         ActionDomain::Http => assess_http(command, input.env, &input.target_name),
     }
-}
-
-/// 基于 `sqlparser` 语法树精准评估单条或多条 SQL 语句风险。
-fn assess_sql(sql: &str, env: EnvironmentTag, target_name: &str) -> RiskAssessment {
-    let dialect = GenericDialect {};
-    let parsed = Parser::parse_sql(&dialect, sql);
-
-    let mut level = RiskLevel::L0ReadOnly;
-    let mut reasons = Vec::new();
-    let mut actions = Vec::new();
-
-    match parsed {
-        Ok(statements) if !statements.is_empty() => {
-            if statements.len() > 1 {
-                reasons.push(format!(
-                    "检测到批量多语句执行（共 {} 条），系统将按最高风险语句定级",
-                    statements.len()
-                ));
-            }
-            for stmt in statements {
-                match stmt {
-                    Statement::Query(ref q) => {
-                        let q_lower = q.to_string().to_lowercase();
-                        if q_lower.contains("pg_terminate_backend(") {
-                            actions.push("KILL_SESSION".to_string());
-                            bump(&mut level, RiskLevel::L2Destructive);
-                            reasons.push(
-                                "高危会话终止操作：pg_terminate_backend 将强制断开目标数据库连接并回滚未提交事务"
-                                    .to_string(),
-                            );
-                        } else if q_lower.contains("pg_cancel_backend(") {
-                            actions.push("CANCEL_QUERY".to_string());
-                            bump(&mut level, RiskLevel::L1WriteChange);
-                            reasons.push(
-                                "会话控制操作：pg_cancel_backend 将中断目标会话当前正在执行的查询"
-                                    .to_string(),
-                            );
-                        } else {
-                            actions.push("SELECT".to_string());
-                        }
-                    }
-                    Statement::Explain { .. } | Statement::ExplainTable { .. } => {
-                        actions.push("EXPLAIN".to_string());
-                    }
-                    Statement::ShowTables { .. }
-                    | Statement::ShowColumns { .. }
-                    | Statement::ShowDatabases { .. }
-                    | Statement::ShowCreate { .. }
-                    | Statement::ShowVariable { .. }
-                    | Statement::ShowVariables { .. }
-                    | Statement::ShowStatus { .. }
-                    | Statement::ShowCollation { .. }
-                    | Statement::ShowFunctions { .. } => {
-                        actions.push("SHOW".to_string());
-                    }
-                    Statement::Insert(_) => {
-                        actions.push("INSERT".to_string());
-                        bump(&mut level, RiskLevel::L1WriteChange);
-                        reasons.push("包含数据新增操作（INSERT），将写入目标表".to_string());
-                    }
-                    Statement::Update { selection, .. } => {
-                        actions.push("UPDATE".to_string());
-                        if selection.is_none() {
-                            bump(&mut level, RiskLevel::L2Destructive);
-                            reasons.push(
-                                "高危警告：UPDATE 语句缺少 WHERE 条件，可能篡改整张表数据！"
-                                    .to_string(),
-                            );
-                        } else {
-                            bump(&mut level, RiskLevel::L1WriteChange);
-                            reasons.push("包含带条件的数据更新操作（UPDATE）".to_string());
-                        }
-                    }
-                    Statement::Delete(del) => {
-                        actions.push("DELETE".to_string());
-                        if del.selection.is_none() {
-                            bump(&mut level, RiskLevel::L2Destructive);
-                            reasons.push(
-                                "高危警告：DELETE 语句缺少 WHERE 条件，可能清空整张表数据！"
-                                    .to_string(),
-                            );
-                        } else {
-                            bump(&mut level, RiskLevel::L1WriteChange);
-                            reasons.push("包含带条件的数据删除操作（DELETE）".to_string());
-                        }
-                    }
-                    Statement::Drop { .. } => {
-                        actions.push("DROP".to_string());
-                        bump(&mut level, RiskLevel::L2Destructive);
-                        reasons.push("高危破坏操作：DROP 将永久销毁库/表/对象结构".to_string());
-                    }
-                    Statement::Truncate { .. } => {
-                        actions.push("TRUNCATE".to_string());
-                        bump(&mut level, RiskLevel::L2Destructive);
-                        reasons.push("高危破坏操作：TRUNCATE 将不可逆清空整表数据".to_string());
-                    }
-                    Statement::AlterTable { .. }
-                    | Statement::AlterIndex { .. }
-                    | Statement::AlterView { .. } => {
-                        actions.push("ALTER".to_string());
-                        bump(&mut level, RiskLevel::L2Destructive);
-                        reasons.push("高危结构变更：ALTER 可能触发表锁或破坏现有兼容".to_string());
-                    }
-                    Statement::CreateTable(_)
-                    | Statement::CreateIndex(_)
-                    | Statement::CreateView { .. }
-                    | Statement::CreateDatabase { .. } => {
-                        actions.push("CREATE".to_string());
-                        bump(&mut level, RiskLevel::L1WriteChange);
-                        reasons.push("包含 DDL 对象创建操作（CREATE）".to_string());
-                    }
-                    Statement::Grant { .. } | Statement::Revoke { .. } => {
-                        actions.push("PRIVILEGE".to_string());
-                        bump(&mut level, RiskLevel::L2Destructive);
-                        reasons.push("高危安全变更：涉及数据库权限授予或回收".to_string());
-                    }
-                    other_stmt => {
-                        let stmt_upper = other_stmt.to_string().trim().to_uppercase();
-                        if stmt_upper.starts_with("KILL QUERY ") {
-                            actions.push("CANCEL_QUERY".to_string());
-                            bump(&mut level, RiskLevel::L1WriteChange);
-                            reasons.push(
-                                "会话控制操作：KILL QUERY 将中断目标会话当前正在执行的查询"
-                                    .to_string(),
-                            );
-                        } else if stmt_upper.starts_with("KILL ") {
-                            actions.push("KILL_SESSION".to_string());
-                            bump(&mut level, RiskLevel::L2Destructive);
-                            reasons.push(
-                                "高危会话终止操作：KILL 将强制断开目标数据库连接并回滚未提交事务"
-                                    .to_string(),
-                            );
-                        } else {
-                            actions.push("OTHER_SQL".to_string());
-                            bump(&mut level, RiskLevel::L1WriteChange);
-                            reasons.push("非只读 SQL 语句，按安全保守原则要求二次确认".to_string());
-                        }
-                    }
-                }
-            }
-        }
-        _ => {
-            // 无法解析的方言 SQL 绝不盲目当成只读放行
-            let upper = sql.trim().to_uppercase();
-            if upper.starts_with("KILL QUERY ") {
-                actions.push("CANCEL_QUERY".to_string());
-                bump(&mut level, RiskLevel::L1WriteChange);
-                reasons
-                    .push("会话控制操作：KILL QUERY 将中断目标会话当前正在执行的查询".to_string());
-            } else if upper.starts_with("KILL ") {
-                actions.push("KILL_SESSION".to_string());
-                bump(&mut level, RiskLevel::L2Destructive);
-                reasons.push(
-                    "高危会话终止操作：KILL 将强制断开目标数据库连接并回滚未提交事务".to_string(),
-                );
-            } else {
-                actions.push("UNPARSED_SQL".to_string());
-                if ["DROP ", "TRUNCATE ", "ALTER ", "GRANT ", "REVOKE "]
-                    .iter()
-                    .any(|kw| upper.contains(kw))
-                {
-                    bump(&mut level, RiskLevel::L2Destructive);
-                    reasons.push("SQL 方言未能完全解析，但检测到高危破坏性关键词".to_string());
-                } else {
-                    bump(&mut level, RiskLevel::L1WriteChange);
-                    reasons.push("SQL 未能完全解析为标准只读 AST，保守要求二次确认".to_string());
-                }
-            }
-        }
-    }
-
-    finalize_assessment(level, env, target_name, reasons, actions)
 }
 
 /// 评估 Shell 终端命令风险。
@@ -354,222 +190,6 @@ fn assess_shell(cmd: &str, env: EnvironmentTag, target_name: &str) -> RiskAssess
     finalize_assessment(level, env, target_name, reasons, actions)
 }
 
-/// 评估单条或多条 Redis 命令风险（逐行解析并按最高风险定级，杜绝多行夹带高危指令绕过）。
-fn assess_redis(cmd: &str, env: EnvironmentTag, target_name: &str) -> RiskAssessment {
-    let lines: Vec<&str> = cmd
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with("//"))
-        .collect();
-
-    if lines.is_empty() {
-        return finalize_assessment(RiskLevel::L0ReadOnly, env, target_name, vec![], vec![]);
-    }
-
-    let read_only = [
-        "GET",
-        "MGET",
-        "GETRANGE",
-        "HGET",
-        "HMGET",
-        "HGETALL",
-        "HLEN",
-        "HKEYS",
-        "HVALS",
-        "HEXISTS",
-        "LRANGE",
-        "LLEN",
-        "LINDEX",
-        "SMEMBERS",
-        "SCARD",
-        "SISMEMBER",
-        "ZRANGE",
-        "ZREVRANGE",
-        "ZCARD",
-        "ZCOUNT",
-        "ZSCORE",
-        "TTL",
-        "PTTL",
-        "TYPE",
-        "EXISTS",
-        "SCAN",
-        "HSCAN",
-        "SSCAN",
-        "ZSCAN",
-        "DBSIZE",
-        "INFO",
-        "PING",
-        "TIME",
-        "ECHO",
-        "ROLE",
-        "LASTSAVE",
-        "STRLEN",
-    ];
-    let destructive = [
-        "FLUSHDB",
-        "FLUSHALL",
-        "SHUTDOWN",
-        "DEBUG",
-        "SLAVEOF",
-        "REPLICAOF",
-    ];
-
-    let mut level = RiskLevel::L0ReadOnly;
-    let mut reasons = Vec::new();
-    let mut actions = Vec::new();
-
-    if lines.len() > 1 {
-        reasons.push(format!(
-            "检测到批量多条 Redis 命令（共 {} 条），系统将按最高风险命令定级",
-            lines.len()
-        ));
-    }
-
-    for line in lines {
-        let tokens: Vec<&str> = line.split_whitespace().collect();
-        let op = tokens.first().map(|s| s.to_uppercase()).unwrap_or_default();
-        let subop = tokens.get(1).map(|s| s.to_uppercase()).unwrap_or_default();
-        let subop2 = tokens.get(2).map(|s| s.to_uppercase()).unwrap_or_default();
-        if op.is_empty() {
-            continue;
-        }
-        actions.push(op.clone());
-
-        if destructive.contains(&op.as_str()) {
-            bump(&mut level, RiskLevel::L2Destructive);
-            reasons.push(format!("高危 Redis 管理/清库指令：{op}"));
-            continue;
-        }
-
-        match op.as_str() {
-            "CONFIG" => {
-                if subop != "GET" {
-                    bump(&mut level, RiskLevel::L2Destructive);
-                    reasons.push(format!(
-                        "高危 Redis 配置修改指令：CONFIG {}",
-                        if subop.is_empty() { "<未知>" } else { &subop }
-                    ));
-                }
-            }
-            "ACL" => {
-                if matches!(
-                    subop.as_str(),
-                    "WHOAMI" | "LIST" | "USERS" | "CAT" | "GETUSER"
-                ) || (subop == "LOG" && subop2 != "RESET")
-                {
-                    // 只读权限查询放行
-                } else if matches!(subop.as_str(), "SETUSER" | "DELUSER" | "LOAD" | "SAVE") {
-                    bump(&mut level, RiskLevel::L2Destructive);
-                    reasons.push(format!("高危 Redis 权限变更指令：ACL {subop}"));
-                } else {
-                    bump(&mut level, RiskLevel::L1WriteChange);
-                    reasons.push(format!(
-                        "Redis ACL 子命令可能改变审计状态：ACL {}",
-                        if subop.is_empty() { "<未知>" } else { &subop }
-                    ));
-                }
-            }
-            "COMMAND" => {
-                if !subop.is_empty()
-                    && !matches!(
-                        subop.as_str(),
-                        "COUNT" | "INFO" | "LIST" | "DOCS" | "GETKEYS" | "GETKEYSANDFLAGS"
-                    )
-                {
-                    bump(&mut level, RiskLevel::L1WriteChange);
-                    reasons.push(format!(
-                        "Redis COMMAND 子命令未在只读白名单：COMMAND {subop}"
-                    ));
-                }
-            }
-            "CLUSTER" => {
-                if !matches!(
-                    subop.as_str(),
-                    "INFO" | "NODES" | "SLOTS" | "SHARDS" | "MYID" | "COUNTKEYSINSLOT" | "LINKS"
-                ) {
-                    bump(&mut level, RiskLevel::L2Destructive);
-                    reasons.push(format!(
-                        "高危 Redis 集群变更指令：CLUSTER {}",
-                        if subop.is_empty() { "<未知>" } else { &subop }
-                    ));
-                }
-            }
-            "PUBSUB" => {
-                if !matches!(
-                    subop.as_str(),
-                    "CHANNELS" | "NUMSUB" | "NUMPAT" | "SHARDCHANNELS" | "SHARDNUMSUB"
-                ) {
-                    bump(&mut level, RiskLevel::L1WriteChange);
-                    reasons.push(format!(
-                        "Redis PUBSUB 子命令未在只读白名单：PUBSUB {}",
-                        if subop.is_empty() { "<未知>" } else { &subop }
-                    ));
-                }
-            }
-            "KEYS" => {
-                bump(
-                    &mut level,
-                    if env.is_production() {
-                        RiskLevel::L2Destructive
-                    } else {
-                        RiskLevel::L1WriteChange
-                    },
-                );
-                reasons.push("KEYS 命令可能阻塞 Redis 主线程，建议改用 SCAN 游标扫描".to_string());
-            }
-            "MEMORY" => {
-                if !matches!(
-                    subop.as_str(),
-                    "DOCTOR" | "STATS" | "USAGE" | "MALLOC-STATS"
-                ) {
-                    bump(&mut level, RiskLevel::L1WriteChange);
-                    reasons.push(format!(
-                        "Redis MEMORY 子命令可能改变运行时状态：MEMORY {}",
-                        if subop.is_empty() { "<未知>" } else { &subop }
-                    ));
-                }
-            }
-            "SLOWLOG" => {
-                if !matches!(subop.as_str(), "GET" | "LEN") {
-                    bump(&mut level, RiskLevel::L1WriteChange);
-                    reasons.push(format!(
-                        "Redis SLOWLOG 子命令可能重置日志状态：SLOWLOG {}",
-                        if subop.is_empty() { "<未知>" } else { &subop }
-                    ));
-                }
-            }
-            "LATENCY" => {
-                if !matches!(subop.as_str(), "LATEST" | "HISTORY" | "DOCTOR" | "GRAPH") {
-                    bump(&mut level, RiskLevel::L1WriteChange);
-                    reasons.push(format!(
-                        "Redis LATENCY 子命令可能重置延迟统计：LATENCY {}",
-                        if subop.is_empty() { "<未知>" } else { &subop }
-                    ));
-                }
-            }
-            "CLIENT" => {
-                if matches!(subop.as_str(), "KILL" | "PAUSE") {
-                    bump(&mut level, RiskLevel::L2Destructive);
-                    reasons.push(format!("高危 Redis 客户端控制指令：CLIENT {subop}"));
-                } else if !matches!(subop.as_str(), "LIST" | "INFO" | "ID" | "GETNAME") {
-                    bump(&mut level, RiskLevel::L1WriteChange);
-                    reasons.push(format!(
-                        "Redis CLIENT 子命令可能改变连接状态：CLIENT {}",
-                        if subop.is_empty() { "<未知>" } else { &subop }
-                    ));
-                }
-            }
-            _ if !read_only.contains(&op.as_str()) => {
-                bump(&mut level, RiskLevel::L1WriteChange);
-                reasons.push(format!("Redis 写入或状态变更命令：{op}"));
-            }
-            _ => {}
-        }
-    }
-
-    finalize_assessment(level, env, target_name, reasons, actions)
-}
-
 /// 评估 HTTP 请求方法或高并发压测风险。
 fn assess_http(cmd: &str, env: EnvironmentTag, target_name: &str) -> RiskAssessment {
     let tokens: Vec<&str> = cmd.split_whitespace().collect();
@@ -661,7 +281,7 @@ fn assess_http(cmd: &str, env: EnvironmentTag, target_name: &str) -> RiskAssessm
 }
 
 /// 统一执行生产环境红线升级，并组装前端确认策略。
-fn finalize_assessment(
+pub(crate) fn finalize_assessment(
     mut level: RiskLevel,
     env: EnvironmentTag,
     target_name: &str,
@@ -704,7 +324,7 @@ fn finalize_assessment(
     }
 }
 
-fn bump(current: &mut RiskLevel, candidate: RiskLevel) {
+pub(crate) fn bump(current: &mut RiskLevel, candidate: RiskLevel) {
     if candidate > *current {
         *current = candidate;
     }
@@ -717,6 +337,7 @@ mod tests {
     #[test]
     fn test_sql_readonly_vs_write_vs_destructive() {
         let r0 = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Sql,
             command: "SELECT id, username FROM users WHERE id = 1 LIMIT 20".to_string(),
             env: EnvironmentTag::Dev,
@@ -726,6 +347,7 @@ mod tests {
         assert!(!r0.requires_confirmation);
 
         let r1 = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Sql,
             command: "UPDATE users SET status = 1 WHERE id = 42".to_string(),
             env: EnvironmentTag::Dev,
@@ -737,6 +359,7 @@ mod tests {
 
         // 无 WHERE 的 DELETE 直接判 L2
         let r2 = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Sql,
             command: "DELETE FROM users".to_string(),
             env: EnvironmentTag::Dev,
@@ -747,6 +370,7 @@ mod tests {
 
         // 多语句拼接注入必须被揪出
         let r_multi = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Sql,
             command: "SELECT 1; DROP TABLE orders;".to_string(),
             env: EnvironmentTag::Dev,
@@ -756,6 +380,7 @@ mod tests {
 
         // 生产环境普通 UPDATE 自动升级 L2 红线保护
         let r_prod = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Sql,
             command: "UPDATE users SET username = 'mars666' WHERE id = 1".to_string(),
             env: EnvironmentTag::Prod,
@@ -770,6 +395,7 @@ mod tests {
         // 会话控制语句风控分级：KILL QUERY / pg_cancel_backend 至少 L1（PROD 升 L2），
         // KILL / pg_terminate_backend 直接 L2 高危确认，绝不可误判为只读 SELECT。
         let r_kill_q_dev = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Sql,
             command: "KILL QUERY 42".to_string(),
             env: EnvironmentTag::Dev,
@@ -779,6 +405,7 @@ mod tests {
         assert!(r_kill_q_dev.requires_confirmation);
 
         let r_kill_conn_dev = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Sql,
             command: "KILL 42".to_string(),
             env: EnvironmentTag::Dev,
@@ -791,6 +418,7 @@ mod tests {
         );
 
         let r_pg_cancel_prod = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Sql,
             command: "SELECT pg_cancel_backend(12345)".to_string(),
             env: EnvironmentTag::Prod,
@@ -803,6 +431,7 @@ mod tests {
         );
 
         let r_pg_term_dev = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Sql,
             command: "SELECT pg_terminate_backend(12345)".to_string(),
             env: EnvironmentTag::Dev,
@@ -815,6 +444,7 @@ mod tests {
     #[test]
     fn test_shell_and_redis_risk_guard() {
         let safe_sh = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Shell,
             command: "df -h && docker ps | head -n 20".to_string(),
             env: EnvironmentTag::Prod,
@@ -823,6 +453,7 @@ mod tests {
         assert_eq!(safe_sh.level, RiskLevel::L0ReadOnly);
 
         let dangerous_sh = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Shell,
             command: "rm -rf /var/log/nginx".to_string(),
             env: EnvironmentTag::Dev,
@@ -831,6 +462,7 @@ mod tests {
         assert_eq!(dangerous_sh.level, RiskLevel::L2Destructive);
 
         let prod_keys = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Redis,
             command: "KEYS session:*".to_string(),
             env: EnvironmentTag::Prod,
@@ -839,6 +471,7 @@ mod tests {
         assert_eq!(prod_keys.level, RiskLevel::L2Destructive);
 
         let docker_ps = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Shell,
             command: "docker ps".to_string(),
             env: EnvironmentTag::Dev,
@@ -847,6 +480,7 @@ mod tests {
         assert_eq!(docker_ps.level, RiskLevel::L0ReadOnly);
 
         let docker_restart = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Shell,
             command: "docker restart mysql".to_string(),
             env: EnvironmentTag::Dev,
@@ -855,6 +489,7 @@ mod tests {
         assert_eq!(docker_restart.level, RiskLevel::L1WriteChange);
 
         let docker_rm = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Shell,
             command: "docker rm -f mysql".to_string(),
             env: EnvironmentTag::Dev,
@@ -863,6 +498,7 @@ mod tests {
         assert_eq!(docker_rm.level, RiskLevel::L2Destructive);
 
         let docker_rmi = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Shell,
             command: "docker rmi redis:8".to_string(),
             env: EnvironmentTag::Dev,
@@ -871,6 +507,7 @@ mod tests {
         assert_eq!(docker_rmi.level, RiskLevel::L2Destructive);
 
         let rt_start = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Shell,
             command: "runtime start mock-svc".to_string(),
             env: EnvironmentTag::Dev,
@@ -879,6 +516,7 @@ mod tests {
         assert_eq!(rt_start.level, RiskLevel::L1WriteChange);
 
         let rt_stop = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Shell,
             command: "runtime stop mock-svc".to_string(),
             env: EnvironmentTag::Dev,
@@ -887,6 +525,7 @@ mod tests {
         assert_eq!(rt_stop.level, RiskLevel::L1WriteChange);
 
         let rt_del = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Shell,
             command: "runtime delete mock-svc".to_string(),
             env: EnvironmentTag::Dev,
@@ -896,6 +535,7 @@ mod tests {
         assert_eq!(rt_del.required_confirm_phrase.as_deref(), Some("mock-svc"));
 
         let vault_merge = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Shell,
             command: "vault import merge".to_string(),
             env: EnvironmentTag::Dev,
@@ -904,6 +544,7 @@ mod tests {
         assert_eq!(vault_merge.level, RiskLevel::L1WriteChange);
 
         let vault_replace = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Shell,
             command: "vault import replace".to_string(),
             env: EnvironmentTag::Dev,
@@ -920,6 +561,7 @@ mod tests {
     fn test_http_loadtest_risk_guard() {
         // DEV + GET + 低并发 -> 至少 L1 二次确认
         let low_get = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Http,
             command: "LOADTEST GET VU=10 https://dev.example.com/health".to_string(),
             env: EnvironmentTag::Dev,
@@ -933,6 +575,7 @@ mod tests {
 
         // DEV + GET + VU >= 50 -> 升级为 L2 红线确认
         let high_vu = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Http,
             command: "LOADTEST GET VU=50 https://dev.example.com/health".to_string(),
             env: EnvironmentTag::Dev,
@@ -943,6 +586,7 @@ mod tests {
 
         // DEV + POST + VU >= 20 -> 非只读中高并发升级 L2
         let mid_post = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Http,
             command: "LOADTEST POST VU=20 https://dev.example.com/orders".to_string(),
             env: EnvironmentTag::Dev,
@@ -956,6 +600,7 @@ mod tests {
 
         // PROD + GET + VU=5 -> 生产红线升级 L2
         let prod_get = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Http,
             command: "LOADTEST GET VU=5 https://prod.example.com/health".to_string(),
             env: EnvironmentTag::Prod,
@@ -1051,6 +696,7 @@ mod tests {
     #[test]
     fn test_http_testsuite_risk_guard() {
         let dev_ro = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Http,
             command: "TESTSUITE READONLY CASES=4 https://dev.example.com/health".to_string(),
             env: EnvironmentTag::Dev,
@@ -1060,6 +706,7 @@ mod tests {
         assert!(!dev_ro.requires_confirmation);
 
         let dev_write = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Http,
             command: "TESTSUITE WRITE CASES=4 https://dev.example.com/orders".to_string(),
             env: EnvironmentTag::Dev,
@@ -1069,6 +716,7 @@ mod tests {
         assert!(dev_write.requires_confirmation);
 
         let prod_ro = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Http,
             command: "TESTSUITE READONLY CASES=4 https://prod.example.com/health".to_string(),
             env: EnvironmentTag::Prod,
@@ -1169,6 +817,7 @@ mod tests {
     #[test]
     fn test_assess_redis_multiline_readonly_and_high_risk_detection() {
         let safe1 = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Redis,
             command: "PING\nINFO server\nINFO stats\nTIME".to_string(),
             env: EnvironmentTag::Dev,
@@ -1177,6 +826,7 @@ mod tests {
         assert_eq!(safe1.level, RiskLevel::L0ReadOnly);
 
         let safe2 = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Redis,
             command: "# 内存健康检查\nINFO memory\nMEMORY DOCTOR\nMEMORY STATS\nDBSIZE".to_string(),
             env: EnvironmentTag::Prod,
@@ -1185,6 +835,7 @@ mod tests {
         assert_eq!(safe2.level, RiskLevel::L0ReadOnly);
 
         let high = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Redis,
             command: "PING\nFLUSHALL".to_string(),
             env: EnvironmentTag::Dev,
@@ -1193,6 +844,7 @@ mod tests {
         assert_eq!(high.level, RiskLevel::L2Destructive);
 
         let latency_reset = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Redis,
             command: "PING\nLATENCY RESET".to_string(),
             env: EnvironmentTag::Dev,
@@ -1201,6 +853,7 @@ mod tests {
         assert_eq!(latency_reset.level, RiskLevel::L1WriteChange);
 
         let mem_purge = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Redis,
             command: "MEMORY PURGE".to_string(),
             env: EnvironmentTag::Dev,
@@ -1209,6 +862,7 @@ mod tests {
         assert_eq!(mem_purge.level, RiskLevel::L1WriteChange);
 
         let config_get_acl_ro = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Redis,
             command: "CONFIG GET maxmemory\nCONFIG GET maxmemory-policy\nACL WHOAMI\nACL LIST"
                 .to_string(),
@@ -1218,6 +872,7 @@ mod tests {
         assert_eq!(config_get_acl_ro.level, RiskLevel::L0ReadOnly);
 
         let cmd_count_ro = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Redis,
             command: "INFO modules\nCOMMAND COUNT".to_string(),
             env: EnvironmentTag::Dev,
@@ -1226,6 +881,7 @@ mod tests {
         assert_eq!(cmd_count_ro.level, RiskLevel::L0ReadOnly);
 
         let config_set = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Redis,
             command: "CONFIG SET maxmemory 1gb".to_string(),
             env: EnvironmentTag::Dev,
@@ -1234,6 +890,7 @@ mod tests {
         assert_eq!(config_set.level, RiskLevel::L2Destructive);
 
         let acl_deluser = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Redis,
             command: "ACL DELUSER admin".to_string(),
             env: EnvironmentTag::Dev,
@@ -1242,6 +899,7 @@ mod tests {
         assert_eq!(acl_deluser.level, RiskLevel::L2Destructive);
 
         let acl_log_reset = assess_command_risk(&RiskAssessInput {
+            dialect: None,
             domain: ActionDomain::Redis,
             command: "ACL LOG RESET".to_string(),
             env: EnvironmentTag::Dev,

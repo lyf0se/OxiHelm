@@ -1,31 +1,37 @@
-//! 流式 SQL 文件切分导入与原子 `.part` 单表/整库转储导出引擎。
+//! 流式 SQL 文件切分导入引擎（常数内存占用）。
 //!
 //! 工程亮点：
 //! - 纯 Rust 有限状态机流式切分 SQL：精准识别单/双/反引号、转义字符、`--`/`#`/`/* */` 注释、
-//!   MySQL `DELIMITER` 切换与 PostgreSQL `$tag$...$tag$` 美元引号，常数内存占用；
-//! - 转储采用 `.part` 临时文件 + 256 KB `BufWriter` + 200 行合并 `INSERT`，全部完成后原子重命名落盘，
-//!   中途取消或异常自动清理 `.part` 绝不留残损文件。
+//!   MySQL `DELIMITER` 切换与 PostgreSQL `$tag$...$tag$` 美元引号；
+//! - 导入在单事务会话内执行（MySQL/PG/SQLite），失败自动回滚；`continue_on_error` 时使用
+//!   `SAVEPOINT` 仅回滚出错语句，并报告精确行号；
+//! - 转储导出已抽取到独立模块 [`crate::sql_dump`]（驱动层原始字节 / HEX 字面量 / 方言分页），
+//!   此处仅重新导出 `dump_sql_file` 保持既有调用路径。
 
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::io::{BufRead, BufReader};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use chrono::Utc;
 use oxihelm_types::{
-    ConnectionKind, ConnectionSummary, DbDumpSqlInput, DbDumpSqlResult, DbImportSqlInput,
-    DbImportSqlResult, DbSqlIoProgress, OxiError, OxiResult,
+    ConnectionKind, ConnectionSummary, DbImportSqlInput, DbImportSqlResult, DbSqlIoProgress,
+    OxiError, OxiResult,
 };
-use serde_json::Value as JsonValue;
 
-use crate::{execute_sql, fetch_table_structure, list_database_tables};
+pub use crate::sql_dump::dump_sql_file;
 
-/// 转储分页查询每页行数。
-const DUMP_PAGE_SIZE: usize = 500;
-/// 合并单条多行 `INSERT` 的批次行数上限。
-const INSERT_BATCH_ROWS: usize = 200;
+use crate::execute_sql;
+
+/// 导入执行统计。
+#[derive(Default)]
+struct ImportStats {
+    executed_count: usize,
+    failed_count: usize,
+    total_affected_rows: u64,
+    errors: Vec<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SplitState {
@@ -46,6 +52,7 @@ pub struct SqlStreamSplitter {
     at_line_start: bool,
     stripped_bom: bool,
     mysql_backslash_escape: bool,
+    stmt_start_line: usize,
 }
 
 impl SqlStreamSplitter {
@@ -58,15 +65,27 @@ impl SqlStreamSplitter {
             at_line_start: true,
             stripped_bom: false,
             mysql_backslash_escape,
+            stmt_start_line: 1,
         }
     }
 
     /// 推入一行文本，返回本行内完整闭合的 SQL 语句列表。
     pub fn push_line(&mut self, raw_line: &str) -> Vec<String> {
+        self.push_line_numbered(raw_line, 0)
+            .into_iter()
+            .map(|(_, stmt)| stmt)
+            .collect()
+    }
+
+    /// 推入一行文本并返回 `(起始行号, 语句)` 列表（起始行号用于导入失败精确定位）。
+    pub fn push_line_numbered(&mut self, raw_line: &str, line_no: usize) -> Vec<(usize, String)> {
         let mut line = raw_line;
         if !self.stripped_bom {
             self.stripped_bom = true;
             line = line.strip_prefix('\u{feff}').unwrap_or(line);
+        }
+        if line_no > 0 && self.buf.trim().is_empty() {
+            self.stmt_start_line = line_no;
         }
 
         // 在 Normal 且缓冲为空（或仅空白）时识别 MySQL `DELIMITER <token>` 指令
@@ -100,7 +119,11 @@ impl SqlStreamSplitter {
                         let stmt = self.buf.trim().to_string();
                         self.buf.clear();
                         if !stmt.is_empty() {
-                            out.push(stmt);
+                            let start_line = self.stmt_start_line;
+                            out.push((start_line, stmt));
+                        }
+                        if line_no > 0 {
+                            self.stmt_start_line = line_no;
                         }
                         i += self.delimiter.len();
                         self.at_line_start = false;
@@ -233,13 +256,18 @@ impl SqlStreamSplitter {
     }
 
     /// 结束输入流并冲刷剩余未带结尾分隔符的尾语句。
-    pub fn finish(mut self) -> Option<String> {
+    pub fn finish(self) -> Option<String> {
+        self.finish_numbered().map(|(_, stmt)| stmt)
+    }
+
+    /// 结束输入流并返回 `(起始行号, 尾语句)`。
+    pub fn finish_numbered(mut self) -> Option<(usize, String)> {
         let rem = self.buf.trim().to_string();
         self.buf.clear();
         if rem.is_empty() {
             None
         } else {
-            Some(rem)
+            Some((self.stmt_start_line, rem))
         }
     }
 }
@@ -263,274 +291,67 @@ fn parse_dollar_tag(s: &str) -> Option<String> {
     None
 }
 
-fn quote_ident(kind: ConnectionKind, ident: &str) -> String {
-    match kind {
-        ConnectionKind::Mysql | ConnectionKind::Mariadb => {
-            format!("`{}`", ident.replace('`', "``"))
-        }
-        _ => format!("\"{}\"", ident.replace('"', "\"\"")),
-    }
-}
-
-fn quote_table(kind: ConnectionKind, database: Option<&str>, table: &str) -> String {
-    match kind {
-        ConnectionKind::Mysql | ConnectionKind::Mariadb => {
-            if let Some(db) = database.map(str::trim).filter(|s| !s.is_empty()) {
-                format!("{}.{}", quote_ident(kind, db), quote_ident(kind, table))
-            } else {
-                quote_ident(kind, table)
-            }
-        }
-        ConnectionKind::Postgres => table
-            .split('.')
-            .map(|seg| quote_ident(kind, seg))
-            .collect::<Vec<_>>()
-            .join("."),
-        _ => quote_ident(kind, table),
-    }
-}
-
-fn format_dump_value(kind: ConnectionKind, val: &JsonValue) -> String {
-    match val {
-        JsonValue::Null => "NULL".to_string(),
-        JsonValue::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
-        JsonValue::Number(n) => n.to_string(),
-        JsonValue::String(s) => {
-            if (s.starts_with("<BINARY ") || s.starts_with("<BLOB ")) && s.ends_with(" bytes>") {
-                return "NULL".to_string();
-            }
-            if matches!(kind, ConnectionKind::Mysql | ConnectionKind::Mariadb) {
-                let escaped = s
-                    .replace('\\', "\\\\")
-                    .replace('\0', "\\0")
-                    .replace('\r', "\\r")
-                    .replace('\n', "\\n")
-                    .replace('\'', "''");
-                format!("'{escaped}'")
-            } else {
-                format!("'{}'", s.replace('\'', "''"))
-            }
-        }
-        other => {
-            let text = other.to_string();
-            if matches!(kind, ConnectionKind::Mysql | ConnectionKind::Mariadb) {
-                let escaped = text.replace('\\', "\\\\").replace('\'', "''");
-                format!("'{escaped}'")
-            } else {
-                format!("'{}'", text.replace('\'', "''"))
-            }
-        }
-    }
-}
-
-/// 原子流式转储单表或整库为 `.sql` 文件（先写 `.part`，成功后再原子重命名）。
-pub async fn dump_sql_file<F>(
+/// 在事务会话或普通连接上执行单条导入语句，返回 `(是否成功, 影响行数, 错误信息)`。
+#[allow(clippy::too_many_arguments)]
+async fn run_one_statement(
+    tx_id: Option<&str>,
     conn_info: &ConnectionSummary,
     secret: Option<&str>,
-    input: &DbDumpSqlInput,
-    task_id: &str,
-    cancel_flag: Arc<AtomicBool>,
-    mut on_progress: F,
-) -> OxiResult<DbDumpSqlResult>
-where
-    F: FnMut(DbSqlIoProgress),
-{
-    let out_str = input.output_path.trim();
-    if out_str.is_empty() {
-        return Err(OxiError::Validation("导出目标文件路径不能为空".to_string()));
-    }
-    if !input.include_schema && !input.include_data {
-        return Err(OxiError::Validation(
-            "至少需要勾选「导出表结构」或「导出表数据」之一".to_string(),
-        ));
-    }
-
-    let start = Instant::now();
-    let db_opt = input
-        .database
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            conn_info
-                .database
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        });
-
-    let target_tables: Vec<String> = if !input.tables.is_empty() {
-        input.tables.clone()
+    db_opt: Option<&str>,
+    stmt: &str,
+    continue_on_error: bool,
+    seq: usize,
+) -> (bool, u64, Option<String>) {
+    if let Some(tx) = tx_id {
+        let savepoint = format!("oxh_imp_{seq}");
+        if continue_on_error {
+            if let Err(e) =
+                crate::multi_query::exec_in_session(tx, &format!("SAVEPOINT {savepoint}")).await
+            {
+                return (false, 0, Some(format!("创建保存点失败: {e}")));
+            }
+        }
+        match crate::multi_query::exec_in_session(tx, stmt).await {
+            Ok(sets) => {
+                let affected: u64 = sets
+                    .iter()
+                    .filter(|s| s.columns.is_empty())
+                    .map(|s| s.affected_rows)
+                    .sum();
+                if continue_on_error {
+                    let _ = crate::multi_query::exec_in_session(
+                        tx,
+                        &format!("RELEASE SAVEPOINT {savepoint}"),
+                    )
+                    .await;
+                }
+                (true, affected, None)
+            }
+            Err(e) => {
+                if continue_on_error {
+                    let _ = crate::multi_query::exec_in_session(
+                        tx,
+                        &format!("ROLLBACK TO SAVEPOINT {savepoint}"),
+                    )
+                    .await;
+                    let _ = crate::multi_query::exec_in_session(
+                        tx,
+                        &format!("RELEASE SAVEPOINT {savepoint}"),
+                    )
+                    .await;
+                }
+                (false, 0, Some(format!("{e}")))
+            }
+        }
     } else {
-        let db_name = db_opt.unwrap_or("main");
-        list_database_tables(conn_info, secret, db_name)
-            .await?
-            .into_iter()
-            .filter(|t| t.table_type.eq_ignore_ascii_case("TABLE"))
-            .map(|t| t.name)
-            .collect()
-    };
-
-    if target_tables.is_empty() {
-        return Err(OxiError::Validation(
-            "当前数据库下没有可导出的数据表".to_string(),
-        ));
-    }
-
-    let target_path = PathBuf::from(out_str);
-    if let Some(parent) = target_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)
-                .map_err(|e| OxiError::Execution(format!("创建导出目录失败: {e}")))?;
-        }
-    }
-    let part_path = PathBuf::from(format!("{}.part", target_path.display()));
-    let file = File::create(&part_path)
-        .map_err(|e| OxiError::Execution(format!("创建临时导出文件失败: {e}")))?;
-    let mut writer = BufWriter::with_capacity(256 * 1024, file);
-
-    let write_res: OxiResult<(usize, u64)> = async {
-        writeln!(
-            writer,
-            "-- OxiHelm SQL Dump\n-- Connection: {} ({:?})\n-- Database: {}\n-- Generated at: {}\n",
-            conn_info.name,
-            conn_info.kind,
-            db_opt.unwrap_or("main"),
-            Utc::now().to_rfc3339()
-        )
-        .map_err(|e| OxiError::Execution(format!("写入导出文件头失败: {e}")))?;
-
-        let total_tables = target_tables.len() as u64;
-        let mut total_rows = 0u64;
-
-        for (idx, tbl) in target_tables.iter().enumerate() {
-            if cancel_flag.load(Ordering::SeqCst) {
-                return Err(OxiError::Execution("用户已取消 SQL 导出任务".to_string()));
-            }
-            on_progress(DbSqlIoProgress {
-                task_id: task_id.to_string(),
-                phase: "dump".to_string(),
-                current: idx as u64,
-                total: total_tables,
-                current_item: tbl.clone(),
-                message: format!("正在导出表 {tbl}（{}/{}）...", idx + 1, total_tables),
-            });
-
-            let q_tbl = quote_table(conn_info.kind, db_opt, tbl);
-            writeln!(
-                writer,
-                "-- ----------------------------\n-- Table: {tbl}\n-- ----------------------------"
-            )
-            .map_err(|e| OxiError::Execution(format!("写入注释失败: {e}")))?;
-
-            if input.drop_if_exists {
-                writeln!(writer, "DROP TABLE IF EXISTS {q_tbl};")
-                    .map_err(|e| OxiError::Execution(format!("写入 DROP 语句失败: {e}")))?;
-            }
-
-            if input.include_schema {
-                let st = fetch_table_structure(conn_info, secret, db_opt, tbl).await?;
-                if let Some(ddl) = st.ddl.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    if ddl.ends_with(';') {
-                        writeln!(writer, "{ddl}\n")
-                    } else {
-                        writeln!(writer, "{ddl};\n")
-                    }
-                    .map_err(|e| OxiError::Execution(format!("写入 DDL 失败: {e}")))?;
-                }
-            }
-
-            if input.include_data {
-                let mut offset = 0usize;
-                loop {
-                    if cancel_flag.load(Ordering::SeqCst) {
-                        return Err(OxiError::Execution("用户已取消 SQL 导出任务".to_string()));
-                    }
-                    let select_sql =
-                        format!("SELECT * FROM {q_tbl} LIMIT {DUMP_PAGE_SIZE} OFFSET {offset};");
-                    let page = execute_sql(conn_info, secret, db_opt, &select_sql).await?;
-                    if page.rows.is_empty() || page.columns.is_empty() {
-                        break;
-                    }
-                    let cols_sql = page
-                        .columns
-                        .iter()
-                        .map(|c| quote_ident(conn_info.kind, c))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-
-                    for chunk in page.rows.chunks(INSERT_BATCH_ROWS) {
-                        writeln!(writer, "INSERT INTO {q_tbl} ({cols_sql}) VALUES")
-                            .map_err(|e| OxiError::Execution(format!("写入 INSERT 失败: {e}")))?;
-                        for (r_i, row) in chunk.iter().enumerate() {
-                            let vals = row
-                                .iter()
-                                .map(|v| format_dump_value(conn_info.kind, v))
-                                .collect::<Vec<_>>()
-                                .join(", ");
-                            if r_i + 1 == chunk.len() {
-                                writeln!(writer, "  ({vals});")
-                            } else {
-                                writeln!(writer, "  ({vals}),")
-                            }
-                            .map_err(|e| OxiError::Execution(format!("写入行数据失败: {e}")))?;
-                        }
-                        total_rows += chunk.len() as u64;
-                    }
-
-                    if page.rows.len() < DUMP_PAGE_SIZE {
-                        break;
-                    }
-                    offset += page.rows.len();
-                }
-                writeln!(writer).map_err(|e| OxiError::Execution(format!("写入换行失败: {e}")))?;
-            }
-        }
-
-        writer
-            .flush()
-            .map_err(|e| OxiError::Execution(format!("刷新导出文件缓冲失败: {e}")))?;
-        Ok((target_tables.len(), total_rows))
-    }
-    .await;
-
-    drop(writer);
-    match write_res {
-        Ok((tables_exported, rows_exported)) => {
-            if target_path.exists() {
-                let _ = fs::remove_file(&target_path);
-            }
-            fs::rename(&part_path, &target_path)
-                .map_err(|e| OxiError::Execution(format!("原子落盘导出文件失败: {e}")))?;
-            let bytes_written = fs::metadata(&target_path).map(|m| m.len()).unwrap_or(0);
-            let elapsed_ms = start.elapsed().as_millis() as u64;
-            on_progress(DbSqlIoProgress {
-                task_id: task_id.to_string(),
-                phase: "dump".to_string(),
-                current: tables_exported as u64,
-                total: tables_exported as u64,
-                current_item: String::new(),
-                message: format!("导出完成：共 {tables_exported} 张表，{rows_exported} 行"),
-            });
-            Ok(DbDumpSqlResult {
-                output_path: target_path.to_string_lossy().to_string(),
-                tables_exported,
-                rows_exported,
-                bytes_written,
-                elapsed_ms,
-                message: format!(
-                    "SQL 导出成功：共 {tables_exported} 张表、{rows_exported} 行（{elapsed_ms} ms）"
-                ),
-            })
-        }
-        Err(err) => {
-            let _ = fs::remove_file(&part_path);
-            Err(err)
+        match execute_sql(conn_info, secret, db_opt, stmt).await {
+            Ok(res) => (true, res.affected_rows, None),
+            Err(e) => (false, 0, Some(format!("{e}"))),
         }
     }
 }
 
-/// 流式切分并导入 `.sql` 脚本文件（常数内存占用，支持遇错继续/中止与实时进度取消）。
+/// 流式切分并导入 `.sql` 脚本文件（单事务保护 + 行号定位 + 遇错继续/中止 + 实时进度取消）。
 pub async fn import_sql_file<F>(
     conn_info: &ConnectionSummary,
     secret: Option<&str>,
@@ -572,92 +393,139 @@ where
         conn_info.kind,
         ConnectionKind::Mysql | ConnectionKind::Mariadb
     );
+    let supports_tx = matches!(
+        conn_info.kind,
+        ConnectionKind::Mysql
+            | ConnectionKind::Mariadb
+            | ConnectionKind::Postgres
+            | ConnectionKind::Sqlite
+    );
     let mut splitter = SqlStreamSplitter::new(is_mysql);
+    let tx_id = if supports_tx {
+        Some(crate::multi_query::begin_session(conn_info, secret, db_opt).await?)
+    } else {
+        None
+    };
 
-    let mut raw_buf = Vec::new();
+    let mut stats = ImportStats::default();
     let mut bytes_read = 0u64;
-    let mut executed_count = 0usize;
-    let mut failed_count = 0usize;
-    let mut total_affected_rows = 0u64;
-    let mut errors = Vec::new();
+    let mut line_no = 0usize;
+    let mut seq = 0usize;
     let mut last_report = Instant::now();
 
-    loop {
-        if cancel_flag.load(Ordering::SeqCst) {
-            return Err(OxiError::Execution(format!(
-                "已取消 SQL 导入（已执行 {executed_count} 条）"
-            )));
-        }
-        raw_buf.clear();
-        let n = reader
-            .read_until(b'\n', &mut raw_buf)
-            .map_err(|e| OxiError::Execution(format!("读取 SQL 文件失败: {e}")))?;
-        if n == 0 {
-            break;
-        }
-        bytes_read += n as u64;
-        let line = String::from_utf8_lossy(&raw_buf);
-        let stmts = splitter.push_line(&line);
-        for stmt in stmts {
+    let run_res: OxiResult<()> = async {
+        let mut raw_buf = Vec::new();
+        loop {
             if cancel_flag.load(Ordering::SeqCst) {
                 return Err(OxiError::Execution(format!(
-                    "已取消 SQL 导入（已执行 {executed_count} 条）"
+                    "已取消 SQL 导入（已执行 {} 条）",
+                    stats.executed_count
                 )));
             }
-            match execute_sql(conn_info, secret, db_opt, &stmt).await {
-                Ok(res) => {
-                    executed_count += 1;
-                    total_affected_rows += res.affected_rows;
+            raw_buf.clear();
+            let n = reader
+                .read_until(b'\n', &mut raw_buf)
+                .map_err(|e| OxiError::Execution(format!("读取 SQL 文件失败: {e}")))?;
+            if n == 0 {
+                break;
+            }
+            bytes_read += n as u64;
+            line_no += 1;
+            let line = String::from_utf8_lossy(&raw_buf);
+            let stmts = splitter.push_line_numbered(&line, line_no);
+            for (stmt_line, stmt) in stmts {
+                if cancel_flag.load(Ordering::SeqCst) {
+                    return Err(OxiError::Execution(format!(
+                        "已取消 SQL 导入（已执行 {} 条）",
+                        stats.executed_count
+                    )));
                 }
-                Err(e) => {
-                    failed_count += 1;
+                seq += 1;
+                let (ok, affected, err) = run_one_statement(
+                    tx_id.as_deref(),
+                    conn_info,
+                    secret,
+                    db_opt,
+                    &stmt,
+                    input.continue_on_error,
+                    seq,
+                )
+                .await;
+                if ok {
+                    stats.executed_count += 1;
+                    stats.total_affected_rows += affected;
+                } else {
+                    stats.failed_count += 1;
                     let snippet: String = stmt.chars().take(60).collect();
                     let detail = format!(
-                        "语句 #{}: {e}（{snippet}...）",
-                        executed_count + failed_count
+                        "第 {stmt_line} 行语句 #{}: {}（{snippet}...）",
+                        stats.executed_count + stats.failed_count,
+                        err.unwrap_or_default()
                     );
                     if !input.continue_on_error {
                         return Err(OxiError::Execution(detail));
                     }
-                    if errors.len() < 20 {
-                        errors.push(detail);
+                    if stats.errors.len() < 20 {
+                        stats.errors.push(detail);
                     }
                 }
-            }
-            if last_report.elapsed().as_millis() >= 250 {
-                last_report = Instant::now();
-                on_progress(DbSqlIoProgress {
-                    task_id: task_id.to_string(),
-                    phase: "import".to_string(),
-                    current: bytes_read,
-                    total: total_bytes.max(1),
-                    current_item: format!("已执行 {executed_count} 条"),
-                    message: format!(
-                        "正在导入 SQL（已执行 {executed_count} 条，失败 {failed_count} 条）..."
-                    ),
-                });
+                if last_report.elapsed().as_millis() >= 250 {
+                    last_report = Instant::now();
+                    on_progress(DbSqlIoProgress {
+                        task_id: task_id.to_string(),
+                        phase: "import".to_string(),
+                        current: bytes_read,
+                        total: total_bytes.max(1),
+                        current_item: format!("已执行 {} 条", stats.executed_count),
+                        message: format!(
+                            "正在导入 SQL（已执行 {} 条，失败 {} 条）...",
+                            stats.executed_count, stats.failed_count
+                        ),
+                    });
+                }
             }
         }
-    }
-
-    if let Some(last_stmt) = splitter.finish() {
-        match execute_sql(conn_info, secret, db_opt, &last_stmt).await {
-            Ok(res) => {
-                executed_count += 1;
-                total_affected_rows += res.affected_rows;
-            }
-            Err(e) => {
-                failed_count += 1;
-                let detail = format!("尾语句执行失败：{e}");
+        if let Some((stmt_line, last_stmt)) = splitter.finish_numbered() {
+            seq += 1;
+            let (ok, affected, err) = run_one_statement(
+                tx_id.as_deref(),
+                conn_info,
+                secret,
+                db_opt,
+                &last_stmt,
+                input.continue_on_error,
+                seq,
+            )
+            .await;
+            if ok {
+                stats.executed_count += 1;
+                stats.total_affected_rows += affected;
+            } else {
+                stats.failed_count += 1;
+                let detail = format!("第 {stmt_line} 行尾语句: {}", err.unwrap_or_default());
                 if !input.continue_on_error {
                     return Err(OxiError::Execution(detail));
                 }
-                if errors.len() < 20 {
-                    errors.push(detail);
+                if stats.errors.len() < 20 {
+                    stats.errors.push(detail);
                 }
             }
         }
+        Ok(())
     }
+    .await;
+
+    if let Some(tx) = tx_id.as_deref() {
+        match &run_res {
+            Ok(()) => {
+                crate::multi_query::end_session(tx, true).await?;
+            }
+            Err(_) => {
+                let _ = crate::multi_query::end_session(tx, false).await;
+            }
+        }
+    }
+    run_res?;
 
     let elapsed_ms = start.elapsed().as_millis() as u64;
     on_progress(DbSqlIoProgress {
@@ -665,18 +533,22 @@ where
         phase: "import".to_string(),
         current: total_bytes.max(1),
         total: total_bytes.max(1),
-        current_item: format!("完成 {executed_count} 条"),
-        message: format!("导入完成：成功 {executed_count} 条，失败 {failed_count} 条"),
+        current_item: format!("完成 {} 条", stats.executed_count),
+        message: format!(
+            "导入完成：成功 {} 条，失败 {} 条",
+            stats.executed_count, stats.failed_count
+        ),
     });
 
     Ok(DbImportSqlResult {
-        executed_count,
-        failed_count,
-        total_affected_rows,
+        executed_count: stats.executed_count,
+        failed_count: stats.failed_count,
+        total_affected_rows: stats.total_affected_rows,
         elapsed_ms,
-        errors,
+        errors: stats.errors,
         message: format!(
-            "SQL 导入完成：执行成功 {executed_count} 条，失败 {failed_count} 条，累计影响 {total_affected_rows} 行（{elapsed_ms} ms）"
+            "SQL 导入完成：执行成功 {} 条，失败 {} 条，累计影响 {} 行（{elapsed_ms} ms）",
+            stats.executed_count, stats.failed_count, stats.total_affected_rows
         ),
     })
 }
@@ -684,7 +556,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Utc;
     use oxihelm_types::EnvironmentTag;
+    use std::path::PathBuf;
 
     #[test]
     fn test_sql_stream_splitter_handles_delimiter_comments_and_dollar_quotes() {
@@ -716,6 +590,47 @@ mod tests {
         assert!(pg_out[0].contains("PERFORM 1; PERFORM 2;"));
     }
 
+    #[test]
+    fn test_splitter_reports_statement_line_numbers() {
+        let mut s = SqlStreamSplitter::new(false);
+        let script = "-- header\n\nSELECT 1;\nSELECT 2;\nSELECT\n  3";
+        let mut numbered = Vec::new();
+        for (idx, line) in script.lines().enumerate() {
+            numbered.extend(s.push_line_numbered(&format!("{line}\n"), idx + 1));
+        }
+        if let Some(tail) = s.finish_numbered() {
+            numbered.push(tail);
+        }
+        assert_eq!(numbered.len(), 3);
+        assert_eq!(numbered[0].0, 3);
+        assert_eq!(numbered[1].0, 4);
+        assert_eq!(numbered[2].0, 5);
+    }
+
+    fn mk_conn(p: &Path) -> ConnectionSummary {
+        ConnectionSummary {
+            id: "sqlite-io".into(),
+            name: "测试 SQLite".into(),
+            kind: ConnectionKind::Sqlite,
+            env: EnvironmentTag::Dev,
+            host: p.to_string_lossy().to_string(),
+            port: 0,
+            username: None,
+            database: Some("main".into()),
+            color: None,
+            notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
+            has_secret: false,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        }
+    }
+
     #[tokio::test]
     async fn test_sqlite_dump_and_import_roundtrip() {
         let base = std::env::temp_dir().join(format!(
@@ -729,28 +644,6 @@ mod tests {
         let src_db = base.with_extension("src.db");
         let dst_db = base.with_extension("dst.db");
         let dump_file = base.with_extension("sql");
-
-        let mk_conn = |p: &Path| ConnectionSummary {
-            id: "sqlite-io".to_string(),
-            name: "测试 SQLite".to_string(),
-            kind: ConnectionKind::Sqlite,
-            env: EnvironmentTag::Dev,
-            host: p.to_string_lossy().to_string(),
-            port: 0,
-            username: None,
-            database: Some("main".to_string()),
-            color: None,
-            notes: None,
-            ssh_tunnel_connection_id: None,
-            ssl_mode: None,
-            read_only: false,
-            ssl_ca_pem: None,
-            ssl_cert_pem: None,
-            ssl_key_pem: None,
-            has_secret: false,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-        };
 
         let src_conn = mk_conn(&src_db);
         execute_sql(
@@ -767,9 +660,9 @@ mod tests {
         let dump_res = dump_sql_file(
             &src_conn,
             None,
-            &DbDumpSqlInput {
+            &oxihelm_types::DbDumpSqlInput {
                 connection_id: src_conn.id.clone(),
-                database: Some("main".to_string()),
+                database: Some("main".into()),
                 tables: vec![],
                 output_path: dump_file.to_string_lossy().to_string(),
                 include_schema: true,
@@ -793,7 +686,7 @@ mod tests {
             None,
             &DbImportSqlInput {
                 connection_id: dst_conn.id.clone(),
-                database: Some("main".to_string()),
+                database: Some("main".into()),
                 file_path: dump_file.to_string_lossy().to_string(),
                 continue_on_error: false,
                 confirmed: true,
@@ -824,5 +717,102 @@ mod tests {
         let _ = fs::remove_file(src_db);
         let _ = fs::remove_file(dst_db);
         let _ = fs::remove_file(dump_file);
+    }
+
+    #[tokio::test]
+    async fn test_import_sql_is_transactional_with_line_number_errors() {
+        let base = std::env::temp_dir().join(format!(
+            "oxihelm_sql_import_tx_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let db = base.with_extension("db");
+        let bad_file = base.with_extension("bad.sql");
+        let cont_file = base.with_extension("cont.sql");
+        let conn = mk_conn(&db);
+        execute_sql(
+            &conn,
+            None,
+            None,
+            "CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT);",
+        )
+        .await
+        .unwrap();
+
+        // 1) 第 1 行成功插入、第 3 行失败且 continue_on_error=false → 整文件回滚并报告行号
+        std::fs::write(
+            &bad_file,
+            "INSERT INTO items VALUES (1, 'ok');\n\nINSERT INTO missing_table VALUES (2);\n",
+        )
+        .unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let err = import_sql_file(
+            &conn,
+            None,
+            &DbImportSqlInput {
+                connection_id: conn.id.clone(),
+                database: Some("main".into()),
+                file_path: bad_file.to_string_lossy().to_string(),
+                continue_on_error: false,
+                confirmed: true,
+                confirm_phrase: None,
+            },
+            "imp-bad",
+            cancel.clone(),
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("第 3 行"), "错误信息应包含行号: {msg}");
+        let after = execute_sql(&conn, None, None, "SELECT COUNT(*) FROM items")
+            .await
+            .unwrap();
+        assert_eq!(
+            after.rows[0][0],
+            serde_json::json!(0),
+            "导入失败时整文件事务必须回滚"
+        );
+
+        // 2) continue_on_error=true → SAVEPOINT 仅回滚失败语句，第 1 行保留并记录行号错误
+        std::fs::write(
+            &cont_file,
+            "INSERT INTO items VALUES (1, 'ok');\nINSERT INTO missing_table VALUES (2);\nINSERT INTO items VALUES (3, 'also-ok');\n",
+        )
+        .unwrap();
+        let res = import_sql_file(
+            &conn,
+            None,
+            &DbImportSqlInput {
+                connection_id: conn.id.clone(),
+                database: Some("main".into()),
+                file_path: cont_file.to_string_lossy().to_string(),
+                continue_on_error: true,
+                confirmed: true,
+                confirm_phrase: None,
+            },
+            "imp-cont",
+            cancel,
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(res.executed_count, 2);
+        assert_eq!(res.failed_count, 1);
+        assert!(res.errors[0].contains("第 2 行"));
+        let rows = execute_sql(&conn, None, None, "SELECT id FROM items ORDER BY id")
+            .await
+            .unwrap();
+        assert_eq!(
+            rows.rows.iter().map(|r| r[0].clone()).collect::<Vec<_>>(),
+            vec![serde_json::json!(1), serde_json::json!(3)]
+        );
+
+        let _ = fs::remove_file(db);
+        let _ = fs::remove_file(bad_file);
+        let _ = fs::remove_file(cont_file);
     }
 }

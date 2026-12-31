@@ -6,7 +6,11 @@ import { oxiBridge } from "../../lib/bridge";
 import { MultiResultAndTxPanel } from "./MultiResultAndTxPanel";
 import { useEffect, useRef, useState } from "react";
 import type { DbPreferences } from "../../lib/theme";
-import type { DbQueryResult } from "../../types/oxihelm";
+import type {
+  ConnectionKind,
+  DbQueryResult,
+  EnvironmentTag,
+} from "../../types/oxihelm";
 
 /** 虚拟滚动固定行高（px）。 */
 const VIRTUAL_ROW_HEIGHT = 34;
@@ -42,6 +46,11 @@ export interface SqlResultPanelProps {
   onCloseExplain?: () => void;
   connectionId?: string;
   database?: string;
+  /** 真实连接环境标签与名称（透传给多结果/事务面板风控确认上下文）。 */
+  connectionEnv?: EnvironmentTag;
+  connectionName?: string;
+  connectionKind?: ConnectionKind;
+  onNotify?: (message: string) => void;
 }
 
 export function SqlResultPanel({
@@ -59,8 +68,13 @@ export function SqlResultPanel({
   onCloseExplain,
   connectionId,
   database,
+  connectionEnv,
+  connectionName,
+  connectionKind,
+  onNotify,
 }: SqlResultPanelProps) {
   const [exportingExcel, setExportingExcel] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
   const safeIdx =
     results.length > 0 ? Math.min(Math.max(0, activeResultIndex), results.length - 1) : 0;
   const activeEntry = results[safeIdx] ?? null;
@@ -114,6 +128,37 @@ export function SqlResultPanel({
     }
   }, [totalRows, scrollTop]);
 
+  const handleExportExcel = async () => {
+    if (!connectionId || !queryResult || !activeEntry?.sql) return;
+    setExportError(null);
+    setExportingExcel(true);
+    try {
+      const savePath = await oxiBridge.pickSaveFile({
+        title: "导出查询结果到 Excel",
+        defaultName: `query_result_${Date.now()}.xlsx`,
+        filterName: "Excel 工作簿",
+        filterSpec: "*.xlsx",
+      });
+      if (!savePath) return;
+      // 走后端独立导出通道（不复用 2000 行预览截断），maxRows 为空时由后端按 100 万行上限钳制
+      const res = await oxiBridge.dbExportExcel({
+        connectionId,
+        database: database ?? null,
+        sql: activeEntry.sql,
+        filePath: savePath,
+        maxRows: null,
+      });
+      onNotify?.(res.message || `已导出 ${res.rowCount} 行到 Excel`);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      const text = `导出 Excel 失败：${msg}`;
+      setExportError(text);
+      onNotify?.(text);
+    } finally {
+      setExportingExcel(false);
+    }
+  };
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-panel">
       {hasExplain && onChangeView && (
@@ -140,43 +185,6 @@ export function SqlResultPanel({
                 <span className="font-mono text-[10px] opacity-75">({results.length})</span>
               )}
             </button>
-            {connectionId && (
-              <button
-                type="button"
-                disabled={exportingExcel}
-                title="导出当前结果集到 Excel (.xlsx)"
-                onClick={() => {
-                  void (async () => {
-                    if (!connectionId || !queryResult) return;
-                    setExportingExcel(true);
-                    try {
-                      const savePath = await oxiBridge.pickSaveFile({
-                        title: "导出查询结果到 Excel",
-                        defaultName: `query_result_${Date.now()}.xlsx`,
-                        filterName: "Excel 工作簿",
-                        filterSpec: "*.xlsx",
-                      });
-                      if (!savePath) return;
-                      await oxiBridge.dbExportExcel({
-                        connectionId,
-                        database: database ?? null,
-                        sql: activeEntry?.sql ?? null,
-                        filePath: savePath,
-                        maxRows: queryResult.rows.length,
-                      });
-                    } catch {
-                      // 导出失败静默忽略，避免影响结果区其他操作
-                    } finally {
-                      setExportingExcel(false);
-                    }
-                  })();
-                }}
-                className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2 py-1 text-2xs text-slate-300 hover:bg-elevated disabled:opacity-50"
-              >
-                <Download className="h-3 w-3" />
-                {exportingExcel ? "导出中..." : "导出 Excel"}
-              </button>
-            )}
             <button
               type="button"
               role="tab"
@@ -280,9 +288,26 @@ export function SqlResultPanel({
                   <Download className="h-3 w-3" />
                   JSON
                 </button>
+                {connectionId && activeEntry?.sql && (
+                  <button
+                    type="button"
+                    disabled={exportingExcel}
+                    title="导出当前结果集到 Excel (.xlsx，独立通道不受预览 2000 行截断)"
+                    onClick={() => void handleExportExcel()}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs font-medium text-slate-300 hover:bg-elevated disabled:opacity-50"
+                  >
+                    <Download className="h-3 w-3" />
+                    {exportingExcel ? "导出中..." : "导出 Excel"}
+                  </button>
+                )}
               </div>
             )}
           </div>
+          {exportError && (
+            <div role="alert" className="shrink-0 border-b border-red-500/30 bg-red-500/10 px-4 py-1 text-2xs text-red-300">
+              {exportError}
+            </div>
+          )}
 
           {queryResult.columns.length === 0 ? (
             <div className="p-4">
@@ -418,8 +443,16 @@ export function SqlResultPanel({
       )}
         </>
       )}
-      {connectionId && (
-        <MultiResultAndTxPanel connectionId={connectionId} database={database} defaultSql={activeEntry?.sql ?? ""} />
+      {connectionId && connectionEnv && connectionName && (
+        <MultiResultAndTxPanel
+          connectionId={connectionId}
+          database={database}
+          defaultSql={activeEntry?.sql ?? ""}
+          connectionEnv={connectionEnv}
+          connectionName={connectionName}
+          connectionKind={connectionKind}
+          onNotify={onNotify}
+        />
       )}
     </div>
   );

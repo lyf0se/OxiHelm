@@ -6,14 +6,19 @@ use std::time::Instant;
 
 use oracle_rs::{Config, Connection, Value};
 use oxihelm_types::{
-    ConnectionSummary, DbColumnMeta, DbDatabaseNode, DbObjectNode, DbQueryResult, DbSchemaTree,
-    DbTableNode, DbTableStructure, DbTestResult, OxiError, OxiResult,
+    ConnectionSummary, DbDatabaseNode, DbObjectNode, DbQueryResult, DbSchemaTree, DbTableNode,
+    DbTableStructure, DbTestResult, OxiError, OxiResult,
 };
 use serde_json::Value as JsonValue;
 
+use crate::oracle_meta;
+
 const MAX_PREVIEW_ROWS: usize = 2000;
 
-async fn open_conn(conn_info: &ConnectionSummary, password: Option<&str>) -> OxiResult<Connection> {
+pub(crate) async fn open_conn(
+    conn_info: &ConnectionSummary,
+    password: Option<&str>,
+) -> OxiResult<Connection> {
     let host = conn_info.host.trim();
     if host.is_empty() {
         return Err(OxiError::Validation("Oracle 主机地址不能为空".into()));
@@ -37,6 +42,7 @@ async fn open_conn(conn_info: &ConnectionSummary, password: Option<&str>) -> Oxi
         .unwrap_or("");
     let pass = password.unwrap_or("");
     let mut cfg = Config::new(host, port, service, user, pass);
+    // oracle-rs 仅支持系统证书库 TLS（不读取自定义 PEM / 客户端证书），UI 能力清单已同步禁用对应字段。
     if matches!(
         conn_info.ssl_mode,
         Some(oxihelm_types::DbSslMode::Required | oxihelm_types::DbSslMode::VerifyCa)
@@ -54,7 +60,7 @@ async fn open_conn(conn_info: &ConnectionSummary, password: Option<&str>) -> Oxi
     .map_err(|e| OxiError::Execution(format!("连接 Oracle 失败: {e}")))
 }
 
-fn oracle_value_to_json(v: &Value) -> JsonValue {
+pub(crate) fn oracle_value_to_json(v: &Value) -> JsonValue {
     match v {
         Value::Null => JsonValue::Null,
         Value::String(s) => JsonValue::String(s.clone()),
@@ -157,53 +163,19 @@ pub async fn execute_query(
     }
 }
 
-fn to_table_nodes(rows: &[oracle_rs::Row], label_idx: usize) -> Vec<DbTableNode> {
-    let mut out: Vec<DbTableNode> = Vec::new();
-    for row in rows {
-        let name = row
-            .get(label_idx)
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        if name.is_empty() {
-            continue;
-        }
-        out.push(DbTableNode {
-            name,
-            table_type: "TABLE".to_string(),
-            row_estimate: None,
-            comment: None,
-        });
-    }
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    out
-}
-
 pub async fn list_database_tables(
     conn_info: &ConnectionSummary,
     password: Option<&str>,
     database: &str,
 ) -> OxiResult<Vec<DbTableNode>> {
-    let owner = sanitize_owner(database)?;
+    let (sql, params) = oracle_meta::build_list_tables_query(database)?;
     let conn = open_conn(conn_info, password).await?;
-    let sql = format!(
-        "SELECT TABLE_NAME FROM ALL_TABLES WHERE OWNER = '{owner}' \
-         UNION ALL SELECT VIEW_NAME AS TABLE_NAME FROM ALL_VIEWS WHERE OWNER = '{owner}' \
-         ORDER BY TABLE_NAME"
-    );
     let res = conn
-        .query(&sql, &[])
+        .query(sql, &params)
         .await
         .map_err(|e| OxiError::Execution(format!("读取 Oracle 表列表失败: {e}")))?;
-    let mut nodes = to_table_nodes(&res.rows, 0);
+    let nodes = oracle_meta::parse_table_nodes(&res.rows);
     let _ = conn.close().await;
-    for n in &mut nodes {
-        n.table_type = if n.name.is_empty() {
-            "TABLE".into()
-        } else {
-            n.table_type.clone()
-        };
-    }
     Ok(nodes)
 }
 
@@ -212,15 +184,11 @@ pub async fn list_database_objects(
     password: Option<&str>,
     database: &str,
 ) -> OxiResult<DbDatabaseNode> {
+    let (sql, params) = oracle_meta::build_list_objects_query(database)?;
     let tables = list_database_tables(conn_info, password, database).await?;
     let mut objects = Vec::new();
-    let owner = sanitize_owner(database)?;
     if let Ok(conn) = open_conn(conn_info, password).await {
-        let sql = format!(
-            "SELECT OBJECT_NAME, OBJECT_TYPE FROM ALL_OBJECTS WHERE OWNER = '{owner}' \
-             AND OBJECT_TYPE IN ('FUNCTION', 'PROCEDURE', 'TRIGGER', 'SEQUENCE') ORDER BY OBJECT_TYPE, OBJECT_NAME"
-        );
-        if let Ok(res) = conn.query(&sql, &[]).await {
+        if let Ok(res) = conn.query(sql, &params).await {
             for row in &res.rows {
                 if let (Some(name), Some(kind)) = (
                     row.get(0).and_then(|v| v.as_str()),
@@ -281,66 +249,22 @@ pub async fn fetch_table_structure(
     database: Option<&str>,
     table: &str,
 ) -> OxiResult<DbTableStructure> {
-    let (schema_part, table_part) = match table.split_once('.') {
-        Some((s, t)) if !s.trim().is_empty() => (sanitize_owner(s)?, t.trim().to_ascii_uppercase()),
-        _ => (
-            database.unwrap_or("").trim().to_ascii_uppercase(),
-            sanitize_owner(table)?,
-        ),
-    };
-    let sql = if schema_part.is_empty() {
-        format!(
-            "SELECT COLUMN_NAME, DATA_TYPE, NULLABLE, DATA_DEFAULT FROM USER_TAB_COLUMNS WHERE TABLE_NAME = '{table_part}' ORDER BY COLUMN_ID"
-        )
-    } else {
-        format!(
-            "SELECT COLUMN_NAME, DATA_TYPE, NULLABLE, DATA_DEFAULT FROM ALL_TAB_COLUMNS WHERE OWNER = '{schema_part}' AND TABLE_NAME = '{table_part}' ORDER BY COLUMN_ID"
-        )
-    };
+    // 两个分支统一做标识符白名单校验并以绑定变量下发，杜绝 SQL 注入。
+    let plan = oracle_meta::resolve_table_structure(database, table)?;
     let conn = open_conn(conn_info, password).await?;
     let res = conn
-        .query(&sql, &[])
+        .query(plan.columns_sql, &plan.columns_params)
         .await
         .map_err(|e| OxiError::Execution(format!("读取 Oracle 表结构失败: {e}")))?;
-    let columns: Vec<DbColumnMeta> = res
-        .rows
-        .iter()
-        .filter_map(|row| {
-            let name = row.get(0)?.as_str()?.to_string();
-            let data_type = row
-                .get(1)
-                .and_then(|v| v.as_str())
-                .unwrap_or("VARCHAR2")
-                .to_string();
-            let nullable = row
-                .get(2)
-                .and_then(|v| v.as_str())
-                .map(|s| s == "Y")
-                .unwrap_or(true);
-            let default_value = row
-                .get(3)
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            Some(DbColumnMeta {
-                name,
-                data_type,
-                nullable,
-                is_primary_key: false,
-                default_value,
-                extra: None,
-                comment: None,
-            })
-        })
-        .collect();
+    let pk_res = conn
+        .query(plan.pk_sql, &plan.pk_params)
+        .await
+        .map_err(|e| OxiError::Execution(format!("读取 Oracle 主键信息失败: {e}")))?;
+    let pk_columns = oracle_meta::parse_pk_names(&pk_res.rows);
+    let columns = oracle_meta::parse_columns(&res.rows, &pk_columns);
     let _ = conn.close().await;
     Ok(DbTableStructure {
-        database: if schema_part.is_empty() {
-            "USER".into()
-        } else {
-            schema_part
-        },
+        database: plan.schema.unwrap_or_else(|| "USER".into()),
         table: table.trim().to_string(),
         columns,
         indexes: Vec::new(),
@@ -351,18 +275,6 @@ pub async fn fetch_table_structure(
 
 fn bytes_to_hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-fn sanitize_owner(raw: &str) -> OxiResult<String> {
-    let up = raw.trim().to_ascii_uppercase();
-    if up.is_empty()
-        || !up
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '#'))
-    {
-        return Err(OxiError::Validation("非法的 Oracle Schema 标识符".into()));
-    }
-    Ok(up)
 }
 
 #[cfg(test)]
@@ -384,8 +296,8 @@ mod tests {
             oracle_value_to_json(&Value::String("hi".into())),
             JsonValue::String("hi".into())
         );
-        assert_eq!(sanitize_owner("scott").unwrap(), "SCOTT");
-        assert!(sanitize_owner("scott'; DROP TABLE users--").is_err());
-        assert!(sanitize_owner("").is_err());
+        assert_eq!(oracle_meta::sanitize_owner("scott").unwrap(), "SCOTT");
+        assert!(oracle_meta::sanitize_owner("scott'; DROP TABLE users--").is_err());
+        assert!(oracle_meta::sanitize_owner("").is_err());
     }
 }

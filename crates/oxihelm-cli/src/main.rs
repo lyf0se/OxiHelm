@@ -1075,12 +1075,12 @@ async fn run(cli: Cli) -> Result<u8, (i32, String)> {
             target,
             fail_on_l2,
         } => {
-            let assessment = core.assess_risk(RiskAssessInput {
-                domain: domain.into(),
+            let assessment = core.assess_risk(RiskAssessInput::new(
+                domain.into(),
                 command,
-                env: env.into(),
-                target_name: target,
-            });
+                env.into(),
+                target,
+            ));
             if json_mode {
                 print_json(&assessment)?;
             } else {

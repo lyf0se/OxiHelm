@@ -7,7 +7,6 @@ import type {
   DbTxExecuteInput,
   DbTxSessionInfo,
 } from "../../types/multiQuery";
-import type { DbQueryResult } from "../../types/oxihelm";
 
 const DESKTOP_ONLY = "该功能需在桌面端运行";
 
@@ -20,9 +19,9 @@ export const txMultiBridge = {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY);
     return invoke<DbTxSessionInfo>("db_begin_transaction", { connectionId, database: database ?? null });
   },
-  async dbExecuteInTransaction(input: DbTxExecuteInput): Promise<DbQueryResult> {
+  async dbExecuteInTransaction(input: DbTxExecuteInput): Promise<DbMultiQueryResult> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY);
-    return invoke<DbQueryResult>("db_execute_in_transaction", { input });
+    return invoke<DbMultiQueryResult>("db_execute_in_transaction", { input });
   },
   async dbCommitTransaction(txId: string): Promise<DbTxActionResult> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY);

@@ -7,25 +7,26 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use oxihelm_ai::{
-    assess_command_risk, chat_completion, chat_completion_stream, generate_ai_test_cases,
-    test_provider_connection,
+    chat_completion, chat_completion_stream, generate_ai_test_cases, test_provider_connection,
 };
 use oxihelm_ops::{SshSessionManager, TunnelManager, WebMonitorManager};
 use oxihelm_runtime::{RuntimeServiceManager, SoftwareInstallManager};
 use oxihelm_test::MitmProxyManager;
 mod backup_scheduler;
+mod db_io;
 mod excel_admin;
 mod mongo_admin;
 mod multi_query;
+mod risk_guard;
+#[cfg(test)]
+mod risk_guard_tests;
 use oxihelm_types::{
     ActionDomain, AiChatInput, AiChatReply, AiConfigView, AppOverview, AuditLogEntry,
-    CapturedHttpDetail, CapturedHttpSummary, ConnectionKind, ConnectionSummary, DbBatchTxInput,
-    DbBatchTxResult, DbBulkColumnsResult, DbDataPreviewInput, DbDataPreviewResult, DbDatabaseNode,
-    DbDumpSqlInput, DbDumpSqlResult, DbExplainInput, DbExplainResult, DbImportDataInput,
-    DbImportDataResult, DbImportSqlInput, DbImportSqlResult, DbKillSessionInput,
+    CapturedHttpDetail, CapturedHttpSummary, ConnectionKind, ConnectionSummary,
+    DbBulkColumnsResult, DbDatabaseNode, DbExplainInput, DbExplainResult, DbKillSessionInput,
     DbKillSessionResult, DbQueryInput, DbQueryResult, DbSchemaTree, DbSessionListResult,
-    DbSqlIoProgress, DbTableNode, DbTableStructure, DbTestResult, DeploySiteInput,
-    DeploySiteResult, DockerContainerAction, DockerContainerActionInput, DockerContainerLogsInput,
+    DbTableNode, DbTableStructure, DbTestResult, DeploySiteInput, DeploySiteResult,
+    DockerContainerAction, DockerContainerActionInput, DockerContainerLogsInput,
     DockerContainerLogsResult, DockerContainerSummary, DockerImageSummary, DockerOverview,
     DockerRemoveImageInput, EnvironmentTag, GenerateTestCasesInput, GenerateTestCasesResult,
     HashDigestResult, HostMetricsSnapshot, HttpRequestInput, HttpResponseResult,
@@ -147,6 +148,7 @@ impl OxiHelmCore {
         }
         oxihelm_db::query_cancel::cancel_all_queries();
         oxihelm_db::pool::clear_all_pools();
+        oxihelm_db::session_cleanup::reclaim_all_db_sessions();
         oxihelm_ops::forward::clear_all_forwards();
         oxihelm_ops::auth::clear_ssh_pool();
     }
@@ -192,6 +194,7 @@ impl OxiHelmCore {
     /// 锁定保险库并立即擦除内存主密钥与全部已认证连接池。
     pub fn vault_lock(&self) -> OxiResult<VaultStatus> {
         oxihelm_db::pool::clear_all_pools();
+        oxihelm_db::session_cleanup::reclaim_all_db_sessions();
         oxihelm_ops::forward::clear_all_forwards();
         oxihelm_ops::auth::clear_ssh_pool();
         self.ssh_sessions.close_all_now();
@@ -428,7 +431,7 @@ impl OxiHelmCore {
 
     /// 对待执行的 SQL / Shell / Redis / HTTP 命令进行本地三级风控预检。
     pub fn assess_risk(&self, input: RiskAssessInput) -> RiskAssessment {
-        assess_command_risk(&input)
+        self.assess_risk_input(input)
     }
 
     // -----------------------------------------------------------------------
@@ -445,96 +448,6 @@ impl OxiHelmCore {
             .lock()
             .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
         guard.get_connection_with_secret(connection_id)
-    }
-
-    /// 服务端强制风控守卫：绝不信任前端单方面放行，确保 L1/L2 未授权无法穿透执行。
-    fn ensure_connection_writable(&self, connection_id: &str) -> OxiResult<()> {
-        let conn = self
-            .vault
-            .lock()
-            .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?
-            .get_connection_summary(connection_id)?;
-        if conn.read_only {
-            return Err(OxiError::RiskBlocked(
-                "该连接已开启只读模式，禁止写入或 DDL 操作".to_string(),
-            ));
-        }
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn enforce_risk_guard(
-        &self,
-        domain: ActionDomain,
-        command: &str,
-        env: EnvironmentTag,
-        target_name: &str,
-        connection_id: Option<&str>,
-        confirmed: bool,
-        confirm_phrase: Option<&str>,
-    ) -> OxiResult<()> {
-        let assessment = assess_command_risk(&RiskAssessInput {
-            domain,
-            command: command.to_string(),
-            env,
-            target_name: target_name.to_string(),
-        });
-
-        if assessment.level != RiskLevel::L0ReadOnly {
-            if let Some(conn_id) = connection_id {
-                if let Err(err) = self.ensure_connection_writable(conn_id) {
-                    let msg = match &err {
-                        OxiError::RiskBlocked(m) => m.clone(),
-                        _ => "该连接已开启只读模式，禁止写入或 DDL 操作".to_string(),
-                    };
-                    self.record_audit(domain, target_name, assessment.level, command, false, &msg);
-                    return Err(err);
-                }
-            }
-        }
-
-        match assessment.level {
-            RiskLevel::L0ReadOnly => Ok(()),
-            RiskLevel::L1WriteChange => {
-                if !confirmed {
-                    let msg = format!("需要二次确认：{}", assessment.summary);
-                    self.record_audit(domain, target_name, assessment.level, command, false, &msg);
-                    return Err(OxiError::RiskBlocked(msg));
-                }
-                self.record_audit(
-                    domain,
-                    target_name,
-                    assessment.level,
-                    command,
-                    true,
-                    "已二次确认放行",
-                );
-                Ok(())
-            }
-            RiskLevel::L2Destructive => {
-                if !confirmed {
-                    let msg = format!("高危红线拦截：{}", assessment.summary);
-                    self.record_audit(domain, target_name, assessment.level, command, false, &msg);
-                    return Err(OxiError::RiskBlocked(msg));
-                }
-                let expected = assessment.required_confirm_phrase.unwrap_or_default();
-                let actual = confirm_phrase.map(str::trim).unwrap_or_default();
-                if actual != expected {
-                    let msg = format!("高危确认口令不匹配，请输入 `{expected}` 后重试");
-                    self.record_audit(domain, target_name, assessment.level, command, false, &msg);
-                    return Err(OxiError::RiskBlocked(msg));
-                }
-                self.record_audit(
-                    domain,
-                    target_name,
-                    assessment.level,
-                    command,
-                    true,
-                    "高危口令校验通过放行",
-                );
-                Ok(())
-            }
-        }
     }
 
     /// 若数据库/缓存连接关联了 SSH 跳板机，则建立本地回环转发并返回重写后的有效连接信息。
@@ -1008,203 +921,6 @@ impl OxiHelmCore {
     /// 关闭并释放本地数据文件临时会话。
     pub fn db_close_local_data_file(&self, session_id: &str) -> bool {
         oxihelm_db::close_local_data_file(session_id)
-    }
-
-    /// 流式原子转储单表或整库为 `.sql` 文件（只读操作，支持实时进度与取消）。
-    pub async fn db_dump_sql<F>(
-        &self,
-        input: DbDumpSqlInput,
-        task_id: String,
-        on_progress: F,
-    ) -> OxiResult<DbDumpSqlResult>
-    where
-        F: FnMut(DbSqlIoProgress),
-    {
-        let (conn, secret) = self.load_db_conn_with_secret(&input.connection_id).await?;
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-        if let Ok(mut guard) = self.sql_io_cancels.lock() {
-            guard.insert(task_id.clone(), Arc::clone(&cancel_flag));
-        }
-        let res = oxihelm_db::sql_io::dump_sql_file(
-            &conn,
-            secret.as_deref(),
-            &input,
-            &task_id,
-            cancel_flag,
-            on_progress,
-        )
-        .await;
-        if let Ok(mut guard) = self.sql_io_cancels.lock() {
-            guard.remove(&task_id);
-        }
-        res
-    }
-
-    /// 流式导入 `.sql` 脚本文件（强制经 Rust 服务端风控复核，支持遇错继续与实时取消）。
-    pub async fn db_import_sql<F>(
-        &self,
-        input: DbImportSqlInput,
-        task_id: String,
-        on_progress: F,
-    ) -> OxiResult<DbImportSqlResult>
-    where
-        F: FnMut(DbSqlIoProgress),
-    {
-        let (raw_conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
-        let pseudo_cmd = format!("IMPORT SQL FILE {}", input.file_path.trim());
-        self.enforce_risk_guard(
-            ActionDomain::Sql,
-            &pseudo_cmd,
-            raw_conn.env,
-            &raw_conn.name,
-            Some(&raw_conn.id),
-            input.confirmed,
-            input.confirm_phrase.as_deref(),
-        )?;
-        let conn = self.resolve_tunneled_db_conn(raw_conn).await?;
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-        if let Ok(mut guard) = self.sql_io_cancels.lock() {
-            guard.insert(task_id.clone(), Arc::clone(&cancel_flag));
-        }
-        let res = oxihelm_db::sql_io::import_sql_file(
-            &conn,
-            secret.as_deref(),
-            &input,
-            &task_id,
-            cancel_flag,
-            on_progress,
-        )
-        .await;
-        if let Ok(mut guard) = self.sql_io_cancels.lock() {
-            guard.remove(&task_id);
-        }
-        res
-    }
-
-    /// 预览本地 CSV / JSON / NDJSON 文件结构、前 N 行与推断列类型（纯本地只读操作）。
-    pub fn db_preview_data_file(
-        &self,
-        input: DbDataPreviewInput,
-    ) -> OxiResult<DbDataPreviewResult> {
-        oxihelm_db::data_import::preview_data_file(&input)
-    }
-
-    /// 向导式分批事务导入 CSV / JSON / NDJSON 数据到目标表（强制经服务端风控复核，支持进度与取消）。
-    pub async fn db_import_data_file<F>(
-        &self,
-        input: DbImportDataInput,
-        task_id: String,
-        on_progress: F,
-    ) -> OxiResult<DbImportDataResult>
-    where
-        F: FnMut(DbSqlIoProgress),
-    {
-        let (raw_conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
-        let table_trimmed = input.table.trim();
-        let pseudo_cmd = format!(
-            "INSERT INTO {} /* IMPORT DATA FILE {} */",
-            if table_trimmed.is_empty() {
-                "unknown_table"
-            } else {
-                table_trimmed
-            },
-            input.file_path.trim()
-        );
-        self.enforce_risk_guard(
-            ActionDomain::Sql,
-            &pseudo_cmd,
-            raw_conn.env,
-            &raw_conn.name,
-            Some(&raw_conn.id),
-            input.confirmed,
-            input.confirm_phrase.as_deref(),
-        )?;
-        let conn = self.resolve_tunneled_db_conn(raw_conn).await?;
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-        if let Ok(mut guard) = self.sql_io_cancels.lock() {
-            guard.insert(task_id.clone(), Arc::clone(&cancel_flag));
-        }
-        let res = oxihelm_db::data_import::import_data_file(
-            &conn,
-            secret.as_deref(),
-            &input,
-            &task_id,
-            cancel_flag,
-            on_progress,
-        )
-        .await;
-        if let Ok(mut guard) = self.sql_io_cancels.lock() {
-            guard.remove(&task_id);
-        }
-        res
-    }
-
-    /// 取消正在进行的 SQL 导入或转储任务。
-    pub fn db_cancel_sql_io(&self, task_id: &str) -> bool {
-        if let Ok(guard) = self.sql_io_cancels.lock() {
-            if let Some(flag) = guard.get(task_id.trim()) {
-                flag.store(true, Ordering::SeqCst);
-                return true;
-            }
-        }
-        false
-    }
-
-    /// 在单个数据库事务内原子执行多条写 SQL（整批经服务端风控校验 + 防重入保护）。
-    pub async fn db_execute_batch_tx(&self, input: DbBatchTxInput) -> OxiResult<DbBatchTxResult> {
-        let cleaned: Vec<String> = input
-            .statements
-            .into_iter()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-        if cleaned.is_empty() {
-            return Err(OxiError::Validation(
-                "待提交的 SQL 语句不能为空".to_string(),
-            ));
-        }
-        if cleaned.len() > 500 {
-            return Err(OxiError::Validation(
-                "单次原子事务最多支持 500 条语句，请分批提交".to_string(),
-            ));
-        }
-
-        let (conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
-        let combined = cleaned.join("\n");
-        self.enforce_risk_guard(
-            ActionDomain::Sql,
-            &combined,
-            conn.env,
-            &conn.name,
-            Some(&conn.id),
-            input.confirmed,
-            input.confirm_phrase.as_deref(),
-        )?;
-
-        {
-            let mut active = self
-                .active_batch_tx
-                .lock()
-                .map_err(|_| OxiError::Execution("批量事务并发锁异常".to_string()))?;
-            if !active.insert(conn.id.clone()) {
-                return Err(OxiError::Validation(
-                    "当前连接已有正在提交的批量事务，请稍候完成再操作".to_string(),
-                ));
-            }
-        }
-        let _guard = ActiveBatchTxGuard {
-            set: Arc::clone(&self.active_batch_tx),
-            conn_id: conn.id.clone(),
-        };
-
-        let effective = self.resolve_tunneled_db_conn(conn).await?;
-        oxihelm_db::execute_sql_batch_tx(
-            &effective,
-            secret.as_deref(),
-            input.database.as_deref(),
-            &cleaned,
-        )
-        .await
     }
 
     /// 扫描 Redis 键空间（支持通过 `input.db` 临时切换逻辑库 `db0`–`db15`）。
@@ -2903,12 +2619,12 @@ mod tests {
             .unwrap();
         assert_eq!(core.list_connections().unwrap().len(), 1);
 
-        let risk = core.assess_risk(RiskAssessInput {
-            domain: ActionDomain::Sql,
-            command: "DROP TABLE users".to_string(),
-            env: EnvironmentTag::Dev,
-            target_name: conn.name.clone(),
-        });
+        let risk = core.assess_risk(RiskAssessInput::new(
+            ActionDomain::Sql,
+            "DROP TABLE users",
+            EnvironmentTag::Dev,
+            conn.name.clone(),
+        ));
         assert_eq!(risk.level, RiskLevel::L2Destructive);
 
         core.vault_lock().unwrap();

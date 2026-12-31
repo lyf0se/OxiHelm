@@ -1,0 +1,53 @@
+import type { ConnectionKind } from "../types/oxihelm";
+
+/**
+ * 驱动 TLS 自定义 PEM 能力清单（与 Rust 后端实际接线保持单一真相）：
+ * - MySQL / MariaDB / Redis：仅支持自定义 CA（无 mTLS 客户端证书）；
+ * - PostgreSQL / ClickHouse：支持自定义 CA + 客户端证书/私钥（PKCS#8 mTLS）；
+ * - SQL Server / MongoDB / Oracle：暂不支持自定义 PEM，仅使用系统证书库。
+ */
+export interface SslPemCapabilities {
+  /** 是否读取 `sslCaPem` 自定义 CA 根证书。 */
+  caPem: boolean;
+  /** 是否读取 `sslCertPem` + `sslKeyPem`（mTLS 客户端身份）。 */
+  clientCertPem: boolean;
+}
+
+const NONE: SslPemCapabilities = { caPem: false, clientCertPem: false };
+const CA_ONLY: SslPemCapabilities = { caPem: true, clientCertPem: false };
+const CA_AND_CLIENT: SslPemCapabilities = { caPem: true, clientCertPem: true };
+
+export const SSL_PEM_CAPABILITIES: Record<ConnectionKind, SslPemCapabilities> = {
+  mysql: CA_ONLY,
+  mariadb: CA_ONLY,
+  postgres: CA_AND_CLIENT,
+  sqlite: NONE,
+  redis: CA_ONLY,
+  mongodb: NONE,
+  clickhouse: CA_AND_CLIENT,
+  sqlserver: NONE,
+  oracle: NONE,
+  ssh: NONE,
+  ssh_tunnel: NONE,
+  rdp: NONE,
+  telnet: NONE,
+  serial: NONE,
+  http_env: NONE,
+};
+
+/** 查询指定连接类型的自定义 PEM 能力。 */
+export function getSslPemCapabilities(kind: ConnectionKind): SslPemCapabilities {
+  return SSL_PEM_CAPABILITIES[kind] ?? NONE;
+}
+
+/** 不支持或部分支持时报错说明文案（支持全部能力时返回 null）。 */
+export function sslPemCapabilityNotice(kind: ConnectionKind): string | null {
+  const caps = getSslPemCapabilities(kind);
+  if (!caps.caPem && !caps.clientCertPem) {
+    return "当前引擎暂不支持自定义 CA 与客户端证书 PEM，连接将仅使用系统信任证书（不会读取下方 PEM 输入）。";
+  }
+  if (caps.caPem && !caps.clientCertPem) {
+    return "当前引擎仅支持自定义 CA 证书，不支持客户端证书/私钥（mTLS）。";
+  }
+  return null;
+}

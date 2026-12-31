@@ -1,8 +1,7 @@
 //! 原生多结果集与手动事务会话 Tauri IPC 命令。
 
 use oxihelm_types::{
-    DbMultiQueryInput, DbMultiQueryResult, DbQueryResult, DbTxActionResult, DbTxExecuteInput,
-    DbTxSessionInfo,
+    DbMultiQueryInput, DbMultiQueryResult, DbTxActionResult, DbTxExecuteInput, DbTxSessionInfo,
 };
 use tauri::State;
 
@@ -37,7 +36,7 @@ pub(crate) async fn db_begin_transaction(
 pub(crate) async fn db_execute_in_transaction(
     state: State<'_, AppState>,
     input: DbTxExecuteInput,
-) -> Result<DbQueryResult, String> {
+) -> Result<DbMultiQueryResult, String> {
     state
         .core
         .db_execute_in_transaction(input)

@@ -587,12 +587,12 @@ pub fn extract_suggested_actions(
                 let cmd = buf.join("\n").trim().to_string();
                 if !cmd.is_empty() {
                     if let Some(domain) = map_fence_lang_to_domain(lang) {
-                        let assessment = assess_command_risk(&RiskAssessInput {
+                        let assessment = assess_command_risk(&RiskAssessInput::new(
                             domain,
-                            command: cmd.clone(),
+                            cmd.clone(),
                             env,
-                            target_name: target_name.to_string(),
-                        });
+                            target_name,
+                        ));
                         actions.push(AiSuggestedAction {
                             domain,
                             command: cmd,

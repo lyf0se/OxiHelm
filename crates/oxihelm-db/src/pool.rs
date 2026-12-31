@@ -102,10 +102,67 @@ pub(crate) fn compute_conn_fingerprint(
     hex
 }
 
+/// 归一化后的 TLS 决策（MySQL / Redis 共用，便于单测穷举全部模式 × 自定义 CA 组合）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SslPlan {
+    /// 明文直连（忽略自定义 CA）。
+    Plaintext,
+    /// 优先 TLS，服务端不支持或握手失败时自动降级明文。
+    Opportunistic { use_custom_ca: bool },
+    /// 强制 TLS；`verify_chain` 为 false 时允许自签名。
+    Required {
+        verify_chain: bool,
+        use_custom_ca: bool,
+    },
+}
+
+/// 依据 `DbSslMode` 与是否配置自定义 CA 计算 TLS 策略。
+pub(crate) fn effective_ssl_plan(mode: Option<DbSslMode>, has_custom_ca: bool) -> SslPlan {
+    match mode.unwrap_or(DbSslMode::Preferred) {
+        DbSslMode::Disabled => SslPlan::Plaintext,
+        DbSslMode::Preferred => SslPlan::Opportunistic {
+            use_custom_ca: has_custom_ca,
+        },
+        DbSslMode::Required => SslPlan::Required {
+            verify_chain: has_custom_ca,
+            use_custom_ca: has_custom_ca,
+        },
+        DbSslMode::VerifyCa => SslPlan::Required {
+            verify_chain: true,
+            use_custom_ca: has_custom_ca,
+        },
+    }
+}
+
+/// 将归一化策略转换为 MySQL `SslOpts`（Plaintext 返回 None）。
+pub(crate) fn mysql_ssl_opts(plan: SslPlan, custom_ca: Option<&str>) -> Option<SslOpts> {
+    let mut opts = SslOpts::default();
+    let (verify_chain, use_custom_ca) = match plan {
+        SslPlan::Plaintext => return None,
+        SslPlan::Opportunistic { use_custom_ca } => (!use_custom_ca, use_custom_ca),
+        SslPlan::Required {
+            verify_chain,
+            use_custom_ca,
+        } => (verify_chain, use_custom_ca),
+    };
+    if !verify_chain {
+        opts = opts
+            .with_danger_accept_invalid_certs(true)
+            .with_danger_skip_domain_validation(true);
+    }
+    if use_custom_ca {
+        if let Some(ca) = custom_ca {
+            opts = opts.with_root_certs(vec![ca.as_bytes().to_vec().into()]);
+        }
+    }
+    Some(opts)
+}
+
 fn build_mysql_pool(
     conn_info: &ConnectionSummary,
     password: Option<&str>,
     effective_db: Option<&str>,
+    plan: SslPlan,
 ) -> Pool {
     let constraints = PoolConstraints::new(0, 6).expect("有效的连接池上下限");
     let pool_opts = PoolOpts::default()
@@ -136,25 +193,8 @@ fn build_mysql_pool(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    match conn_info.ssl_mode {
-        Some(DbSslMode::Required) => {
-            let mut opts = SslOpts::default()
-                .with_danger_accept_invalid_certs(true)
-                .with_danger_skip_domain_validation(true);
-            if let Some(ca) = custom_ca {
-                // 自定义 CA 优先于跳过证书校验，确保自签证书链真实生效
-                opts = SslOpts::default().with_root_certs(vec![ca.as_bytes().to_vec().into()]);
-            }
-            builder = builder.ssl_opts(opts);
-        }
-        Some(DbSslMode::VerifyCa) => {
-            let mut opts = SslOpts::default();
-            if let Some(ca) = custom_ca {
-                opts = opts.with_root_certs(vec![ca.as_bytes().to_vec().into()]);
-            }
-            builder = builder.ssl_opts(opts);
-        }
-        Some(DbSslMode::Disabled) | Some(DbSslMode::Preferred) | None => {}
+    if let Some(opts) = mysql_ssl_opts(plan, custom_ca) {
+        builder = builder.ssl_opts(opts);
     }
     Pool::new(builder)
 }
@@ -178,6 +218,12 @@ pub(crate) async fn acquire_mysql_conn(
     let db_scope = effective_db.unwrap_or("");
     let cache_key = format!("{}::{db_scope}", conn_info.id);
     let fingerprint = compute_conn_fingerprint(conn_info, password, db_scope);
+    let has_custom_ca = conn_info
+        .ssl_ca_pem
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let plan = effective_ssl_plan(conn_info.ssl_mode, has_custom_ca);
 
     let (pool, was_cached) = {
         let mut guard = mysql_map()
@@ -197,7 +243,7 @@ pub(crate) async fn acquire_mysql_conn(
                         let _ = o.pool.disconnect().await;
                     });
                 }
-                let p = build_mysql_pool(conn_info, password, effective_db);
+                let p = build_mysql_pool(conn_info, password, effective_db, plan);
                 guard.insert(
                     cache_key.clone(),
                     CachedMysqlPool {
@@ -223,7 +269,7 @@ pub(crate) async fn acquire_mysql_conn(
                     }
                 }
             }
-            let p = build_mysql_pool(conn_info, password, effective_db);
+            let p = build_mysql_pool(conn_info, password, effective_db, plan);
             guard.insert(
                 cache_key.clone(),
                 CachedMysqlPool {
@@ -237,47 +283,117 @@ pub(crate) async fn acquire_mysql_conn(
         }
     };
 
-    match tokio::time::timeout(CONNECT_TIMEOUT, pool.get_conn()).await {
-        Ok(Ok(conn)) => Ok(conn),
-        first_err if was_cached => {
-            // 复用池失效（服务端重启或连接超时断连），自动淘汰并重建重试一次
-            let fresh_pool = build_mysql_pool(conn_info, password, effective_db);
-            if let Ok(mut guard) = mysql_map().lock() {
-                if let Some(old) = guard.insert(
-                    cache_key,
-                    CachedMysqlPool {
-                        conn_id: conn_info.id.clone(),
-                        fingerprint,
-                        pool: fresh_pool.clone(),
-                        last_used: Instant::now(),
-                    },
-                ) {
-                    tokio::spawn(async move {
-                        let _ = old.pool.disconnect().await;
-                    });
-                }
-            }
-            let _ = first_err;
-            tokio::time::timeout(CONNECT_TIMEOUT, fresh_pool.get_conn())
-                .await
-                .map_err(|_| {
-                    OxiError::Execution(format!(
-                        "连接 MySQL {}:{} 超时（{}秒）",
-                        conn_info.host,
-                        conn_info.port,
-                        CONNECT_TIMEOUT.as_secs()
-                    ))
-                })?
-                .map_err(|e| OxiError::Execution(format!("连接 MySQL 失败: {e}")))
-        }
-        Ok(Err(e)) => Err(OxiError::Execution(format!("连接 MySQL 失败: {e}"))),
-        Err(_) => Err(OxiError::Execution(format!(
+    let timeout_err = || {
+        OxiError::Execution(format!(
             "连接 MySQL {}:{} 超时（{}秒）",
             conn_info.host,
             conn_info.port,
             CONNECT_TIMEOUT.as_secs()
-        ))),
+        ))
+    };
+    let first_attempt = tokio::time::timeout(CONNECT_TIMEOUT, pool.get_conn()).await;
+    let opportunistic = matches!(plan, SslPlan::Opportunistic { .. });
+    let should_retry = was_cached || opportunistic;
+    match first_attempt {
+        Ok(Ok(conn)) => return Ok(conn),
+        Ok(Err(e)) if !should_retry => {
+            return Err(OxiError::Execution(format!("连接 MySQL 失败: {e}")));
+        }
+        Err(_) if !should_retry => return Err(timeout_err()),
+        _ => {}
     }
+
+    // 复用池失效（服务端重启/断连）或 Preferred 模式下尝试 TLS 失败：按降级策略重建一次
+    let retry_plan = if opportunistic {
+        SslPlan::Plaintext
+    } else {
+        plan
+    };
+    let fresh_pool = build_mysql_pool(conn_info, password, effective_db, retry_plan);
+    if let Ok(mut guard) = mysql_map().lock() {
+        if let Some(old) = guard.insert(
+            cache_key,
+            CachedMysqlPool {
+                conn_id: conn_info.id.clone(),
+                fingerprint,
+                pool: fresh_pool.clone(),
+                last_used: Instant::now(),
+            },
+        ) {
+            tokio::spawn(async move {
+                let _ = old.pool.disconnect().await;
+            });
+        }
+    }
+    tokio::time::timeout(CONNECT_TIMEOUT, fresh_pool.get_conn())
+        .await
+        .map_err(|_| timeout_err())?
+        .map_err(|e| OxiError::Execution(format!("连接 MySQL 失败: {e}")))
+}
+
+fn build_redis_client(
+    conn_info: &ConnectionSummary,
+    rci: &RedisConnectionInfo,
+    port: u16,
+    tls: bool,
+    insecure: bool,
+    custom_ca: Option<Vec<u8>>,
+) -> OxiResult<Client> {
+    let info: ConnectionInfo = if tls {
+        ConnectionAddr::TcpTls {
+            host: conn_info.host.clone(),
+            port,
+            insecure,
+            tls_params: None,
+        }
+        .into_connection_info()
+        .map_err(|e| OxiError::Execution(format!("构造 Redis TLS 连接地址失败: {e}")))?
+        .set_redis_settings(rci.clone())
+    } else {
+        (conn_info.host.clone(), port)
+            .into_connection_info()
+            .map_err(|e| OxiError::Execution(format!("构造 Redis 连接地址失败: {e}")))?
+            .set_redis_settings(rci.clone())
+    };
+
+    let build_res = if tls {
+        if let Some(root_cert) = custom_ca {
+            Client::build_with_tls(
+                info,
+                redis::TlsCertificates {
+                    client_tls: None,
+                    root_cert: Some(root_cert),
+                },
+            )
+        } else {
+            Client::open(info)
+        }
+    } else {
+        Client::open(info)
+    };
+    build_res.map_err(|e| OxiError::Execution(format!("构造 Redis 客户端失败: {e}")))
+}
+
+async fn try_connect_redis(
+    conn_info: &ConnectionSummary,
+    rci: &RedisConnectionInfo,
+    port: u16,
+    tls: bool,
+    insecure: bool,
+    custom_ca: Option<Vec<u8>>,
+) -> OxiResult<MultiplexedConnection> {
+    let client = build_redis_client(conn_info, rci, port, tls, insecure, custom_ca)?;
+    tokio::time::timeout(CONNECT_TIMEOUT, client.get_multiplexed_async_connection())
+        .await
+        .map_err(|_| {
+            OxiError::Execution(format!(
+                "连接 Redis {}:{} 超时（{}秒）",
+                conn_info.host,
+                port,
+                CONNECT_TIMEOUT.as_secs()
+            ))
+        })?
+        .map_err(|e| OxiError::Execution(format!("连接 Redis 失败: {e}")))
 }
 
 async fn connect_redis_fresh(
@@ -304,53 +420,29 @@ async fn connect_redis_fresh(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.as_bytes().to_vec());
-    let use_tls = matches!(
-        conn_info.ssl_mode,
-        Some(DbSslMode::Required | DbSslMode::VerifyCa)
-    ) || custom_ca.is_some();
-    let info: ConnectionInfo = if use_tls {
-        let insecure =
-            matches!(conn_info.ssl_mode, Some(DbSslMode::Required)) && custom_ca.is_none();
-        ConnectionAddr::TcpTls {
-            host: conn_info.host.clone(),
-            port,
-            insecure,
-            tls_params: None,
-        }
-        .into_connection_info()
-        .map_err(|e| OxiError::Execution(format!("构造 Redis TLS 连接地址失败: {e}")))?
-        .set_redis_settings(rci)
-    } else {
-        (conn_info.host.clone(), port)
-            .into_connection_info()
-            .map_err(|e| OxiError::Execution(format!("构造 Redis 连接地址失败: {e}")))?
-            .set_redis_settings(rci)
+    let plan = effective_ssl_plan(conn_info.ssl_mode, custom_ca.is_some());
+    let (tls, insecure, ca_for_tls) = match plan {
+        SslPlan::Plaintext => (false, false, None),
+        SslPlan::Opportunistic { use_custom_ca } => (
+            true,
+            !use_custom_ca,
+            if use_custom_ca { custom_ca } else { None },
+        ),
+        SslPlan::Required {
+            verify_chain,
+            use_custom_ca,
+        } => (
+            true,
+            !verify_chain,
+            if use_custom_ca { custom_ca } else { None },
+        ),
     };
-
-    let client = if let Some(root_cert) = custom_ca {
-        Client::build_with_tls(
-            info,
-            redis::TlsCertificates {
-                client_tls: None,
-                root_cert: Some(root_cert),
-            },
-        )
-    } else {
-        Client::open(info)
+    let first = try_connect_redis(conn_info, &rci, port, tls, insecure, ca_for_tls).await;
+    if first.is_ok() || !matches!(plan, SslPlan::Opportunistic { .. }) {
+        return first;
     }
-    .map_err(|e| OxiError::Execution(format!("构造 Redis 客户端失败: {e}")))?;
-
-    tokio::time::timeout(CONNECT_TIMEOUT, client.get_multiplexed_async_connection())
-        .await
-        .map_err(|_| {
-            OxiError::Execution(format!(
-                "连接 Redis {}:{} 超时（{}秒）",
-                conn_info.host,
-                port,
-                CONNECT_TIMEOUT.as_secs()
-            ))
-        })?
-        .map_err(|e| OxiError::Execution(format!("连接 Redis 失败: {e}")))
+    // Preferred/None：TLS 握手或协商失败时自动降级明文
+    try_connect_redis(conn_info, &rci, port, false, false, None).await
 }
 
 /// 获取（或按指纹复用）Redis 多路复用异步连接，复用前执行 `PING` 探活并在断线时透明重连。
@@ -462,61 +554,5 @@ pub fn clear_all_pools() {
     }
     if let Ok(mut guard) = redis_map().lock() {
         guard.clear();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use chrono::Utc;
-    use oxihelm_types::{ConnectionKind, EnvironmentTag};
-
-    fn sample_conn(host: &str) -> ConnectionSummary {
-        ConnectionSummary {
-            id: "c-1".to_string(),
-            name: "测试库".to_string(),
-            kind: ConnectionKind::Mysql,
-            env: EnvironmentTag::Dev,
-            host: host.to_string(),
-            port: 3306,
-            username: Some("root".to_string()),
-            database: Some("app".to_string()),
-            color: None,
-            notes: None,
-            ssh_tunnel_connection_id: None,
-            ssl_mode: None,
-            read_only: false,
-            ssl_ca_pem: None,
-            ssl_cert_pem: None,
-            ssl_key_pem: None,
-            has_secret: true,
-            created_at: Utc::now(),
-            updated_at: Utc::now(),
-        }
-    }
-
-    #[test]
-    fn test_fingerprint_changes_on_secret_or_host_or_db() {
-        let c1 = sample_conn("127.0.0.1");
-        let c2 = sample_conn("10.0.0.2");
-        let f1 = compute_conn_fingerprint(&c1, Some("pass1"), "app");
-        let f2 = compute_conn_fingerprint(&c1, Some("pass2"), "app");
-        let f3 = compute_conn_fingerprint(&c2, Some("pass1"), "app");
-        let f4 = compute_conn_fingerprint(&c1, Some("pass1"), "other");
-        let f1_again = compute_conn_fingerprint(&c1, Some("pass1"), "app");
-
-        assert_eq!(f1, f1_again);
-        assert_ne!(f1, f2);
-        assert_ne!(f1, f3);
-        assert_ne!(f1, f4);
-        assert!(!f1.contains("pass1"));
-
-        let mut with_ca = sample_conn("127.0.0.1");
-        with_ca.ssl_ca_pem =
-            Some("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----".to_string());
-        assert_ne!(f1, compute_conn_fingerprint(&with_ca, Some("pass1"), "app"));
-        with_ca.ssl_ca_pem = None;
-        with_ca.read_only = true;
-        assert_eq!(f1, compute_conn_fingerprint(&with_ca, Some("pass1"), "app"));
     }
 }

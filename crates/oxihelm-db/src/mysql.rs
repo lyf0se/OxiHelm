@@ -1,7 +1,5 @@
 //! MySQL / MariaDB 异步原生驱动（基于 mysql_async + 系统 native-tls）。
-
-use std::time::Instant;
-
+use crate::pool::acquire_mysql_conn;
 use mysql_async::consts::{ColumnFlags, ColumnType};
 use mysql_async::prelude::*;
 use mysql_async::{Conn, Row, TxOpts, Value as MysqlValue};
@@ -11,8 +9,7 @@ use oxihelm_types::{
     DbTestResult, OxiError, OxiResult,
 };
 use serde_json::Value as JsonValue;
-
-use crate::pool::acquire_mysql_conn;
+use std::time::Instant;
 
 /// 单次查询最大预览行数。
 const MAX_PREVIEW_ROWS: usize = 2000;
@@ -21,7 +18,6 @@ const MAX_SCHEMA_DBS: usize = 10;
 /// JavaScript `Number.MAX_SAFE_INTEGER`（2^53 - 1），超出范围的 64 位整数保留字符串避免前端丢精度。
 const MAX_JS_SAFE_INT: i64 = 9_007_199_254_740_991;
 const MAX_JS_SAFE_UINT: u64 = 9_007_199_254_740_991;
-
 /// 从连接复用池获取 MySQL 连接（附带超时保护与断线自动重建）。
 pub(crate) async fn open_conn(
     conn_info: &ConnectionSummary,
@@ -683,7 +679,11 @@ fn safe_u64_to_json(u: u64) -> JsonValue {
 /// MySQL 文本协议（`query_iter`）会将数字、JSON 与时间列均以 `Bytes` 下发；
 /// 此处仅在列类型明确时才转换原生数字或 JSON 对象，并对超出 JS 安全范围的 64 位整数
 /// 及 `DECIMAL` 金融小数保留字符串，避免前端精度丢失。
-fn mysql_val_to_json(v: MysqlValue, col_type: ColumnType, col_flags: ColumnFlags) -> JsonValue {
+pub(crate) fn mysql_val_to_json(
+    v: MysqlValue,
+    col_type: ColumnType,
+    col_flags: ColumnFlags,
+) -> JsonValue {
     match v {
         MysqlValue::NULL => JsonValue::Null,
         MysqlValue::Bytes(bytes) => match col_type {

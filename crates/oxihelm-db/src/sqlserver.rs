@@ -21,7 +21,7 @@ use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
 use crate::diagnostics::SLOW_QUERY_THRESHOLD_SECS;
-
+pub(crate) type MssqlClient = Client<Compat<TcpStream>>;
 /// 默认建连超时时间。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 单次查询最大预览行数。
@@ -96,11 +96,11 @@ pub fn build_tds_config(
 }
 
 /// 建立单个异步 TDS 连接（支持 TLS 优先降级）。
-async fn open_client(
+pub(crate) async fn open_client(
     conn_info: &ConnectionSummary,
     password: Option<&str>,
     db_override: Option<&str>,
-) -> OxiResult<Client<Compat<TcpStream>>> {
+) -> OxiResult<MssqlClient> {
     let config = build_tds_config(conn_info, password, db_override)?;
     let addr = config.get_addr();
     let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(&addr))
@@ -144,7 +144,7 @@ fn escape_mssql_str(raw: &str) -> String {
 }
 
 /// 将 `tiberius` 单列值无损转换为前端可安全渲染的 `serde_json::Value`。
-fn tds_column_to_json(data: &ColumnData<'_>) -> JsonValue {
+pub(crate) fn tds_column_to_json(data: &ColumnData<'_>) -> JsonValue {
     match data {
         ColumnData::U8(Some(v)) => JsonValue::from(*v),
         ColumnData::I16(Some(v)) => JsonValue::from(*v),
@@ -256,7 +256,7 @@ fn tds_column_to_json(data: &ColumnData<'_>) -> JsonValue {
     }
 }
 
-fn row_to_json_vec(row: Row) -> Vec<JsonValue> {
+pub(crate) fn row_to_json_vec(row: Row) -> Vec<JsonValue> {
     row.into_iter()
         .map(|col| tds_column_to_json(&col))
         .collect()

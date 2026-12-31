@@ -13,6 +13,22 @@ use serde_json::{Map as JsonMap, Number as JsonNumber, Value as JsonValue};
 pub const MAX_EXCEL_IMPORT_ROWS: usize = 200_000;
 /// 单次导出最多导出的数据行数。
 pub const MAX_EXCEL_EXPORT_ROWS: usize = 1_048_000;
+/// 超过 JS / Excel 双精度安全整数范围（2^53 - 1）的整数必须以文本单元格写入，避免精度损毁。
+const MAX_SAFE_SPREADSHEET_INT: u64 = 9_007_199_254_740_991;
+
+/// 依据电子表格扩展名判定真实文件格式（避免 `.xls` / `.ods` 被误标为 `Xlsx`）。
+fn spreadsheet_format_for_path(path: &Path) -> DbDataFileFormat {
+    match path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("xls") => DbDataFileFormat::Xls,
+        Some("ods") => DbDataFileFormat::Ods,
+        _ => DbDataFileFormat::Xlsx,
+    }
+}
 
 pub fn is_excel_path(path: &Path) -> bool {
     path.extension()
@@ -215,11 +231,11 @@ pub fn preview_excel(
         .collect();
     Ok(DbDataPreviewResult {
         file_path: path.to_string_lossy().to_string(),
-        format: DbDataFileFormat::Xlsx,
+        format: spreadsheet_format_for_path(path),
         delimiter: String::new(),
         has_header,
         file_size_bytes,
-        encoding: "binary-xlsx".to_string(),
+        encoding: "binary-spreadsheet".to_string(),
         columns,
         rows,
         estimated_total_rows: estimated,
@@ -272,7 +288,20 @@ pub fn write_query_result_xlsx(
             let res = match cell {
                 JsonValue::Null => Ok(()),
                 JsonValue::Number(n) => {
-                    if let Some(f) = n.as_f64() {
+                    // 2^53 以上整数转字符串写入，严禁经 as_f64 丢精度
+                    if let Some(i) = n.as_i64() {
+                        if i.unsigned_abs() > MAX_SAFE_SPREADSHEET_INT {
+                            ws.write_string(r, c, i.to_string()).map(|_| ())
+                        } else {
+                            ws.write_number(r, c, i as f64).map(|_| ())
+                        }
+                    } else if let Some(u) = n.as_u64() {
+                        if u > MAX_SAFE_SPREADSHEET_INT {
+                            ws.write_string(r, c, u.to_string()).map(|_| ())
+                        } else {
+                            ws.write_number(r, c, u as f64).map(|_| ())
+                        }
+                    } else if let Some(f) = n.as_f64() {
                         ws.write_number(r, c, f).map(|_| ())
                     } else {
                         ws.write_string(r, c, format!("{n}")).map(|_| ())
@@ -286,7 +315,11 @@ pub fn write_query_result_xlsx(
         }
     }
     let mut target: PathBuf = path.to_path_buf();
-    if target.extension().and_then(|s| s.to_str()) != Some("xlsx") {
+    let has_xlsx_ext = target
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("xlsx"));
+    if !has_xlsx_ext {
         target.set_extension("xlsx");
     }
     wb.save(&target).map_err(|e| {
@@ -341,5 +374,51 @@ mod tests {
         assert_eq!(records[1].get("name"), Some(&serde_json::json!("Bob")));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_big_integer_and_uppercase_extension_preserved() {
+        let dir = std::env::temp_dir().join(format!("oxihelm_xlsx_bigint_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("bigint.XLSX");
+        let cols = vec!["id".to_string(), "label".to_string()];
+        let rows = vec![
+            vec![
+                serde_json::json!(9007199254740993_i64),
+                serde_json::json!("big"),
+            ],
+            vec![serde_json::json!(42_i64), serde_json::json!("small")],
+        ];
+        write_query_result_xlsx(&cols, &rows, &file, "Big").unwrap();
+        // 大写扩展名不应再追加一层 .xlsx
+        assert!(file.is_file());
+        assert!(!dir.join("bigint.XLSX.xlsx").exists());
+
+        let size = std::fs::metadata(&file).unwrap().len();
+        let preview = preview_excel(&file, size, 10, true).unwrap();
+        assert_eq!(preview.format, DbDataFileFormat::Xlsx);
+        assert_eq!(
+            preview.rows[0][0],
+            serde_json::json!("9007199254740993"),
+            "大整数必须以文本单元格精确保真"
+        );
+        assert_eq!(preview.rows[1][0], serde_json::json!(42.0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_preview_format_distinguishes_xls_and_ods() {
+        assert_eq!(
+            spreadsheet_format_for_path(Path::new("legacy.xls")),
+            DbDataFileFormat::Xls
+        );
+        assert_eq!(
+            spreadsheet_format_for_path(Path::new("sheet.ODS")),
+            DbDataFileFormat::Ods
+        );
+        assert_eq!(
+            spreadsheet_format_for_path(Path::new("book.xlsx")),
+            DbDataFileFormat::Xlsx
+        );
     }
 }

@@ -81,12 +81,7 @@ fn enforce_mcp_policy(
     target_name: &str,
     allow_write: bool,
 ) -> Result<(), Value> {
-    let assessment = core.assess_risk(RiskAssessInput {
-        domain,
-        command: command.to_string(),
-        env,
-        target_name: target_name.to_string(),
-    });
+    let assessment = core.assess_risk(RiskAssessInput::new(domain, command, env, target_name));
     if assessment.level == RiskLevel::L0ReadOnly {
         return Ok(());
     }
@@ -393,12 +388,8 @@ pub async fn call_tool(core: &OxiHelmCore, name: &str, args: &Value, allow_write
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            let assessment = core.assess_risk(RiskAssessInput {
-                domain,
-                command: command.to_string(),
-                env,
-                target_name,
-            });
+            let assessment =
+                core.assess_risk(RiskAssessInput::new(domain, command, env, target_name));
             ok_text(&serde_json::to_value(assessment).unwrap_or(Value::Null))
         }
         "oxihelm_list_connections" => match core.list_connections() {

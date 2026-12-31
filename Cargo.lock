@@ -4223,6 +4223,7 @@ dependencies = [
  "oxihelm-types",
  "parquet",
  "postgres-native-tls",
+ "rcgen",
  "redis",
  "reqwest",
  "rusqlite",

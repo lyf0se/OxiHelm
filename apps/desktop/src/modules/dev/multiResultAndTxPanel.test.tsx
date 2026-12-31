@@ -1,0 +1,148 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { MultiResultAndTxPanel } from "./MultiResultAndTxPanel";
+import { oxiBridge } from "../../lib/bridge";
+
+vi.mock("../../lib/bridge", () => ({
+  oxiBridge: {
+    assessCommandRisk: vi.fn(),
+    dbExecuteMultiResult: vi.fn(),
+    dbBeginTransaction: vi.fn(),
+    dbExecuteInTransaction: vi.fn(),
+    dbCommitTransaction: vi.fn(),
+    dbRollbackTransaction: vi.fn(),
+  },
+}));
+
+const l2Assessment = {
+  level: "l2_destructive" as const,
+  summary: "高危破坏性操作（红线拦截）",
+  reasons: ["高危警告：DELETE 语句缺少 WHERE 条件，可能清空整张表数据！"],
+  requiresConfirmation: true,
+  requiredConfirmPhrase: "prod_orders",
+  detectedActions: ["DELETE"],
+};
+
+const l0Assessment = {
+  level: "l0_read_only" as const,
+  summary: "只读安全操作",
+  reasons: ["已通过本地静态解析，未检测到数据变更或破坏性指令"],
+  requiresConfirmation: false,
+  requiredConfirmPhrase: null,
+  detectedActions: ["SELECT"],
+};
+
+describe("P0-3 MultiResultAndTxPanel 风控上下文透传与多结果集", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("透传真实 env/targetName/dialect 并复用 RiskConfirmModal 完成 L2 口令确认", async () => {
+    vi.mocked(oxiBridge.assessCommandRisk).mockResolvedValue(l2Assessment);
+    vi.mocked(oxiBridge.dbExecuteMultiResult).mockResolvedValue({
+      results: [{ columns: ["id"], rows: [[1]], affectedRows: 0 }],
+      elapsedMs: 3,
+      message: "原生执行完成",
+    });
+
+    render(
+      <MultiResultAndTxPanel
+        connectionId="conn-prod"
+        database="orders"
+        defaultSql="DELETE FROM orders"
+        connectionEnv="prod"
+        connectionName="prod_orders"
+        connectionKind="postgres"
+      />,
+    );
+
+    fireEvent.click(screen.getByText("原生多结果集 / 手动事务"));
+    fireEvent.click(screen.getByRole("button", { name: "原生多结果执行" }));
+
+    await waitFor(() => {
+      expect(oxiBridge.assessCommandRisk).toHaveBeenCalledWith({
+        domain: "sql",
+        command: "DELETE FROM orders",
+        env: "prod",
+        targetName: "prod_orders",
+        dialect: "postgres",
+      });
+    });
+
+    // 复用统一 RiskConfirmModal（而非自造简易弹窗）
+    expect(await screen.findByText("AI 执行前本地安全复核")).toBeInTheDocument();
+    expect(screen.getAllByText("prod_orders").length).toBeGreaterThan(0);
+    expect(screen.getByText("PROD")).toBeInTheDocument();
+    expect(screen.queryByText("执行 SQL 风控确认")).not.toBeInTheDocument();
+
+    const confirmBtn = screen.getByRole("button", { name: "确认解锁并执行高危操作" });
+    expect(confirmBtn).toBeDisabled();
+    fireEvent.change(screen.getByPlaceholderText("请输入 prod_orders"), {
+      target: { value: "prod_orders" },
+    });
+    expect(confirmBtn).toBeEnabled();
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(oxiBridge.dbExecuteMultiResult).toHaveBeenCalledWith({
+        connectionId: "conn-prod",
+        database: "orders",
+        sql: "DELETE FROM orders",
+        confirmed: true,
+        confirmPhrase: "prod_orders",
+      });
+    });
+  });
+
+  it("事务内执行返回全部结果集且不再硬截断 50 行", async () => {
+    vi.mocked(oxiBridge.assessCommandRisk).mockResolvedValue(l0Assessment);
+    vi.mocked(oxiBridge.dbBeginTransaction).mockResolvedValue({
+      txId: "tx_1",
+      connectionId: "conn-dev",
+      database: null,
+    });
+    const manyRows = Array.from({ length: 60 }, (_, i) => [`row-${i}`]);
+    vi.mocked(oxiBridge.dbExecuteInTransaction).mockResolvedValue({
+      results: [
+        { columns: ["name"], rows: manyRows, affectedRows: 0 },
+        { columns: ["total"], rows: [[2]], affectedRows: 0 },
+      ],
+      elapsedMs: 5,
+      message: "事务内执行完成（未提交，共 2 个结果集，5 ms）",
+    });
+
+    render(
+      <MultiResultAndTxPanel
+        connectionId="conn-dev"
+        defaultSql="SELECT name FROM users; SELECT 2 AS total;"
+        connectionEnv="dev"
+        connectionName="dev_pg"
+        connectionKind="postgres"
+      />,
+    );
+
+    fireEvent.click(screen.getByText("原生多结果集 / 手动事务"));
+    fireEvent.click(screen.getByRole("button", { name: "开启事务 BEGIN" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "在事务中执行" })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "在事务中执行" }));
+
+    await waitFor(() => {
+      expect(oxiBridge.dbExecuteInTransaction).toHaveBeenCalledWith({
+        txId: "tx_1",
+        sql: "SELECT name FROM users; SELECT 2 AS total;",
+        confirmed: false,
+        confirmPhrase: null,
+      });
+    });
+
+    expect(await screen.findByRole("button", { name: /结果 1/ })).toBeInTheDocument();
+    const tab2 = screen.getByRole("button", { name: /结果 2/ });
+    expect(screen.getByText("row-59")).toBeInTheDocument();
+    fireEvent.click(tab2);
+    const table = screen.getByRole("table");
+    expect(within(table).getByText("2")).toBeInTheDocument();
+  });
+});

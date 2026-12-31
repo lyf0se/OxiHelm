@@ -123,7 +123,6 @@ pub struct DbForeignKeyMeta {
     /// 删除级联规则（如 `CASCADE`、`RESTRICT`、`SET NULL`）。
     pub on_delete: Option<String>,
 }
-
 /// 数据库表结构与建表 DDL 详情。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -143,7 +142,6 @@ pub struct DbTableStructure {
     /// 建表或建视图 DDL 文本（可选）。
     pub ddl: Option<String>,
 }
-
 /// 全库表/视图列目录批量结果（供 SQL 编辑器补全 Schema 懒加载）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -303,6 +301,8 @@ pub enum DbDataFileFormat {
     Json,
     Ndjson,
     Xlsx,
+    Xls,
+    Ods,
 }
 
 /// 批量导入主键或唯一键冲突时的处理策略。

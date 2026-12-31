@@ -69,6 +69,130 @@ const CA_PEM = "-----BEGIN CERTIFICATE-----\nCA-ROOT-DATA\n-----END CERTIFICATE-
 const CERT_PEM = "-----BEGIN CERTIFICATE-----\nCLIENT-CERT-DATA\n-----END CERTIFICATE-----";
 const KEY_PEM = "DUMMY-PKCS8-KEY-FOR-TEST";
 
+describe("P0-6 SSL PEM 驱动能力清单：不支持引擎不展示静默忽略字段", () => {
+  it("MongoDB 隐藏全部 PEM 输入框并明确注明不支持，保存载荷不提交 PEM", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    render(
+      <ConnectionModal
+        initial={{
+          id: "mongo-1",
+          name: "文档库",
+          kind: "mongodb",
+          env: "dev",
+          host: "127.0.0.1",
+          port: 27017,
+          username: null,
+          database: "app",
+          color: "#13AA52",
+          notes: null,
+          hasSecret: true,
+          sslMode: "verify_ca",
+          sslCaPem: CA_PEM,
+          sslCertPem: CERT_PEM,
+          sslKeyPem: KEY_PEM,
+          createdAt: "2026-12-30T00:00:00Z",
+          updatedAt: "2026-12-30T00:00:00Z",
+        }}
+        onClose={vi.fn()}
+        onSave={onSave}
+      />,
+    );
+
+    expect(screen.queryByLabelText("CA 证书")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("客户端证书")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("客户端私钥")).not.toBeInTheDocument();
+    expect(screen.getByRole("note")).toHaveTextContent("当前引擎暂不支持自定义 CA 与客户端证书 PEM");
+
+    fireEvent.click(screen.getByRole("button", { name: "加密保存连接" }));
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "mongo-1",
+          sslCaPem: null,
+          sslCertPem: null,
+          sslKeyPem: null,
+        }),
+      );
+    });
+  });
+
+  it("MySQL 仅展示自定义 CA 输入框，客户端证书/私钥隐藏且有注记", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    render(
+      <ConnectionModal
+        initial={{
+          id: "mysql-ca",
+          name: "MySQL 自签库",
+          kind: "mysql",
+          env: "dev",
+          host: "127.0.0.1",
+          port: 3306,
+          username: "root",
+          database: "app",
+          color: "#00618A",
+          notes: null,
+          hasSecret: true,
+          sslMode: "verify_ca",
+          sslCaPem: CA_PEM,
+          sslCertPem: CERT_PEM,
+          sslKeyPem: KEY_PEM,
+          createdAt: "2026-12-30T00:00:00Z",
+          updatedAt: "2026-12-30T00:00:00Z",
+        }}
+        onClose={vi.fn()}
+        onSave={onSave}
+      />,
+    );
+
+    expect(screen.getByLabelText("CA 证书")).toHaveValue(CA_PEM);
+    expect(screen.queryByLabelText("客户端证书")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("客户端私钥")).not.toBeInTheDocument();
+    expect(screen.getByRole("note")).toHaveTextContent("当前引擎仅支持自定义 CA 证书");
+
+    fireEvent.click(screen.getByRole("button", { name: "加密保存连接" }));
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: "mysql-ca",
+          sslCaPem: CA_PEM,
+          sslCertPem: null,
+          sslKeyPem: null,
+        }),
+      );
+    });
+  });
+
+  it("ClickHouse 补齐接线后展示 CA + 客户端证书/私钥全部字段", () => {
+    render(
+      <ConnectionModal
+        initial={{
+          id: "ch-1",
+          name: "分析库",
+          kind: "clickhouse",
+          env: "dev",
+          host: "127.0.0.1",
+          port: 8443,
+          username: "default",
+          database: "default",
+          color: "#D97706",
+          notes: null,
+          hasSecret: true,
+          sslMode: "verify_ca",
+          createdAt: "2026-12-30T00:00:00Z",
+          updatedAt: "2026-12-30T00:00:00Z",
+        }}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByLabelText("CA 证书")).toBeInTheDocument();
+    expect(screen.getByLabelText("客户端证书")).toBeInTheDocument();
+    expect(screen.getByLabelText("客户端私钥")).toBeInTheDocument();
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
+  });
+});
+
 describe("P0-5 / P0-6 只读连接与自定义 SSL PEM 配置", () => {
   it("编辑连接时回填只读开关与 3 个 PEM 字段，并随保存提交且不打印 PEM 日志", async () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});

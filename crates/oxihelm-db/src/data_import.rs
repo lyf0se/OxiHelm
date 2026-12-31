@@ -58,14 +58,6 @@ pub fn preview_data_file(input: &DbDataPreviewInput) -> OxiResult<DbDataPreviewR
     let format = input
         .format
         .unwrap_or_else(|| detect_format(path, &sample_head));
-    if format == DbDataFileFormat::Xlsx {
-        return crate::excel_io::preview_excel(
-            path,
-            file_size_bytes,
-            max_rows,
-            input.has_header.unwrap_or(true),
-        );
-    }
     match format {
         DbDataFileFormat::Csv => {
             let delimiter_char = resolve_delimiter(input.delimiter.as_deref(), &sample_head);
@@ -83,12 +75,14 @@ pub fn preview_data_file(input: &DbDataPreviewInput) -> OxiResult<DbDataPreviewR
             preview_json_array_file(path, file_size_bytes, encoding, max_rows)
         }
         DbDataFileFormat::Ndjson => preview_ndjson_file(path, file_size_bytes, encoding, max_rows),
-        DbDataFileFormat::Xlsx => crate::excel_io::preview_excel(
-            path,
-            file_size_bytes,
-            max_rows,
-            input.has_header.unwrap_or(true),
-        ),
+        DbDataFileFormat::Xlsx | DbDataFileFormat::Xls | DbDataFileFormat::Ods => {
+            crate::excel_io::preview_excel(
+                path,
+                file_size_bytes,
+                max_rows,
+                input.has_header.unwrap_or(true),
+            )
+        }
     }
 }
 
@@ -659,7 +653,9 @@ fn read_head_bytes(path: &Path, limit: usize) -> OxiResult<(String, Vec<u8>)> {
 fn detect_format(path: &Path, sample_head: &[u8]) -> DbDataFileFormat {
     if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
         match ext.to_ascii_lowercase().as_str() {
-            "xlsx" | "xlsm" | "xls" | "xlsb" | "ods" => return DbDataFileFormat::Xlsx,
+            "xlsx" | "xlsm" | "xlsb" => return DbDataFileFormat::Xlsx,
+            "xls" => return DbDataFileFormat::Xls,
+            "ods" => return DbDataFileFormat::Ods,
             "csv" | "tsv" => return DbDataFileFormat::Csv,
             "jsonl" | "ndjson" => return DbDataFileFormat::Ndjson,
             "json" => {
@@ -1071,7 +1067,7 @@ impl DataRecordReader {
         has_header: bool,
     ) -> OxiResult<Self> {
         match format {
-            DbDataFileFormat::Xlsx => {
+            DbDataFileFormat::Xlsx | DbDataFileFormat::Xls | DbDataFileFormat::Ods => {
                 let items = crate::excel_io::load_excel_records(path, has_header)?;
                 let total_items = items.len();
                 let file_size = fs::metadata(path).map(|m| m.len()).unwrap_or(1);

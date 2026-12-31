@@ -1,0 +1,387 @@
+//! SQL 转储导出引擎：驱动层原始字节 / HEX 字面量、按方言分派分页、MySQL/PG 一致性只读快照。
+//!
+//! 与旧实现的关键差异：
+//! - 不再从展示占位符 `<BINARY/BLOB N bytes>` 反序列化，而是直接从驱动行内取出 `Vec<u8>`
+//!   并渲染为目标方言的十六进制字面量（`X'..'` / `'\\x..'::bytea` / `0x..` / `unhex('..')` / `HEXTORAW('..')`）；
+//! - 分页 SQL 按数据库方言分派（MSSQL `OFFSET … FETCH` / Oracle `OFFSET … FETCH` / 其余 `LIMIT/OFFSET`）；
+//! - MySQL / PostgreSQL 导出期间开启只读一致性快照事务，避免分页读到不一致数据。
+
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
+
+use chrono::Utc;
+use oxihelm_types::{
+    ConnectionKind, ConnectionSummary, DbDumpSqlInput, DbDumpSqlResult, DbSqlIoProgress, OxiError,
+    OxiResult,
+};
+
+use crate::sql_dump_conn::DumpConn;
+use crate::{fetch_table_structure, list_database_tables};
+
+/// 转储分页查询每页行数。
+const DUMP_PAGE_SIZE: usize = 500;
+/// 合并单条多行 `INSERT` 的批次行数上限。
+const INSERT_BATCH_ROWS: usize = 200;
+
+/// 转储单元格：驱动层原始值（二进制保留原始字节，禁止依赖展示占位符）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DumpCell {
+    Null,
+    Bool(bool),
+    Int(String),
+    Float(String),
+    Text(String),
+    Bytes(Vec<u8>),
+}
+
+/// 依据数据库方言转义标识符。
+pub fn quote_ident(kind: ConnectionKind, ident: &str) -> String {
+    match kind {
+        ConnectionKind::Mysql | ConnectionKind::Mariadb | ConnectionKind::Clickhouse => {
+            format!("`{}`", ident.replace('`', "``"))
+        }
+        ConnectionKind::Sqlserver => format!("[{}]", ident.replace(']', "]]")),
+        _ => format!("\"{}\"", ident.replace('"', "\"\"")),
+    }
+}
+
+/// 依据数据库方言构造带库/schema 限定的表名。
+pub fn quote_table(kind: ConnectionKind, database: Option<&str>, table: &str) -> String {
+    match kind {
+        ConnectionKind::Mysql | ConnectionKind::Mariadb => {
+            if let Some(db) = database.map(str::trim).filter(|s| !s.is_empty()) {
+                format!("{}.{}", quote_ident(kind, db), quote_ident(kind, table))
+            } else {
+                quote_ident(kind, table)
+            }
+        }
+        ConnectionKind::Postgres | ConnectionKind::Sqlserver | ConnectionKind::Oracle => table
+            .split('.')
+            .map(|seg| quote_ident(kind, seg.trim()))
+            .collect::<Vec<_>>()
+            .join("."),
+        _ => quote_ident(kind, table),
+    }
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 将原始二进制字节渲染为目标方言可回读的十六进制字面量。
+pub fn format_bytes_literal(kind: ConnectionKind, bytes: &[u8]) -> String {
+    let hex = hex_encode(bytes);
+    match kind {
+        ConnectionKind::Mysql | ConnectionKind::Mariadb | ConnectionKind::Sqlite => {
+            format!("X'{hex}'")
+        }
+        ConnectionKind::Postgres => format!("'\\x{hex}'::bytea"),
+        ConnectionKind::Sqlserver => format!("0x{hex}"),
+        ConnectionKind::Clickhouse => format!("unhex('{hex}')"),
+        ConnectionKind::Oracle => format!("HEXTORAW('{hex}')"),
+        _ => format!("X'{hex}'"),
+    }
+}
+
+/// 将转储单元格渲染为 SQL 字面量（保留 NULL / 布尔 / 数值 / 文本 / 二进制原始语义）。
+pub fn format_dump_value(kind: ConnectionKind, cell: &DumpCell) -> String {
+    match cell {
+        DumpCell::Null => "NULL".to_string(),
+        DumpCell::Bool(b) => match kind {
+            // SQL Server / Oracle 没有布尔字面量，统一写 1/0
+            ConnectionKind::Sqlserver | ConnectionKind::Oracle => {
+                if *b { "1" } else { "0" }.to_string()
+            }
+            _ => if *b { "TRUE" } else { "FALSE" }.to_string(),
+        },
+        DumpCell::Int(raw) | DumpCell::Float(raw) => raw.to_string(),
+        DumpCell::Bytes(bytes) => format_bytes_literal(kind, bytes),
+        DumpCell::Text(text) => format_text_literal(kind, text),
+    }
+}
+
+fn format_text_literal(kind: ConnectionKind, text: &str) -> String {
+    match kind {
+        ConnectionKind::Mysql | ConnectionKind::Mariadb => {
+            let escaped = text
+                .replace('\\', "\\\\")
+                .replace('\0', "\\0")
+                .replace('\r', "\\r")
+                .replace('\n', "\\n")
+                .replace('\'', "''");
+            format!("'{escaped}'")
+        }
+        ConnectionKind::Clickhouse => {
+            let escaped = text.replace('\\', "\\\\").replace('\'', "''");
+            format!("'{escaped}'")
+        }
+        ConnectionKind::Sqlserver => format!("N'{}'", text.replace('\'', "''")),
+        _ => format!("'{}'", text.replace('\'', "''")),
+    }
+}
+
+/// 按方言分派分页查询 SQL（MSSQL / Oracle 使用 `OFFSET … FETCH`，其余 `LIMIT/OFFSET`）。
+pub fn build_page_select(
+    kind: ConnectionKind,
+    quoted_table: &str,
+    offset: usize,
+    page_size: usize,
+) -> String {
+    match kind {
+        ConnectionKind::Sqlserver => format!(
+            "SELECT * FROM {quoted_table} ORDER BY (SELECT NULL) OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY"
+        ),
+        ConnectionKind::Oracle => format!(
+            "SELECT * FROM {quoted_table} OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY"
+        ),
+        _ => format!("SELECT * FROM {quoted_table} LIMIT {page_size} OFFSET {offset}"),
+    }
+}
+
+/// 导出快照事务开启语句（MySQL / PostgreSQL 启用只读一致性快照，其余返回 None）。
+pub fn snapshot_begin_sql(kind: ConnectionKind) -> Option<&'static str> {
+    match kind {
+        ConnectionKind::Mysql | ConnectionKind::Mariadb => {
+            Some("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
+        }
+        ConnectionKind::Postgres => {
+            Some("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        }
+        _ => None,
+    }
+}
+
+/// 导出快照结束语句。
+pub fn snapshot_end_sql(kind: ConnectionKind) -> &'static str {
+    match kind {
+        ConnectionKind::Mysql | ConnectionKind::Mariadb | ConnectionKind::Postgres => "COMMIT",
+        _ => "ROLLBACK",
+    }
+}
+
+/// 原子流式转储单表或整库为 `.sql` 文件（先写 `.part`，成功后再原子重命名）。
+pub async fn dump_sql_file<F>(
+    conn_info: &ConnectionSummary,
+    secret: Option<&str>,
+    input: &DbDumpSqlInput,
+    task_id: &str,
+    cancel_flag: Arc<AtomicBool>,
+    mut on_progress: F,
+) -> OxiResult<DbDumpSqlResult>
+where
+    F: FnMut(DbSqlIoProgress),
+{
+    let out_str = input.output_path.trim();
+    if out_str.is_empty() {
+        return Err(OxiError::Validation("导出目标文件路径不能为空".to_string()));
+    }
+    if !input.include_schema && !input.include_data {
+        return Err(OxiError::Validation(
+            "至少需要勾选「导出表结构」或「导出表数据」之一".to_string(),
+        ));
+    }
+
+    let start = Instant::now();
+    let db_opt = input
+        .database
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            conn_info
+                .database
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
+
+    let target_tables: Vec<String> = if !input.tables.is_empty() {
+        input.tables.clone()
+    } else {
+        let db_name = db_opt.unwrap_or("main");
+        list_database_tables(conn_info, secret, db_name)
+            .await?
+            .into_iter()
+            .filter(|t| t.table_type.eq_ignore_ascii_case("TABLE"))
+            .map(|t| t.name)
+            .collect()
+    };
+
+    if target_tables.is_empty() {
+        return Err(OxiError::Validation(
+            "当前数据库下没有可导出的数据表".to_string(),
+        ));
+    }
+
+    let target_path = PathBuf::from(out_str);
+    if let Some(parent) = target_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| OxiError::Execution(format!("创建导出目录失败: {e}")))?;
+        }
+    }
+    let part_path = PathBuf::from(format!("{}.part", target_path.display()));
+    let file = File::create(&part_path)
+        .map_err(|e| OxiError::Execution(format!("创建临时导出文件失败: {e}")))?;
+    let mut writer = BufWriter::with_capacity(256 * 1024, file);
+
+    let write_res: OxiResult<(usize, u64)> = async {
+        writeln!(
+            writer,
+            "-- OxiHelm SQL Dump\n-- Connection: {} ({:?})\n-- Database: {}\n-- Generated at: {}",
+            conn_info.name,
+            conn_info.kind,
+            db_opt.unwrap_or("main"),
+            Utc::now().to_rfc3339()
+        )
+        .map_err(|e| OxiError::Execution(format!("写入导出文件头失败: {e}")))?;
+        if let Some(snapshot_sql) = snapshot_begin_sql(conn_info.kind) {
+            writeln!(writer, "-- Snapshot: {snapshot_sql}")
+                .map_err(|e| OxiError::Execution(format!("写入快照注释失败: {e}")))?;
+        }
+        writeln!(writer).map_err(|e| OxiError::Execution(format!("写入换行失败: {e}")))?;
+
+        let total_tables = target_tables.len() as u64;
+        let mut total_rows = 0u64;
+
+        // 仅当需要导出数据时开启单连接（MySQL/PG 同时开启只读一致性快照事务）
+        let mut dump_conn = if input.include_data {
+            Some(DumpConn::open(conn_info, secret, db_opt).await?)
+        } else {
+            None
+        };
+
+        for (idx, tbl) in target_tables.iter().enumerate() {
+            if cancel_flag.load(Ordering::SeqCst) {
+                return Err(OxiError::Execution("用户已取消 SQL 导出任务".to_string()));
+            }
+            on_progress(DbSqlIoProgress {
+                task_id: task_id.to_string(),
+                phase: "dump".to_string(),
+                current: idx as u64,
+                total: total_tables,
+                current_item: tbl.clone(),
+                message: format!("正在导出表 {tbl}（{}/{}）...", idx + 1, total_tables),
+            });
+
+            let q_tbl = quote_table(conn_info.kind, db_opt, tbl);
+            writeln!(
+                writer,
+                "-- ----------------------------\n-- Table: {tbl}\n-- ----------------------------"
+            )
+            .map_err(|e| OxiError::Execution(format!("写入注释失败: {e}")))?;
+
+            if input.drop_if_exists {
+                writeln!(writer, "DROP TABLE IF EXISTS {q_tbl};")
+                    .map_err(|e| OxiError::Execution(format!("写入 DROP 语句失败: {e}")))?;
+            }
+
+            if input.include_schema {
+                let st = fetch_table_structure(conn_info, secret, db_opt, tbl).await?;
+                if let Some(ddl) = st.ddl.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    if ddl.ends_with(';') {
+                        writeln!(writer, "{ddl}\n")
+                    } else {
+                        writeln!(writer, "{ddl};\n")
+                    }
+                    .map_err(|e| OxiError::Execution(format!("写入 DDL 失败: {e}")))?;
+                }
+            }
+
+            if let Some(conn) = dump_conn.as_mut() {
+                let mut offset = 0usize;
+                loop {
+                    if cancel_flag.load(Ordering::SeqCst) {
+                        return Err(OxiError::Execution("用户已取消 SQL 导出任务".to_string()));
+                    }
+                    let page_sql =
+                        build_page_select(conn_info.kind, &q_tbl, offset, DUMP_PAGE_SIZE);
+                    let page = conn.fetch_page(&page_sql).await?;
+                    if page.rows.is_empty() || page.columns.is_empty() {
+                        break;
+                    }
+                    let cols_sql = page
+                        .columns
+                        .iter()
+                        .map(|c| quote_ident(conn_info.kind, c))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+
+                    for chunk in page.rows.chunks(INSERT_BATCH_ROWS) {
+                        writeln!(writer, "INSERT INTO {q_tbl} ({cols_sql}) VALUES")
+                            .map_err(|e| OxiError::Execution(format!("写入 INSERT 失败: {e}")))?;
+                        for (r_i, row) in chunk.iter().enumerate() {
+                            let vals = row
+                                .iter()
+                                .map(|v| format_dump_value(conn_info.kind, v))
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            if r_i + 1 == chunk.len() {
+                                writeln!(writer, "  ({vals});")
+                            } else {
+                                writeln!(writer, "  ({vals}),")
+                            }
+                            .map_err(|e| OxiError::Execution(format!("写入行数据失败: {e}")))?;
+                        }
+                        total_rows += chunk.len() as u64;
+                    }
+
+                    if page.rows.len() < DUMP_PAGE_SIZE {
+                        break;
+                    }
+                    offset += page.rows.len();
+                }
+                writeln!(writer).map_err(|e| OxiError::Execution(format!("写入换行失败: {e}")))?;
+            }
+        }
+
+        if let Some(conn) = dump_conn {
+            conn.finish().await;
+        }
+
+        writer
+            .flush()
+            .map_err(|e| OxiError::Execution(format!("刷新导出文件缓冲失败: {e}")))?;
+        Ok((target_tables.len(), total_rows))
+    }
+    .await;
+
+    drop(writer);
+    match write_res {
+        Ok((tables_exported, rows_exported)) => {
+            if target_path.exists() {
+                let _ = fs::remove_file(&target_path);
+            }
+            fs::rename(&part_path, &target_path)
+                .map_err(|e| OxiError::Execution(format!("原子落盘导出文件失败: {e}")))?;
+            let bytes_written = fs::metadata(&target_path).map(|m| m.len()).unwrap_or(0);
+            let elapsed_ms = start.elapsed().as_millis() as u64;
+            on_progress(DbSqlIoProgress {
+                task_id: task_id.to_string(),
+                phase: "dump".to_string(),
+                current: tables_exported as u64,
+                total: tables_exported as u64,
+                current_item: String::new(),
+                message: format!("导出完成：共 {tables_exported} 张表，{rows_exported} 行"),
+            });
+            Ok(DbDumpSqlResult {
+                output_path: target_path.to_string_lossy().to_string(),
+                tables_exported,
+                rows_exported,
+                bytes_written,
+                elapsed_ms,
+                message: format!(
+                    "SQL 导出成功：共 {tables_exported} 张表、{rows_exported} 行（{elapsed_ms} ms）"
+                ),
+            })
+        }
+        Err(err) => {
+            let _ = fs::remove_file(&part_path);
+            Err(err)
+        }
+    }
+}
