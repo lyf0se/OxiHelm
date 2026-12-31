@@ -55,71 +55,87 @@ fn collector_marks_truncated_after_preview_limit() {
 }
 
 #[test]
-fn row_statement_kinds_distinguishes_select_output_dml_and_column_named_output() {
-    let cases: &[(&str, &[RowStmtKind])] = &[
-            ("SELECT 1", &[RowStmtKind::RowQuery]),
-            (
-                "WITH c AS (SELECT 1 AS a) SELECT * FROM c",
-                &[RowStmtKind::RowQuery],
-            ),
-            ("WITH c AS (SELECT 1 AS a) INSERT INTO t SELECT a FROM c", &[]),
-            (
-                "WITH c AS (SELECT 1 AS a) INSERT INTO t SELECT a FROM c\nSELECT * FROM t",
-                &[RowStmtKind::RowQuery],
-            ),
-            ("INSERT INTO t VALUES (1)", &[]),
-            ("INSERT INTO t (output) VALUES (1)", &[]),
-            (
-                "INSERT INTO t VALUES (1)\nSELECT * FROM t",
-                &[RowStmtKind::RowQuery],
-            ),
-            (
-                "INSERT INTO t VALUES (1); SELECT SCOPE_IDENTITY()",
-                &[RowStmtKind::RowQuery],
-            ),
-            (
-                "UPDATE t SET a = 1\nSELECT * FROM t",
-                &[RowStmtKind::RowQuery],
-            ),
-            (
-                "UPDATE t SET output = 1 WHERE output IN (1, 2) AND output LIKE 'a%'",
-                &[],
-            ),
-            (
-                "DELETE FROM t WHERE output IN (1) OR output LIKE 'x'",
-                &[],
-            ),
-            (
-                "INSERT INTO t OUTPUT inserted.id VALUES (1)",
-                &[RowStmtKind::OutputDml],
-            ),
-            (
-                "UPDATE t SET a = 1 OUTPUT inserted.* WHERE id = 1",
-                &[RowStmtKind::OutputDml],
-            ),
-            (
-                "DELETE FROM t OUTPUT deleted.id WHERE id = 1",
-                &[RowStmtKind::OutputDml],
-            ),
-            (
-                "WITH c AS (SELECT 1 AS a) INSERT INTO t OUTPUT inserted.id SELECT a FROM c",
-                &[RowStmtKind::OutputDml],
-            ),
-            ("SELECT 1 UNION SELECT 2", &[RowStmtKind::RowQuery]),
-            ("EXEC sp_who", &[RowStmtKind::RowQuery]),
-            ("sp_who", &[RowStmtKind::RowQuery]),
-            ("dbo.usp_report", &[RowStmtKind::RowQuery]),
-            (
-                "SELECT 1; INSERT INTO t VALUES (1); SELECT 2",
-                &[RowStmtKind::RowQuery, RowStmtKind::RowQuery],
-            ),
-            (
-                "BEGIN TRY INSERT INTO t VALUES (1); SELECT * FROM t END TRY BEGIN CATCH SELECT 2 END CATCH",
-                &[RowStmtKind::RowQuery, RowStmtKind::RowQuery],
-            ),
-        ];
+fn statement_kinds_covers_ctes_table_hints_output_into_bracket_procs_and_control_flow() {
+    use StmtKind::*;
+    let cases: &[(&str, &[StmtKind])] = &[
+        ("SELECT 1", &[RowQuery]),
+        (
+            "WITH c AS (SELECT 1 AS a) SELECT * FROM c",
+            &[RowQuery],
+        ),
+        ("WITH c AS (SELECT 1 AS a) INSERT INTO t SELECT a FROM c", &[Write]),
+        (
+            "WITH c AS (SELECT 1 AS a) INSERT INTO t SELECT a FROM c\nSELECT * FROM t",
+            &[Write, RowQuery],
+        ),
+        ("INSERT INTO t VALUES (1)", &[Write]),
+        ("INSERT INTO t (output) VALUES (1)", &[Write]),
+        (
+            "INSERT INTO t VALUES (1)\nSELECT * FROM t",
+            &[Write, RowQuery],
+        ),
+        (
+            "INSERT INTO t VALUES (1); SELECT SCOPE_IDENTITY()",
+            &[Write, RowQuery],
+        ),
+        (
+            "UPDATE t SET a = 1\nSELECT * FROM t",
+            &[Write, RowQuery],
+        ),
+        (
+            "UPDATE t SET output = 1 WHERE output IN (1, 2) AND output LIKE 'a%'",
+            &[Write],
+        ),
+        ("DELETE FROM t WHERE output IN (1) OR output LIKE 'x'", &[Write]),
+        (
+            "INSERT INTO t OUTPUT inserted.id VALUES (1)",
+            &[OutputDml],
+        ),
+        (
+            "UPDATE t SET a = 1 OUTPUT inserted.* WHERE id = 1",
+            &[OutputDml],
+        ),
+        ("DELETE FROM t OUTPUT deleted.id WHERE id = 1", &[OutputDml]),
+        (
+            "WITH c AS (SELECT 1 AS a) INSERT INTO t OUTPUT inserted.id SELECT a FROM c",
+            &[OutputDml],
+        ),
+        (
+            "UPDATE t WITH (ROWLOCK) SET a = 1 OUTPUT inserted.id WHERE id = 1",
+            &[OutputDml],
+        ),
+        (
+            "UPDATE t SET a = 1 OUTPUT inserted.id INTO @log; SELECT * FROM t",
+            &[Write, RowQuery],
+        ),
+        (
+            "[dbo].[usp_report]; INSERT INTO t OUTPUT inserted.id VALUES (1)",
+            &[RowQuery, OutputDml],
+        ),
+        (
+            "BEGIN TRY SELECT 1 END TRY BEGIN CATCH SELECT 2 END CATCH; INSERT INTO t OUTPUT inserted.id VALUES (1)",
+            &[RowQuery, OutputDml],
+        ),
+        (
+            "BEGIN TRY INSERT INTO t VALUES (1); SELECT * FROM t END TRY BEGIN CATCH SELECT 2 END CATCH",
+            &[Write, RowQuery],
+        ),
+        (
+            "DECLARE @x INT; SELECT @x = 1; SELECT @x",
+            &[NoCount, RowQuery, RowQuery],
+        ),
+        ("SET NOCOUNT ON; INSERT INTO t VALUES (1)", &[NoCount, Write]),
+        ("SELECT 1 UNION SELECT 2", &[RowQuery]),
+        ("EXEC sp_who", &[RowQuery]),
+        ("sp_who", &[RowQuery]),
+        ("dbo.usp_report", &[RowQuery]),
+        (
+            "SELECT 1; INSERT INTO t VALUES (1); SELECT 2",
+            &[RowQuery, Write, RowQuery],
+        ),
+    ];
     for (sql, expected) in cases {
-        assert_eq!(row_statement_kinds(sql), *expected, "SQL: {sql}");
+        assert_eq!(statement_kinds(sql), *expected, "SQL: {sql}");
     }
 }
 
@@ -167,14 +183,14 @@ fn tracker_collects_rows_and_affected_rows_from_single_token_stream() {
 
     // TRY/CATCH 写读：写语句 Done 累计、读语句 Done 忽略
     let (_, rows, affected) = run_tracker(
-            "BEGIN TRY INSERT INTO t VALUES (1); SELECT * FROM t END TRY BEGIN CATCH SELECT 2 END CATCH",
-            &[
-                Event::Done(1),
-                Event::Meta(&["id"]),
-                Event::Row(vec![json!(1)]),
-                Event::Done(1),
-            ],
-        );
+        "BEGIN TRY INSERT INTO t VALUES (1); SELECT * FROM t END TRY BEGIN CATCH SELECT 2 END CATCH",
+        &[
+            Event::Done(1),
+            Event::Meta(&["id"]),
+            Event::Row(vec![json!(1)]),
+            Event::Done(1),
+        ],
+    );
     assert_eq!(affected, 1);
     assert_eq!(rows.len(), 1);
 
@@ -190,6 +206,82 @@ fn tracker_collects_rows_and_affected_rows_from_single_token_stream() {
     assert_eq!(cols, vec!["id".to_string()]);
     assert_eq!(rows, vec![vec![json!(7)]]);
     assert_eq!(affected, 1);
+}
+
+#[test]
+fn tracker_fixes_review_probe_cases_with_row_counts_and_branch_flow() {
+    // UPDATE ... WITH (ROWLOCK) ... OUTPUT：表提示不得被当作 CTE，必须识别为 OutputDml
+    let (_, rows, affected) = run_tracker(
+        "UPDATE t WITH (ROWLOCK) SET a = 1 OUTPUT inserted.id WHERE id = 1",
+        &[
+            Event::Meta(&["id"]),
+            Event::Row(vec![json!(1)]),
+            Event::Done(1),
+        ],
+    );
+    assert_eq!(affected, 1);
+    assert_eq!(rows, vec![vec![json!(1)]]);
+
+    // OUTPUT ... INTO @log 不返回客户端结果集：UPDATE 的 Done(3) 计入，SELECT 的 Done(4) 不计入
+    let (_, rows, affected) = run_tracker(
+        "UPDATE t SET a = 1 OUTPUT inserted.id INTO @log; SELECT * FROM t",
+        &[
+            Event::Done(3),
+            Event::Meta(&["id"]),
+            Event::Row(vec![json!(1)]),
+            Event::Row(vec![json!(2)]),
+            Event::Row(vec![json!(3)]),
+            Event::Row(vec![json!(4)]),
+            Event::Done(4),
+        ],
+    );
+    assert_eq!(affected, 3);
+    assert_eq!(rows.len(), 4);
+
+    // [dbo].[usp_report]; INSERT ... OUTPUT ...：先消费查询的 Done 行数，再累计 OUTPUT 写入 1 行
+    let (_, rows, affected) = run_tracker(
+        "[dbo].[usp_report]; INSERT INTO t OUTPUT inserted.id VALUES (1)",
+        &[
+            Event::Meta(&["spid"]),
+            Event::Row(vec![json!(52)]),
+            Event::Row(vec![json!(53)]),
+            Event::Done(2),
+            Event::Meta(&["id"]),
+            Event::Row(vec![json!(7)]),
+            Event::Done(1),
+        ],
+    );
+    assert_eq!(affected, 1);
+    assert_eq!(rows, vec![vec![json!(7)]]);
+
+    // TRY/CATCH 分支（TRY 成功执行 SELECT）之后的 INSERT ... OUTPUT：CATCH 内 SELECT 不进入队列，不得错位
+    let (_, rows, affected) = run_tracker(
+        "BEGIN TRY SELECT 1 END TRY BEGIN CATCH SELECT 2 END CATCH; INSERT INTO t OUTPUT inserted.id VALUES (1)",
+        &[
+            Event::Meta(&["a"]),
+            Event::Row(vec![json!(1)]),
+            Event::Done(1),
+            Event::Meta(&["id"]),
+            Event::Row(vec![json!(7)]),
+            Event::Done(1),
+        ],
+    );
+    assert_eq!(affected, 1);
+    assert_eq!(rows, vec![vec![json!(7)]]);
+
+    // DECLARE + SELECT @x=1 赋值（无结果集）+ SELECT @x：任何 Done 行数都不得计为受影响行数
+    let (_, rows, affected) = run_tracker(
+        "DECLARE @x INT; SELECT @x = 1; SELECT @x",
+        &[
+            Event::Done(0),
+            Event::Done(1),
+            Event::Meta(&["x"]),
+            Event::Row(vec![json!(1)]),
+            Event::Done(1),
+        ],
+    );
+    assert_eq!(affected, 0);
+    assert_eq!(rows, vec![vec![json!(1)]]);
 }
 
 #[test]
@@ -214,7 +306,7 @@ fn tracker_handles_pure_select_writes_and_bare_proc_calls() {
     assert_eq!(affected, 2);
 
     // 裸存储过程调用返回结果集：行保留、受影响行数保持 0
-    for sql in ["sp_who", "dbo.usp_report"] {
+    for sql in ["sp_who", "dbo.usp_report", "[dbo].[usp_report]"] {
         let (_, rows, affected) = run_tracker(
             sql,
             &[

@@ -203,6 +203,7 @@ export const mocks = {
   runtimeListInstallTasks: vi.fn(async () => []),
   runtimeDismissInstallTask: vi.fn(async () => {}),
   subscribeSoftwareInstallProgress: vi.fn(),
+  subscribeBackupSchedulerErrors: vi.fn(),
   runtimeReadSoftwareConfig: vi.fn(),
   runtimeWriteSoftwareConfig: vi.fn(),
   runtimeOpenHomepage: vi.fn(async () => {}),
@@ -616,6 +617,7 @@ export const bridgeMock = {
     runtimeListInstallTasks: mocks.runtimeListInstallTasks,
     runtimeDismissInstallTask: mocks.runtimeDismissInstallTask,
     subscribeSoftwareInstallProgress: mocks.subscribeSoftwareInstallProgress,
+    subscribeBackupSchedulerErrors: mocks.subscribeBackupSchedulerErrors,
     runtimeReadSoftwareConfig: mocks.runtimeReadSoftwareConfig,
     runtimeWriteSoftwareConfig: mocks.runtimeWriteSoftwareConfig,
     runtimeOpenHomepage: mocks.runtimeOpenHomepage,
@@ -1099,6 +1101,7 @@ export function resetE2EState() {
   mocks.runtimeListInstallTasks.mockResolvedValue([]);
   mocks.runtimeCancelSoftwareInstall.mockResolvedValue(true);
   mocks.subscribeSoftwareInstallProgress.mockResolvedValue(() => {});
+  mocks.subscribeBackupSchedulerErrors.mockResolvedValue(() => {});
   mocks.runtimeReadSoftwareConfig.mockResolvedValue({
     softwareId: "git",
     filePath: "C:\\Users\\demo\\.gitconfig",

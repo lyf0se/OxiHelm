@@ -26,8 +26,9 @@ const BACKUP_JOBS_CONFIG_KEY: &str = "db_backup_jobs";
 /// 旧版独立密封文件（`db_backup_jobs.json`）的 AAD 与密文头标识（仅用于一次性迁移）。
 const BACKUP_JOBS_AAD: &str = "oxihelm:backup-jobs:v1";
 const BACKUP_JOBS_SEALED_PREFIX: &str = "OXIHELM_SEALED_V1:";
-/// 调度器对失败任务的进程内冷却时间，防止清单不可写时每分钟热重试。
-const BACKUP_FAILURE_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(60);
+/// 失败退避基数与上限：失败后 next_run_at 持久化推进为 now + 120s * 2^(连续失败数-1)，上限 6 小时。
+const BACKUP_FAILURE_BACKOFF_BASE_SECS: i64 = 120;
+const BACKUP_FAILURE_BACKOFF_MAX_SECS: i64 = 6 * 3600;
 
 /// 支持 SQL 转储 / 导入的引擎白名单（与 `sql_dump_conn` / `sql_io` 能力保持单一真相）。
 pub fn backup_supported_kind(kind: ConnectionKind) -> bool {
@@ -134,8 +135,31 @@ pub(crate) fn apply_retention(job_dir: &Path, prefix: &str, keep: u32) {
 }
 
 impl OxiHelmCore {
-    /// 读取备份任务清单：优先保险库 `sealed_configs` 表；不存在时尝试一次性迁移旧版
+    fn has_sealed_backup_store(&self) -> OxiResult<bool> {
+        let guard = self
+            .vault
+            .lock()
+            .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
+        Ok(guard.get_sealed_config(BACKUP_JOBS_CONFIG_KEY)?.is_some())
+    }
+
+    /// 旧版 `db_backup_jobs.json` 若存在则安全清理；删除失败必须传播，避免明文旧文件长期遗留。
+    fn cleanup_legacy_backup_file(&self) -> OxiResult<()> {
+        let legacy_path = PathBuf::from(self.vault_status()?.data_dir).join("db_backup_jobs.json");
+        if legacy_path.is_file() {
+            fs::remove_file(&legacy_path).map_err(|e| {
+                OxiError::Storage(format!(
+                    "清理旧版备份任务清单失败（{}）: {e}",
+                    legacy_path.display()
+                ))
+            })?;
+        }
+        Ok(())
+    }
+
+    /// 读取备份任务清单：优先保险库 `sealed_configs` 表；不存在时才一次性迁移旧版
     /// `db_backup_jobs.json`（旧密封格式或历史明文），迁移成功后删除旧文件。
+    /// 数据库中已有清单时绝不读取/覆盖旧文件，仅安全清理残留旧文件。
     pub(crate) fn read_backup_store(&self) -> OxiResult<BackupStoreFile> {
         let existing = {
             let guard = self
@@ -145,23 +169,34 @@ impl OxiHelmCore {
             guard.get_sealed_config(BACKUP_JOBS_CONFIG_KEY)?
         };
         if let Some(plain) = existing {
+            self.cleanup_legacy_backup_file()?;
             return serde_json::from_slice(&plain)
                 .map_err(|e| OxiError::Storage(format!("解析备份任务失败: {e}")));
         }
         self.migrate_legacy_backup_store()
     }
 
-    /// 若仍存在旧版独立清单文件（明文或旧密封格式），先迁移进保险库 `sealed_configs`，
-    /// 使其随主密码轮换事务一起重加密，避免轮换后旧文件无法解密。
+    /// 轮换前处理旧版独立清单文件：
+    /// - `sealed_configs` 尚无记录：迁移进保险库（随后随本次轮换事务一起重加密）；
+    /// - 已有数据库记录：绝不覆盖，仅清理/隔离旧文件并传播清理错误。
     pub(crate) fn migrate_legacy_backup_file(&self) -> OxiResult<()> {
         let legacy_path = PathBuf::from(self.vault_status()?.data_dir).join("db_backup_jobs.json");
-        if legacy_path.is_file() {
-            let _ = self.migrate_legacy_backup_store()?;
+        if !legacy_path.is_file() {
+            return Ok(());
         }
+        if self.has_sealed_backup_store()? {
+            return self.cleanup_legacy_backup_file();
+        }
+        let _ = self.migrate_legacy_backup_store()?;
         Ok(())
     }
 
     fn migrate_legacy_backup_store(&self) -> OxiResult<BackupStoreFile> {
+        if self.has_sealed_backup_store()? {
+            // 并发/重入保护：已有保险库记录时绝不覆盖，仅清理旧文件并返回现有清单
+            self.cleanup_legacy_backup_file()?;
+            return self.read_backup_store();
+        }
         let legacy_path = PathBuf::from(self.vault_status()?.data_dir).join("db_backup_jobs.json");
         if !legacy_path.is_file() {
             return Ok(BackupStoreFile::default());
@@ -182,7 +217,8 @@ impl OxiHelmCore {
         let store: BackupStoreFile = serde_json::from_str(&json_text)
             .map_err(|e| OxiError::Storage(format!("解析备份任务失败: {e}")))?;
         self.write_backup_store(&store)?;
-        let _ = fs::remove_file(&legacy_path);
+        // 迁移成功后删除旧文件；删除失败必须传播（下次调用会再次尝试清理）
+        self.cleanup_legacy_backup_file()?;
         Ok(store)
     }
 
@@ -209,7 +245,6 @@ impl OxiHelmCore {
         if let Some(slot) = fresh.jobs.iter_mut().find(|j| j.id == job_id) {
             let now = Utc::now();
             slot.last_run_at = Some(now.to_rfc3339());
-            slot.next_run_at = (now + Duration::hours(slot.interval_hours as i64)).to_rfc3339();
             slot.last_status = if success { "ok".into() } else { "error".into() };
             slot.recent_runs.insert(
                 0,
@@ -222,30 +257,20 @@ impl OxiHelmCore {
                 },
             );
             slot.recent_runs.truncate(20);
+            // 失败时把指数退避后的下次执行时间持久化进任务清单（重启后仍生效），
+            // 成功则恢复为正常调度间隔。
+            slot.next_run_at = if success {
+                (now + Duration::hours(slot.interval_hours as i64)).to_rfc3339()
+            } else {
+                let consecutive = slot.recent_runs.iter().take_while(|r| !r.success).count() as u32;
+                let exp = consecutive.saturating_sub(1).min(8);
+                let backoff_secs = BACKUP_FAILURE_BACKOFF_BASE_SECS
+                    .saturating_mul(1i64 << exp)
+                    .min(BACKUP_FAILURE_BACKOFF_MAX_SECS);
+                (now + Duration::seconds(backoff_secs)).to_rfc3339()
+            };
         }
         self.write_backup_store(&fresh)
-    }
-
-    fn backup_cooldown_active(&self, job_id: &str) -> bool {
-        self.backup_failure_cooldowns
-            .lock()
-            .map(|map| {
-                map.get(job_id)
-                    .is_some_and(|at| at.elapsed() < BACKUP_FAILURE_COOLDOWN)
-            })
-            .unwrap_or(false)
-    }
-
-    fn mark_backup_cooldown(&self, job_id: &str) {
-        if let Ok(mut map) = self.backup_failure_cooldowns.lock() {
-            map.insert(job_id.to_string(), Instant::now());
-        }
-    }
-
-    fn clear_backup_cooldown(&self, job_id: &str) {
-        if let Ok(mut map) = self.backup_failure_cooldowns.lock() {
-            map.remove(job_id);
-        }
     }
 
     /// 校验目标连接存在且其引擎支持 SQL 转储 / 导入。
@@ -461,17 +486,11 @@ impl OxiHelmCore {
         let mut count = 0usize;
         let mut first_error: Option<OxiError> = None;
         for id in due {
-            if self.backup_cooldown_active(&id) {
-                continue;
-            }
             match self.run_backup_job_now(&id).await {
-                Ok(_) => {
-                    self.clear_backup_cooldown(&id);
-                    count += 1;
-                }
+                Ok(_) => count += 1,
                 Err(err) => {
-                    // 失败（含状态落盘失败）不再被静默吞掉：返回错误并设置进程内冷却，避免每分钟热重试
-                    self.mark_backup_cooldown(&id);
+                    // 失败（含状态落盘失败）不再被静默吞掉：返回错误；next_run_at 已按指数退避持久化，
+                    // 调度器下一 tick 与重启后都不会热重试该任务
                     if first_error.is_none() {
                         first_error = Some(err);
                     }

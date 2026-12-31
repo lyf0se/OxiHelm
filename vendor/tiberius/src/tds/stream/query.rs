@@ -441,3 +441,84 @@ impl<'a> Stream for QueryStream<'a> {
         }
     }
 }
+
+
+#[cfg(test)]
+mod oxihelm_patch_tests {
+    use super::*;
+    use crate::tds::codec::{
+        BaseMetaDataColumn, FixedLenType, MetaDataColumn, TokenColMetaData, TokenDone, TypeInfo,
+    };
+    use enumflags2::BitFlags;
+    use futures_util::{stream, StreamExt};
+    use std::borrow::Cow;
+
+    fn token_meta(name: &'static str) -> ReceivedToken {
+        let col = MetaDataColumn {
+            base: BaseMetaDataColumn {
+                flags: BitFlags::empty(),
+                ty: TypeInfo::FixedLen(FixedLenType::Int4),
+            },
+            col_name: Cow::Borrowed(name),
+        };
+        ReceivedToken::NewResultset(Arc::new(TokenColMetaData { columns: vec![col] }))
+    }
+
+    fn query_stream(tokens: Vec<ReceivedToken>) -> QueryStream<'static> {
+        let s = stream::iter(tokens.into_iter().map(Ok::<_, crate::Error>));
+        QueryStream::new(s.boxed())
+    }
+
+    #[tokio::test]
+    async fn forward_to_metadata_buffers_done_tokens_for_pure_write_batches() {
+        // 纯写批次：语句 DoneInProc(3) + 非最终 DoneProc(4) + 最终 DoneProc（跳过）
+        let mut stream = query_stream(vec![
+            ReceivedToken::DoneInProc(TokenDone::test_token(3, false)),
+            ReceivedToken::DoneProc(TokenDone::test_token(4, false)),
+            ReceivedToken::DoneProc(TokenDone::test_token(99, true)),
+        ]);
+        // forward_to_metadata 会预读并消费整条 token 流，补丁必须把 Done 事件缓存在 pending
+        stream.forward_to_metadata().await.unwrap();
+        let first = stream.next().await.unwrap().unwrap();
+        assert!(matches!(first, QueryItem::RowsAffected(3)));
+        let second = stream.next().await.unwrap().unwrap();
+        assert!(matches!(second, QueryItem::RowsAffected(4)));
+        // 最终 DoneProc(99) 必须被过滤
+        assert!(stream.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn poll_next_preserves_metadata_done_order_and_filters_final_done_proc() {
+        let mut stream = query_stream(vec![
+            token_meta("first"),
+            ReceivedToken::DoneInProc(TokenDone::test_token(1, false)),
+            token_meta("second"),
+            ReceivedToken::Done(TokenDone::test_token(2, true)),
+            ReceivedToken::DoneProc(TokenDone::test_token(77, true)),
+        ]);
+        stream.forward_to_metadata().await.unwrap();
+        let meta1 = stream.next().await.unwrap().unwrap();
+        assert_eq!(meta1.as_metadata().unwrap().columns()[0].name(), "first");
+        let done1 = stream.next().await.unwrap().unwrap();
+        assert!(matches!(done1, QueryItem::RowsAffected(1)));
+        let meta2 = stream.next().await.unwrap().unwrap();
+        assert_eq!(meta2.as_metadata().unwrap().columns()[0].name(), "second");
+        // Done token 即使带最终状态也按 RowsAffected 抛出（仅最终 DoneProc 被过滤）
+        let done2 = stream.next().await.unwrap().unwrap();
+        assert!(matches!(done2, QueryItem::RowsAffected(2)));
+        assert!(stream.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn columns_prefetch_also_buffers_skipped_done_tokens() {
+        let mut stream = query_stream(vec![
+            ReceivedToken::DoneInProc(TokenDone::test_token(6, false)),
+            token_meta("c"),
+        ]);
+        // columns() 跳过非结果集 token 时必须同样落入 pending，不得丢弃 Done 行数
+        let cols = stream.columns().await.unwrap().unwrap();
+        assert_eq!(cols[0].name(), "c");
+        let ev = stream.next().await.unwrap().unwrap();
+        assert!(matches!(ev, QueryItem::RowsAffected(6)));
+    }
+}

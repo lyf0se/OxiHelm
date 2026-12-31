@@ -57,11 +57,16 @@ pub fn run() {
                 let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
                 loop {
                     ticker.tick().await;
-                    let _ = sched_handle
+                    if let Err(err) = sched_handle
                         .state::<AppState>()
                         .core
                         .run_due_backup_jobs()
-                        .await;
+                        .await
+                    {
+                        // 不再吞掉后台调度错误：记录日志并向桌面端推送事件，由前端 toast 显式呈现
+                        eprintln!("[OxiHelm] 定时备份调度失败: {err}");
+                        let _ = sched_handle.emit("backup-scheduler-error", err.to_string());
+                    }
                 }
             });
             let show_item = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;

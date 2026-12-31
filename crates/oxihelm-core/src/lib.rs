@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use oxihelm_ai::{
     chat_completion, chat_completion_stream, generate_ai_test_cases, test_provider_connection,
@@ -108,7 +107,6 @@ pub struct OxiHelmCore {
     software_installer: SoftwareInstallManager,
     web_monitor: WebMonitorManager,
     tunnel_manager: TunnelManager,
-    pub(crate) backup_failure_cooldowns: Mutex<HashMap<String, Instant>>,
 }
 
 impl OxiHelmCore {
@@ -134,7 +132,6 @@ impl OxiHelmCore {
             software_installer: SoftwareInstallManager::new(),
             web_monitor: WebMonitorManager::new(dir_buf.clone()),
             tunnel_manager: TunnelManager::new(dir_buf),
-            backup_failure_cooldowns: Mutex::new(HashMap::new()),
         })
     }
 

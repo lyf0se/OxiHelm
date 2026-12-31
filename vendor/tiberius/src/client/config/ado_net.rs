@@ -71,7 +71,7 @@ impl ConfigString for AdoNetConfig {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "winauth", feature = "integrated-auth-gssapi")))]
 mod tests {
     use super::*;
     use crate::client::AuthMethod;

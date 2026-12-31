@@ -16,12 +16,58 @@ import {
   formatRowCellAsSqlLiteral,
   formatSqlInputLiteral,
   formatSqlStringLiteral,
+  isBinaryPlaceholder,
   isCellDraftEqual,
   isNumericSqlType,
   rowCellToEditorDraft,
   rowCellToInlineDraft,
 } from "./devSqlMutation";
 import type { DbColumnMeta, DbTableStructure } from "../types/oxihelm";
+
+describe("P0-7 占位符不得误伤 0x 文本主键的行定位", () => {
+  it("文本主键值为 0xDEADBEEF / 0xAB / 0x 时仍优先用主键定位，不回落全列匹配", () => {
+    expect(isBinaryPlaceholder("0xDEADBEEF")).toBe(false);
+    expect(isBinaryPlaceholder("0xAB")).toBe(false);
+    expect(isBinaryPlaceholder("0x")).toBe(false);
+    // 带 (N B) 标注的真实二进制占位符仍被识别
+    expect(isBinaryPlaceholder("0xDEADBEEF (4 B)")).toBe(true);
+    expect(isBinaryPlaceholder("0x (0 B)")).toBe(true);
+    const structure: DbTableStructure = {
+      database: "app",
+      table: "flags",
+      columns: [
+        { name: "code", dataType: "nvarchar(32)", nullable: false, isPrimaryKey: true },
+        { name: "status", dataType: "nvarchar(16)", nullable: false, isPrimaryKey: false },
+      ],
+      indexes: [],
+      foreignKeys: [],
+      ddl: null,
+    };
+    for (const key of ["0xDEADBEEF", "0xAB", "0x"]) {
+      const where = buildRowWhereClause(
+        "sqlserver",
+        ["code", "status"],
+        [key, "active"],
+        structure,
+      );
+      expect(where).toEqual({
+        clause: `[code] = '${key}'`,
+        usedPrimaryKey: true,
+        pkColumns: ["code"],
+        skippedColumns: [],
+      });
+      const updateSql = buildTableUpdateSql(
+        "sqlserver",
+        "app",
+        "flags",
+        [{ column: "status", value: "done", isNull: false, meta: structure.columns[1] }],
+        where!.clause,
+        where!.usedPrimaryKey,
+      );
+      expect(updateSql).toBe(`UPDATE [flags] SET [status] = 'done' WHERE [code] = '${key}';`);
+    }
+  });
+});
 
 describe("DevWorkbench 版本精简与 Redis keyspace 解析", () => {
   it("能够把 PostgreSQL 完整编译横幅与主流数据库版本提炼为短版本徽标", () => {

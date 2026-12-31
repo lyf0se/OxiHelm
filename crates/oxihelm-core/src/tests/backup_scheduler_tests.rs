@@ -113,7 +113,19 @@ async fn due_job_precheck_failure_marks_error_and_is_not_hot_retried() {
     assert_eq!(after.last_status, "error");
     assert_eq!(after.recent_runs.len(), 1);
     assert!(!after.recent_runs[0].success);
-    // 已推进 next_run_at：再次调度不会立即重复执行
+    // 失败后 next_run_at 持久化按指数退避推进（首次 120s），调度器下一 tick 不会热重试
+    let secs = |rfc: &str| {
+        chrono::DateTime::parse_from_rfc3339(rfc)
+            .unwrap()
+            .with_timezone(&Utc)
+            .signed_duration_since(Utc::now())
+            .num_seconds()
+    };
+    assert!(
+        (60..=180).contains(&secs(&after.next_run_at)),
+        "首次失败退避约 120s: {}",
+        after.next_run_at
+    );
     assert_eq!(core.run_due_backup_jobs().await.unwrap(), 0);
     let again = core
         .list_backup_jobs()
@@ -122,17 +134,39 @@ async fn due_job_precheck_failure_marks_error_and_is_not_hot_retried() {
         .find(|j| j.id == job.id)
         .unwrap();
     assert_eq!(again.recent_runs.len(), 1);
-    // 人为把 next_run_at 拨回过去：冷却期内仍不会热重试
+    // 人为把 next_run_at 拨回过去再到期：连续第 2 次失败退避翻倍（240s）
     let mut store = core.read_backup_store().unwrap();
     store.jobs[0].next_run_at = (Utc::now() - Duration::minutes(5)).to_rfc3339();
     core.write_backup_store(&store).unwrap();
-    assert_eq!(core.run_due_backup_jobs().await.unwrap(), 0);
-    let cooled = core
+    assert!(core.run_due_backup_jobs().await.is_err());
+    let twice = core
         .list_backup_jobs()
         .unwrap()
         .into_iter()
         .find(|j| j.id == job.id)
         .unwrap();
-    assert_eq!(cooled.recent_runs.len(), 1, "冷却期内不得重复执行失败任务");
+    assert_eq!(twice.recent_runs.len(), 2);
+    assert!(
+        (180..=300).contains(&secs(&twice.next_run_at)),
+        "连续失败退避约 240s: {}",
+        twice.next_run_at
+    );
+    // 模拟应用重启：退避后的 next_run_at 已持久化，重启后同样不会热重试
+    drop(core);
+    let restarted = OxiHelmCore::open_at(&dir).unwrap();
+    restarted.vault_unlock("Due#2026pass").unwrap();
+    let after_restart = restarted
+        .list_backup_jobs()
+        .unwrap()
+        .into_iter()
+        .find(|j| j.id == job.id)
+        .unwrap();
+    assert_eq!(after_restart.recent_runs.len(), 2);
+    assert!(
+        secs(&after_restart.next_run_at) > 60,
+        "重启后仍保持退避: {}",
+        after_restart.next_run_at
+    );
+    assert_eq!(restarted.run_due_backup_jobs().await.unwrap(), 0);
     let _ = fs::remove_dir_all(&dir);
 }

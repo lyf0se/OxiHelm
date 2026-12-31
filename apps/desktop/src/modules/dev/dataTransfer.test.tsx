@@ -223,14 +223,10 @@ describe("P2 跨连接数据传输纯函数", () => {
       column: 0,
       value: "0x (0 B)",
     });
-    // 兼容旧版 SQL Server 无标注小二进制输出（大写偶数字节 hex 与空 0x）
-    expect(findLossyTransferCell([[1, "0xDEADBEEF"]])).toEqual({
-      row: 0,
-      column: 1,
-      value: "0xDEADBEEF",
-    });
-    expect(findLossyTransferCell([["0x"]])).toEqual({ row: 0, column: 0, value: "0x" });
-    // 非偶数字节的普通文本不被误判为二进制占位符
+    // 无标注的 0x 文本可能是合法字符串主键/业务值，绝不能猜测为二进制占位符
+    expect(findLossyTransferCell([[1, "0xDEADBEEF"]])).toBeNull();
+    expect(findLossyTransferCell([["0xAB"]])).toBeNull();
+    expect(findLossyTransferCell([["0x"]])).toBeNull();
     expect(findLossyTransferCell([[1, "0x123"]])).toBeNull();
     expect(findLossyTransferCell([[1, "普通 0xABCD 文本"]])).toBeNull();
     for (const [dialect, value] of [
@@ -240,8 +236,6 @@ describe("P2 跨连接数据传输纯函数", () => {
       ["sqlserver", "0xAB...(8 B)"],
       ["sqlserver", "0xDEADBEEF (4 B)"],
       ["sqlserver", "0x (0 B)"],
-      ["sqlserver", "0xDEADBEEF"],
-      ["sqlserver", "0x"],
     ] as const) {
       expect(() => formatTransferLiteral(dialect, value)).toThrow(/占位符/);
       expect(() =>

@@ -467,3 +467,139 @@ async fn test_legacy_backup_jobs_json_is_migrated_into_vault_and_removed() {
     core.vault_lock().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn legacy_job_json(conn_id: &str, output_dir: &str, name: &str) -> serde_json::Value {
+    serde_json::json!({
+        "jobs": [{
+            "id": "job_legacy_only",
+            "name": name,
+            "connectionId": conn_id,
+            "database": "main",
+            "intervalHours": 24,
+            "outputDir": output_dir,
+            "retentionCount": 3,
+            "enabled": true,
+            "lastRunAt": null,
+            "nextRunAt": "2099-01-01T00:00:00Z",
+            "lastStatus": "never",
+            "recentRuns": []
+        }]
+    })
+}
+
+#[tokio::test]
+async fn test_legacy_file_never_overwrites_existing_vault_jobs_and_is_cleaned() {
+    let dir = std::env::temp_dir().join(format!("oxihelm_bk_nooverwrite_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("NoOver#2026pass").unwrap();
+    let db_path = dir.join("src.sqlite");
+    let conn = core
+        .save_connection(sqlite_conn_input("新任务源", db_path.to_str().unwrap()))
+        .unwrap();
+    let out_dir = dir.join("new-out");
+    let mut created = Vec::new();
+    for name in ["新任务一", "新任务二"] {
+        created.push(
+            core.save_backup_job(SaveDbBackupJobInput {
+                id: None,
+                name: name.to_string(),
+                connection_id: conn.id.clone(),
+                database: "main".to_string(),
+                interval_hours: 24,
+                output_dir: out_dir.to_str().unwrap().to_string(),
+                retention_count: 3,
+                enabled: true,
+            })
+            .unwrap(),
+        );
+    }
+    assert_eq!(core.list_backup_jobs().unwrap().len(), 2);
+
+    // 放入仅含旧任务 A 的旧版 JSON：数据库已有 2 个新任务，轮换时绝不覆盖
+    let legacy_path = dir.join("db_backup_jobs.json");
+    let legacy = legacy_job_json(&conn.id, out_dir.to_str().unwrap(), "旧任务A");
+    std::fs::write(&legacy_path, serde_json::to_string(&legacy).unwrap()).unwrap();
+
+    core.vault_change_password(VaultChangePasswordInput {
+        old_password: "NoOver#2026pass".to_string(),
+        new_password: "NoOver#2027pass".to_string(),
+    })
+    .unwrap();
+
+    let jobs = core.list_backup_jobs().unwrap();
+    assert_eq!(
+        jobs.len(),
+        2,
+        "已有数据库记录时旧文件不得覆盖 sealed_configs"
+    );
+    let names: Vec<&str> = jobs.iter().map(|j| j.name.as_str()).collect();
+    assert!(
+        names.contains(&"新任务一") && names.contains(&"新任务二"),
+        "{names:?}"
+    );
+    assert!(!names.contains(&"旧任务A"));
+    assert!(!legacy_path.exists(), "旧版清单文件必须被安全清理");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn test_legacy_cleanup_failure_is_propagated_before_rotation() {
+    let dir = std::env::temp_dir().join(format!("oxihelm_bk_cleanfail_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("Clean#2026pass").unwrap();
+    let db_path = dir.join("src.sqlite");
+    let conn = core
+        .save_connection(sqlite_conn_input("清理源", db_path.to_str().unwrap()))
+        .unwrap();
+    let job = core
+        .save_backup_job(SaveDbBackupJobInput {
+            id: None,
+            name: "现有任务".to_string(),
+            connection_id: conn.id.clone(),
+            database: "main".to_string(),
+            interval_hours: 24,
+            output_dir: dir.join("out").to_str().unwrap().to_string(),
+            retention_count: 3,
+            enabled: true,
+        })
+        .unwrap();
+    let legacy_path = dir.join("db_backup_jobs.json");
+    let legacy = legacy_job_json(&conn.id, dir.join("out").to_str().unwrap(), "旧任务A");
+    std::fs::write(&legacy_path, serde_json::to_string(&legacy).unwrap()).unwrap();
+    // Windows 下以不共享删除的方式独占打开旧文件：删除失败必须向上传播并阻止轮换
+    use std::os::windows::fs::OpenOptionsExt;
+    let hold = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&legacy_path)
+        .unwrap();
+
+    let res = core.vault_change_password(VaultChangePasswordInput {
+        old_password: "Clean#2026pass".to_string(),
+        new_password: "Clean#2027pass".to_string(),
+    });
+    assert!(res.is_err(), "旧文件清理失败必须阻止轮换并返回错误");
+    // 轮换未发生：旧密码仍可解锁，现有任务未被覆盖
+    core.vault_lock().unwrap();
+    assert!(core.vault_unlock("Clean#2027pass").is_err());
+    core.vault_unlock("Clean#2026pass").unwrap();
+    // 释放文件占用后读取清单：现有任务未被覆盖，旧文件已被清理
+    drop(hold);
+    let jobs = core.list_backup_jobs().unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].id, job.id);
+    assert!(!legacy_path.exists());
+    // 释放文件占用后重试轮换成功并清理旧文件
+    core.vault_change_password(VaultChangePasswordInput {
+        old_password: "Clean#2026pass".to_string(),
+        new_password: "Clean#2027pass".to_string(),
+    })
+    .unwrap();
+    assert!(!legacy_path.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

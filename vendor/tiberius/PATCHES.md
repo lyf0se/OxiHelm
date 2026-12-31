@@ -1,15 +1,33 @@
 # OxiHelm 本地补丁说明（tiberius 0.12.3）
 
-本目录是 `tiberius 0.12.3`（Apache-2.0 / MIT）的最小本地副本，仅用于让 SQL Server 驱动在同一次 TDS token 流中
+本目录是 `tiberius 0.12.3`（Apache-2.0 / MIT）的本地副本（根 `Cargo.toml` 以 `[patch.crates-io]` 引用，
+并在 `[workspace].exclude` 中排除，可独立构建/测试）。目的：让 SQL Server 驱动在同一次 TDS token 流中
 同时归集结果集与 DONE 行数（受影响行数），避免依赖分号拆段重放而破坏 T-SQL 批次作用域。
 
-补丁内容（仅 `src/tds/stream/query.rs`）：
+## 代码补丁
 
-- `QueryItem` 新增 `RowsAffected(u64)` 变体，并在 `QueryStream::poll_next` 中把 `Done` / `DoneInProc` /
-  非最终 `DoneProc` token 按原始顺序抛出（最终 `DoneProc` 仍跳过）；
-- `QueryStream` 新增 `pending` 队列：`forward_to_metadata` / `columns` 预读阶段跳过的 Done token 先暂存，
-  `poll_next` 优先按序吐出，保证纯写批次（无结果集元数据）也能拿到受影响行数；
-- `src/lib.rs` 增加 `#![allow(dead_code, deprecated)]` 以抑制裁剪默认特性后的依赖告警。
+- `src/tds/stream/query.rs`：
+  - `QueryItem` 新增 `RowsAffected(u64)` 变体，`poll_next` 将 `Done` / `DoneInProc` / 非最终 `DoneProc`
+    按原始顺序抛出（最终 `DoneProc` 仍跳过）；
+  - `QueryStream` 新增 `pending` 队列：`forward_to_metadata` / `columns` 预读阶段跳过的 Done token 先暂存，
+    `poll_next` 优先按序吐出，保证纯写批次（无结果集元数据）也能拿到受影响行数；
+  - 末尾新增 `oxihelm_patch_tests` 模块，直接对合成 token 流验证 pending 缓存、`forward_to_metadata`、
+    `DoneProc` 过滤与 `poll_next` 顺序。
+- `src/tds/codec/token/token_done.rs`：新增 `#[cfg(test)] TokenDone::test_token(rows, final)` 供上述单测构造 Done token。
+- `src/lib.rs`：`#![allow(dead_code, deprecated)]` 抑制裁剪默认特性后的依赖告警。
+- `src/client/config/{ado_net,jdbc}.rs`：仅依赖 Windows 集成认证的单元测试模块改为
+  `#[cfg(all(test, any(feature = "winauth", feature = "integrated-auth-gssapi")))]`，避免精简特性下编译失败。
 
-升级 tiberius 时请先确认上游是否已提供等价的「结果集 + DONE 行数同流」API，再决定是否移除本目录与
-根 `Cargo.toml` 中的 `[patch.crates-io]`。
+## 清单与测试
+
+- `Cargo.toml` 精简为 OxiHelm 实际使用且本地可离线解析的特性/依赖（`tds73`、`native-tls`、`chrono`、
+  `rust_decimal`、`sql-browser-tokio`），上游测试文件保留在 `tests/`（依赖真实 SQL Server 与额外测试依赖，
+  默认 `autotests = false` 不自动编译）。
+- 补丁回归测试（离线可跑，**77 passed**）：
+
+  ```bash
+  cargo test --manifest-path vendor/tiberius/Cargo.toml --lib --offline
+  ```
+
+升级 tiberius 时请先确认上游是否已提供等价的「结果集 + DONE 行数同流」API，再决定是否移除本目录与根
+`Cargo.toml` 中的 `[patch.crates-io]`。

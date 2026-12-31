@@ -57,6 +57,20 @@ impl TokenDone {
     pub(crate) fn rows(&self) -> u64 {
         self.done_rows
     }
+
+    /// OxiHelm 补丁单测专用：构造带指定行数与终止标记的 DONE token。
+    #[cfg(test)]
+    pub(crate) fn test_token(done_rows: u64, final_token: bool) -> Self {
+        Self {
+            status: if final_token {
+                BitFlags::empty()
+            } else {
+                DoneStatus::More.into()
+            },
+            cur_cmd: 0,
+            done_rows,
+        }
+    }
 }
 
 impl Encode<BytesMut> for TokenDone {

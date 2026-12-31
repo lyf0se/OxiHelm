@@ -92,6 +92,27 @@ export function App() {
     void refreshState();
   }, [refreshState]);
 
+  // 订阅后台定时备份调度错误并显式 toast 提示（Tauri ticker 不再静默吞掉异常）
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+    void (async () => {
+      try {
+        const fn = await oxiBridge.subscribeBackupSchedulerErrors((message) => {
+          showToast(`定时备份调度失败：${message}`, "warning");
+        });
+        if (cancelled) fn();
+        else unlisten = fn;
+      } catch {
+        // 浏览器预览或事件桥不可用时忽略订阅失败
+      }
+    })();
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [showToast]);
+
   // 启动时静默检查更新（24 小时节流；仅当用户在设置中开启后才联网，遵循零遥测原则）
   useEffect(() => {
     if (!overview?.vault.unlocked) return;

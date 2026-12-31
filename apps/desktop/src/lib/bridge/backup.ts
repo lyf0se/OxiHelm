@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isTauriRuntime } from "./shared";
 import type {
   DbBackupJob,
@@ -29,5 +30,12 @@ export const backupBridge = {
   async dbRestoreSqlBackup(input: DbImportSqlInput): Promise<DbImportSqlResult> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY);
     return invoke<DbImportSqlResult>("db_restore_sql_backup", { input });
+  },
+  /** 订阅后台定时备份调度错误（由 Tauri ticker 推送 `backup-scheduler-error` 事件）。 */
+  async subscribeBackupSchedulerErrors(onError: (message: string) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<string>("backup-scheduler-error", (evt) => {
+      onError(evt.payload);
+    });
   },
 };
