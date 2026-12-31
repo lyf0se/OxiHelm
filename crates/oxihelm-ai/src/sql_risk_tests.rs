@@ -135,6 +135,31 @@ fn test_cte_dml_and_explain_analyze_are_not_readonly() {
         assess_command_risk(&sql_req("EXPLAIN (ANALYZE false) DELETE FROM users"));
     assert_eq!(explain_analyze_false.level, RiskLevel::L0ReadOnly);
 
+    // 合法关闭写法（off/字符串 'off'/0/no）不得被误判为 EXPLAIN ANALYZE 执行
+    for cmd in [
+        "EXPLAIN (ANALYZE off) DELETE FROM users",
+        "EXPLAIN (ANALYZE 'off') DELETE FROM users",
+        "EXPLAIN (ANALYZE 0) DELETE FROM users",
+        "EXPLAIN (ANALYZE no) DELETE FROM users",
+        "EXPLAIN (ANALYZE 'false') DELETE FROM users",
+    ] {
+        let r = assess_command_risk(&sql_req(cmd).with_dialect("postgres"));
+        assert_eq!(
+            r.level,
+            RiskLevel::L0ReadOnly,
+            "关闭 ANALYZE 的合法 EXPLAIN 不得误杀: {cmd} -> {:?}",
+            r.level
+        );
+    }
+    // 字符串/关键字形式的启用写法仍必须按真实执行定级
+    for cmd in [
+        "EXPLAIN (ANALYZE on) DELETE FROM users",
+        "EXPLAIN (ANALYZE 'on') DELETE FROM users",
+    ] {
+        let r = assess_command_risk(&sql_req(cmd).with_dialect("postgres"));
+        assert_eq!(r.level, RiskLevel::L2Destructive, "{cmd}");
+    }
+
     // 不实际执行的普通 EXPLAIN 与纯只读 CTE 仍为 L0
     let explain_plain = assess_command_risk(&sql_req("EXPLAIN DELETE FROM users"));
     assert_eq!(explain_plain.level, RiskLevel::L0ReadOnly);

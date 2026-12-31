@@ -376,6 +376,7 @@ describe("P0-5 / P0-6 只读连接与自定义 SSL PEM 配置", () => {
           readOnly: true,
           sslCaPem: CA_PEM,
           sslCertPem: CERT_PEM,
+          sslKeyPem: KEY_PEM,
         }),
       );
     });

@@ -1,7 +1,7 @@
 //! 流式全量查询导出通道（供 Excel 导出复用，不复用 2000 行预览截断）。
 //!
 //! 真正的流式设计：各驱动按行流式读取（PG `query_raw`、MySQL `query_iter`、
-//! SQL Server `simple_query`、ClickHouse HTTP 分块、Oracle 服务端 `ROWNUM` 限流），
+//! SQL Server `simple_query`、ClickHouse HTTP 分块、Oracle 游标 `fetch_more` 流式读取），
 //! 每 512 行回调一次 [`ExportSink::on_rows`]，调用方直接写入常量内存 `.xlsx`，
 //! 不在内存中累积全量结果集；达到 `max_rows` 后通过 `ExportSummary::truncated` 告知截断。
 
@@ -11,7 +11,7 @@ use serde_json::Value as JsonValue;
 /// Excel 单次导出允许的最大行数（与 `excel_io::MAX_EXCEL_EXPORT_ROWS` 对齐）。
 pub const MAX_EXPORT_ROWS: usize = 1_048_000;
 /// 每次回调写入 sink 的行数批次上限。
-const BATCH_SIZE: usize = 512;
+pub(crate) const BATCH_SIZE: usize = 512;
 
 /// 导出结果摘要。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,7 +56,8 @@ pub async fn stream_query_export<S: ExportSink>(
             stream_clickhouse_export(conn_info, password, database, trimmed, limit, sink).await
         }
         ConnectionKind::Oracle => {
-            stream_oracle_export(conn_info, password, trimmed, limit, sink).await
+            crate::oracle_export::stream_oracle_export(conn_info, password, trimmed, limit, sink)
+                .await
         }
         other => Err(OxiError::NotImplemented(format!(
             "{other:?} 不支持 Excel 导出"
@@ -461,130 +462,6 @@ async fn stream_clickhouse_export<S: ExportSink>(
         }
     }
     if !columns_seen {
-        return Err(OxiError::Validation(
-            "导出 SQL 必须是返回结果集的只读查询".into(),
-        ));
-    }
-    if !batch.is_empty() {
-        sink.on_rows(&batch)?;
-    }
-    Ok(ExportSummary {
-        row_count: total,
-        truncated,
-    })
-}
-
-/// Oracle 导出分页大小：每页最多读取该行数，避免一次性把百万行读入内存。
-const ORACLE_EXPORT_PAGE_SIZE: usize = 1000;
-/// Oracle 分页包装追加的行号列别名（输出时剔除）。
-const ORACLE_RN_ALIAS: &str = "OXHELM_EXPORT_RN_9F3A";
-
-/// 构造 Oracle ROWNUM 分页查询（保留内层 SQL 顺序，仅取 `offset+1 ..= offset+fetch` 行）。
-pub(crate) fn build_oracle_export_page_sql(sql: &str, offset: usize, fetch: usize) -> String {
-    let upper = offset + fetch;
-    format!(
-        "SELECT * FROM (SELECT OXHELM_INNER.*, ROWNUM AS {ORACLE_RN_ALIAS} FROM ({sql}) OXHELM_INNER WHERE ROWNUM <= {upper}) WHERE {ORACLE_RN_ALIAS} > {offset}"
-    )
-}
-
-async fn stream_oracle_export<S: ExportSink>(
-    conn_info: &ConnectionSummary,
-    password: Option<&str>,
-    sql: &str,
-    limit: usize,
-    sink: &mut S,
-) -> OxiResult<ExportSummary> {
-    let conn = crate::oracle_driver::open_conn(conn_info, password).await?;
-    let target = limit as u64 + 1; // 多读 1 行用于判断是否截断
-    let mut offset = 0usize;
-    let mut total = 0u64;
-    let mut truncated = false;
-    let mut columns_emitted = false;
-    let mut out_indices: Vec<usize> = Vec::new();
-    let mut batch: Vec<Vec<JsonValue>> = Vec::with_capacity(BATCH_SIZE);
-    let mut query_res: OxiResult<()> = Ok(());
-    while total < target {
-        let remaining = (target - total) as usize;
-        let fetch = remaining.min(ORACLE_EXPORT_PAGE_SIZE);
-        let page_sql = build_oracle_export_page_sql(sql, offset, fetch);
-        let res = match conn.query(&page_sql, &[]).await {
-            Ok(res) => res,
-            Err(e) => {
-                query_res = Err(OxiError::Execution(format!("Oracle 导出查询失败: {e}")));
-                break;
-            }
-        };
-        if res.columns.is_empty() {
-            query_res = Err(OxiError::Validation(
-                "导出 SQL 必须是返回结果集的只读查询".into(),
-            ));
-            break;
-        }
-        if !columns_emitted {
-            let rn_idx = res
-                .columns
-                .iter()
-                .position(|c| c.name.eq_ignore_ascii_case(ORACLE_RN_ALIAS));
-            let mut out_columns = Vec::new();
-            for (idx, col) in res.columns.iter().enumerate() {
-                if Some(idx) == rn_idx {
-                    continue;
-                }
-                out_indices.push(idx);
-                out_columns.push(col.name.clone());
-            }
-            if out_columns.is_empty() {
-                query_res = Err(OxiError::Validation(
-                    "导出 SQL 必须是返回结果集的只读查询".into(),
-                ));
-                break;
-            }
-            if let Err(e) = sink.on_columns(&out_columns) {
-                query_res = Err(e);
-                break;
-            }
-            columns_emitted = true;
-        }
-        let page_len = res.rows.len();
-        if page_len == 0 {
-            break;
-        }
-        let mut sink_err: Option<OxiError> = None;
-        for row in &res.rows {
-            if total >= limit as u64 {
-                truncated = true;
-                break;
-            }
-            let vals: Vec<JsonValue> = out_indices
-                .iter()
-                .map(|&idx| {
-                    row.get(idx)
-                        .map(crate::oracle_driver::oracle_value_to_json)
-                        .unwrap_or(JsonValue::Null)
-                })
-                .collect();
-            total += 1;
-            batch.push(vals);
-            if batch.len() >= BATCH_SIZE {
-                if let Err(e) = sink.on_rows(&batch) {
-                    sink_err = Some(e);
-                    break;
-                }
-                batch.clear();
-            }
-        }
-        if let Some(e) = sink_err {
-            query_res = Err(e);
-            break;
-        }
-        if truncated || page_len < fetch {
-            break;
-        }
-        offset += page_len;
-    }
-    let _ = conn.close().await;
-    query_res?;
-    if !columns_emitted {
         return Err(OxiError::Validation(
             "导出 SQL 必须是返回结果集的只读查询".into(),
         ));

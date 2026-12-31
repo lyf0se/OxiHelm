@@ -138,9 +138,9 @@ fn test_order_by_prefers_primary_key_and_identity_detection() {
         build_order_by(ConnectionKind::Mysql, &no_pk),
         "`id`, `tenant_id`, `name`"
     );
-    assert_eq!(build_order_by(ConnectionKind::Sqlite, &[]), "");
+    assert_eq!(build_order_by(ConnectionKind::Sqlite, &[]), "rowid");
 
-    // 不可排序类型（JSON/XML/LOB/text 等）必须从兜底排序中剔除
+    // 不可排序类型（JSON/XML/LOB/text/geometry 等）必须从天然排序键中剔除
     let pg_mixed = vec![
         col("payload", "json", false, None),
         col("id", "integer", false, None),
@@ -162,6 +162,8 @@ fn test_order_by_prefers_primary_key_and_identity_detection() {
     let mssql_mixed = vec![
         col("note", "ntext", false, None),
         col("doc", "xml", false, None),
+        col("shape", "geometry", false, None),
+        col("area", "geography", false, None),
         col("id", "int", false, None),
     ];
     assert_eq!(
@@ -169,18 +171,63 @@ fn test_order_by_prefers_primary_key_and_identity_detection() {
         "[id]"
     );
 
-    // 全部不可排序：不生成 ORDER BY，分页 SQL 不再因 ORDER BY 不可排序列而失败
+    // 全部不可排序：必须生成合法且有序的替代排序键，绝不能省略 ORDER BY 或退回无序分页
     let only_unsortable = vec![
         col("payload", "json", false, None),
         col("doc", "xml", false, None),
     ];
+    let pg_order = build_order_by(ConnectionKind::Postgres, &only_unsortable);
+    assert_eq!(pg_order, "CAST(\"payload\" AS text), CAST(\"doc\" AS text)");
+    let pg_sql = build_page_select(ConnectionKind::Postgres, "\"t\"", &pg_order, 0, 500);
+    assert!(pg_sql.contains("ORDER BY CAST(\"payload\" AS text)"));
+    assert!(pg_sql.contains("LIMIT 500 OFFSET 0"));
+
+    // Oracle 全 LOB 表使用 ROWID 物理行号兜底
+    let oracle_lobs = vec![
+        col("body", "CLOB", false, None),
+        col("rawdoc", "BLOB", false, None),
+    ];
     assert_eq!(
-        build_order_by(ConnectionKind::Postgres, &only_unsortable),
-        ""
+        build_order_by(ConnectionKind::Oracle, &oracle_lobs),
+        "ROWID"
     );
-    let sql = build_page_select(ConnectionKind::Postgres, "\"t\"", "", 0, 500);
-    assert!(!sql.contains("ORDER BY"));
-    assert!(sql.contains("LIMIT 500 OFFSET 0"));
+    let oracle_sql = build_page_select(ConnectionKind::Oracle, "\"T\"", "ROWID", 0, 500);
+    assert!(oracle_sql.contains("ORDER BY ROWID OFFSET 0 ROWS FETCH NEXT 500 ROWS ONLY"));
+
+    // SQL Server 全不可排序列：使用可排序表达式，OFFSET/FETCH 语法始终带 ORDER BY
+    let mssql_unsortable = vec![
+        col("shape", "geometry", false, None),
+        col("area", "geography", false, None),
+        col("doc", "xml", false, None),
+        col("note", "ntext", false, None),
+    ];
+    let mssql_order = build_order_by(ConnectionKind::Sqlserver, &mssql_unsortable);
+    assert!(mssql_order.contains("[shape].STAsBinary()"));
+    assert!(mssql_order.contains("[area].STAsBinary()"));
+    assert!(mssql_order.contains("CAST([doc] AS nvarchar(max))"));
+    assert!(mssql_order.contains("CAST([note] AS varbinary(max))"));
+    let mssql_sql = build_page_select(
+        ConnectionKind::Sqlserver,
+        "[dbo].[t]",
+        &mssql_order,
+        500,
+        500,
+    );
+    assert!(mssql_sql.contains("ORDER BY [shape].STAsBinary()"));
+    assert!(mssql_sql.contains("OFFSET 500 ROWS FETCH NEXT 500 ROWS ONLY"));
+    // 即使调用方传入空排序键，SQL Server 也绝不能生成缺 ORDER BY 的非法 OFFSET 语句
+    let defensive_sql = build_page_select(ConnectionKind::Sqlserver, "[dbo].[t]", "", 0, 500);
+    assert!(defensive_sql.contains("ORDER BY (SELECT NULL) OFFSET 0 ROWS"));
+
+    // MySQL 全 JSON/几何表使用 CAST/ST_AsBinary 表达式
+    let mysql_unsortable = vec![
+        col("payload", "json", false, None),
+        col("shape", "geometry", false, None),
+    ];
+    assert_eq!(
+        build_order_by(ConnectionKind::Mysql, &mysql_unsortable),
+        "CAST(`payload` AS CHAR), ST_AsBinary(`shape`)"
+    );
 
     assert!(table_uses_identity_insert(
         ConnectionKind::Sqlserver,

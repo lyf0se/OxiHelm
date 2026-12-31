@@ -1,13 +1,13 @@
 //! MySQL / MariaDB `.sql` 文件顺序导入（单连接、保持语句顺序与会话上下文）。
 //!
-//! MySQL 的 `DROP/CREATE/ALTER/TRUNCATE/SET/LOCK/USE` 等语句会隐式提交当前事务，
-//! 不能用“先把所有 DDL 跑完再跑所有 DML”的两阶段方案替代文件语义。本模块：
-//! - 全程复用**同一条 MySQL 连接**按原始顺序执行语句，保证 `SET FOREIGN_KEY_CHECKS`、
-//!   `LOCK/UNLOCK TABLES`、`USE` 等会话状态上下文完全保真；
-//! - 显式管理事务边界：遇到隐式提交语句前先 `COMMIT` 当前 DML 事务，语句本身在事务外
-//!   按原顺序执行；后续 DML 再开启新事务；文件结束自动提交剩余事务；
-//! - 失败且 `continue_on_error=false` 时回滚当前 DML 事务并报告精确行号；若此前已有
-//!   隐式提交语句执行，在错误信息中明确提示这部分变更无法回滚（MySQL 固有语义）。
+//! MySQL 的 DDL、`LOCK/UNLOCK TABLES`、权限语句等会隐式提交当前事务，而 `SET @var`、
+//! `SET FOREIGN_KEY_CHECKS`、`USE`、`SAVEPOINT`、`RELEASE SAVEPOINT`、`ROLLBACK TO SAVEPOINT`
+//! 不会提交事务。本模块：
+//! - 全程复用**同一条 MySQL 连接**按原始顺序执行语句，保证会话状态上下文完全保真；
+//! - 按 MySQL 真实隐式提交语义管理事务边界：隐式提交语句前先 `COMMIT` 当前事务；
+//!   会话型/保存点语句不打断事务；DML 在事务内执行，文件结束自动提交剩余事务；
+//! - 识别 `/*! ... */` / `/*M! ... */` 可执行注释内的真实语句类型；
+//! - 失败时回滚当前 DML 事务并报告行号；此前隐式提交的 DDL 变更无法回滚（MySQL 固有语义）。
 
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
@@ -23,15 +23,19 @@ use oxihelm_types::{
 
 use crate::sql_io::SqlStreamSplitter;
 
-/// MySQL 语句的会话与事务语义分类。
+/// MySQL 语句的会话与事务语义分类（与 MySQL 文档中「隐式提交语句」保持一致）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StatementKind {
-    /// DDL / SET / LOCK / USE / 保存点等会隐式提交当前事务并依赖会话上下文的语句。
+    /// 会隐式提交当前事务的语句（DDL / LOCK/UNLOCK / GRANT / REVOKE / SET autocommit=1 等）。
     ImplicitCommit,
-    /// 显式开启事务（BEGIN / START TRANSACTION）。
+    /// 显式开启事务（BEGIN / START TRANSACTION），执行前会提交既有事务。
     TxBegin,
-    /// 显式结束事务（COMMIT / ROLLBACK）。
+    /// 显式结束事务（COMMIT / ROLLBACK / ROLLBACK WORK），不预提交。
     TxEnd,
+    /// 保存点控制（SAVEPOINT / RELEASE SAVEPOINT / ROLLBACK TO SAVEPOINT），不结束事务。
+    SavepointControl,
+    /// 会话型语句（USE、不触发隐式提交的 SET @var / SET NAMES 等），不改变事务状态。
+    SessionNeutral,
     /// 事务型 DML / 只读查询。
     Transactional,
 }
@@ -79,7 +83,7 @@ impl MysqlImportPlanner {
                 }
             }
             StatementKind::TxBegin => {
-                // 语句自身会开启事务；若我们持有活跃事务则先提交（等价于 MySQL 隐式提交）
+                // MySQL 中 BEGIN/START TRANSACTION 会隐式提交当前事务
                 let tx_before = if self.tx_active {
                     Some(TxAction::Commit)
                 } else {
@@ -94,6 +98,13 @@ impl MysqlImportPlanner {
             StatementKind::TxEnd => {
                 // 不预提交：让脚本自身的 COMMIT/ROLLBACK 在既有事务上执行
                 self.tx_active = false;
+                PlannedStep {
+                    tx_before: None,
+                    in_transaction: false,
+                }
+            }
+            StatementKind::SavepointControl | StatementKind::SessionNeutral => {
+                // 不改变事务状态：例如 BEGIN; INSERT; SET @x=1; INSERT; ROLLBACK 中 SET 不得提交事务
                 PlannedStep {
                     tx_before: None,
                     in_transaction: false,
@@ -127,46 +138,118 @@ impl MysqlImportPlanner {
     }
 }
 
-/// 去掉开头空白与注释后提取首个关键词。
-fn first_keyword(stmt: &str) -> String {
+/// 提取语句开头（跳过普通注释与空白，但**穿透**可执行注释 `/*!` / `/*M!` 标记）的前若干关键词。
+fn leading_keywords(stmt: &str, max_words: usize) -> Vec<String> {
     let bytes = stmt.as_bytes();
+    let len = bytes.len();
     let mut i = 0usize;
-    loop {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+    let mut words = Vec::new();
+    while i < len && words.len() < max_words {
+        while i < len && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
-        if i + 1 < bytes.len() && bytes[i] == b'-' && bytes[i + 1] == b'-' {
-            while i < bytes.len() && bytes[i] != b'\n' {
+        if i + 1 < len && bytes[i] == b'-' && bytes[i + 1] == b'-' {
+            while i < len && bytes[i] != b'\n' {
                 i += 1;
             }
             continue;
         }
-        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+        if bytes[i] == b'#' {
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            let executable = match (bytes.get(i + 2), bytes.get(i + 3)) {
+                (Some(b'!'), _) => Some(3usize),
+                (Some(b'M' | b'm'), Some(b'!')) => Some(4usize),
+                _ => None,
+            };
+            if let Some(marker_len) = executable {
+                // 可执行注释内容会被 MySQL 实际执行：跳过标记与版本号后继续扫描内容关键词
+                i += marker_len;
+                while i < len && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                continue;
+            }
             i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
                 i += 1;
             }
-            i = (i + 2).min(bytes.len());
+            i = (i + 2).min(len);
             continue;
         }
-        break;
+        // 可执行注释结束符 `*/` 与普通标点忽略
+        if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+            i += 2;
+            continue;
+        }
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let start = i;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            words.push(stmt[start..i].to_ascii_lowercase());
+            continue;
+        }
+        i += 1;
     }
-    let rest = &stmt[i.min(stmt.len())..];
-    rest.chars()
-        .take_while(|c| c.is_ascii_alphabetic() || *c == '_')
-        .collect::<String>()
-        .to_ascii_lowercase()
+    words
+}
+
+/// 判断 `SET` 语句是否触发 MySQL 隐式提交（仅 `SET autocommit=1/ON/TRUE` 与 `SET PASSWORD` 等）。
+fn set_statement_is_implicit_commit(stmt: &str, words: &[String]) -> bool {
+    if words.iter().any(|w| w == "password") {
+        return true;
+    }
+    let lower = stmt.to_ascii_lowercase();
+    if let Some(pos) = lower.find("autocommit") {
+        let rest = lower[pos + "autocommit".len()..].trim_start();
+        let rest = rest.strip_prefix('=').unwrap_or(rest).trim_start();
+        return rest.starts_with("1") || rest.starts_with("on") || rest.starts_with("true");
+    }
+    false
 }
 
 /// 判断语句语义分类（保持原始顺序执行的依据）。
 pub(crate) fn classify_statement_kind(stmt: &str) -> StatementKind {
-    let keyword = first_keyword(stmt);
-    match keyword.as_str() {
+    let words = leading_keywords(stmt, 6);
+    let first = words.first().map(String::as_str).unwrap_or("");
+    match first {
         "begin" | "start" => StatementKind::TxBegin,
-        "commit" | "rollback" => StatementKind::TxEnd,
-        "create" | "alter" | "drop" | "truncate" | "rename" | "grant" | "revoke" | "lock"
-        | "unlock" | "install" | "uninstall" | "analyze" | "optimize" | "repair" | "flush"
-        | "set" | "use" | "savepoint" | "release" => StatementKind::ImplicitCommit,
+        "commit" => StatementKind::TxEnd,
+        "rollback" => {
+            // ROLLBACK TO [SAVEPOINT] 仅回退到保存点，不结束事务
+            if words.iter().any(|w| w == "to") {
+                StatementKind::SavepointControl
+            } else {
+                StatementKind::TxEnd
+            }
+        }
+        "savepoint" | "release" => StatementKind::SavepointControl,
+        "create" | "drop" => {
+            // CREATE/DROP TEMPORARY TABLE 不会隐式提交事务
+            let is_temp_table = words.iter().any(|w| w == "temporary" || w == "temp")
+                && words.iter().any(|w| w == "table");
+            if is_temp_table {
+                StatementKind::SessionNeutral
+            } else {
+                StatementKind::ImplicitCommit
+            }
+        }
+        "alter" | "truncate" | "rename" | "grant" | "revoke" | "lock" | "unlock" | "install"
+        | "uninstall" | "analyze" | "optimize" | "repair" | "flush" | "check" | "cache"
+        | "reset" => StatementKind::ImplicitCommit,
+        "set" => {
+            if set_statement_is_implicit_commit(stmt, &words) {
+                StatementKind::ImplicitCommit
+            } else {
+                StatementKind::SessionNeutral
+            }
+        }
+        "use" => StatementKind::SessionNeutral,
         _ => StatementKind::Transactional,
     }
 }
@@ -407,177 +490,4 @@ where
             stats.executed_count, stats.failed_count, stats.total_affected_rows
         ),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[derive(Debug, PartialEq, Eq)]
-    enum TraceEvent {
-        Tx(TxAction),
-        Exec(String, bool),
-    }
-
-    fn simulate(statements: &[&str]) -> Vec<TraceEvent> {
-        let mut planner = MysqlImportPlanner::default();
-        let mut trace = Vec::new();
-        for stmt in statements {
-            let step = planner.plan(stmt);
-            if let Some(action) = step.tx_before {
-                trace.push(TraceEvent::Tx(action));
-            }
-            trace.push(TraceEvent::Exec(stmt.to_string(), step.in_transaction));
-        }
-        if let Some(action) = planner.finish_action() {
-            trace.push(TraceEvent::Tx(action));
-        }
-        trace
-    }
-
-    #[test]
-    fn test_statement_kind_classification() {
-        for stmt in [
-            "DROP TABLE IF EXISTS `users`",
-            "CREATE TABLE `users` (`id` INT PRIMARY KEY)",
-            "-- comment\nALTER TABLE `users` ADD COLUMN `x` INT",
-            "/* block */ TRUNCATE TABLE `orders`",
-            "SET FOREIGN_KEY_CHECKS=0",
-            "SET FOREIGN_KEY_CHECKS=1",
-            "LOCK TABLES `users` WRITE",
-            "UNLOCK TABLES",
-            "USE `shop`",
-        ] {
-            assert_eq!(
-                classify_statement_kind(stmt),
-                StatementKind::ImplicitCommit,
-                "{stmt}"
-            );
-        }
-        assert_eq!(
-            classify_statement_kind("START TRANSACTION"),
-            StatementKind::TxBegin
-        );
-        assert_eq!(classify_statement_kind("BEGIN"), StatementKind::TxBegin);
-        assert_eq!(classify_statement_kind("COMMIT"), StatementKind::TxEnd);
-        assert_eq!(classify_statement_kind("ROLLBACK"), StatementKind::TxEnd);
-        for stmt in [
-            "INSERT INTO `users` VALUES (1, 'a')",
-            "UPDATE `users` SET `x` = 1 WHERE `id` = 1",
-            "DELETE FROM `users` WHERE `id` = 2",
-            "REPLACE INTO `users` VALUES (2, 'b')",
-            "SELECT 1",
-        ] {
-            assert_eq!(
-                classify_statement_kind(stmt),
-                StatementKind::Transactional,
-                "{stmt}"
-            );
-        }
-    }
-
-    #[test]
-    fn test_planner_preserves_order_and_session_context_set_lock_use() {
-        let statements = [
-            "SET FOREIGN_KEY_CHECKS=0",
-            "INSERT INTO t VALUES (1)",
-            "INSERT INTO t VALUES (2)",
-            "SET FOREIGN_KEY_CHECKS=1",
-            "LOCK TABLES t WRITE",
-            "INSERT INTO t VALUES (3)",
-            "UNLOCK TABLES",
-            "USE shop2",
-            "CREATE TABLE x (id INT)",
-            "INSERT INTO x VALUES (9)",
-        ];
-        let trace = simulate(&statements);
-        // 语句执行顺序必须与脚本原始顺序 100% 一致（不重排 DDL/DML）
-        let executed: Vec<&str> = trace
-            .iter()
-            .filter_map(|e| match e {
-                TraceEvent::Exec(stmt, _) => Some(stmt.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(executed, statements);
-        assert_eq!(
-            trace,
-            vec![
-                TraceEvent::Exec("SET FOREIGN_KEY_CHECKS=0".into(), false),
-                TraceEvent::Tx(TxAction::Begin),
-                TraceEvent::Exec("INSERT INTO t VALUES (1)".into(), true),
-                TraceEvent::Exec("INSERT INTO t VALUES (2)".into(), true),
-                TraceEvent::Tx(TxAction::Commit),
-                TraceEvent::Exec("SET FOREIGN_KEY_CHECKS=1".into(), false),
-                TraceEvent::Exec("LOCK TABLES t WRITE".into(), false),
-                TraceEvent::Tx(TxAction::Begin),
-                TraceEvent::Exec("INSERT INTO t VALUES (3)".into(), true),
-                TraceEvent::Tx(TxAction::Commit),
-                TraceEvent::Exec("UNLOCK TABLES".into(), false),
-                TraceEvent::Exec("USE shop2".into(), false),
-                TraceEvent::Exec("CREATE TABLE x (id INT)".into(), false),
-                TraceEvent::Tx(TxAction::Begin),
-                TraceEvent::Exec("INSERT INTO x VALUES (9)".into(), true),
-                TraceEvent::Tx(TxAction::Commit),
-            ]
-        );
-    }
-
-    #[test]
-    fn test_planner_typical_dump_commits_before_each_ddl_and_at_end() {
-        let statements = [
-            "DROP TABLE IF EXISTS `a`",
-            "CREATE TABLE `a` (`id` INT)",
-            "INSERT INTO `a` VALUES (1)",
-            "DROP TABLE IF EXISTS `b`",
-            "CREATE TABLE `b` (`id` INT)",
-            "INSERT INTO `b` VALUES (2)",
-        ];
-        let trace = simulate(&statements);
-        let executed: Vec<&str> = trace
-            .iter()
-            .filter_map(|e| match e {
-                TraceEvent::Exec(s, _) => Some(s.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(executed, statements);
-        let tx_events: Vec<TxAction> = trace
-            .iter()
-            .filter_map(|e| match e {
-                TraceEvent::Tx(a) => Some(*a),
-                _ => None,
-            })
-            .collect();
-        // INSERT a 开启事务；遇到下一张表 DDL 前提交；INSERT b 开启事务；文件结束提交
-        assert_eq!(
-            tx_events,
-            vec![
-                TxAction::Begin,
-                TxAction::Commit,
-                TxAction::Begin,
-                TxAction::Commit
-            ]
-        );
-    }
-
-    #[test]
-    fn test_planner_respects_explicit_transaction_control_and_ddl_only_files() {
-        // 纯 DDL / 会话脚本：不额外开启或提交事务
-        let ddl_only = simulate(&["USE shop", "CREATE TABLE t (id INT)", "SET NAMES utf8mb4"]);
-        assert!(ddl_only
-            .iter()
-            .all(|e| matches!(e, TraceEvent::Exec(_, false))));
-
-        // 脚本自带 BEGIN/COMMIT：不重排且不重复 COMMIT
-        let explicit = simulate(&["BEGIN", "INSERT INTO t VALUES (1)", "COMMIT"]);
-        assert_eq!(
-            explicit,
-            vec![
-                TraceEvent::Exec("BEGIN".into(), false),
-                TraceEvent::Exec("INSERT INTO t VALUES (1)".into(), true),
-                TraceEvent::Exec("COMMIT".into(), false),
-            ]
-        );
-    }
 }

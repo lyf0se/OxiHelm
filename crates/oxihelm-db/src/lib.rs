@@ -14,7 +14,10 @@ pub mod multi_query;
 mod multi_query_tests;
 pub mod mysql;
 pub(crate) mod mysql_import;
+#[cfg(test)]
+mod mysql_import_tests;
 pub mod oracle_driver;
+pub(crate) mod oracle_export;
 pub mod oracle_meta;
 pub mod pg_tls;
 pub mod pool;

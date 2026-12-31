@@ -135,7 +135,10 @@ pub fn is_sortable_dump_column(kind: ConnectionKind, data_type: &str) -> bool {
         }
         ConnectionKind::Sqlserver => {
             let base = dt.split('(').next().unwrap_or("").trim();
-            !matches!(base, "text" | "ntext" | "image" | "xml")
+            !matches!(
+                base,
+                "text" | "ntext" | "image" | "xml" | "geometry" | "geography"
+            )
         }
         ConnectionKind::Oracle => {
             let base = dt.split('(').next().unwrap_or("").trim();
@@ -163,32 +166,95 @@ pub fn is_sortable_dump_column(kind: ConnectionKind, data_type: &str) -> bool {
     }
 }
 
-/// 构造稳定排序子句：优先可排序的主键列；无主键时按全部可排序列排序；
-/// 若表内没有任何可排序列则返回空串（分页 SQL 将省略 ORDER BY 以避免导出失败）。
-pub fn build_order_by(kind: ConnectionKind, columns: &[oxihelm_types::DbColumnMeta]) -> String {
-    let pk: Vec<&oxihelm_types::DbColumnMeta> = columns
-        .iter()
-        .filter(|c| c.is_primary_key && is_sortable_dump_column(kind, &c.data_type))
-        .collect();
-    let chosen: Vec<&oxihelm_types::DbColumnMeta> = if !pk.is_empty() {
-        pk
-    } else {
-        columns
-            .iter()
-            .filter(|c| is_sortable_dump_column(kind, &c.data_type))
-            .collect()
-    };
-    if chosen.is_empty() {
-        return String::new();
+/// 为不可排序的列生成可排序表达式（仅作无任何天然可排序列时的兜底排序键）。
+fn sortable_column_expression(
+    kind: ConnectionKind,
+    column: &oxihelm_types::DbColumnMeta,
+) -> Option<String> {
+    if is_sortable_dump_column(kind, &column.data_type) {
+        return Some(quote_ident(kind, &column.name));
     }
-    chosen
-        .iter()
-        .map(|c| quote_ident(kind, &c.name))
-        .collect::<Vec<_>>()
-        .join(", ")
+    let quoted = quote_ident(kind, &column.name);
+    let base = column
+        .data_type
+        .trim()
+        .to_ascii_lowercase()
+        .split('(')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    match kind {
+        ConnectionKind::Postgres => Some(format!("CAST({quoted} AS text)")),
+        ConnectionKind::Mysql | ConnectionKind::Mariadb => {
+            if base == "json" {
+                Some(format!("CAST({quoted} AS CHAR)"))
+            } else {
+                Some(format!("ST_AsBinary({quoted})"))
+            }
+        }
+        ConnectionKind::Sqlserver => match base.as_str() {
+            "geometry" | "geography" => Some(format!("{quoted}.STAsBinary()")),
+            "xml" => Some(format!("CAST({quoted} AS nvarchar(max))")),
+            "text" | "ntext" | "image" => Some(format!("CAST({quoted} AS varbinary(max))")),
+            _ => None,
+        },
+        // Oracle 无通用 LOB/XML 排序表达式，交由 ROWID 兜底（见 fallback_order_expression）
+        _ => None,
+    }
 }
 
-/// 按方言分派分页查询 SQL（可排序时统一带稳定 `ORDER BY`；MSSQL / Oracle 使用 `OFFSET … FETCH`）。
+/// 全列均不可排序时的方言稳定兜底排序键（保证分页 SQL 始终合法、有序且不重复/漏行）。
+fn fallback_order_expression(kind: ConnectionKind) -> &'static str {
+    match kind {
+        // PostgreSQL 物理行号 ctid 在快照内唯一且可排序
+        ConnectionKind::Postgres => "ctid",
+        // Oracle 物理行号 ROWID 唯一且可排序
+        ConnectionKind::Oracle => "ROWID",
+        // SQL Server OFFSET/FETCH 语法要求必须带 ORDER BY（正常不会走到此分支）
+        ConnectionKind::Sqlserver => "(SELECT NULL)",
+        ConnectionKind::Sqlite => "rowid",
+        _ => "1",
+    }
+}
+
+/// 构造稳定排序子句：优先天然可排序的主键列；其次天然可排序列；
+/// 全为不可排序类型时使用方言可排序表达式或物理行号兜底，保证分页查询始终合法且有序。
+pub fn build_order_by(kind: ConnectionKind, columns: &[oxihelm_types::DbColumnMeta]) -> String {
+    let natural: Vec<&oxihelm_types::DbColumnMeta> = columns
+        .iter()
+        .filter(|c| is_sortable_dump_column(kind, &c.data_type))
+        .collect();
+    let pk_natural: Vec<&oxihelm_types::DbColumnMeta> = natural
+        .iter()
+        .copied()
+        .filter(|c| c.is_primary_key)
+        .collect();
+    if !pk_natural.is_empty() {
+        return pk_natural
+            .iter()
+            .map(|c| quote_ident(kind, &c.name))
+            .collect::<Vec<_>>()
+            .join(", ");
+    }
+    if !natural.is_empty() {
+        return natural
+            .iter()
+            .map(|c| quote_ident(kind, &c.name))
+            .collect::<Vec<_>>()
+            .join(", ");
+    }
+    let expressions: Vec<String> = columns
+        .iter()
+        .filter_map(|c| sortable_column_expression(kind, c))
+        .collect();
+    if !expressions.is_empty() {
+        return expressions.join(", ");
+    }
+    fallback_order_expression(kind).to_string()
+}
+
+/// 按方言分派分页查询 SQL（始终带稳定 `ORDER BY`；MSSQL / Oracle 使用 `OFFSET … FETCH`）。
 pub fn build_page_select(
     kind: ConnectionKind,
     quoted_table: &str,
@@ -196,11 +262,12 @@ pub fn build_page_select(
     offset: usize,
     page_size: usize,
 ) -> String {
-    let order_clause = if order_by.trim().is_empty() {
-        String::new()
+    let order = if order_by.trim().is_empty() {
+        fallback_order_expression(kind)
     } else {
-        format!(" ORDER BY {}", order_by.trim())
+        order_by.trim()
     };
+    let order_clause = format!(" ORDER BY {order}");
     match kind {
         ConnectionKind::Sqlserver => format!(
             "SELECT * FROM {quoted_table}{order_clause} OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY"

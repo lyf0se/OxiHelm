@@ -405,20 +405,27 @@ fn explain_analyze_enabled(
     })
 }
 
+/// PostgreSQL EXPLAIN 布尔选项解析：仅显式 true/on/yes/1 才视为启用 ANALYZE，
+/// 未识别或 false/off/0/no 均不视为实际执行（避免 `ANALYZE off` 等合法写法被误判）。
 fn utility_arg_truthy(arg: Option<&sqlparser::ast::Expr>) -> bool {
     use sqlparser::ast::{Expr, Value};
+    let is_truthy_keyword = |raw: &str| {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "true" | "on" | "yes" | "1" | "t"
+        )
+    };
     match arg {
         None => true,
         Some(Expr::Value(value)) => match value {
             Value::Boolean(flag) => *flag,
-            Value::Number(n, _) => n.trim() != "0",
-            Value::SingleQuotedString(s) | Value::DoubleQuotedString(s) => {
-                let low = s.trim().to_ascii_lowercase();
-                !matches!(low.as_str(), "false" | "off" | "0" | "no")
-            }
-            _ => true,
+            Value::Number(n, _) => n.trim() == "1",
+            Value::SingleQuotedString(s) | Value::DoubleQuotedString(s) => is_truthy_keyword(s),
+            _ => false,
         },
-        Some(_) => true,
+        Some(Expr::Identifier(ident)) => is_truthy_keyword(&ident.value),
+        // 无法识别的选项参数（如函数调用/复合标识符）不会被解析为合法 ANALYZE 开关
+        Some(_) => false,
     }
 }
 
