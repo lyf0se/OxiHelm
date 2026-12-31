@@ -22,7 +22,10 @@
     "rust:coverage": "cargo llvm-cov --workspace --exclude oxihelm-desktop --summary-only",
     "cli:build": "cargo build --release -p oxihelm-cli",
     "mcp:build": "cargo build --release -p oxihelm-mcp",
-    "check:all": "pnpm rust:fmt && pnpm rust:clippy && pnpm rust:test && pnpm test && pnpm build"
+    "verify:guard": "node scripts/verify.mjs --mode guard",
+    "verify:fast": "node scripts/verify.mjs --mode fast",
+    "verify:full": "node scripts/verify.mjs --mode full",
+    "check:all": "pnpm verify:guard && pnpm lint && pnpm rust:fmt && pnpm rust:clippy && pnpm rust:test && pnpm test && pnpm build"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.5.0"
