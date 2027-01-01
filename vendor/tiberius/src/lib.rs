@@ -220,7 +220,7 @@
 //!     # client.query("SELECT @P1", &[&-4i32]).await?;
 //!     Ok(())
 //! }
-//! # #[cfg(any(not(any()), not(feature = "sql-browser-tokio")))]
+//! # #[cfg(not(feature = "sql-browser-tokio"))]
 //! # fn main() {}
 //! ```
 //!

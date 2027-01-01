@@ -18,56 +18,92 @@ pub(crate) enum StmtKind {
     Write,
 }
 
-/// `OUTPUT` 之后若为这些操作符/子句关键字，说明它是列名而非 DML 的 OUTPUT 子句。
-const OUTPUT_OPERATOR_WORDS: &[&str] = &[
-    "IN", "LIKE", "BETWEEN", "IS", "NOT", "AND", "OR", "NULL", "EXISTS", "CASE", "WHEN", "THEN",
-    "ELSE", "END", "ASC", "DESC", "COLLATE", "ESCAPE", "SELECT", "VALUES", "SET", "WHERE", "FROM",
-    "AS", "INTO",
-];
-
-/// 判断顶层 `OUTPUT` 是否为 DML 的 `OUTPUT` 子句（而非列名、`SET output = ...` 或 `output IN (...)`）。
-fn is_output_clause(toks: &[&Tok], i: usize) -> bool {
-    if let Some(p) = i.checked_sub(1).and_then(|p| toks.get(p)) {
-        match &p.kind {
-            TokKind::Word(w) if w == "SET" => return false,
-            TokKind::Other(t) if matches!(t.as_str(), "," | "=" | "." | "(") => return false,
-            _ => {}
-        }
-    }
-    let Some(next) = toks.get(i + 1) else {
+/// 按子句位置判断顶层 `OUTPUT` 是否为 DML 的 OUTPUT 子句：
+/// 仅当它出现在赋值/目标表之后的下一个子句位置（而非 SET 列名、WHERE 条件、表名等标识符位置）。
+fn is_output_clause(top: &[&Tok], i: usize) -> bool {
+    let Some(prev) = i.checked_sub(1).and_then(|p| top.get(p)) else {
         return false;
     };
-    match &next.kind {
-        TokKind::Word(w) if matches!(w.as_str(), "INSERTED" | "DELETED" | "$ACTION") => true,
-        TokKind::Word(w) if !OUTPUT_OPERATOR_WORDS.contains(&w.as_str()) => toks
-            .get(i + 2)
-            .is_some_and(|tok| matches!(&tok.kind, TokKind::Other(t) if t == "(")),
-        TokKind::Other(t) => matches!(t.as_str(), "*" | "("),
-        _ => false,
+    match &prev.kind {
+        TokKind::Other(t)
+            if matches!(
+                t.as_str(),
+                "," | "="
+                    | "."
+                    | "("
+                    | "+"
+                    | "-"
+                    | "*"
+                    | "/"
+                    | "%"
+                    | "<"
+                    | ">"
+                    | "!"
+                    | "&"
+                    | "|"
+                    | "^"
+                    | "~"
+            ) =>
+        {
+            false
+        }
+        TokKind::Word(w)
+            if matches!(
+                w.as_str(),
+                "UPDATE"
+                    | "SET"
+                    | "WHERE"
+                    | "AND"
+                    | "OR"
+                    | "NOT"
+                    | "ON"
+                    | "AS"
+                    | "IN"
+                    | "LIKE"
+                    | "BETWEEN"
+                    | "IS"
+                    | "NULL"
+                    | "CASE"
+                    | "WHEN"
+                    | "THEN"
+                    | "ELSE"
+                    | "SELECT"
+                    | "FROM"
+                    | "JOIN"
+                    | "BY"
+                    | "HAVING"
+                    | "VALUES"
+                    | "INTO"
+                    | "EXEC"
+                    | "EXECUTE"
+                    | "DECLARE"
+                    | "DELETE"
+                    | "INSERT"
+                    | "TOP"
+                    | "DISTINCT"
+            ) =>
+        {
+            false
+        }
+        _ => true,
     }
 }
 
-/// 判断 `OUTPUT` 子句是否真正向客户端返回结果集：`OUTPUT ... INTO @表变量` 仅写入表变量，不返回行。
-fn output_returns_to_client(toks: &[&Tok], i: usize) -> bool {
-    if !is_output_clause(toks, i) {
-        return false;
-    }
-    for tok in toks.iter().skip(i + 1) {
-        if tok.depth != 0 {
-            continue;
-        }
-        match &tok.kind {
-            TokKind::Word(w) if w == "INTO" => return false,
-            TokKind::Word(w)
-                if matches!(
-                    w.as_str(),
-                    "VALUES" | "WHERE" | "FROM" | "SELECT" | "WHEN" | "OPTION"
-                ) =>
-            {
+/// 判断 OUTPUT 子句是否真正向客户端返回结果集：`OUTPUT ... INTO @表变量` 不返回行（返回 false）。
+/// 扫描到子句结束（VALUES/SELECT/DEFAULT/WHERE/FROM/OPTION/EXEC）或段末为止；OUTPUT 表达式内的
+/// CASE ... END / 方括号标识符 / 函数调用均支持。
+fn output_returns_to_client(top: &[&Tok], i: usize) -> bool {
+    for tok in top.iter().skip(i + 1) {
+        if let Some(w) = word(tok) {
+            if w == "INTO" {
+                return false;
+            }
+            if matches!(
+                w,
+                "VALUES" | "SELECT" | "DEFAULT" | "WHERE" | "FROM" | "OPTION" | "EXEC" | "EXECUTE"
+            ) {
                 return true;
             }
-            TokKind::Semicolon => break,
-            _ => {}
         }
     }
     true
@@ -141,6 +177,16 @@ fn is_stmt_starter(w: &str) -> bool {
             | "USE"
             | "VALUES"
             | "WAITFOR"
+            | "OPEN"
+            | "FETCH"
+            | "CLOSE"
+            | "DEALLOCATE"
+            | "RECEIVE"
+            | "SEND"
+            | "MOVE"
+            | "BREAK"
+            | "CONTINUE"
+            | "GO"
             | "SAVE"
             | "BACKUP"
             | "RESTORE"
@@ -197,7 +243,8 @@ fn scan_select(top: &[&Tok], start: usize) -> Outcome {
                 i += 1;
                 continue;
             }
-            if is_stmt_starter(w) {
+            // SELECT ... INTO 会建表且不返回结果集，不属于简单纯 SELECT
+            if w == "INTO" || is_stmt_starter(w) {
                 return Outcome::dynamic_from(i, Some(StmtKind::RowQuery));
             }
         }
@@ -214,6 +261,7 @@ fn scan_dml(top: &[&Tok], start: usize) -> Outcome {
     let mut insert_select_source = false;
     let mut insert_saw_values = false;
     let mut set_op_pending = false;
+    let mut update_saw_set = false;
     let mut case_depth = 0u32;
     let kind = |output_seen: bool| {
         if output_seen {
@@ -240,7 +288,8 @@ fn scan_dml(top: &[&Tok], start: usize) -> Outcome {
             }
             match w {
                 "OUTPUT" => {
-                    if !output_seen && output_returns_to_client(top, i) {
+                    if !output_seen && is_output_clause(top, i) && output_returns_to_client(top, i)
+                    {
                         output_seen = true;
                     }
                 }
@@ -256,8 +305,10 @@ fn scan_dml(top: &[&Tok], start: usize) -> Outcome {
                     }
                 }
                 "WITH" if with_is_table_hint(top, i) => {}
-                // UPDATE ... SET 中的 SET 属于当前简单 DML 语句
-                "SET" if first == "UPDATE" => {}
+                // 仅首个 SET 属于 UPDATE 语句自身；后续顶层 SET（如换行 SET NOCOUNT ON）是新语句 → dynamic
+                "SET" if first == "UPDATE" && !update_saw_set => {
+                    update_saw_set = true;
+                }
                 _ if is_stmt_starter(w) => {
                     return Outcome::dynamic_from(i, Some(kind(output_seen)));
                 }
@@ -265,6 +316,10 @@ fn scan_dml(top: &[&Tok], start: usize) -> Outcome {
             }
         }
         i += 1;
+    }
+    // 合法简单 UPDATE 必须含 SET 子句；UPDATE STATISTICS 等无 SET 的变体一律 dynamic
+    if first == "UPDATE" && !update_saw_set {
+        return Outcome::dynamic_from(top.len(), Some(kind(output_seen)));
     }
     Outcome::ok(kind(output_seen), top.len())
 }

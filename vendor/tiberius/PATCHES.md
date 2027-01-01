@@ -32,8 +32,8 @@
   ```bash
   cargo test --manifest-path vendor/tiberius/Cargo.toml --offline --no-run
   cargo test --manifest-path vendor/tiberius/Cargo.toml --all-features --offline --no-run
-  cargo test --manifest-path vendor/tiberius/Cargo.toml --lib --offline --locked
-  cargo test --manifest-path vendor/tiberius/Cargo.toml --doc --offline --locked
+  cargo test --manifest-path vendor/tiberius/Cargo.toml --lib --all-features --offline --locked
+  cargo test --manifest-path vendor/tiberius/Cargo.toml --doc --all-features --offline --locked
   ```
 
   （文档示例恢复为 `no_run` 编译检查并补齐 `QueryItem::RowsAffected` 分支：`cargo test --doc --all-features --offline --locked` 为 18 passed / 2 ignored / 0 failed；2 个使用上游 `async-std` 的连接示例因该依赖已裁剪而保留 `ignore`，非 Rust 位图示例改用 ```text。`anyhow`/`tokio-util` 已加入 dev-dependencies；`--lib --all-features` 为 77 passed。）

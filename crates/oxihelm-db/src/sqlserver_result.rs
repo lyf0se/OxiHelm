@@ -111,17 +111,27 @@ impl MssqlResultTracker {
             // 动态批次：放弃精确 affected_rows（返回 0），结果集仍已完整归集
             return;
         }
-        // 队列不匹配时推进队首（不阻塞后续语句），但本事件不计数，避免伪造受影响行数
         let Some(kind) = self.kinds.pop_front() else {
+            // 事件数多于静态队列：失配即 fail-closed，清空队列与已累计受影响行数
+            self.fail_closed();
             return;
         };
         let expects_result = matches!(kind, StmtKind::RowQuery | StmtKind::OutputDml);
         if expects_result != produced_result {
+            // 队首期望与事件形态（有无结果集）失配：fail-closed，不再保留部分计数
+            self.fail_closed();
             return;
         }
         if matches!(kind, StmtKind::Write | StmtKind::OutputDml) {
             self.affected_rows = self.affected_rows.saturating_add(rows);
         }
+    }
+
+    /// 失配 fail-closed：置 dynamic、清空静态队列并把已累计 affected_rows 归零，后续事件不再计数。
+    fn fail_closed(&mut self) {
+        self.dynamic = true;
+        self.kinds.clear();
+        self.affected_rows = 0;
     }
 
     /// 产出最终 `(columns, rows, truncated, affected_rows)`。

@@ -348,13 +348,11 @@ impl OxiHelmCore {
         Ok(removed)
     }
 
-    async fn run_backup_job_inner(&self, job_id: &str) -> OxiResult<DbBackupRunResult> {
-        let job = self
-            .read_backup_store()?
-            .jobs
-            .into_iter()
-            .find(|j| j.id == job_id)
-            .ok_or_else(|| OxiError::Validation("备份任务不存在".into()))?;
+    pub(crate) async fn run_backup_job_inner(
+        &self,
+        job: &DbBackupJob,
+    ) -> OxiResult<DbBackupRunResult> {
+        let job_id = job.id.as_str();
         let start = Instant::now();
         // 预检失败（连接失效 / 引擎不支持 / 目录非法 / 子目录创建失败）也必须落失败记录并推进 next_run_at，
         // 避免后台调度器吞掉错误后每分钟静默重试且界面永远显示 never。
@@ -465,7 +463,7 @@ impl OxiHelmCore {
 
         dump_result?;
         Ok(DbBackupRunResult {
-            job_id: job.id,
+            job_id: job.id.clone(),
             file_path: file_path.display().to_string(),
             size_bytes,
             elapsed_ms,
@@ -477,10 +475,11 @@ impl OxiHelmCore {
     /// （写失败 fail-closed 不转储），成功后清除栅栏；中途锁库清理成功时清除栅栏并返回错误；
     /// 其它失败持久化退避栅栏后再返回错误。
     async fn run_backup_job_guarded(&self, job_id: &str) -> OxiResult<DbBackupRunResult> {
-        self.ensure_backup_job_exists(job_id)?;
+        // 只加载一次任务：避免校验后到执行前任务被删除时内层再读触发「任务不存在」而污染退避栅栏
+        let job = self.load_backup_job(job_id)?;
         let _inflight = self.try_begin_backup_inflight(job_id)?;
         self.arm_backup_guard(job_id)?;
-        match self.run_backup_job_inner(job_id).await {
+        match self.run_backup_job_inner(&job).await {
             Ok(result) => {
                 self.clear_backup_failure(job_id)?;
                 Ok(result)

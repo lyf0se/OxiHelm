@@ -7,9 +7,10 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{Duration, Utc};
-use oxihelm_types::{OxiError, OxiResult};
+use oxihelm_types::{DbBackupJob, OxiError, OxiResult};
 use serde::{Deserialize, Serialize};
 
 use crate::backup_scheduler::apply_retention;
@@ -43,6 +44,24 @@ struct BackupRetryGuard {
 }
 
 impl OxiHelmCore {
+    /// 获取跨实例/跨进程的栅栏文件排他锁（阻塞），保护 backup_retry_guard.json 的读改写。
+    fn acquire_retry_guard_lock(&self) -> OxiResult<std::fs::File> {
+        let dir = PathBuf::from(self.vault_status()?.data_dir);
+        fs::create_dir_all(&dir)
+            .map_err(|e| OxiError::Storage(format!("创建备份重试栅栏目录失败: {e}")))?;
+        let path = dir.join("backup_retry_guard.lock");
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .map_err(|e| OxiError::Storage(format!("打开备份重试栅栏锁文件失败: {e}")))?;
+        file.lock()
+            .map_err(|e| OxiError::Storage(format!("获取备份重试栅栏文件锁失败: {e}")))?;
+        Ok(file)
+    }
+
     fn retry_store_path(&self) -> OxiResult<PathBuf> {
         Ok(PathBuf::from(self.vault_status()?.data_dir).join("backup_retry_guard.json"))
     }
@@ -81,20 +100,27 @@ impl OxiHelmCore {
         let path = self.retry_store_path()?;
         let data = serde_json::to_string_pretty(store)
             .map_err(|e| OxiError::Storage(format!("序列化备份重试栅栏失败: {e}")))?;
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, data).map_err(|e| {
-            OxiError::Storage(format!(
+        static RETRY_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = RETRY_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_file_name(format!(
+            "backup_retry_guard.json.{}.{}.tmp",
+            std::process::id(),
+            seq
+        ));
+        if let Err(e) = fs::write(&tmp, data) {
+            let _ = fs::remove_file(&tmp);
+            return Err(OxiError::Storage(format!(
                 "写入备份重试栅栏临时文件失败（{}）: {e}",
                 tmp.display()
-            ))
-        })?;
-        fs::rename(&tmp, &path).map_err(|e| {
+            )));
+        }
+        if let Err(e) = fs::rename(&tmp, &path) {
             let _ = fs::remove_file(&tmp);
-            OxiError::Storage(format!(
+            return Err(OxiError::Storage(format!(
                 "原子保存备份重试栅栏失败（{}）: {e}",
                 path.display()
-            ))
-        })?;
+            )));
+        }
         Ok(())
     }
 
@@ -123,6 +149,7 @@ impl OxiHelmCore {
     /// 执行前预写栅栏：在真正转储前把该任务的退避时间写入持久文件（失败计数先不递增），
     /// 若转储后状态写回失败或进程中途退出，重启后仍会跳过而不重复生成备份。
     pub(crate) fn arm_backup_guard(&self, job_id: &str) -> OxiResult<()> {
+        let _lock = self.acquire_retry_guard_lock()?;
         let mut store = self.read_retry_store()?;
         let memory_count = self
             .backup_failure_cooldowns
@@ -149,6 +176,7 @@ impl OxiHelmCore {
 
     /// 记录一次失败：内存冷却与持久栅栏同时按指数退避推进，写回失败必须向上传播。
     pub(crate) fn mark_backup_failure(&self, job_id: &str) -> OxiResult<()> {
+        let _lock = self.acquire_retry_guard_lock()?;
         let memory_count = self
             .backup_failure_cooldowns
             .lock()
@@ -179,6 +207,7 @@ impl OxiHelmCore {
 
     /// 清除任务退避状态（成功或中途锁库且未留下任何备份文件时调用）。
     pub(crate) fn clear_backup_failure(&self, job_id: &str) -> OxiResult<()> {
+        let _lock = self.acquire_retry_guard_lock()?;
         if let Ok(mut map) = self.backup_failure_cooldowns.lock() {
             map.remove(job_id);
         }
@@ -240,21 +269,17 @@ impl OxiHelmCore {
         Ok(())
     }
 
-    /// 校验备份任务存在（用于在写预写栅栏之前拦截无效 ID，避免污染重试栅栏）。
-    pub(crate) fn ensure_backup_job_exists(&self, job_id: &str) -> OxiResult<()> {
-        if self
-            .read_backup_store()?
+    /// 一次性加载备份任务（在写预写栅栏之前拦截无效 ID，并避免执行中途重读导致删除竞态污染栅栏）。
+    pub(crate) fn load_backup_job(&self, job_id: &str) -> OxiResult<DbBackupJob> {
+        self.read_backup_store()?
             .jobs
-            .iter()
-            .any(|job| job.id == job_id)
-        {
-            Ok(())
-        } else {
-            Err(OxiError::Validation("备份任务不存在".into()))
-        }
+            .into_iter()
+            .find(|job| job.id == job_id)
+            .ok_or_else(|| OxiError::Validation("备份任务不存在".into()))
     }
 
-    /// 获取任务级 in-flight 互斥守卫：同一备份任务定时与手动、两次手动并发时只允许一个执行。
+    /// 获取任务级 in-flight 互斥守卫：进程内集合 + OS 文件锁（`backup_locks/<job>.lock`）双重互斥，
+    /// 同时阻止同一进程与跨 OxiHelmCore 实例/跨进程的并发转储。
     pub(crate) fn try_begin_backup_inflight(
         &self,
         job_id: &str,
@@ -268,9 +293,48 @@ impl OxiHelmCore {
                 "该备份任务正在执行中，请等待当前任务完成后再试".into(),
             ));
         }
-        Ok(crate::BackupInflightGuard {
-            set: std::sync::Arc::clone(&self.backup_inflight),
-            job_id: job_id.to_string(),
-        })
+        let lock_result = (|| -> OxiResult<std::fs::File> {
+            let lock_dir = PathBuf::from(self.vault_status()?.data_dir).join("backup_locks");
+            fs::create_dir_all(&lock_dir)
+                .map_err(|e| OxiError::Storage(format!("创建备份任务锁目录失败: {e}")))?;
+            let safe_id: String = job_id
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let lock_path = lock_dir.join(format!("{safe_id}.lock"));
+            let file = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&lock_path)
+                .map_err(|e| OxiError::Storage(format!("打开备份任务锁文件失败: {e}")))?;
+            match file.try_lock() {
+                Ok(()) => Ok(file),
+                Err(std::fs::TryLockError::WouldBlock) => Err(OxiError::Validation(
+                    "该备份任务正在执行中，请等待当前任务完成后再试".into(),
+                )),
+                Err(std::fs::TryLockError::Error(e)) => {
+                    Err(OxiError::Storage(format!("获取备份任务文件锁失败: {e}")))
+                }
+            }
+        })();
+        match lock_result {
+            Ok(lock_file) => Ok(crate::BackupInflightGuard {
+                set: std::sync::Arc::clone(&self.backup_inflight),
+                job_id: job_id.to_string(),
+                _lock_file: lock_file,
+            }),
+            Err(err) => {
+                set.remove(job_id);
+                Err(err)
+            }
+        }
     }
 }

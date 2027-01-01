@@ -271,3 +271,118 @@ fn every_non_simple_form_is_dynamic_and_abandons_affected_but_keeps_rows() {
         );
     }
 }
+
+#[test]
+fn output_clause_position_parsing_and_mismatch_fail_closed() {
+    use StmtKind::*;
+
+    // OUTPUT CASE ... END 与 OUTPUT [inserted].[id] 均为合法 OUTPUT 子句表达式
+    let sql = "INSERT INTO t OUTPUT CASE WHEN c=1 THEN inserted.id ELSE 0 END VALUES (1); INSERT INTO t VALUES (2)";
+    assert_eq!(statement_kinds(sql), vec![OutputDml, Write]);
+    assert!(!analyze_batch(sql).dynamic);
+    let (_, rows, affected) = run_tracker(
+        sql,
+        &[
+            Event::Meta(&["id"]),
+            Event::Row(vec![json!(1)]),
+            Event::Done(1),
+            Event::Done(1),
+        ],
+    );
+    assert_eq!(affected, 2);
+    assert_eq!(rows, vec![vec![json!(1)]]);
+
+    let sql = "INSERT INTO t OUTPUT [inserted].[id] VALUES (1); INSERT INTO t VALUES (2)";
+    assert_eq!(statement_kinds(sql), vec![OutputDml, Write]);
+    let (_, _, affected) = run_tracker(
+        sql,
+        &[
+            Event::Meta(&["id"]),
+            Event::Row(vec![json!(1)]),
+            Event::Done(1),
+            Event::Done(1),
+        ],
+    );
+    assert_eq!(affected, 2);
+
+    // OUTPUT ... INTO @log 仍为非客户端结果集（Write），CASE 表达式同样支持
+    let sql =
+        "UPDATE t SET a = 1 OUTPUT CASE WHEN c=1 THEN inserted.id ELSE 0 END INTO @log WHERE id=1; SELECT * FROM t";
+    assert_eq!(statement_kinds(sql), vec![Write, RowQuery]);
+    let (_, _, affected) = run_tracker(
+        sql,
+        &[
+            Event::Done(4),
+            Event::Meta(&["id"]),
+            Event::Row(vec![json!(1)]),
+            Event::Done(1),
+        ],
+    );
+    assert_eq!(affected, 4);
+
+    // 列名 output 出现在 SET/WHERE/表名位置不是 OUTPUT 子句
+    let sql = "UPDATE output SET a = output WHERE output = 1";
+    assert_eq!(statement_kinds(sql), vec![Write]);
+    let (_, _, affected) = run_tracker(sql, &[Event::Done(1)]);
+    assert_eq!(affected, 1);
+
+    // 队首期望与事件形态失配（期望写却来了结果集）：fail-closed 重置已累计值
+    let sql = "INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)";
+    let (_, rows, affected) = run_tracker(
+        sql,
+        &[
+            Event::Done(1),
+            Event::Meta(&["id"]),
+            Event::Row(vec![json!(9)]),
+            Event::Done(1),
+        ],
+    );
+    assert_eq!(affected, 0, "失配后必须清零已累计 affected_rows");
+    assert_eq!(rows, vec![vec![json!(9)]]);
+
+    // 期望结果集事件却收到无结果集 Done：同样 fail-closed
+    let sql = "INSERT INTO t OUTPUT inserted.id VALUES (1); INSERT INTO t VALUES (2)";
+    let (_, _, affected) = run_tracker(sql, &[Event::Done(1), Event::Done(1)]);
+    assert_eq!(affected, 0);
+
+    // 事件数多于静态队列（多余 Done）：fail-closed
+    let sql = "INSERT INTO t VALUES (1)";
+    let (_, _, affected) = run_tracker(sql, &[Event::Done(1), Event::Done(5)]);
+    assert_eq!(affected, 0);
+}
+
+#[test]
+fn non_simple_statement_forms_are_dynamic() {
+    for sql in [
+        "UPDATE t SET a = 1\nSET NOCOUNT ON",
+        "UPDATE t SET a = 1\nOPEN cur",
+        "UPDATE t SET a = 1\nFETCH NEXT FROM cur",
+        "UPDATE t SET a = 1\nCLOSE cur",
+        "UPDATE t SET a = 1\nDEALLOCATE cur",
+        "UPDATE t SET a = 1\nRECEIVE TOP(1) * FROM q",
+        "INSERT INTO t VALUES (1); FETCH NEXT FROM cur",
+        "INSERT INTO t VALUES (1); OPEN cur",
+        "INSERT INTO t VALUES (1); CLOSE cur",
+        "INSERT INTO t VALUES (1); DEALLOCATE cur",
+        "INSERT INTO t VALUES (1); RECEIVE TOP(1) * FROM q",
+        "SELECT * INTO #tmp FROM t",
+        "SELECT a INTO new_table FROM t",
+        "UPDATE STATISTICS t",
+        "UPDATE STATISTICS t WITH FULLSCAN",
+    ] {
+        let analysis = analyze_batch(sql);
+        assert!(analysis.dynamic, "应判定为 dynamic: {sql}");
+        assert!(
+            analysis.kinds.is_empty(),
+            "dynamic 批次不得输出静态队列: {sql}"
+        );
+        let (_, _, affected) = run_tracker(sql, &[Event::Done(1), Event::Done(1)]);
+        assert_eq!(affected, 0, "非简单语句不得输出精确 affected: {sql}");
+    }
+    // 合法简单 UPDATE 仍保持静态精确
+    let sql = "UPDATE t SET a = 1 WHERE id = 2";
+    assert!(!analyze_batch(sql).dynamic);
+    assert_eq!(statement_kinds(sql), vec![StmtKind::Write]);
+    let (_, _, affected) = run_tracker(sql, &[Event::Done(1)]);
+    assert_eq!(affected, 1);
+}

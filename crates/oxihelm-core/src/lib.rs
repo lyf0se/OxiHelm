@@ -99,6 +99,8 @@ impl Drop for ActiveBatchTxGuard {
 pub(crate) struct BackupInflightGuard {
     set: Arc<Mutex<HashSet<String>>>,
     job_id: String,
+    /// 任务级 OS 文件锁句柄（drop 时自动释放），保证跨实例/跨进程互斥。
+    _lock_file: std::fs::File,
 }
 
 impl Drop for BackupInflightGuard {

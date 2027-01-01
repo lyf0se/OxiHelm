@@ -452,8 +452,8 @@ async fn retry_guard_write_failure_aborts_before_dump_and_blocks_duplicates_acro
             })
             .unwrap_or(0)
     };
-    // 用同名目录占用 .json.tmp 路径，使栅栏写入必然失败
-    let blocked_tmp = dir.join("backup_retry_guard.json.tmp");
+    // 用同名目录占用栅栏最终路径，使原子重命名必然失败（栅栏写入错误必须传播）
+    let blocked_tmp = dir.join("backup_retry_guard.json");
     fs::create_dir_all(&blocked_tmp).unwrap();
 
     // 栅栏写失败必须传播错误并 fail-closed：执行前中止，不生成任何未受保护的备份
@@ -611,5 +611,96 @@ async fn inflight_mutex_blocks_concurrent_manual_and_scheduled_runs() {
     assert_eq!(core.run_due_backup_jobs().await.unwrap(), 1);
     assert_eq!(count_sql(), 1);
     core.vault_lock().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn two_core_instances_share_job_lock_and_serialize_guard_updates() {
+    let dir = std::env::temp_dir().join(format!("oxihelm_cross_core_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let (core1, job) = setup_sqlite_backup_core(&dir, "CrossCore#2026").await;
+    let core2 = OxiHelmCore::open_at(&dir).unwrap();
+    core2.vault_unlock("CrossCore#2026").unwrap();
+    let job_dir = std::path::PathBuf::from(&job.output_dir).join(backup_job_dir_name(&job.id));
+    let count_sql = || {
+        fs::read_dir(&job_dir)
+            .map(|it| {
+                it.filter_map(|e| e.ok())
+                    .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("sql"))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    // 实例 1 持有任务级 OS 文件锁时，共享同一数据目录的实例 2 手动/调度均被拒绝
+    let guard = core1.try_begin_backup_inflight(&job.id).unwrap();
+    let err = core2.run_backup_job_now(&job.id).await.unwrap_err();
+    assert!(
+        err.to_string().contains("正在执行中"),
+        "跨实例手动备份应被任务锁拒绝: {err}"
+    );
+    let err = core2.run_due_backup_jobs().await.unwrap_err();
+    assert!(
+        err.to_string().contains("正在执行中"),
+        "跨实例调度同一任务应被任务锁拒绝: {err}"
+    );
+    assert_eq!(count_sql(), 0);
+    drop(guard);
+    assert_eq!(core2.run_due_backup_jobs().await.unwrap(), 1);
+    assert_eq!(count_sql(), 1);
+
+    // 两个实例并发读改写 backup_retry_guard.json：文件锁保证互相不覆盖
+    std::thread::scope(|scope| {
+        let c1 = &core1;
+        let c2 = &core2;
+        scope.spawn(move || {
+            for i in 0..30 {
+                c1.mark_backup_failure(&format!("job_a_{i}")).unwrap();
+            }
+        });
+        scope.spawn(move || {
+            for i in 0..30 {
+                c2.mark_backup_failure(&format!("job_b_{i}")).unwrap();
+            }
+        });
+    });
+    let guard_text = fs::read_to_string(dir.join("backup_retry_guard.json")).unwrap();
+    let guard_json: serde_json::Value = serde_json::from_str(&guard_text).unwrap();
+    let guards = guard_json["guards"].as_object().unwrap();
+    for i in 0..30 {
+        assert!(
+            guards.contains_key(&format!("job_a_{i}")),
+            "并发写丢失 job_a_{i}"
+        );
+        assert!(
+            guards.contains_key(&format!("job_b_{i}")),
+            "并发写丢失 job_b_{i}"
+        );
+    }
+    drop(core1);
+    drop(core2);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn deleted_job_snapshot_runs_without_reread_or_guard_pollution() {
+    let dir = std::env::temp_dir().join(format!("oxihelm_delete_race_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let (core, job) = setup_sqlite_backup_core(&dir, "DeleteRace#2026").await;
+    // 已删除任务再次进入共享链：在校验阶段即被拒绝，不写预写栅栏
+    core.delete_backup_job(&job.id).unwrap();
+    let err = core.run_backup_job_now(&job.id).await.unwrap_err();
+    assert!(err.to_string().contains("备份任务不存在"));
+    assert!(!dir.join("backup_retry_guard.json").exists());
+    // 模拟竞态窗口：任务已加载进内存后被删除，执行链使用同一快照，不会因重读报「任务不存在」
+    let dir2 = dir.join("second");
+    let (core2, job2) = setup_sqlite_backup_core(&dir2, "DeleteRace2#2026").await;
+    let snapshot = core2.load_backup_job(&job2.id).unwrap();
+    core2.delete_backup_job(&job2.id).unwrap();
+    let run = core2.run_backup_job_inner(&snapshot).await;
+    assert!(run.is_ok(), "已加载快照执行不得因任务被删而失败: {run:?}");
+    core2.vault_lock().unwrap();
+    drop(core);
     let _ = fs::remove_dir_all(&dir);
 }
