@@ -161,16 +161,17 @@
 
 ---
 
-## 九、OxiHelm 现有文档口径勘误清单
+## 九、OxiHelm 文档口径勘误与同步状态
 
-| 文档位置 | 当前文案 | 实测事实 |
+下表口径偏差已于迭代 E 文档同步中全部修复（2027-01-01 实测）：
+
+| 文档位置 | 原偏差文案 | 同步后事实 |
 | :--- | :--- | :--- |
-| [`docs/DBX_GAP_ANALYSIS.md`](DBX_GAP_ANALYSIS.md#L179) | 写 IPC `172/172` | `pnpm verify:guard` 实测 **`183/183`** `(实测)` |
-| [`docs/DBX_GAP_ANALYSIS.md`](DBX_GAP_ANALYSIS.md#L182) | 仍将 Excel/定时备份/多结果/Oracle 列为“后续候选” | 已在 `v0.2.1` 合入（但存在本文第五节所列偏差）`(实测)` |
-| [`CHANGELOG.md`](../CHANGELOG.md)（v0.2.1 段） | 宣称支持自定义 SSL PEM、一键导出 `.xlsx`（100 万级）、对象浏览器、Oracle 对象树/结构、多结果与事务 | PEM 忽略 4 引擎；Excel 导出截断于 2000 行且按钮藏在 EXPLAIN 分支；对象浏览器未传 `structures`；Oracle 视图误标/PK 恒 false/SQL 注入风险；多结果仅 MySQL/PG/SQLite 且 PG `NULL→""` `(实测)` |
-| [`docs/USER_GUIDE.md`](USER_GUIDE.md#L40) | 仍写“14 种连接类型” | 漏 ClickHouse 等最新类型，且未同步 `v0.2.1` 新功能 `(实测)` |
-
----
+| [`docs/DBX_GAP_ANALYSIS.md`](DBX_GAP_ANALYSIS.md) | 写 IPC `172/172` | 已更新并标注历史口径：`pnpm verify:guard` 实测 **`193/193`** 双向对齐 `(实测)` |
+| [`docs/DBX_GAP_ANALYSIS.md`](DBX_GAP_ANALYSIS.md) | 将 Excel/定时备份/多结果/Oracle 列为“后续候选” | 已标注四项均随 `v0.2.1` 合入、发布偏差已由迭代 A–D 修复 `(实测)` |
+| [`CHANGELOG.md`](../CHANGELOG.md)（v0.2.1 段） | 宣称支持自定义 SSL PEM、一键导出 `.xlsx`（100 万级）、对象浏览器、Oracle 对象树/结构、多结果与事务 | 已加勘误说明（PEM 仅部分引擎、Excel 曾截断 2000 行、对象浏览器缺结构、Oracle 元数据偏差与注入风险、多结果/事务曾绕开风控），并补齐迭代 A–C 与迭代 E 条目 `(实测)` |
+| [`docs/USER_GUIDE.md`](USER_GUIDE.md) | 仍写 `v0.1.0` 与“14 种连接类型” | 已升级至 `v0.2.1`（含迭代 A–E）与 15 种连接类型（含 ClickHouse / Oracle），同步超时配置、传输、备份与 CLI/MCP 能力 `(实测)` |
+| [`docs/DBX_DIFF_OPTIMIZATION.md`](DBX_DIFF_OPTIMIZATION.md) 第十三、十四节 | 日期混用 `2026-01-01` 与 `2027-01-01` | 已统一为 `2027-01-01` `(实测)` |
 
 ## 十、工程左移护栏建议（把纠偏固化进自动化）
 
@@ -211,7 +212,7 @@ flowchart LR
 
 ---
 
-## 十三、迭代 C（P1）落地记录与评估结论（2026-01-01）
+## 十三、迭代 C（P1）落地记录与评估结论（2027-01-01）
 
 - **P1-6 独立备份状态库：选 A（不拆分）**：`DbBackupJob` 清单继续保存在零知识保险库的 `sealed_configs`（`db_backup_jobs`）中，不另建明文 `state.db`。现有加密存储已满足跨重启持久化与机密性，拆分明文状态库会削弱零知识边界且需维护双轨迁移；仅当未来引入无保险库上下文的后台常驻 worker 时再评估加密状态库方案。
 - **P1-6 按表恢复（优先 MySQL/PG，同时支持 SQLite）**：`OxiHelmCore::restore_sql_backup_tables` 通过 `oxihelm_db::table_restore::extract_table_restore_sql` 流式（自动编码识别）筛选所选表的 `DROP/CREATE/ALTER TABLE`、`CREATE INDEX`、`INSERT/REPLACE`、`TRUNCATE/DELETE`、`SET IDENTITY_INSERT`、`COMMENT ON` 及会话控制语句，写入临时过滤文件后复用 `db_import_sql`（文件内容预扫描风控 + 事务导入 + 行号错误定位），结束后清理临时文件；所选表在备份文件中不存在时直接报错且不执行任何写入；SQL Server / ClickHouse / Oracle 返回明确不支持错误。
@@ -292,7 +293,7 @@ flowchart LR
   运行时连接器目前仍为 `pg_tls.rs`（PostgreSQL 建连与 CancelToken 共用）、`http_tls.rs`（ClickHouse/reqwest 共用）与 `pool.rs`（MySQL/Redis 共用）三处适配器，
   三者语义（自定义 CA、mTLS、危险校验降级）尚未合并为单一 native-tls 构建器；后续可抽出公共 `native_tls_profile.rs` 统一，当前行为已有各自单测覆盖，未在本轮强行合并 `(推断：收益主要是减少重复代码，不影响现有 TLS 能力)`。
 
-### 迭代 D 审查修复记录（2026-01-01，Codex 复审 P1/P2/P3 逐条闭环）
+### 迭代 D 审查修复记录（2027-01-01，Codex 复审 P1/P2/P3 逐条闭环）
 
 - **P1 阻断修复**
   1. **MCP 库路径作用域 SQL 跨库绕过**：新增 `oxihelm-mcp/src/sql_scope_guard.rs` + `sql_scope_ast.rs`，库路径受限时用 `sqlparser` AST 校验所有引用的关系名（MySQL/ClickHouse `db.table`、SQL Server 三段式且拒绝四段式链接服务器、Oracle `owner.table`、SQLite 仅 `main`/`temp`），SQLite 额外禁用 `ATTACH`/`DETACH`/`VACUUM INTO`，ClickHouse 禁用 `remote/url/file/s3` 等外部表函数，解析失败 fail-closed；`db_explain` 同样受检；回归测试覆盖 ATTACH 写入绕过与显式 `main.` 放行。
@@ -312,3 +313,18 @@ flowchart LR
   - 血缘去重与 CTE：`RelationCollector` 改为按无向列对保留最高置信度证据（FK 与反向 historyHint 不再重复输出）；`lineage_ast`/`lineage_expr`/`lineage_names` 新增 `WITH` CTE 环境（支持嵌套 CTE、显式列别名、`SELECT *` 穿透与多表消歧），查询历史 JOIN/WHERE 谓词可穿透 CTE 解析到底层表列；`viewAstParsed`/`historyQueriesParsed` 计数与 CTE 解析结果一致（SQLite 真实库 E2E 验证）。
   - 跨引擎缺口：PostgreSQL 表重命名新名去除 schema 前缀（`ALTER TABLE "audit"."clients" RENAME TO "customers"`）；SQL Server 实现 `list_database_objects`（`sys.objects` + `OBJECT_DEFINITION` 读取函数/过程/触发器（附所属表）/序列），驱动能力清单 `sqlserver.objects` 更新为 `true`（无真实 SQL Server 实例，仅解析逻辑单测）。
 - **P3 次要修复**：删除 `mysql.rs` 失效注释；文档备注改为分类复合键（`table:<name>` / `view:<name>` / `<TYPE>:<name>`，兼容旧纯键读取）避免同名对象串备注；清理 `databaseDocsHtml.ts`、`schemaDiffTables.ts` 文件尾空行（`git diff --check` 干净）。
+
+
+---
+
+## 十五、迭代 E（第二轮对比评估报告缺陷修复）落地记录与评估结论（2027-01-01）
+
+> 对应 [docs/DBX_DIFF_OPTIMIZATION_ROUND2.md](DBX_DIFF_OPTIMIZATION_ROUND2.md) 第三节所列残余差距与 4.3 发版前必做项。
+
+- **语句超时策略可配置（3.1-1）**：`oxihelm-core::statement_timeout` 新增 `MAX_TIMEOUT_MS`（24 小时）、`StatementTimeoutPolicy::validated`、`try_set_policy` 与 `apply_overrides`；桌面端 `DesktopSettings` 增加 `readTimeoutMs` / `writeTimeoutMs`（缺省 60000 / 0，旧配置向后兼容，非法值读取时回退默认），`save_desktop_settings` 校验并即时应用到内核，启动时自动应用；设置 → 数据库新增「语句超时」区块（自 `SettingsWorkbench` 抽出 `EditorSettingsSection` 守住大文件门禁）；`oxh` 与 `oxihelm-mcp` 新增 `--read-timeout-ms` / `--write-timeout-ms` 及同名环境变量，越界启动即退出码 2 `(实测：core 单测 + CLI e2e + MCP e2e + 前端组件/e2e 共 15 项通过)`。
+- **跨库传输 BLOB 保真（3.1-2）**：`ExportSink` 单元格类型升级为 `ExportCell::{Json, Bytes}`，SQLite BLOB / PostgreSQL BYTEA / MySQL BLOB·BINARY·GEOMETRY / SQL Server Binary / Oracle Bytes 在流式导出中保留原始字节，目标端经 `format_export_cell_literal` 渲染为方言十六进制字面量；文本占位列仍 fail-closed，Excel 导出保持占位文本 `(实测：SQLite→SQLite e2e + 单测；PostgreSQL 18.6 / MySQL 8.4 实库 BLOB 往返)`；ClickHouse 源二进制仍按 JSON 字符串语义未纳入保真通道 `(未验证)`。
+- **autoCreate 结构补全（3.1-2）**：`map_structure_for_target` 映射可移植默认值（数值 / 标准字符串 / 布尔 / `CURRENT_TIMESTAMP`/`CURRENT_DATE`/`CURRENT_TIME`，去掉外层括号，方言相关表达式跳过）；新增 `build_auto_create_statements` 生成非主键普通/唯一索引（SQLite 自动索引名改写）与内联外键约束（`CONSTRAINT ... FOREIGN KEY` 内联进 `CREATE TABLE`，自动建表风控保持 L1；非 SQLite 目标仅当引用表已存在或自引用时复制）；`plan_auto_create` 负责异步可用性检查 `(实测：SQLite e2e + 单测；PostgreSQL 18.6 实库验证外键/索引/默认值生效)`。
+- **写入吞吐（3.1-2）**：新增 `oxihelm-db::bulk_write::PgCopyWriter`，PostgreSQL 目标 append/replace 走专用连接复用 + `COPY ... FROM STDIN` 文本流批写（Upsert 自动回落 `INSERT ... ON CONFLICT`）；MySQL/MariaDB 单条 INSERT 超过 1 MB 对半自适应拆分；PostgreSQL / MySQL / MariaDB 默认批大小 1000 行（显式 `batchSize` 仍优先） `(实测：PostgreSQL 18.6 COPY/replace/upsert 实库回归；MySQL 8.4 2 MB 宽表拆为 4 批且数据零丢失)`；SQL Server Bulk Insert 未落地 `(未验证：本机无 SQL Server 实例与镜像)`。
+- **文档口径同步（3.1-3）**：`CHANGELOG.md` 补齐迭代 A–C 与 E 条目并勘误 `[0.2.1]`；`docs/USER_GUIDE.md` 升级至 v0.2.1（含迭代 A–E）与 15 种连接类型；`docs/DBX_GAP_ANALYSIS.md` 口径对齐 IPC `193/193` 并移除已完成候选；本文档第九节与日期勘误；`docs/CLI_AND_MCP.md` 补充超时参数 `(实测)`。
+- **实库冒烟（4.3-3）**：本地临时 Docker 容器上 `live_env_suite` 既有全链路（MySQL 8.4.13 / PostgreSQL 18.6 / Redis 8.10.2）与新增传输用例全部通过 `(实测)`；ClickHouse / SQL Server / Oracle / MongoDB 因本机无可用镜像或服务未做实库回归 `(未验证)`。
+- **仍未在本轮落地的报告中优先级项**：SQL Server 手动事务 / 原生多结果 / EXPLAIN / tableRestore / 自定义 PEM，Oracle 索引·外键·DDL 元数据，MongoDB 集合管理与流式 BSON 恢复，Redis 跨库传输与备份还原，连接侧栏分组/置顶/外部客户端导入、SQL 编辑器 Vim/参数化、表设计器触发器/包含列/分区、备份调度 IANA 时区与关应用后 worker，以及 `vendor/oracle-rs` 上游 `deprecated` 警告与剩余 54 个基线大文件 — 留待后续迭代。

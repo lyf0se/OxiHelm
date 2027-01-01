@@ -1,5 +1,7 @@
 # OxiHelm vs 开源 DBX：数据库工作台全量差距分析与深度优化路线
 
+> **口径说明（2027-01-01 迭代 E 同步）**：本文是 `v0.2.0` 基线的历史评估快照；其中「后续候选 / 未实现」条目多数已在 `v0.2.1` 及迭代 A–E 落地并修正。当前实现与最新实测口径请以 [docs/DBX_DIFF_OPTIMIZATION.md](DBX_DIFF_OPTIMIZATION.md)、[docs/DBX_DIFF_OPTIMIZATION_ROUND2.md](DBX_DIFF_OPTIMIZATION_ROUND2.md) 与 `CHANGELOG.md` 为准（`pnpm verify:guard` 实测 IPC `193/193`）。
+>
 > 基线版本：`v0.2.0`（`dc6ea50`）  
 > 对标对象：[t8y2/dbx](https://github.com/t8y2/dbx)（官网 [dbxio.com](https://dbxio.com/cn/docs/what-is-dbx)，官方 manifest 当前 89 个 driver profile，100+ 连接 profile）  
 > 调研方式：DBX 官方文档 26 篇逐页阅读 + OxiHelm `crates/oxihelm-db` / `oxihelm-core` / `apps/src-tauri` / `apps/desktop/src/modules/dev` 全量源码审计。  
@@ -177,6 +179,6 @@ OxiHelm 的 `L0/L1/L2` 静态解析（`sqlparser` AST）+ PROD 目标名口令 +
 | MongoDB 聚合与索引 | 只读聚合管道（拒绝 `$out`/`$merge`）与结果预览、索引列表/新增（L1）/删除（L2，禁删 `_id_`）；以独立子模块落地满足大文件止血门禁 | `crates/oxihelm-db/src/mongo_admin.rs`、`oxihelm-core/src/mongo_admin.rs`、`oxihelm-types/src/mongo_admin.rs`、`MongoAdminTools.tsx` |
 | 工程门禁合规修复 | 拆分 `DevAnalysisTools.tsx`、`useBulkColumns.ts` 等子模块，消除 `transition-all` 与基线大文件膨胀 | `DevAnalysisTools.tsx`、`useBulkColumns.ts`、`DatabaseDocsModal.tsx` |
 
-验证结果：仓库原生全量门禁 **`pnpm verify:full` 10/10 全部通过**（IPC 双向一致性 172/172、600 行大文件止血、代码卫生红线、Biome Lint、TypeScript 类型检查、Vitest 全量单测、`cargo fmt`、`clippy -D warnings`、Rust Workspace 单测、`pnpm build`），另 `cargo test -p oxihelm-desktop` 通过。
+验证结果：仓库原生全量门禁 **`pnpm verify:full` 10/10 全部通过**（IPC 双向一致性 172/172（v0.2.0 当时口径；迭代 E 实测已为 193/193）、600 行大文件止血、代码卫生红线、Biome Lint、TypeScript 类型检查、Vitest 全量单测、`cargo fmt`、`clippy -D warnings`、Rust Workspace 单测、`pnpm build`），另 `cargo test -p oxihelm-desktop` 通过。
 
-**仍属长期 P2（后续版本候选）**：Excel(.xlsx) 导入导出（涉及新增解析依赖）、数据库定时备份与恢复调度、后端原生多结果集与用户可控事务会话、Oracle 原生驱动扩展。
+**原「长期 P2 后续候选」均已落地**：Excel(.xlsx) 导入导出、数据库定时备份与恢复调度、后端原生多结果集与用户可控事务会话、Oracle 原生驱动扩展均已随 `v0.2.1` 合入（发布时存在的实现偏差已由迭代 A–D 逐项修复，见 `docs/DBX_DIFF_OPTIMIZATION.md` 与 `CHANGELOG.md`）。

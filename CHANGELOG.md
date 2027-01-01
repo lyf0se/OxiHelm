@@ -2,9 +2,46 @@
 
 本项目遵循 [语义化版本（Semantic Versioning）](https://semver.org/lang/zh-CN/) 规范。
 
-## [Unreleased] - 迭代 D（P2 1–4：长期演进与三端同源） - 2027-01-01
+## [Unreleased] - 迭代 A–E（止血 → 正确性 → 体验追平 → 三端同源 → 第二轮报告缺陷修复） - 2027-01-01
 
-### 审查修复（Codex 迭代 D 复审 P1/P2/P3 闭环）
+### 迭代 E：第二轮对比评估报告缺陷修复（2027-01-01）
+
+#### 语句超时策略可配置（桌面 / CLI / MCP 三端同源）
+- `StatementTimeoutPolicy` 新增范围校验（0–86400000 ms，0 表示不设限）与统一 `try_set_policy` / `apply_overrides` 入口；
+  桌面设置 `DesktopSettings` 新增 `readTimeoutMs`（默认 60000）与 `writeTimeoutMs`（默认 0），随 `save_desktop_settings` IPC 持久化并即时生效、启动时自动应用，损坏值回退默认策略；
+  设置 → 数据库新增「语句超时」区块（只读超时取消 / 写超时仅停止等待 / DDL 始终不限时），并抽出 `EditorSettingsSection` 保持大文件只缩不增；
+  `oxh` 与 `oxihelm-mcp` 新增全局 `--read-timeout-ms` / `--write-timeout-ms`（及同名环境变量 `OXIHELM_READ_TIMEOUT_MS` / `OXIHELM_WRITE_TIMEOUT_MS`），越界值在启动前以退出码 2 拒绝。
+
+#### 跨库数据传输保真与吞吐
+- 流式导出 `ExportSink` 单元格升级为 `ExportCell::{Json, Bytes}`：SQLite BLOB、PostgreSQL BYTEA、MySQL/MariaDB BLOB/BINARY/GEOMETRY、SQL Server Binary、Oracle Bytes 保留原始字节，
+  目标端按方言渲染为 `X'..'` / `'\x..'::bytea` / `0x..` / `unhex('..')` / `HEXTORAW('..')` 十六进制字面量，含 BLOB 列的表可经数据传输向导直传；文本列中的驱动占位符仍 fail-closed，Excel 导出继续使用占位文本。
+- PostgreSQL 目标 append/replace 改用专用连接上的 `COPY ... FROM STDIN` 文本流批写（单批原子、逐批复用连接；Upsert 自动回落 `INSERT ... ON CONFLICT` 路径）；
+  MySQL/MariaDB 单条多行 INSERT 超过 1 MB 安全上限时对半自适应拆分；PostgreSQL / MySQL / MariaDB 未显式传 `batchSize` 时默认批大小 200 → 1000 行。
+- `autoCreate` 自动建表补齐：可移植默认值（数值 / 标准字符串 / 布尔 / `CURRENT_TIMESTAMP` 等，方言相关表达式跳过）、非主键普通与唯一索引、外键约束（内联进 `CREATE TABLE`，自动建表风控保持 L1；非 SQLite 目标仅当引用表已存在或自引用时复制）。
+
+#### 文档口径同步与实库回归
+- 同步 `CHANGELOG.md`（补齐迭代 A–C 条目并勘误 v0.2.1 历史段）、`docs/USER_GUIDE.md`（v0.1.0 → v0.2.1 与迭代 A–E 能力 / 15 种连接类型）、`docs/DBX_GAP_ANALYSIS.md`（IPC 172/172 → 193/193、移除已完成候选）、
+  `docs/DBX_DIFF_OPTIMIZATION.md`（日期勘误、勘误清单与迭代 E 记录）、`docs/CLI_AND_MCP.md`（超时参数说明）。
+- 新增环境变量驱动的真机实测用例（`--ignored`）：PostgreSQL COPY / BLOB / 自动建表结构复制 / replace / upsert 与 MySQL BLOB / 字节自适应批；
+  `live_env_suite` 的 MySQL 8.4、PostgreSQL 18.6、Redis 8.10 既有全链路在本地临时 Docker 容器实跑通过（ClickHouse / SQL Server / Oracle 仍受环境限制未实库验证）。
+
+### 迭代 C（P1-1 ~ P1-7：体验追平 DBX v0.6.86）
+- **连接池与超时模型**：`managed_pools` 受管连接缓存；`sql_scope` 语句范围分类与 `StatementTimeout::{Cancel, Detach, Unlimited}`（读默认 60s 主动取消 / 写默认不设限 / DDL 不限时）。
+- **对象树与网格**：树内搜索、包含/排除规则、固定对象、隐藏系统库、表下字段/索引/外键/触发器懒加载与拖拽引用；按需 `COUNT(*)`、分页回退、列宽/列序/冻结、字段统计、TSV 粘贴、CSV/TSV/Markdown/XLSX 公式防护导出、行密度切换。
+- **SQL 编辑器与引擎深度**：词法级格式化、补全增强、SQL Server/Oracle/ClickHouse 方言高亮、错误位置高亮、Ctrl+Click 跳转、多标签并行执行与多结果标签；PostgreSQL TIMETZ/INTERVAL/INET/数组解码、ClickHouse EXPLAIN、Redis 游标/批量删键/TTL/Slowlog/stream 详情、MongoDB 聚合结果表格与复合键/UNIQUE 索引伪 SQL。
+- **导入、传输与备份**：GBK/GB18030/UTF-16 编码识别与批内 SAVEPOINT、Excel 多 Sheet、`transfer_runner` 流式传输（突破 2000 行、多表、Upsert、自动建表、取消）、定时备份调度（interval/hourly/daily/weekly + UTC 固定偏移）与按表恢复。
+
+### 迭代 B（P0-7 ~ P0-12：正确性与可用性）
+- 数据传输启动前一次性 L1/L2 风控与 replace 不可回滚警示、占位符拒绝生成 SQL；定时备份清单加密落盘、原生目录选择与保留策略隔离；表设计器补齐 ClickHouse / SQL Server 方言；
+  对象浏览器按需加载结构与会话 Kill 预览对齐；SQL Server 同流结果集防混列；只读 UI 保护条与 `ModalBackdrop` 统一、`verify.mjs` 新增遮罩红线。
+
+### 迭代 A（P0-1 ~ P0-6：安全与数据失真止血）
+- Oracle 元数据注入修复与绑定参数、视图/主键识别；SQL/Redis/导入风控绕过补洞（方言切换、词法归一化、`.sql` 预扫描、Replace 升格 L2）；PostgreSQL NULL 保留、多结果与事务面板透传真实风控上下文、只读拒绝 `begin_tx`、锁库回收会话；
+  Excel 独立全量流式导出与常驻按钮；SQL 转储原始字节 / HEX 字面量与方言分页、导入单事务 SAVEPOINT；SSL/TLS 语义修复与 PG CancelToken / ClickHouse PEM 接线。
+
+### 迭代 D（P2 1–4：长期演进与三端同源）
+
+#### 审查修复（Codex 迭代 D 复审 P1/P2/P3 闭环）
 
 - **P1 阻断**：MCP 库路径作用域增加 SQL AST 跨库守卫（阻断 SQLite `ATTACH`/跨库限定名、MySQL/ClickHouse/SQL Server/Oracle 跨库引用，解析失败 fail-closed）；
   `oxihelm://connections` 资源与 `oxihelm_db_schema` 库树按作用域过滤；Oracle 表结构禁止限定符越权覆盖 database 作用域；
@@ -16,7 +53,7 @@
   视图/对象定义比较保留大小写与字面量空白；血缘去重改为无向列对且支持 `WITH` CTE 穿透；PG 表重命名新名去 schema；SQL Server 实现对象元数据读取。
 - **P3 次要**：清理失效注释、文档备注改分类复合键（表/视图/对象互不串用）、清理文件尾空行。
 
-### 三端同源（CLI / MCP）
+#### 三端同源（CLI / MCP）
 
 - **`oxh` CLI**：`sql` 引擎门槛统一走驱动能力清单并放开 ClickHouse / SQL Server / Oracle；`conn add` 新增 `--read-only`、`--ssl-mode`、
   `--ssl-ca`、`--ssl-cert`、`--ssl-key`、`--ssh-tunnel`（按能力清单显式拒绝不支持项，PEM 支持文件或内联文本）；新增 `explain` / `lineage` / `docs` 只读分析子命令。
@@ -24,7 +61,7 @@
   新增 `--scope`（`name:` / `id:` / `kind:` / `env:` / `group:` / 精确名 + `/<db-glob>` 库路径，`list_connections` 过滤、非法规则启动 fail-closed）
   与 `--confirm-policy off|high-risk|full` 细粒度确认策略（默认 `high-risk` 保持原行为）。
 
-### 架构收敛与大文件拆解
+#### 架构收敛与大文件拆解
 
 - **驱动能力清单单一真相**：新增 `crates/oxihelm-types/src/driver-capabilities.json` + Rust 强类型访问 + 脚本生成前端 `driverCapabilities.generated.ts`，
   `verify:guard` 校验同步；ConnectionModal / DbBackupModal / SessionMonitorDrawer / SchemaDiffModal 与 core/CLI/MCP 引擎白名单统一改为清单派生。
@@ -34,7 +71,7 @@
   `diagnostics.rs` 1878 → 1081 行（MySQL 解析器拆出）、`data_import.rs` 1578 → 931 行（预览拆出）、`postgres.rs` 1390 → 872 行（单元格解码拆出）、
   `local_file_query.rs` 1142 → 328 行（各格式装载器拆出）；同步新增 MCP 工具模块化拆分并统一下调/移除 `verify.mjs` 上帝文件基线（59 → 54 条）。
 
-### 分析与建模深度
+#### 分析与建模深度
 
 - **数据库文档**：纳入视图 / 例程 / 触发器 / 序列 / 事件对象；内核 `db_database_docs` 并发读取全部结构；HTML 支持沙箱 iframe 内嵌预览（可切源码）；
   支持对象备注编辑（本地持久化并并入 Markdown / HTML / DBML 导出）。
@@ -44,13 +81,15 @@
   ER 图加载全部表与视图。
 - **对象浏览器**：新增批量删除（逐对象 DROP、单对象失败不中断、一次性 L1/L2 风控确认、只读连接禁用）与批量导出 SQL 文件。
 
-### TLS 后端体检
+#### TLS 后端体检
 
 - `cargo tree` 实测发现 `mongodb 3.11` 的 `rustls-tls` 与 `oracle-rs` 默认 `tokio-rustls` 特性会引入 `aws-lc-rs` → `aws-lc-sys` → `cmake`
   原生构建依赖；已锁定 `mongodb =3.2.5` 并通过 `vendor/oracle-rs` 本地补丁改用 `ring` 后端，实测 `aws-lc-rs` / `aws-lc-sys` / `cmake` 全部消失、
   仅保留 ring 提供者；`verify:guard` 新增 Cargo.lock TLS 禁用依赖守卫（已用旧锁文件反向验证可拦截 3 项）。
 
 ## [0.2.1] - 2026-12-31
+
+> **勘误（2027-01-01，迭代 E 文档同步）**：本段所述部分能力在发布时存在实现偏差——自定义 SSL PEM 仅部分引擎生效、Excel 导出仍受 2000 行预览截断且入口隐蔽、对象浏览器详情未注入结构、Oracle 视图/PK 元数据不准确且存在注入风险、原生多结果与事务面板绕开统一风控；上述偏差已在迭代 A–D 逐项修复，详见 [docs/DBX_DIFF_OPTIMIZATION.md](docs/DBX_DIFF_OPTIMIZATION.md) 与 [docs/DBX_DIFF_OPTIMIZATION_ROUND2.md](docs/DBX_DIFF_OPTIMIZATION_ROUND2.md)。
 
 对标开源 DBX 的深度优化版本：产出全量能力差距分析文档（[docs/DBX_GAP_ANALYSIS.md](docs/DBX_GAP_ANALYSIS.md)），补齐 M2.1/M2.2/M1.3 计划与实现落差，并完成 **P0（6 项）→ P1（5 项）→ P2（7 项）** 数据库工作台能力落地。
 

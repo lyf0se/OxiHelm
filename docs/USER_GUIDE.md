@@ -1,18 +1,18 @@
 # OxiHelm 使用指南
 
-欢迎使用 **OxiHelm（锈舵）v0.1.0**。本指南帮助你快速完成安装、安全初始化及日常研发运测全流程操作。
+欢迎使用 **OxiHelm（锈舵）v0.2.1（含迭代 A–E）**。本指南帮助你快速完成安装、安全初始化及日常研发运测全流程操作。
 
 ---
 
 ## 一、安装与便携模式
 
 ### 1. Windows 安装
-1. 前往 [GitHub Releases](https://github.com/lyf0se/OxiHelm/releases/tag/v0.1.0) 下载：
-   - **个人推荐**：`OxiHelm_0.1.0_x64-setup.exe`（NSIS 安装器，默认安装至当前用户目录，无需管理员权限）。
-   - **企业分发**：`OxiHelm_0.1.0_x64_zh-CN.msi`。
+1. 前往 [GitHub Releases](https://github.com/lyf0se/OxiHelm/releases/tag/v0.2.1) 下载：
+   - **个人推荐**：`OxiHelm_0.2.1_x64-setup.exe`（NSIS 安装器，默认安装至当前用户目录，无需管理员权限）。
+   - **企业分发**：`OxiHelm_0.2.1_x64_zh-CN.msi`。
 2. （可选）使用 `SHA256SUMS-windows-x64.txt` 校验文件完整性：
    ```powershell
-   Get-FileHash .\OxiHelm_0.1.0_x64-setup.exe -Algorithm SHA256
+   Get-FileHash .\OxiHelm_0.2.1_x64-setup.exe -Algorithm SHA256
    ```
 
 ### 2. 便携模式
@@ -23,10 +23,10 @@
 ## 二、首次启动与保险库安全
 
 1. **创建主密码**：首次打开时设置至少 6 位主密码（建议使用 12 位以上混合口令）。OxiHelm 不设云端找回密码功能，**请务必妥善保存**。
-2. **定期导出 `.oxhvault` 备份**：前往 **设置 → 备份与恢复**，输入独立的备份口令（≥8 位）导出加密备份包。恢复时支持：
+2. **定期导出 `.oxhvault` 备份**：前往 **设置 → 加密备份与恢复**，输入独立的备份口令（≥8 位）导出加密备份包。恢复时支持：
    - **合并（Merge，L1）**：保留本机现有数据并增量导入。
    - **替换（Replace，L2）**：清空后整体恢复，需输入确认口令 `REPLACE_VAULT`，且不会覆盖本机当前主密码。
-3. **主密码轮换与闲置自动锁定**：前往 **设置 → 安全与审计** 可随时原子轮换主密码、调整闲置自动锁定时间（默认 15 分钟）并查阅最近 500 条脱敏审计日志。
+3. **主密码轮换与闲置自动锁定**：前往 **设置 → 安全与保险库** 可随时原子轮换主密码、调整闲置自动锁定时间（默认 15 分钟）并查阅最近 500 条脱敏审计日志。
 
 ---
 
@@ -37,10 +37,20 @@
 - 点击「新建连接」或按 `Ctrl+K` 呼出全局命令面板，秒级检索并跳转目标数据库或服务器。
 
 ### 2. 开发工作台（数据库与 Redis）
-- 支持 **14 种连接类型**：MySQL、MariaDB、PostgreSQL、SQLite、Redis、MongoDB、SQL Server、Oracle、SSH、SSH 隧道、RDP、Telnet、串口、HTTP 环境。
-- 新建连接时可自定义**颜色标签**，并在保存前直接点击 **「测试连接」** 验证连通性。
-- 双击左侧连接节点展开库/表树；支持 SQL 查询、多语句执行、结果导出 CSV/JSON 与 Redis `SCAN` 游标键空间浏览。
-- 执行 `UPDATE` / `DELETE` / `DROP` 等变更语句时会自动触发 L1/L2 风控复核弹窗。
+- 支持 **15 种连接类型**：**8 种原生数据库驱动**（MySQL、MariaDB、PostgreSQL、SQLite、Redis、MongoDB、ClickHouse、SQL Server）以及实验性 **Oracle**、SSH、SSH 隧道、RDP、Telnet、串口、HTTP 环境。
+- **连接管理**：新建连接时可自定义**颜色标签**、环境标签、连接级**只读开关**、SSL/TLS 模式与自定义 CA / 客户端证书 PEM（按驱动能力清单显式校验），关联 SSH 跳板机隧道，并在保存前直接点击 **「测试连接」** 验证连通性。
+- **对象树**：支持库/表/视图/函数/存储过程/触发器/序列/事件分组，表下懒加载字段/索引/外键/触发器子节点；树内搜索、表名包含/排除规则、固定对象、隐藏系统库，可拖拽表/字段/库到 SQL 编辑器生成引用。
+- **SQL 编辑器**：CodeMirror 6 多方言高亮（MySQL / MariaDB / PostgreSQL / SQLite / SQL Server / Oracle / ClickHouse）、全库列目录补全、词法级格式化、错误位置波浪线高亮、`Ctrl+Click` 跳转表结构、多标签并行执行与多结果集分标签、SQL 片段收藏与查询历史。
+- **数据网格与结果面板**：虚拟滚动、3 档行密度、列宽/列序/冻结持久化、字段统计、TSV 粘贴与克隆行、行内增删改与一次风控批量提交、按需 `COUNT(*)` 分页；CSV / TSV / Markdown / XLSX 导出（CSV/TSV 公式注入防护）；Excel 导出走独立流式通道，不受 2000 行预览限制。
+- **结构管理与分析**：可视化表设计器（字段 / 外键 / 索引 / DDL Diff）、数据库文档（Markdown / HTML / DBML）、字段血缘（外键 / 视图 AST / 历史推测 / 同名推测四档）、纯 SVG ER 关系图、跨库 Schema Diff 与逆向回滚 SQL、对象浏览器批量删除/导出、本地 CSV/JSON/Parquet/Excel/SQLite 即拖即查。
+- **数据导入、传输与备份**：
+  - CSV / JSON / Excel（多 Sheet）向导导入：自动编码识别（GBK/GB18030/UTF-16）、列映射、批内 SAVEPOINT 事务与行号错误定位。
+  - **跨库数据传输向导**：Rust 内核流式分页读 → 批量事务写，不受 2000 行预览限制，支持多表、仅追加 / 先清空（L2 口令）/ Upsert 与自动建表；自动建表会复制列、主键、可移植默认值、非主键索引与可用外键；二进制/BLOB 列按目标方言十六进制字面量保真直传；PostgreSQL 目标走 `COPY ... FROM STDIN` 文本流批写，MySQL/MariaDB 按 1 MB 字节上限自适应拆批。
+  - **SQL 转储 / 导入**：多方言分页与快照事务、BLOB/HEX 字面量、流式导入（单事务 + SAVEPOINT + 行号定位）。
+  - **定时备份与恢复**：按小时/天/周调度（UTC 偏移时区）、保留份数清理、备份清单加密存储、按表恢复（MySQL / PostgreSQL / SQLite）。
+- **引擎专属能力**：EXPLAIN 执行计划可视化与 AI 索引建议、活跃会话监控与 `KILL`（按引擎方言生成预览并经风控确认）、Redis `db0–db15` 键空间浏览与 Java 序列化解码、MongoDB 聚合管道、索引管理、文档 CRUD 与 `$out`/`$merge` 等服务端 JS 拦截、ClickHouse 会话 Kill。
+- **语句超时策略**：前往 **设置 → 数据库 → 语句超时** 可配置只读查询超时（默认 60 秒，超时后向服务端发送取消请求并停止等待）与写操作超时（默认 0 不设限，设限后超时仅停止等待、不取消服务端执行，目标库可能继续完成）；DDL 始终不限时。同一策略在 `oxh --read-timeout-ms / --write-timeout-ms` 与 `oxihelm-mcp` 同名参数中同源生效。
+- 执行 `UPDATE` / `DELETE` / `DROP` / `TRUNCATE` / `ALTER` 等变更语句时会自动触发 L1/L2 风控复核弹窗（确认口令不可绕过）。
 
 ### 3. 运维中枢
 顶部包含六个子标签页：
@@ -49,7 +59,7 @@
 - **网站部署**：面向选定 SSH 服务器快捷部署站点与反向代理配置。
 - **SSL 证书**：检测公网域名 HTTPS 证书有效期与 SAN 域名，查看并管理远端证书。
 - **网页监控**：配置 HTTP(S) 存活与响应耗时巡检任务及通知渠道。
-- **内网穿透**：集中配置并启停端口转发/穿透隧道。
+- **内网穿透**：集中配置并启停端口转发/穿透隧道（cpolar / cloudflared）。
 
 ### 4. 测试实验室
 四步无缝闭环：
@@ -76,13 +86,23 @@
 
 ---
 
-## 四、常见问题（FAQ）
+## 四、命令行（`oxh`）与内置 MCP Server
+
+- `oxh` 与桌面端共享同一内核、保险库与风控：支持 7 种 SQL 引擎（MySQL / MariaDB / PostgreSQL / SQLite / ClickHouse / SQL Server / Oracle）的查询与只读分析命令（`explain` / `lineage` / `docs`），以及 `conn add --read-only --ssl-mode --ssl-ca --ssl-cert --ssl-key --ssh-tunnel` 等安全连接参数。
+- 全局语句超时参数：`--read-timeout-ms` / `--write-timeout-ms`（或环境变量 `OXIHELM_READ_TIMEOUT_MS` / `OXIHELM_WRITE_TIMEOUT_MS`，范围 0–86400000，0 表示不设限；越界启动即拒绝并返回退出码 2）。
+- `oxihelm-mcp` 默认只读安全模式，提供 19 个工具（含 7 个数据库工具）与 3 个只读资源，支持 `--allow-write`、`--scope` 作用域限权、`--confirm-policy off|high-risk|full` 确认策略及同名超时参数。详见 [docs/CLI_AND_MCP.md](CLI_AND_MCP.md)。
+
+---
+
+## 五、常见问题（FAQ）
 
 1. **为什么点击「检查更新」前应用不会联网？**
    OxiHelm 遵循零遥测承诺，后台绝不静默上报或轮询。只有你手动点击 **设置 → 更新管理 → 检查更新** 时，才会向 GitHub Releases 发起单次查询。
 2. **软件服务下载中途想停下来怎么办？**
    直接点击卡片或「版本管理」行内的红色 **「取消」** 按钮，OxiHelm 会立即中断下载或解压进程并删除临时 `.part` / `.zip` / `.7z` 文件。
 3. **如果忘记了保险库主密码能找回吗？**
-   不能。因为采用真正的零知识 `Argon2id + AES-256-GCM` 本地加密且无云端托管，请定期使用 **设置 → 备份与恢复** 导出 `.oxhvault` 加密备份妥善存放。
+   不能。因为采用真正的零知识 `Argon2id + AES-256-GCM` 本地加密且无云端托管，请定期使用 **设置 → 加密备份与恢复** 导出 `.oxhvault` 加密备份妥善存放。
 4. **如何将已配好的数据库暴露给 Claude Desktop 或 Cursor？**
-   前往 **设置 → 内置本地 MCP Server** 一键复制 JSON 配置，详见 [docs/CLI_AND_MCP.md](CLI_AND_MCP.md)。
+   前往 **设置 → 内置 MCP Server** 一键复制 JSON 配置，详见 [docs/CLI_AND_MCP.md](CLI_AND_MCP.md)。
+5. **为什么慢查询 60 秒后会被取消？如何调整？**
+   默认只读查询 60 秒超时后向服务端发送取消请求；可在 **设置 → 数据库 → 语句超时** 或 CLI/MCP 超时参数中调整为其他秒数，填 `0` 表示不设限。写操作默认不限时；若显式设置写超时，超时后仅停止等待、不会取消服务端执行，请核对目标库最终状态。

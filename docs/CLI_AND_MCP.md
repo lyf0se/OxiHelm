@@ -16,6 +16,8 @@ OxiHelm 的命令行工具 **`oxh`** 与内置本地 MCP Server **`oxihelm-mcp`*
 | `OXIHELM_VAULT_PASSWORD` | 保险库主密码 |
 | `OXIHELM_BACKUP_PASSWORD` | `.oxhvault` 导出/导入独立备份口令（≥8 位） |
 | `OXIHELM_NEW_VAULT_PASSWORD` | 主密码轮换时的新主密码 |
+| `OXIHELM_READ_TIMEOUT_MS` | 只读查询超时（毫秒；默认 60000，0 表示不设限；超时取消服务端执行） |
+| `OXIHELM_WRITE_TIMEOUT_MS` | 写操作超时（毫秒；默认 0 不设限；设限时超时仅停止等待、不取消服务端执行） |
 
 ### 3. 常用命令示例
 
@@ -52,9 +54,14 @@ oxh conn add --name "只读 PG" --kind postgres --host 10.0.0.8 --user app --db 
 oxh explain shop_mysql "SELECT * FROM orders WHERE user_id = 1" --json
 oxh lineage shop_mysql --history-file ./history.sql --json
 oxh docs shop_mysql --json
+
+# 全局语句超时：只读 30s 超时取消；写操作 10 分钟超时仅停止等待（0 表示不设限，越界启动即退出码 2）
+oxh --read-timeout-ms 30000 --write-timeout-ms 600000 sql shop_mysql "SELECT 1;" --json
 ```
 
 > 使用 `oxh --help` 或 `oxh <子命令> --help` 可查看全部 18 组子命令及参数说明。
+>
+> 全局 `--read-timeout-ms` / `--write-timeout-ms`（或同名环境变量）可在任意子命令使用：读超时（默认 60s）触发后向服务端发送取消请求；写超时（默认 0 不设限）触发后仅停止等待、不取消服务端执行；DDL 始终不限时；合法范围 0–86400000 毫秒。
 >
 > `conn add` 的安全参数会按驱动能力清单（`crates/oxihelm-types/src/driver-capabilities.json`）显式校验：
 > 引擎不支持 `--ssl-mode` / `--ssl-ca` / `--ssl-cert` / `--ssl-key` / `--ssh-tunnel` 时直接拒绝，绝不静默忽略；
@@ -113,6 +120,9 @@ oxihelm-mcp --data-dir ./oxihelm-data \
 
 # 连接名/ID/引擎/环境匹配与库路径 glob 组合
 oxihelm-mcp --scope "name:dev-mysql/shop_*" --scope "kind:postgres,clickhouse/analytics_*"
+
+# 为 MCP 会话设置全局语句超时（与 oxh 语义一致）
+oxihelm-mcp --data-dir ./oxihelm-data --read-timeout-ms 30000 --write-timeout-ms 600000
 
 # 显式放开写操作，并采用最严格的 full 确认策略
 oxihelm-mcp --allow-write --confirm-policy full --scope "group:sql/dev_*"

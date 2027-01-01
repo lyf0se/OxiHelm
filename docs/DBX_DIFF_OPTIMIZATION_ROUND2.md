@@ -105,3 +105,26 @@
   - 大数据吞吐升级（PG `COPY` / MSSQL Bulk Insert + 跨库传输原生字节流支持 BLOB）；
   - 连接侧栏嵌套分组/置顶/外部客户端导入；
   - 补齐 SQL Server 手动事务与 `EXPLAIN`、Oracle 索引/外键/DDL 元数据及 MongoDB 集合管理。
+
+---
+
+## 五、迭代 E 修复记录（2027-01-01）
+
+> 本节为评估完成后对第三节残余差距与 4.3 发版前必做项的修复回执；标注约定沿用 `(实测)` / `(未验证)`。
+
+### 5.1 已修复并实测
+
+| 报告条目 | 修复内容 | 实证 |
+| :--- | :--- | :--- |
+| 3.1-1 超时策略无配置入口 | `StatementTimeoutPolicy` 范围校验（0–86400000 ms）与 `try_set_policy`/`apply_overrides`；桌面 `DesktopSettings` 持久化 `readTimeoutMs`/`writeTimeoutMs`（默认 60000/0，旧配置兼容、坏值回退）并即时/启动应用；设置 → 数据库新增「语句超时」区块；`oxh` 与 `oxihelm-mcp` 新增 `--read-timeout-ms`/`--write-timeout-ms` 及同名环境变量 | `(实测)` core 单测 6 项、CLI e2e、MCP e2e、`QueryTimeoutSection.test.tsx` 4 项、`app.e2e.settings.test.tsx` 13b 均通过 |
+| 3.1-2 BLOB 无法经传输向导直传 | 流式导出单元格升级为 `ExportCell::{Json, Bytes}`；SQLite/PostgreSQL/MySQL·MariaDB/SQL Server/Oracle 二进制列保留原始字节，目标端按方言输出 `X'..'` / `'\x..'::bytea` / `0x..` / `unhex('..')` / `HEXTORAW('..')`；文本占位仍 fail-closed，Excel 保持占位文本 | `(实测)` SQLite→SQLite e2e 逐字节断言；PostgreSQL 18.6 与 MySQL 8.4 实库 BLOB 往返。ClickHouse 源二进制未纳入保真通道 `(未验证)` |
+| 3.1-2 autoCreate 仅复制列与主键 | 映射可移植默认值（数值/标准字符串/布尔/`CURRENT_TIMESTAMP` 等，方言表达式跳过）；复制非主键普通/唯一索引；内联外键约束（`CONSTRAINT ... FOREIGN KEY`，自动建表风控保持 L1；非 SQLite 仅当引用表已存在或自引用） | `(实测)` SQLite e2e（`PRAGMA` 校验默认值/索引/外键并验证默认值生效）；PostgreSQL 18.6 实库校验外键计数、索引存在与默认值生效 |
+| 3.1-2 大表吞吐落后（PG COPY / MySQL 自适应） | 新增 `oxihelm-db::bulk_write::PgCopyWriter`：PG 目标 append/replace 走单连接复用 + `COPY ... FROM STDIN` 文本流（Upsert 回落 `INSERT ... ON CONFLICT`）；MySQL/MariaDB 单条 INSERT 超 1 MB 对半拆分；PG/MySQL/MariaDB 默认批大小 200 → 1000 | `(实测)` PostgreSQL 18.6 实库 COPY/replace/upsert 通过；MySQL 8.4 2 MB 宽表拆为 4 批、10 行数据与 BLOB 零丢失。SQL Server Bulk Insert 未实现 `(未验证：无实例)` |
+| 3.1-3 文档口径滞后 4 处 | `CHANGELOG.md` 补全迭代 A–C 与 E、勘误 `[0.2.1]`；`docs/USER_GUIDE.md` 升至 v0.2.1（含迭代 A–E）与 15 种连接类型；`docs/DBX_GAP_ANALYSIS.md` IPC 172/172 → 193/193 并移除已完成候选；`docs/DBX_DIFF_OPTIMIZATION.md` 日期统一为 2027-01-01、重写勘误清单并追加第十五节；`docs/CLI_AND_MCP.md` 补超时参数 | `(实测)` 文档 grep 复核 + `git diff --check` |
+| 4.3-3 发版前实库冒烟 | 本地临时 Docker 容器（PostgreSQL 18.6 / MySQL 8.4.13 / Redis 8.10.2）上既有 `live_env_suite` 全链路（MySQL/PG/Redis）与新增传输用例全部通过 | `(实测)`；ClickHouse / SQL Server / Oracle / MongoDB 无可用镜像未做实库回归 `(未验证)` |
+
+### 5.2 本轮未落地（留待后续迭代）
+
+- 3.2-4 引擎能力代差：SQL Server 手动事务 / 原生多结果 / EXPLAIN / tableRestore / 自定义 PEM；Oracle 索引·外键·DDL 元数据与 `list_database_objects` 定义；MongoDB 集合管理、批量文档 CRUD 与流式 BSON 恢复；Redis 跨库传输与备份还原；MongoDB / SQL Server / Oracle 自定义 PEM 与 MySQL / MariaDB / Redis mTLS。
+- 3.2-5 桌面长尾体验：连接侧栏嵌套分组/置顶/拼音搜索/外部客户端导入；SQL 编辑器 Vim 模式、参数化 SQL、CTE 未使用列淡化、多结果对比；表设计器触发器页签/包含列/过滤条件/分区表；备份调度 IANA 时区与关应用后独立 worker。
+- 3.2-6 维护债务：`vendor/oracle-rs` 上游 `deprecated` 编译警告（1 条）；剩余 54 个基线大文件继续拆解。
