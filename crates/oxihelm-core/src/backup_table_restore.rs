@@ -291,20 +291,20 @@ impl OxiHelmCore {
                 Err(mapped)
             }
             Ok(res) => {
-                if cancel_flag.load(Ordering::SeqCst) {
-                    if let Some(staging_tables) = staging.as_deref() {
+                if let Some(staging_tables) = staging.as_deref() {
+                    // 仅 MySQL/MariaDB 暂存表路径需要换表前取消检查（换表前原表保持不变，提示属实）；
+                    // PG/SQLite 等事务型引擎的取消由导入层在提交前检查并回滚，提交成功即已生效。
+                    if cancel_flag.load(Ordering::SeqCst) {
                         self.cleanup_mysql_staging(
                             &input.connection_id,
                             db_override.as_deref(),
                             staging_tables,
                         )
                         .await;
+                        return Err(OxiError::Execution(
+                            "已取消按表恢复（换表前中止，原表保持不变）".into(),
+                        ));
                     }
-                    return Err(OxiError::Execution(
-                        "已取消按表恢复（换表前中止，原表保持不变）".into(),
-                    ));
-                }
-                if let Some(staging_tables) = staging.as_deref() {
                     self.swap_mysql_staging(
                         &raw_conn,
                         db_override.as_deref(),

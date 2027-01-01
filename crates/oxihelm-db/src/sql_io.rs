@@ -258,6 +258,22 @@ where
                 }
             }
         }
+        // 提交事务前的最终取消检查：若最后一条语句执行期间（或本次提交前进度回调中）收到取消请求，
+        // 必须在提交前返回取消错误，由外层回滚事务，避免「返回已取消但数据已提交」。
+        on_progress(DbSqlIoProgress {
+            task_id: task_id.to_owned(),
+            phase: "import".to_owned(),
+            current: total_bytes.max(1),
+            total: total_bytes.max(1),
+            current_item: format!("准备提交 {} 条", stats.executed_count),
+            message: format!("正在提交导入事务（已执行 {} 条）...", stats.executed_count),
+        });
+        if cancel_flag.load(Ordering::SeqCst) {
+            return Err(OxiError::Execution(format!(
+                "已取消 SQL 导入（提交前中止，已执行 {} 条，事务已回滚）",
+                stats.executed_count
+            )));
+        }
         Ok(())
     }
     .await;

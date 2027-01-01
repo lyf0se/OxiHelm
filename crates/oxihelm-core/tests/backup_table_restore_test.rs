@@ -390,6 +390,20 @@ async fn import_phase_progress_shares_task_id_and_cancel_with_original_id_aborts
         .await
         .expect_err("导入阶段以原任务 ID 取消后应中止按表恢复");
     assert!(err.to_string().contains("取消"), "err={err}");
+    assert!(
+        err.to_string().contains("提交前中止"),
+        "取消应在提交前被拦截并回滚: {err}"
+    );
+    // 关键：查询目标库断言事务已回滚、没有任何写入（表未创建，行数为 0）
+    let tables = fx
+        .exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'orders'")
+        .await
+        .unwrap();
+    assert!(
+        tables.rows.is_empty(),
+        "取消后目标库不得存在已创建/写入的 orders 表: {:?}",
+        tables.rows
+    );
     let recorded = events.lock().unwrap();
     assert!(
         recorded
