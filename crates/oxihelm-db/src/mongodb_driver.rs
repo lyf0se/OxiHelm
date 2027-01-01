@@ -92,7 +92,7 @@ pub(crate) async fn open_fresh(c: &ConnectionSummary, p: Option<&str>) -> OxiRes
         opts.direct_connection = Some(true);
     }
 
-    crate::mongo_tls::apply_mongo_tls(c, &mut opts, &uri)?;
+    let _tls_guard = crate::mongo_tls::apply_mongo_tls(c, &mut opts, &uri)?;
 
     Client::with_options(opts)
         .map_err(|e| OxiError::Execution(format!("初始化 MongoDB 客户端失败: {e}")))

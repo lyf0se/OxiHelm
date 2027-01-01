@@ -165,6 +165,20 @@
 | 3.2-6 基线大文件拆解 | `sql_io.rs` 596 行退出 600 行基线；拆出 `diagnostics_sqlite.rs` / `diagnostics_sqlserver.rs` / `multi_query_mssql.rs` / `sql_import_tx.rs` / `sqlserver_tls.rs` / `mongo_tls.rs` / `pool_redis.rs` / `tls_pem.rs` / `oracle_structure.rs` / `oracle_objects.rs` / `oracle_diagnostics.rs` / `oracle_tls.rs`；基线条目 54 → 53（`diagnostics.rs` 1081→906、`sqlserver.rs` 941→924、`mongodb_driver.rs` 734→716、`DevWorkbench.tsx` 3414→3412 行锁定上限下调） | `(实测)` `pnpm verify:guard` PASS（基线跟踪 53 个大文件，违规 0） |
 | 3.2-5 关应用后独立 worker | 维持不跟进：与零知识保险库边界冲突（凭据仅在解锁态内存可用），按报告既有约束记录 | `(实测)` 设计原则第 3 节与报告 3.2-5 原文 |
 
+### 6.1.1 复审修复回执（Neno Request Changes，2027-01-01）
+
+1. **P1 SQL Server SQL Batch**：`multi_query_mssql::{execute_mssql_multi, exec_control}` 改用 `client.simple_query`（TDS SQL Batch），避免 `sp_executesql` RPC 子作用域导致 `SET IDENTITY_INSERT ... ON`、`USE`、`#temp` 立即失效；按表恢复与事务化导入的会话状态在真库保持一致 `(实测：源码与单测；真库未复测，无 SQL Server 实例)`。
+2. **P1 Oracle STATEMENT_ID**：`explain_statement_id` 生成 `OXH_<pid hex>_<低 48 位纳秒 hex>`，最长 25 字符 ≤ `VARCHAR2(30)`，并补边界单测（pid=u32::MAX、nanos=u128::MAX） `(实测)`。
+3. **P1 Oracle DDL 约束顺序**：`build_create_table_ddl` 先 `DEFAULT` 后 `NOT NULL`，补 `FLAG NUMBER(1) DEFAULT 0 NOT NULL` 共存单测 `(实测)`。
+4. **P1 Redis TLS 回归**：`effective_ssl_plan` 第二参数恢复为 `custom_ca.is_some()`；`redis_ssl_transport` 恢复 `Opportunistic { use_custom_ca: false } → insecure=true`；仅 `Opportunistic` 且未配置任何自定义 PEM 时允许明文降级，补策略矩阵单测 `(实测)`。
+5. **P1 MongoDB TLS 临时文件与后端一致性**：源码核实 `Client::with_options → Topology::new → ConnectionEstablisher::new → TlsConfig::new` 构造期同步读取 PEM；改为 RAII 守卫 `MongoTlsFiles`（Drop 删除文件与专属空目录；Unix `DirBuilderExt::mode(0o700)` / `OpenOptionsExt::mode(0o600)` 原子创建）；预校验改用 `rustls-pemfile`（与 mongodb rustls 运行时同口径，接受 ECDSA/RSA PKCS#8）；移除全局注册表与锁库清理依赖；新增 `#[tokio::test]` 证明构造期同步读取 + 守卫释放即清理 `(实测)`。
+6. **P2 Oracle 会话活跃判定**：改用 `V$SESSION.STATUS`（`ACTIVE/INACTIVE`），单测 mock `STATUS=ACTIVE + STATE=WAITING` `(实测)`。
+7. **P2 Oracle SSL 模式对齐**：`oracle_tls::build_oracle_tls_config` 返回 `Option<TlsConfig>`：`Disabled` 忽略 PEM；`Preferred` 仅配置自定义 PEM 时启用 TLS；`Required` 无 CA 时 `danger_accept_invalid_certs()`（本地 `oracle-rs` 补丁新增 `NoCertificateVerification` 使 `verify_server=false` 真正生效）；补 4 模式矩阵单测 `(实测)`。
+8. **P2 tiberius CA bundle 切片**：`split_cert_blocks` 从 `BEGIN CERTIFICATE` 切到 `END CERTIFICATE`，剥离前导注释/空行；vendor 单测 78 passed `(实测)`。
+9. **P2 参数化 SQL 方言词法**：数值字面量不加引号；反斜杠转义与 `#` 注释仅 MySQL 家族；`SqlEditorPanel` 传入 `connection.kind`；补 PG 反斜杠字面量、`#>>` JSON 操作符、MySQL `#` 注释与数值/LIMIT 单测 `(实测)`。
+10. **P2 CTE 淡化三处修复**：多行/Tab `AS` 别名偏移反推、正则 `i` 标志、非限定列引用识别；补 `multiline` / `MyCte` / `SELECT c.id, name FROM c` 单测 `(实测)`。
+11. **P3 打磨**：侧栏操作栏 `group-focus-within` 与 `text-2xs`；分组深度上限隐藏 `+`、创建反馈（空名称/重复/超深）；搜索隐藏空分组并强制展开命中分组；修正 `backupScheduleUi` 注释；Oracle 计划合并保留 `ACCESS_PREDICATES AND FILTER_PREDICATES`；外键读取 `rc.OWNER` 并跨 Schema 生成正确 DDL；Oracle 首关键字跳过前导注释 `(实测：Vitest / db 单测)`。
+
 ### 6.2 本轮未落地（留待后续迭代）
 
 - 3.2-4 NoSQL 深度能力：MongoDB 集合管理、批量文档 CRUD 与流式 BSON 恢复；Redis 跨库传输与备份还原。

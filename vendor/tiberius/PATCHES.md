@@ -48,8 +48,9 @@
 - **改动范围**：
   - `src/client/config.rs`：`Config` 新增 `ca_cert_pem: Option<Vec<u8>>` 与 `client_identity_pem: Option<ClientIdentityPem>`
     （`Debug` 脱敏不输出私钥）；新增 `Config::trust_cert_ca_pem` 与 `Config::client_identity_pem`；
-  - `src/client/tls_stream/native_tls_stream.rs`：在原 trust 分支后加载内存 CA bundle（按 `-----END CERTIFICATE-----`
-    拆分逐证书 `add_root_certificate`）与 `Identity::from_pkcs8` 客户端身份；新增 `split_cert_blocks`。
+  - `src/client/tls_stream/native_tls_stream.rs`：在原 trust 分支后加载内存 CA bundle 与 `Identity::from_pkcs8` 客户端身份；
+    `split_cert_blocks` 严格从 `-----BEGIN CERTIFICATE-----` 切到 `-----END CERTIFICATE-----`，剥离块前注释/空行与无关文本（与
+    `crates/oxihelm-db/src/tls_pem.rs` 同口径），并附带 `oxihelm_pem_patch_tests` 合成单测。
 - **限制**：Windows SChannel 的 `Identity::from_pkcs8` 仅支持 RSA 私钥（native-tls 上游行为），非法/EC 私钥会返回明确错误。
-- **验证**：`cargo test --manifest-path vendor/tiberius/Cargo.toml --lib --offline` 仍为 77 passed；
+- **验证**：`cargo test --manifest-path vendor/tiberius/Cargo.toml --lib --offline` 为 78 passed；
   `cargo test -p oxihelm-db --lib sqlserver_tls` 覆盖合法/非法 CA、PKCS#8 私钥与半对身份。

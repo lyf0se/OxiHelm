@@ -34,6 +34,32 @@ describe("参数化 SQL", () => {
     expect(formatSqlParamLiteral("C:\\tmp", "postgres")).toBe("'C:\\tmp'");
     expect(formatSqlParamLiteral("x\\'y", "mariadb")).toBe("'x\\\\''y'");
     expect(formatSqlParamLiteral(null)).toBe("NULL");
+    // 数值不加引号（LIMIT :limit / 整型列），零填充编号仍按字符串处理
+    expect(formatSqlParamLiteral("100")).toBe("100");
+    expect(formatSqlParamLiteral(" -2.5 ")).toBe("-2.5");
+    expect(formatSqlParamLiteral("1e3", "clickhouse")).toBe("1e3");
+    expect(formatSqlParamLiteral("00123")).toBe("'00123'");
+    expect(formatSqlParamLiteral("0.5")).toBe("0.5");
+  });
+
+  it("按方言区分反斜杠转义与 # 注释词法", () => {
+    const pgTrailingBackslash = "SELECT 'C:\\data\\', :x FROM t";
+    expect(extractSqlParams(pgTrailingBackslash, "postgres")).toEqual(["x"]);
+    // MySQL 反斜杠转义引号：字符串未闭合，后续 :x 仍处于字符串内
+    expect(extractSqlParams(pgTrailingBackslash, "mysql")).toEqual([]);
+    const renderedPg = substituteSqlParams(pgTrailingBackslash, { x: "seven" }, "postgres");
+    expect(renderedPg).toContain("'seven'");
+    expect(renderedPg).toContain("'C:\\data\\'");
+    // 数值参数同样按标准 SQL 词法正确替换
+    expect(substituteSqlParams(pgTrailingBackslash, { x: "7" }, "postgres")).toContain(", 7 FROM t");
+
+    // PostgreSQL JSON 操作符 #> / #>> 不是注释，同行后续 :param 必须识别
+    const pgJson = "SELECT data #>> '{a}' FROM t WHERE id = :id";
+    expect(extractSqlParams(pgJson, "postgres")).toEqual(["id"]);
+    expect(extractSqlParams(pgJson)).toEqual(["id"]);
+    // MySQL 中 # 是行注释
+    expect(extractSqlParams(pgJson, "mysql")).toEqual([]);
+    expect(extractSqlParams("SELECT :a # :b\nWHERE c = :d", "mysql")).toEqual(["a", "d"]);
   });
 
   it("替换已提供参数并保留未提供参数原样", () => {
@@ -43,7 +69,11 @@ describe("参数化 SQL", () => {
       { name: "O'Brien", age: "18", deleted: null },
       "postgres",
     );
-    expect(out).toBe("SELECT * FROM users WHERE name = 'O''Brien' AND age > '18' AND deleted_at IS NULL");
+    // 数值 18 不加引号，其余字符串按方言转义
+    expect(out).toBe("SELECT * FROM users WHERE name = 'O''Brien' AND age > 18 AND deleted_at IS NULL");
+    expect(
+      substituteSqlParams("SELECT * FROM t LIMIT :lim", { lim: "50" }, "clickhouse"),
+    ).toBe("SELECT * FROM t LIMIT 50");
     expect(substituteSqlParams(sql, { name: "x" }, "mysql")).toContain(":age");
     expect(substituteSqlParams(sql, { name: "x" }, "mysql")).toContain("'x'");
   });
@@ -76,6 +106,26 @@ describe("CTE 未使用列淡化", () => {
     expect(findUnusedCteColumns("WITH c(a, b) AS (SELECT 1, 2) SELECT a FROM c")).toEqual([]);
     expect(findUnusedCteColumns("WITH c(a, b) AS (SELECT 1, 2) SELECT 1")).toEqual([]);
     expect(findUnusedCteColumns("SELECT 1")).toEqual([]);
+  });
+
+  it("多行 AS 别名偏移、大小写不敏感限定引用与混用非限定列引用", () => {
+    const multiline =
+      "WITH c AS (SELECT col1\n  AS first_col, col2\tAS second_col FROM t) SELECT c.first_col FROM c";
+    const unused = findUnusedCteColumns(multiline);
+    expect(unused.map((u) => u.column)).toEqual(["second_col"]);
+    for (const u of unused) expect(multiline.slice(u.from, u.to)).toBe(u.column);
+
+    const mixedCase = "WITH MyCte AS (SELECT id, name FROM t) SELECT mycte.id FROM mycte";
+    const u2 = findUnusedCteColumns(mixedCase);
+    expect(u2.map((u) => u.column)).toEqual(["name"]);
+    for (const u of u2) expect(mixedCase.slice(u.from, u.to)).toBe("name");
+    expect(findUnusedCteColumns("WITH MyCte AS (SELECT id, name FROM t) SELECT MYCTE.* FROM mycte")).toEqual([]);
+
+    // 外层混用限定与非限定引用：已被选出的 name 不得误淡化，仅 extra 淡化
+    const mixedRef = "WITH c AS (SELECT id, name, extra FROM t) SELECT c.id, name FROM c";
+    const u3 = findUnusedCteColumns(mixedRef);
+    expect(u3.map((u) => u.column)).toEqual(["extra"]);
+    for (const u of u3) expect(mixedRef.slice(u.from, u.to)).toBe("extra");
   });
 
   it("多 CTE 链中仅对存在限定引用的 CTE 生效", () => {

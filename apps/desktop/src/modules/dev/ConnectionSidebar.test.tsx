@@ -57,14 +57,14 @@ const writableConn: ConnectionSummary = {
   updatedAt: "2026-12-30T00:00:00Z",
 };
 
-function renderSidebar(connections: ConnectionSummary[]) {
+function renderSidebar(connections: ConnectionSummary[], connQuery = "") {
   return render(
     <ConnectionSidebar
       onSelectConnection={vi.fn()}
       onOpenNewConnection={vi.fn()}
       onEditConnection={vi.fn()}
       onDeleteConnection={vi.fn()}
-      connQuery=""
+      connQuery={connQuery}
       setConnQuery={vi.fn()}
       testInfoMap={{}}
       openConns={{}}
@@ -173,5 +173,40 @@ describe("连接侧栏置顶与嵌套分组", () => {
     // 侧栏本身渲染的是上游过滤后的连接；此处验证组件对拼音查询无副作用且保持渲染
     renderSidebar([writableConn]);
     expect(screen.getByText("开发库")).toBeInTheDocument();
+  });
+});
+
+describe("连接侧栏搜索裁剪与分组反馈", () => {
+  it("搜索过滤时隐藏空分组，并强制展开折叠分组内命中的连接", () => {
+    window.localStorage.setItem(
+      SIDEBAR_PREFS_STORAGE_KEY,
+      JSON.stringify({
+        pinnedIds: [],
+        groups: [
+          { id: "g1", name: "研发组", parentId: null },
+          { id: "g2", name: "空组", parentId: null },
+        ],
+        groupByConn: { "mysql-rw": "g1" },
+        collapsedGroupIds: ["g1"],
+      }),
+    );
+    renderSidebar([writableConn, readOnlyConn], "开发");
+    expect(document.querySelector('[data-group-id="g1"]')).not.toBeNull();
+    expect(screen.getByText("开发库")).toBeInTheDocument();
+    // 空分组在搜索过滤下不展示（下拉选项之外的树节点）
+    expect(document.querySelector('[data-group-id="g2"]')).toBeNull();
+  });
+
+  it("根分组与子分组空名称提交给出明确反馈", () => {
+    renderSidebar([writableConn]);
+    fireEvent.click(screen.getByLabelText("新建分组"));
+    fireEvent.click(screen.getByText("确定"));
+    expect(screen.getByRole("alert")).toHaveTextContent("分组名称不能为空");
+
+    fireEvent.change(screen.getByLabelText("分组名称"), { target: { value: "研发组" } });
+    fireEvent.click(screen.getByText("确定"));
+    fireEvent.click(screen.getByLabelText("新建子分组 研发组"));
+    fireEvent.click(screen.getByText("确定"));
+    expect(screen.getByRole("alert")).toHaveTextContent("分组名称不能为空");
   });
 });

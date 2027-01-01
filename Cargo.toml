@@ -59,6 +59,8 @@ mysql_async = { version = "0.37", default-features = false, features = ["minimal
 tokio-postgres = { version = "0.7", features = ["runtime", "with-serde_json-1", "with-chrono-0_4", "with-uuid-1"] }
 postgres-native-tls = "0.5"
 native-tls = "0.2"
+# PEM 解析（与 mongodb rustls 运行时同源依赖，已在 Cargo.lock）
+rustls-pemfile = "1"
 redis = { version = "1", default-features = false, features = ["tokio-comp", "tokio-native-tls-comp"] }
 # 锁定 3.2.x：3.11+ 的 rustls-tls 特性硬编码 aws-lc-rs（触发 aws-lc-sys/cmake 原生编译），3.2.5 仅启用 rustls/tokio-rustls 依赖并复用工作区 ring 后端
 mongodb = { version = "=3.2.5", default-features = false, features = ["compat-3-0-0", "rustls-tls", "dns-resolver"] }

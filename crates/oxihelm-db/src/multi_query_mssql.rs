@@ -76,7 +76,12 @@ impl MssqlMultiCollector {
     }
 }
 
-/// 消费单次 TDS 请求的全部 token，按序归集每个结果集（上限 2000 行/结果集）。
+/// 消费单次 SQL Batch 请求的全部 token，按序归集每个结果集（上限 2000 行/结果集）。
+///
+/// 使用 `simple_query`（TDS SQL Batch）而非 `query`（`sp_executesql` RPC）：`sp_executesql`
+/// 是独立子作用域，其内部的 `SET` 选项（`SET IDENTITY_INSERT ... ON` / `SET NOCOUNT`）、
+/// `USE db` 与 `#temp` 临时表会在 RPC 返回时复位或销毁；按表恢复与脚本导入逐条复用同一连接
+/// 会话，必须走 SQL Batch 才能保持会话级状态。
 pub(crate) async fn execute_mssql_multi(
     client: &mut MssqlClient,
     sql: &str,
@@ -85,7 +90,7 @@ pub(crate) async fn execute_mssql_multi(
     use futures_util::TryStreamExt;
 
     let mut stream = client
-        .query(sql, &[])
+        .simple_query(sql)
         .await
         .map_err(|e| OxiError::Execution(format!("SQL Server 多语句执行失败: {e}")))?;
     let mut collector = MssqlMultiCollector::default();
@@ -111,9 +116,15 @@ pub(crate) async fn execute_mssql_multi(
 }
 
 /// 执行不返回结果集的事务控制语句（`BEGIN TRANSACTION` / `COMMIT` / `ROLLBACK`）。
+///
+/// 与 `execute_mssql_multi` 一样走 SQL Batch（`simple_query`），避免 RPC 子作用域对事务/会话状态的影响。
 pub(crate) async fn exec_control(client: &mut MssqlClient, sql: &str) -> OxiResult<()> {
-    client
-        .execute(sql, &[])
+    let stream = client
+        .simple_query(sql)
+        .await
+        .map_err(|e| OxiError::Execution(format!("SQL Server 执行 `{sql}` 失败: {e}")))?;
+    stream
+        .into_results()
         .await
         .map_err(|e| OxiError::Execution(format!("SQL Server 执行 `{sql}` 失败: {e}")))?;
     Ok(())

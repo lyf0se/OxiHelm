@@ -46,11 +46,8 @@ pub(crate) async fn open_conn(
         .unwrap_or("");
     let pass = password.unwrap_or("");
     let mut cfg = Config::new(host, port, service, user, pass);
-    if matches!(
-        conn_info.ssl_mode,
-        Some(oxihelm_types::DbSslMode::Required | oxihelm_types::DbSslMode::VerifyCa)
-    ) {
-        cfg = cfg.tls_config(crate::oracle_tls::build_oracle_tls_config(conn_info)?);
+    if let Some(tls) = crate::oracle_tls::build_oracle_tls_config(conn_info)? {
+        cfg = cfg.tls_config(tls);
     }
     tokio::time::timeout(
         std::time::Duration::from_secs(15),
@@ -177,12 +174,9 @@ fn normalize_oracle_sql(sql: &str) -> OxiResult<&str> {
 
 async fn run_query_on_conn(conn: &Connection, clean_sql: &str) -> OxiResult<DbQueryResult> {
     let start = Instant::now();
-    let first_kw = clean_sql
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_uppercase();
-    let is_read = matches!(first_kw.as_str(), "SELECT" | "WITH");
+    // 跳过前导注释与空白后判定首关键字，避免 `-- comment\nSELECT ...` 被误走 conn.execute 丢失结果集
+    let first_kw = oracle_diagnostics::first_sql_keyword(clean_sql);
+    let is_read = matches!(first_kw.as_str(), "SELECT" | "WITH" | "(");
     if is_read {
         let res = conn
             .query(clean_sql, &[])
@@ -372,13 +366,14 @@ pub async fn fetch_table_structure(
     let columns = oracle_structure::column_defs_to_meta(&column_defs);
     let pk_index_names = oracle_structure::parse_pk_index_names(&pk_idx_res.rows);
     let indexes = oracle_structure::parse_indexes(&idx_res.rows, &pk_index_names);
-    let foreign_keys = oracle_structure::parse_foreign_keys(&fk_res.rows);
+    let foreign_key_defs = oracle_structure::parse_foreign_key_defs(&fk_res.rows);
+    let foreign_keys = oracle_structure::foreign_key_metas(&foreign_key_defs);
     let ddl = oracle_structure::build_create_table_ddl(
         plan.schema.as_deref(),
         &plan.table,
         &column_defs,
         &indexes,
-        &foreign_keys,
+        &foreign_key_defs,
     );
     Ok(DbTableStructure {
         database: plan.schema.unwrap_or_else(|| "USER".into()),
@@ -403,7 +398,7 @@ pub async fn explain_query(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let statement_id = format!("OXH_{}_{nanos}", std::process::id());
+    let statement_id = oracle_diagnostics::explain_statement_id(std::process::id(), nanos);
     let explain_sql = format!("EXPLAIN PLAN SET STATEMENT_ID = '{statement_id}' FOR {target_sql}");
     conn.execute(&explain_sql, &[])
         .await

@@ -19,8 +19,8 @@ const INDEXES_SQL_CURRENT_USER: &str = "SELECT i.INDEX_NAME, i.UNIQUENESS, i.IND
 const PK_INDEX_SQL_WITH_SCHEMA: &str = "SELECT INDEX_NAME FROM ALL_CONSTRAINTS WHERE CONSTRAINT_TYPE = 'P' AND OWNER = :1 AND TABLE_NAME = :2 AND INDEX_NAME IS NOT NULL";
 const PK_INDEX_SQL_CURRENT_USER: &str = "SELECT INDEX_NAME FROM USER_CONSTRAINTS WHERE CONSTRAINT_TYPE = 'P' AND TABLE_NAME = :1 AND INDEX_NAME IS NOT NULL";
 
-const FK_SQL_WITH_SCHEMA: &str = "SELECT c.CONSTRAINT_NAME, cc.COLUMN_NAME, rc.TABLE_NAME, rcc.COLUMN_NAME, c.DELETE_RULE FROM ALL_CONSTRAINTS c JOIN ALL_CONS_COLUMNS cc ON c.OWNER = cc.OWNER AND c.CONSTRAINT_NAME = cc.CONSTRAINT_NAME AND c.TABLE_NAME = cc.TABLE_NAME JOIN ALL_CONSTRAINTS rc ON rc.OWNER = NVL(c.R_OWNER, c.OWNER) AND rc.CONSTRAINT_NAME = c.R_CONSTRAINT_NAME JOIN ALL_CONS_COLUMNS rcc ON rc.OWNER = rcc.OWNER AND rc.CONSTRAINT_NAME = rcc.CONSTRAINT_NAME AND rcc.POSITION = cc.POSITION WHERE c.CONSTRAINT_TYPE = 'R' AND c.OWNER = :1 AND c.TABLE_NAME = :2 ORDER BY c.CONSTRAINT_NAME, cc.POSITION";
-const FK_SQL_CURRENT_USER: &str = "SELECT c.CONSTRAINT_NAME, cc.COLUMN_NAME, rc.TABLE_NAME, rcc.COLUMN_NAME, c.DELETE_RULE FROM USER_CONSTRAINTS c JOIN USER_CONS_COLUMNS cc ON c.CONSTRAINT_NAME = cc.CONSTRAINT_NAME AND c.TABLE_NAME = cc.TABLE_NAME JOIN USER_CONSTRAINTS rc ON rc.CONSTRAINT_NAME = c.R_CONSTRAINT_NAME JOIN USER_CONS_COLUMNS rcc ON rcc.CONSTRAINT_NAME = rc.CONSTRAINT_NAME AND rcc.TABLE_NAME = rc.TABLE_NAME AND rcc.POSITION = cc.POSITION WHERE c.CONSTRAINT_TYPE = 'R' AND c.TABLE_NAME = :1 ORDER BY c.CONSTRAINT_NAME, cc.POSITION";
+const FK_SQL_WITH_SCHEMA: &str = "SELECT c.CONSTRAINT_NAME, cc.COLUMN_NAME, rc.OWNER, rc.TABLE_NAME, rcc.COLUMN_NAME, c.DELETE_RULE FROM ALL_CONSTRAINTS c JOIN ALL_CONS_COLUMNS cc ON c.OWNER = cc.OWNER AND c.CONSTRAINT_NAME = cc.CONSTRAINT_NAME AND c.TABLE_NAME = cc.TABLE_NAME JOIN ALL_CONSTRAINTS rc ON rc.OWNER = NVL(c.R_OWNER, c.OWNER) AND rc.CONSTRAINT_NAME = c.R_CONSTRAINT_NAME JOIN ALL_CONS_COLUMNS rcc ON rc.OWNER = rcc.OWNER AND rc.CONSTRAINT_NAME = rcc.CONSTRAINT_NAME AND rcc.POSITION = cc.POSITION WHERE c.CONSTRAINT_TYPE = 'R' AND c.OWNER = :1 AND c.TABLE_NAME = :2 ORDER BY c.CONSTRAINT_NAME, cc.POSITION";
+const FK_SQL_CURRENT_USER: &str = "SELECT c.CONSTRAINT_NAME, cc.COLUMN_NAME, rc.OWNER, rc.TABLE_NAME, rcc.COLUMN_NAME, c.DELETE_RULE FROM USER_CONSTRAINTS c JOIN USER_CONS_COLUMNS cc ON c.CONSTRAINT_NAME = cc.CONSTRAINT_NAME AND c.TABLE_NAME = cc.TABLE_NAME JOIN USER_CONSTRAINTS rc ON rc.CONSTRAINT_NAME = c.R_CONSTRAINT_NAME JOIN USER_CONS_COLUMNS rcc ON rcc.CONSTRAINT_NAME = rc.CONSTRAINT_NAME AND rcc.TABLE_NAME = rc.TABLE_NAME AND rcc.POSITION = cc.POSITION WHERE c.CONSTRAINT_TYPE = 'R' AND c.TABLE_NAME = :1 ORDER BY c.CONSTRAINT_NAME, cc.POSITION";
 
 /// 解析后的 Oracle 表结构查询计划（所有字段均带绑定变量与参数）。
 #[derive(Debug, Clone)]
@@ -190,38 +190,65 @@ pub fn parse_indexes(rows: &[Row], pk_index_names: &HashSet<String>) -> Vec<DbIn
     out
 }
 
-/// 解析外键结果（列 0 约束名 / 1 本表列 / 2 引用表 / 3 引用列 / 4 DELETE_RULE）。
-pub fn parse_foreign_keys(rows: &[Row]) -> Vec<DbForeignKeyMeta> {
-    let mut out: Vec<DbForeignKeyMeta> = Vec::new();
+/// Oracle 外键定义（保留引用表所属 Schema，供跨 Schema 引用生成正确 DDL；meta 保持通用元数据形状）。
+#[derive(Debug, Clone)]
+pub struct OracleForeignKeyDef {
+    pub meta: DbForeignKeyMeta,
+    pub referenced_owner: Option<String>,
+}
+
+/// 解析外键结果（列 0 约束名 / 1 本表列 / 2 引用表 OWNER / 3 引用表 / 4 引用列 / 5 DELETE_RULE）。
+pub fn parse_foreign_key_defs(rows: &[Row]) -> Vec<OracleForeignKeyDef> {
+    let mut out: Vec<OracleForeignKeyDef> = Vec::new();
     for row in rows {
         let Some(name) = cell_str(row, 0) else {
             continue;
         };
         let column = cell_str(row, 1);
-        let ref_table = cell_str(row, 2).unwrap_or_default();
-        let ref_column = cell_str(row, 3);
-        let rule = cell_str(row, 4)
+        let ref_owner = cell_str(row, 2).map(|o| o.to_ascii_uppercase());
+        let ref_table = cell_str(row, 3).unwrap_or_default();
+        let ref_column = cell_str(row, 4);
+        let rule = cell_str(row, 5)
             .map(|r| r.to_ascii_uppercase())
             .filter(|r| r != "NO ACTION");
-        if let Some(existing) = out.iter_mut().find(|f| f.name.eq_ignore_ascii_case(&name)) {
+        if let Some(existing) = out
+            .iter_mut()
+            .find(|f| f.meta.name.eq_ignore_ascii_case(&name))
+        {
             if let Some(c) = column {
-                existing.columns.push(c);
+                existing.meta.columns.push(c);
             }
             if let Some(c) = ref_column {
-                existing.referenced_columns.push(c);
+                existing.meta.referenced_columns.push(c);
+            }
+            if existing.referenced_owner.is_none() {
+                existing.referenced_owner = ref_owner;
             }
             continue;
         }
-        out.push(DbForeignKeyMeta {
-            name,
-            columns: column.into_iter().collect(),
-            referenced_table: ref_table,
-            referenced_columns: ref_column.into_iter().collect(),
-            on_update: None,
-            on_delete: rule,
+        out.push(OracleForeignKeyDef {
+            referenced_owner: ref_owner,
+            meta: DbForeignKeyMeta {
+                name,
+                columns: column.into_iter().collect(),
+                referenced_table: ref_table,
+                referenced_columns: ref_column.into_iter().collect(),
+                on_update: None,
+                on_delete: rule,
+            },
         });
     }
     out
+}
+
+/// 仅提取通用外键元数据（供表结构展示/前端消费）。
+pub fn foreign_key_metas(defs: &[OracleForeignKeyDef]) -> Vec<DbForeignKeyMeta> {
+    defs.iter().map(|d| d.meta.clone()).collect()
+}
+
+/// 兼容入口：返回不含引用 Schema 的通用外键元数据。
+pub fn parse_foreign_keys(rows: &[Row]) -> Vec<DbForeignKeyMeta> {
+    foreign_key_metas(&parse_foreign_key_defs(rows))
 }
 
 fn render_column_type(def: &OracleColumnDef) -> String {
@@ -257,7 +284,7 @@ pub fn build_create_table_ddl(
     table: &str,
     columns: &[OracleColumnDef],
     indexes: &[DbIndexMeta],
-    foreign_keys: &[DbForeignKeyMeta],
+    foreign_keys: &[OracleForeignKeyDef],
 ) -> String {
     let table_ref = match schema {
         Some(s) if !s.trim().is_empty() => {
@@ -276,9 +303,6 @@ pub fn build_create_table_ddl(
             crate::dialect::quote_ident(ConnectionKind::Oracle, &c.name),
             render_column_type(c)
         );
-        if !c.nullable {
-            line.push_str(" NOT NULL");
-        }
         if let Some(d) = c
             .default_value
             .as_deref()
@@ -286,6 +310,10 @@ pub fn build_create_table_ddl(
             .filter(|s| !s.is_empty())
         {
             line.push_str(&format!(" DEFAULT {d}"));
+        }
+        // Oracle 要求 DEFAULT 位于 NOT NULL 之前，否则 ORA-00907
+        if !c.nullable {
+            line.push_str(" NOT NULL");
         }
         defs.push(line);
     }
@@ -323,34 +351,46 @@ pub fn build_create_table_ddl(
             if idx.is_unique { "UNIQUE " } else { "" }
         ));
     }
-    for fk in foreign_keys.iter().filter(|f| !f.columns.is_empty()) {
+    for fk in foreign_keys.iter().filter(|f| !f.meta.columns.is_empty()) {
         let cols = fk
+            .meta
             .columns
             .iter()
             .map(|c| crate::dialect::quote_ident(ConnectionKind::Oracle, c))
             .collect::<Vec<_>>()
             .join(", ");
         let ref_cols = fk
+            .meta
             .referenced_columns
             .iter()
             .map(|c| crate::dialect::quote_ident(ConnectionKind::Oracle, c))
             .collect::<Vec<_>>()
             .join(", ");
-        let ref_table = match schema {
-            Some(s) if !s.trim().is_empty() => {
-                format!(
-                    "{}.{}",
-                    crate::dialect::quote_ident(ConnectionKind::Oracle, s),
-                    crate::dialect::quote_ident(ConnectionKind::Oracle, &fk.referenced_table)
-                )
-            }
-            _ => crate::dialect::quote_ident(ConnectionKind::Oracle, &fk.referenced_table),
+        // 引用表所属 Schema 优先取外键元数据中的 R_OWNER；缺省回退当前表 Schema（不得把跨 Schema 引用错拼成当前 Schema）
+        let ref_owner = fk
+            .referenced_owner
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(schema);
+        let ref_table = match ref_owner {
+            Some(s) if !s.trim().is_empty() => format!(
+                "{}.{}",
+                crate::dialect::quote_ident(ConnectionKind::Oracle, s),
+                crate::dialect::quote_ident(ConnectionKind::Oracle, &fk.meta.referenced_table)
+            ),
+            _ => crate::dialect::quote_ident(ConnectionKind::Oracle, &fk.meta.referenced_table),
         };
         let mut stmt = format!(
             "\nALTER TABLE {table_ref} ADD CONSTRAINT {} FOREIGN KEY ({cols}) REFERENCES {ref_table} ({ref_cols})",
-            crate::dialect::quote_ident(ConnectionKind::Oracle, &fk.name)
+            crate::dialect::quote_ident(ConnectionKind::Oracle, &fk.meta.name)
         );
-        if let Some(rule) = fk.on_delete.as_deref().filter(|r| !r.trim().is_empty()) {
+        if let Some(rule) = fk
+            .meta
+            .on_delete
+            .as_deref()
+            .filter(|r| !r.trim().is_empty())
+        {
             stmt.push_str(&format!(" ON DELETE {rule}"));
         }
         stmt.push(';');
@@ -436,6 +476,7 @@ mod tests {
             Row::new(vec![
                 Value::String("FK_EMP_DEPT".into()),
                 Value::String("DEPT_ID".into()),
+                Value::String("HR".into()),
                 Value::String("DEPT".into()),
                 Value::String("ID".into()),
                 Value::String("CASCADE".into()),
@@ -443,17 +484,22 @@ mod tests {
             Row::new(vec![
                 Value::String("FK_EMP_DEPT".into()),
                 Value::String("TENANT_ID".into()),
+                Value::String("HR".into()),
                 Value::String("DEPT".into()),
                 Value::String("TENANT_ID".into()),
                 Value::String("NO ACTION".into()),
             ]),
         ];
-        let fks = parse_foreign_keys(&fk_rows);
-        assert_eq!(fks.len(), 1);
-        assert_eq!(fks[0].columns, vec!["DEPT_ID", "TENANT_ID"]);
-        assert_eq!(fks[0].referenced_columns, vec!["ID", "TENANT_ID"]);
-        assert_eq!(fks[0].on_delete.as_deref(), Some("CASCADE"));
-        assert!(fks[0].on_update.is_none());
+        let defs = parse_foreign_key_defs(&fk_rows);
+        assert_eq!(defs.len(), 1);
+        assert_eq!(defs[0].referenced_owner.as_deref(), Some("HR"));
+        assert_eq!(defs[0].meta.columns, vec!["DEPT_ID", "TENANT_ID"]);
+        assert_eq!(defs[0].meta.referenced_columns, vec!["ID", "TENANT_ID"]);
+        assert_eq!(defs[0].meta.on_delete.as_deref(), Some("CASCADE"));
+        assert!(defs[0].meta.on_update.is_none());
+        let metas = parse_foreign_keys(&fk_rows);
+        assert_eq!(metas.len(), 1);
+        assert_eq!(metas[0].referenced_table, "DEPT");
     }
 
     #[test]
@@ -480,9 +526,19 @@ mod tests {
                 Value::Null,
                 Value::Integer(50),
             ]),
+            Row::new(vec![
+                Value::String("FLAG".into()),
+                Value::String("NUMBER".into()),
+                Value::String("N".into()),
+                Value::String("0".into()),
+                Value::Integer(22),
+                Value::Integer(1),
+                Value::Integer(0),
+                Value::Integer(0),
+            ]),
         ];
         let cols = parse_column_defs(&rows, &pk);
-        assert_eq!(column_defs_to_meta(&cols).len(), 2);
+        assert_eq!(column_defs_to_meta(&cols).len(), 3);
         let indexes = vec![DbIndexMeta {
             name: "IDX_NAME".into(),
             columns: vec!["NAME".into()],
@@ -490,24 +546,31 @@ mod tests {
             is_primary: false,
             index_type: Some("NORMAL".into()),
         }];
-        let fks = vec![DbForeignKeyMeta {
-            name: "FK_DEPT".into(),
-            columns: vec!["DEPT_ID".into()],
-            referenced_table: "DEPT".into(),
-            referenced_columns: vec!["ID".into()],
-            on_update: None,
-            on_delete: Some("CASCADE".into()),
+        let fks = vec![OracleForeignKeyDef {
+            referenced_owner: Some("HR".into()),
+            meta: DbForeignKeyMeta {
+                name: "FK_DEPT".into(),
+                columns: vec!["DEPT_ID".into()],
+                referenced_table: "DEPT".into(),
+                referenced_columns: vec!["ID".into()],
+                on_update: None,
+                on_delete: Some("CASCADE".into()),
+            },
         }];
         let ddl = build_create_table_ddl(Some("SCOTT"), "EMP", &cols, &indexes, &fks);
         assert!(ddl.contains("CREATE TABLE \"SCOTT\".\"EMP\""));
         assert!(ddl.contains("\"ID\" NUMBER(10) NOT NULL"));
         assert!(ddl.contains("\"NAME\" VARCHAR2(50) DEFAULT 'x'"));
+        // DEFAULT 必须先于 NOT NULL（Oracle ORA-00907 约束）
+        assert!(ddl.contains("\"FLAG\" NUMBER(1) DEFAULT 0 NOT NULL"));
+        assert!(!ddl.contains("NOT NULL DEFAULT"));
         assert!(ddl.contains("PRIMARY KEY (\"ID\")"));
         assert!(
             ddl.contains("CREATE INDEX \"SCOTT\".\"IDX_NAME\" ON \"SCOTT\".\"EMP\" (\"NAME\");")
         );
+        // 跨 Schema 引用使用外键元数据的 R_OWNER（HR），而不是当前表 Schema（SCOTT）
         assert!(ddl.contains(
-            "ALTER TABLE \"SCOTT\".\"EMP\" ADD CONSTRAINT \"FK_DEPT\" FOREIGN KEY (\"DEPT_ID\") REFERENCES \"SCOTT\".\"DEPT\" (\"ID\") ON DELETE CASCADE;"
+            "ALTER TABLE \"SCOTT\".\"EMP\" ADD CONSTRAINT \"FK_DEPT\" FOREIGN KEY (\"DEPT_ID\") REFERENCES \"HR\".\"DEPT\" (\"ID\") ON DELETE CASCADE;"
         ));
     }
 }

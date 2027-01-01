@@ -1,14 +1,19 @@
 //! MongoDB TLS 配置接线：自定义 CA PEM 与 mTLS 客户端证书/私钥。
 //!
-//! `mongodb 3.x` 的 `TlsOptions` 仅接受文件路径（`ca_file_path` / `cert_key_file_path`），
-//! 因此把连接级 PEM 写入进程私有临时目录（Unix 0600 权限、Windows 用户级临时目录），
-//! 并按连接 ID 登记以便连接失效/锁定保险库时立即清理；连接指纹变化重写时先删旧文件。
-//! 禁止把证书/私钥内容写入任何日志或错误消息。
+//! `mongodb 3.x` 的 `TlsOptions` 仅接受文件路径（`ca_file_path` / `cert_key_file_path`）。
+//! 源码核实：`Client::with_options` → `Topology::new` → `ConnectionEstablisher::new` →
+//! `TlsConfig::new` → `make_rustls_config` 在**构造期同步**读取 PEM 文件并构建
+//! `rustls::ClientConfig`（后续重连复用内存配置，不再读盘）。因此这里使用 RAII 守卫
+//! [`MongoTlsFiles`]：临时文件仅存活至 `Client::with_options` 返回即被删除（连同本次专属目录），
+//! 不依赖进程退出/锁库清理；Unix 下目录 0700、文件 0600 由创建选项原子生效（无先写后 chmod 竞态）。
+//!
+//! 预校验与驱动真实后端（`rustls-pemfile` + rustls）一致：不限制客户端私钥算法
+//! （ECDSA/RSA PKCS#8 均可），不会出现 Windows SChannel 只认 RSA 的误拒。
 
-use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mongodb::options::{ClientOptions, Tls, TlsOptions};
@@ -16,153 +21,153 @@ use oxihelm_types::{ConnectionSummary, DbSslMode, OxiError, OxiResult};
 
 use crate::tls_pem;
 
-static TLS_FILES: OnceLock<Mutex<HashMap<String, Vec<PathBuf>>>> = OnceLock::new();
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-fn registry() -> &'static Mutex<HashMap<String, Vec<PathBuf>>> {
-    TLS_FILES.get_or_init(|| Mutex::new(HashMap::new()))
+/// 持有 MongoDB TLS 临时文件；`Drop` 时删除全部文件并移除本次专属临时目录。
+#[derive(Debug)]
+pub(crate) struct MongoTlsFiles {
+    dir: PathBuf,
+    files: Vec<PathBuf>,
 }
 
-fn temp_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("oxihelm-tls-{}", std::process::id()))
+impl Drop for MongoTlsFiles {
+    fn drop(&mut self) {
+        for file in &self.files {
+            let _ = fs::remove_file(file);
+        }
+        let _ = fs::remove_dir(&self.dir);
+    }
 }
 
-fn ensure_private_dir() -> OxiResult<PathBuf> {
-    let dir = temp_dir();
-    fs::create_dir_all(&dir)
-        .map_err(|e| OxiError::Execution(format!("创建 MongoDB TLS 临时目录失败: {e}")))?;
+fn create_private_dir() -> OxiResult<PathBuf> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "oxihelm-mongo-tls-{}-{nanos:x}-{seq}",
+        std::process::id()
+    ));
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| OxiError::Execution(format!("创建 MongoDB TLS 临时目录失败: {e}")))?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir(&dir)
+            .map_err(|e| OxiError::Execution(format!("创建 MongoDB TLS 临时目录失败: {e}")))?;
     }
     Ok(dir)
 }
 
 fn write_private_file(path: &Path, content: &[u8]) -> OxiResult<()> {
-    fs::write(path, content)
-        .map_err(|e| OxiError::Execution(format!("写入 MongoDB TLS 临时文件失败: {e}")))?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
+    let mut file = options
+        .open(path)
+        .map_err(|e| OxiError::Execution(format!("写入 MongoDB TLS 临时文件失败: {e}")))?;
+    file.write_all(content)
+        .map_err(|e| OxiError::Execution(format!("写入 MongoDB TLS 临时文件失败: {e}")))?;
+    file.flush()
+        .map_err(|e| OxiError::Execution(format!("写入 MongoDB TLS 临时文件失败: {e}")))?;
     Ok(())
 }
 
-fn remove_files(paths: &[PathBuf]) {
-    for p in paths {
-        let _ = fs::remove_file(p);
+fn parse_pem_certs(pem: &str, label: &str) -> OxiResult<Vec<Vec<u8>>> {
+    let mut reader = BufReader::new(pem.as_bytes());
+    let certs = rustls_pemfile::certs(&mut reader)
+        .map_err(|e| OxiError::Execution(format!("解析 MongoDB {label}失败: {e}")))?;
+    if certs.is_empty() {
+        return Err(OxiError::Execution(format!(
+            "解析 MongoDB {label}失败: 未找到有效的 PEM 证书块"
+        )));
     }
-}
-
-/// 清理指定连接的 TLS 临时文件（编辑/删除连接、连接失效时调用）。
-pub(crate) fn cleanup_mongo_tls(conn_id: &str) {
-    let removed = registry().lock().ok().and_then(|mut m| m.remove(conn_id));
-    if let Some(paths) = removed {
-        remove_files(&paths);
-    }
-}
-
-/// 清空全部 MongoDB TLS 临时文件（锁定保险库、退出应用、detach 后调用）。
-pub(crate) fn cleanup_all_mongo_tls() {
-    let drained: Vec<PathBuf> = registry()
-        .lock()
-        .ok()
-        .map(|mut m| m.drain().flat_map(|(_, v)| v).collect())
-        .unwrap_or_default();
-    remove_files(&drained);
+    Ok(certs)
 }
 
 fn validate_ca_pem(ca_pem: &str) -> OxiResult<()> {
-    let blocks = tls_pem::split_pem_certificate_blocks(ca_pem);
-    if blocks.is_empty() {
-        return Err(OxiError::Execution(
-            "解析 MongoDB 自定义 CA 证书失败: 未找到有效的 PEM 证书块".into(),
-        ));
-    }
-    for block in blocks {
-        native_tls::Certificate::from_pem(block.as_bytes())
-            .map_err(|e| OxiError::Execution(format!("解析 MongoDB 自定义 CA 证书失败: {e}")))?;
-    }
-    Ok(())
+    parse_pem_certs(ca_pem, "自定义 CA 证书").map(|_| ())
 }
 
 fn validate_client_identity(cert_pem: &str, key_pem: &str) -> OxiResult<()> {
-    native_tls::Identity::from_pkcs8(cert_pem.as_bytes(), key_pem.as_bytes()).map_err(|e| {
-        OxiError::Execution(format!(
-            "解析 MongoDB 客户端 PKCS#8 证书/私钥失败（需 PEM 格式）: {e}"
-        ))
-    })?;
-    Ok(())
+    parse_pem_certs(cert_pem, "客户端证书")?;
+    let mut reader = BufReader::new(key_pem.as_bytes());
+    loop {
+        match rustls_pemfile::read_one(&mut reader) {
+            Ok(Some(rustls_pemfile::Item::PKCS8Key(_)))
+            | Ok(Some(rustls_pemfile::Item::RSAKey(_))) => return Ok(()),
+            Ok(Some(_)) => continue,
+            Ok(None) => {
+                return Err(OxiError::Execution(
+                    "解析 MongoDB 客户端私钥失败：未找到 PKCS#8 或 RSA PEM 私钥（需 PEM 格式）"
+                        .into(),
+                ))
+            }
+            Err(e) => {
+                return Err(OxiError::Execution(format!(
+                    "解析 MongoDB 客户端私钥失败: {e}"
+                )))
+            }
+        }
+    }
 }
 
-/// 将连接级 PEM 写入临时文件并登记清理；同一连接重写时先删除旧文件。
 fn write_tls_files(
-    conn_id: &str,
     ca_pem: Option<&str>,
     identity: Option<(&str, &str)>,
-) -> OxiResult<(Option<PathBuf>, Option<PathBuf>)> {
-    cleanup_mongo_tls(conn_id);
-    let dir = ensure_private_dir()?;
-    let token = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let mut written: Vec<PathBuf> = Vec::new();
+) -> OxiResult<(MongoTlsFiles, Option<PathBuf>, Option<PathBuf>)> {
+    let dir = create_private_dir()?;
+    let mut guard = MongoTlsFiles {
+        dir: dir.clone(),
+        files: Vec::new(),
+    };
     let mut ca_path = None;
     let mut cert_key_path = None;
     if let Some(ca) = ca_pem {
-        let path = dir.join(format!("mongo-ca-{}-{token}.pem", safe_id(conn_id)));
+        let path = dir.join("ca.pem");
         if let Err(e) = write_private_file(&path, ca.as_bytes()) {
-            remove_files(&written);
+            let _ = fs::remove_file(&path);
             return Err(e);
         }
-        written.push(path.clone());
+        guard.files.push(path.clone());
         ca_path = Some(path);
     }
     if let Some((cert, key)) = identity {
-        let path = dir.join(format!("mongo-client-{}-{token}.pem", safe_id(conn_id)));
+        let path = dir.join("client-key.pem");
         let combined = format!("{}\n{}\n", cert.trim_end(), key.trim_end());
         if let Err(e) = write_private_file(&path, combined.as_bytes()) {
-            remove_files(&written);
+            let _ = fs::remove_file(&path);
             return Err(e);
         }
-        written.push(path.clone());
+        guard.files.push(path.clone());
         cert_key_path = Some(path);
     }
-    if let Ok(mut reg) = registry().lock() {
-        reg.insert(conn_id.to_string(), written);
-    }
-    Ok((ca_path, cert_key_path))
+    Ok((guard, ca_path, cert_key_path))
 }
 
-/// 文件名仅保留安全字符，避免连接 ID 中的路径分隔符影响临时文件路径。
-fn safe_id(raw: &str) -> String {
-    let cleaned: String = raw
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .take(32)
-        .collect();
-    if cleaned.is_empty() {
-        "conn".into()
-    } else {
-        cleaned
-    }
-}
-
-/// 依据连接配置设置 MongoDB `ClientOptions.tls`（自定义 CA/mTLS 文件路径 + 校验策略）。
+/// 依据连接配置设置 MongoDB `ClientOptions.tls`；返回的 RAII 守卫必须在
+/// `mongodb::Client::with_options(opts)` 构造完成后再释放（正常路径下由调用方作用域自动 Drop）。
 pub(crate) fn apply_mongo_tls(
     conn: &ConnectionSummary,
     opts: &mut ClientOptions,
     uri: &str,
-) -> OxiResult<()> {
+) -> OxiResult<Option<MongoTlsFiles>> {
     let mode = conn.ssl_mode.unwrap_or(DbSslMode::Disabled);
     if mode == DbSslMode::Disabled {
         if !uri.starts_with("mongodb+srv://") {
             opts.tls = Some(Tls::Disabled);
         }
-        cleanup_mongo_tls(&conn.id);
-        return Ok(());
+        return Ok(None);
     }
     let ca = tls_pem::ca_pem(conn);
     let identity = tls_pem::client_identity_pems(conn)?;
@@ -182,7 +187,7 @@ pub(crate) fn apply_mongo_tls(
             }
             DbSslMode::Disabled => unreachable!("已在上面返回"),
         }
-        return Ok(());
+        return Ok(None);
     }
     if let Some(ca_pem) = ca {
         validate_ca_pem(ca_pem)?;
@@ -190,7 +195,7 @@ pub(crate) fn apply_mongo_tls(
     if let Some((cert_pem, key_pem)) = identity {
         validate_client_identity(cert_pem, key_pem)?;
     }
-    let (ca_path, cert_key_path) = write_tls_files(&conn.id, ca, identity)?;
+    let (guard, ca_path, cert_key_path) = write_tls_files(ca, identity)?;
     let mut tls_options = TlsOptions::default();
     tls_options.ca_file_path = ca_path;
     tls_options.cert_key_file_path = cert_key_path;
@@ -199,7 +204,7 @@ pub(crate) fn apply_mongo_tls(
         tls_options.allow_invalid_certificates = Some(true);
     }
     opts.tls = Some(Tls::Enabled(tls_options));
-    Ok(())
+    Ok(Some(guard))
 }
 
 #[cfg(test)]
@@ -233,39 +238,59 @@ mod tests {
     }
 
     #[test]
-    fn custom_ca_and_mtls_write_private_files_and_cleanup() {
-        let client_cert = include_str!("tests/fixtures/test-client-cert.pem.txt");
-        let client_key = include_str!("tests/fixtures/test-client-key.pem.txt");
-        cleanup_mongo_tls("mongo-tls-test");
+    fn ecdsa_pkcs8_identity_and_custom_ca_are_accepted_and_cleaned_up() {
+        // rcgen 默认生成 ECDSA P-256 + PKCS#8 私钥：旧 native_tls/SChannel 预校验在 Windows 会误拒
+        let ca = rcgen::generate_simple_self_signed(vec!["mongo.test".into()]).unwrap();
+        let client = rcgen::generate_simple_self_signed(vec!["client.test".into()]).unwrap();
         let mut c = conn(DbSslMode::VerifyCa);
-        c.ssl_ca_pem = Some(client_cert.to_string());
-        c.ssl_cert_pem = Some(client_cert.to_string());
-        c.ssl_key_pem = Some(client_key.to_string());
+        c.ssl_ca_pem = Some(ca.cert.pem());
+        c.ssl_cert_pem = Some(client.cert.pem());
+        c.ssl_key_pem = Some(client.signing_key.serialize_pem());
         let mut opts = ClientOptions::default();
-        apply_mongo_tls(&c, &mut opts, "mongodb://127.0.0.1:27017").unwrap();
-        match opts.tls {
-            Some(Tls::Enabled(ref tls)) => {
-                let ca = tls.ca_file_path.clone().expect("应写入 CA 文件路径");
-                let ck = tls
-                    .cert_key_file_path
-                    .clone()
-                    .expect("应写入客户端证书/私钥文件路径");
-                assert!(ca.is_file() && ck.is_file());
-                assert!(fs::read_to_string(&ck).unwrap().contains("PRIVATE KEY"));
-            }
-            _ => panic!("应启用 TLS"),
-        }
-        let recorded = registry()
-            .lock()
+        let guard = apply_mongo_tls(&c, &mut opts, "mongodb://127.0.0.1:27017")
             .unwrap()
-            .get("mongo-tls-test")
-            .cloned()
+            .expect("自定义 PEM 应写入临时文件并返回守卫");
+        let paths: Vec<PathBuf> = match opts.tls {
+            Some(Tls::Enabled(ref tls)) => vec![
+                tls.ca_file_path.clone().expect("应写入 CA 文件路径"),
+                tls.cert_key_file_path
+                    .clone()
+                    .expect("应写入客户端证书/私钥文件路径"),
+            ],
+            _ => panic!("应启用 TLS"),
+        };
+        assert!(paths.iter().all(|p| p.is_file()));
+        assert!(fs::read_to_string(&paths[1])
+            .unwrap()
+            .contains("PRIVATE KEY"));
+        let dir = guard.dir.clone();
+        assert!(dir.is_dir());
+        drop(guard);
+        assert!(paths.iter().all(|p| !p.exists()), "Drop 后临时文件必须删除");
+        assert!(!dir.exists(), "Drop 后临时目录必须移除");
+    }
+
+    #[tokio::test]
+    async fn client_with_options_reads_files_synchronously_before_guard_drop() {
+        let ca = rcgen::generate_simple_self_signed(vec!["mongo.test".into()]).unwrap();
+        let client_cert = rcgen::generate_simple_self_signed(vec!["client.test".into()]).unwrap();
+        let mut c = conn(DbSslMode::VerifyCa);
+        c.ssl_ca_pem = Some(ca.cert.pem());
+        c.ssl_cert_pem = Some(client_cert.cert.pem());
+        c.ssl_key_pem = Some(client_cert.signing_key.serialize_pem());
+        let mut opts = ClientOptions::parse("mongodb://127.0.0.1:27017")
+            .await
             .unwrap();
-        assert_eq!(recorded.len(), 2);
-        cleanup_mongo_tls("mongo-tls-test");
-        for p in recorded {
-            assert!(!p.exists(), "清理后临时文件应被删除: {}", p.display());
-        }
+        let guard = apply_mongo_tls(&c, &mut opts, "mongodb://127.0.0.1:27017")
+            .unwrap()
+            .expect("应返回守卫");
+        let dir = guard.dir.clone();
+        // 构造期同步读取 PEM 文件并生成 rustls ClientConfig
+        let built = mongodb::Client::with_options(opts);
+        assert!(built.is_ok(), "构造期应成功读取临时 PEM: {:?}", built.err());
+        drop(guard);
+        assert!(!dir.exists(), "守卫释放后临时目录应被删除");
+        drop(built);
     }
 
     #[test]
@@ -275,7 +300,7 @@ mod tests {
         let mut opts = ClientOptions::default();
         let err = apply_mongo_tls(&bad_ca, &mut opts, "mongodb://127.0.0.1").unwrap_err();
         assert!(err.to_string().contains("CA 证书"), "{err}");
-        assert!(registry().lock().unwrap().get("mongo-tls-test").is_none());
+        assert!(opts.tls.is_none());
 
         let mut half = conn(DbSslMode::Required);
         half.ssl_cert_pem = Some("CERT".into());
@@ -283,11 +308,29 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("sslKeyPem"), "{err}");
 
+        let mut bad_key = conn(DbSslMode::Required);
+        bad_key.ssl_cert_pem = Some(
+            rcgen::generate_simple_self_signed(vec!["x.test".into()])
+                .unwrap()
+                .cert
+                .pem(),
+        );
+        bad_key.ssl_key_pem = Some("not-a-key".into());
+        let err = apply_mongo_tls(
+            &bad_key,
+            &mut ClientOptions::default(),
+            "mongodb://127.0.0.1",
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("私钥"), "{err}");
+
         // Disabled 忽略 PEM 且保持明文语义
         let mut plain = conn(DbSslMode::Disabled);
         plain.ssl_ca_pem = Some("not-a-cert".into());
         let mut opts = ClientOptions::default();
-        apply_mongo_tls(&plain, &mut opts, "mongodb://127.0.0.1").unwrap();
+        assert!(apply_mongo_tls(&plain, &mut opts, "mongodb://127.0.0.1")
+            .unwrap()
+            .is_none());
         assert!(matches!(opts.tls, Some(Tls::Disabled)));
     }
 }

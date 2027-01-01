@@ -9,6 +9,7 @@ import {
   flattenGroups,
   loadSidebarPrefs,
   MAX_GROUP_NAME_LEN,
+  pruneEmptyGroups,
   saveSidebarPrefs,
   toggleCollapsedGroup,
   togglePinnedConn,
@@ -124,12 +125,19 @@ export function ConnectionSidebar(props: ConnectionSidebarProps) {
   const [prefs, setPrefs] = useState<ConnectionSidebarPrefs>(() => loadSidebarPrefs());
   const [addingRootGroup, setAddingRootGroup] = useState(false);
   const [rootGroupName, setRootGroupName] = useState("");
+  const [rootGroupError, setRootGroupError] = useState<string | null>(null);
 
   useEffect(() => {
     saveSidebarPrefs(prefs);
   }, [prefs]);
 
   const tree = useMemo(() => buildSidebarTree(dbConnections, prefs), [dbConnections, prefs]);
+  const searchActive = connQuery.trim().length > 0;
+  // 搜索过滤时隐藏没有任何匹配连接的分组（避免计数为 0 的空分组干扰），并强制展开命中分组
+  const visibleGroups = useMemo(
+    () => (searchActive ? pruneEmptyGroups(tree.groups) : tree.groups),
+    [searchActive, tree.groups],
+  );
   const groupOptions = useMemo(
     () => flattenGroups(prefs).map((g) => ({ id: g.id, label: `${"　".repeat(g.depth)}${g.name}` })),
     [prefs],
@@ -177,9 +185,17 @@ export function ConnectionSidebar(props: ConnectionSidebarProps) {
   };
 
   const submitRootGroup = () => {
-    if (addGroup(rootGroupName, null)) {
+    const trimmed = rootGroupName.trim();
+    if (!trimmed) {
+      setRootGroupError("分组名称不能为空");
+      return;
+    }
+    if (addGroup(trimmed, null)) {
       setRootGroupName("");
+      setRootGroupError(null);
       setAddingRootGroup(false);
+    } else {
+      setRootGroupError("无法创建分组（名称重复或已达最大嵌套层级）");
     }
   };
 
@@ -208,7 +224,10 @@ export function ConnectionSidebar(props: ConnectionSidebarProps) {
           type="button"
           title="新建连接分组"
           aria-label="新建分组"
-          onClick={() => setAddingRootGroup((v) => !v)}
+          onClick={() => {
+            setAddingRootGroup((v) => !v);
+            setRootGroupError(null);
+          }}
           className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-panel text-slate-300 transition hover:border-accent/50 hover:bg-elevated hover:text-accent"
         >
           <FolderPlus className="h-3.5 w-3.5" />
@@ -251,12 +270,20 @@ export function ConnectionSidebar(props: ConnectionSidebarProps) {
             placeholder="分组名称"
             maxLength={MAX_GROUP_NAME_LEN}
             value={rootGroupName}
-            onChange={(e) => setRootGroupName(e.target.value)}
+            onChange={(e) => {
+              setRootGroupName(e.target.value);
+              if (rootGroupError) setRootGroupError(null);
+            }}
             className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-elevated px-2 py-1 text-xs text-slate-100 outline-none focus:border-accent"
           />
           <button type="submit" className="rounded-lg bg-accent px-2 py-1 text-xs text-accent-fg">
             确定
           </button>
+          {rootGroupError && (
+            <span role="alert" className="w-full text-2xs text-red-400">
+              {rootGroupError}
+            </span>
+          )}
         </form>
       )}
 
@@ -294,7 +321,7 @@ export function ConnectionSidebar(props: ConnectionSidebarProps) {
                 ))}
               </div>
             )}
-            {tree.groups.map((node) => (
+            {visibleGroups.map((node) => (
               <ConnectionGroupSection
                 key={node.group.id}
                 node={node}
@@ -303,11 +330,12 @@ export function ConnectionSidebar(props: ConnectionSidebarProps) {
                 onToggleCollapse={(groupId) => setPrefs((prev) => toggleCollapsedGroup(prev, groupId))}
                 onAddGroup={addGroup}
                 onDeleteGroup={(groupId) => setPrefs((prev) => withoutGroup(prev, groupId))}
+                searchActive={searchActive}
               />
             ))}
             {tree.ungrouped.length > 0 && (
               <div className="space-y-1" data-testid="ungrouped-connections">
-                {(tree.groups.length > 0 || tree.pinned.length > 0) && (
+                {(visibleGroups.length > 0 || tree.pinned.length > 0) && (
                   <div className="px-1 text-2xs font-medium text-slate-500">未分组</div>
                 )}
                 {tree.ungrouped.map((conn) => (

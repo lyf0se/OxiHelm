@@ -30,6 +30,21 @@
 - 大文件拆解继续推进：`sql_io.rs` 596 行退出 600 行基线；`diagnostics.rs` 1081 → 906、`sqlserver.rs` 941 → 924、`mongodb_driver.rs` 734 → 716、
   `DevWorkbench.tsx` 3414 → 3412，上帝文件基线条目 54 → 53 条（新增 `diagnostics_sqlite.rs` / `diagnostics_sqlserver.rs` / `multi_query_mssql.rs` / `sql_import_tx.rs` / `sqlserver_tls.rs` / `mongo_tls.rs` / `pool_redis.rs` / `tls_pem.rs` / `oracle_structure.rs` / `oracle_objects.rs` / `oracle_diagnostics.rs` / `oracle_tls.rs`）。
 
+#### 复审修复（Neno Request Changes：5 P1 + 5 P2 + P3 全量闭环）
+- **P1**：
+  1. SQL Server 多结果与事务控制改用 `client.simple_query`（TDS SQL Batch）替代 `sp_executesql` RPC，保留 `SET IDENTITY_INSERT ... ON` / `USE` / `#temp` 等会话级状态（按表恢复与事务化导入在真库生效）。
+  2. Oracle `EXPLAIN PLAN` 的 `STATEMENT_ID` 改为定长 ≤30 字符短格式（`OXH_<pid hex>_<48 位纳秒 hex>`，最长 25 字符），避免 ORA-12899。
+  3. Oracle 合成 DDL 先输出 `DEFAULT` 再输出 `NOT NULL`（避免 ORA-00907），补共存单测。
+  4. Redis TLS 拆分回归修复：`effective_ssl_plan` 仅按自定义 CA 判定；恢复 `Opportunistic` 未配 CA 允许自签；mTLS 未配 CA 不再强制校验证书链；配置自定义 PEM 时禁止明文降级。
+  5. MongoDB TLS 改为 RAII 临时文件守卫（`Client::with_options` 构造期同步读取 PEM 后立即删除文件与专属目录，Unix 目录 0700/文件 0600 原子创建，不依赖退出清理）；预校验改用与驱动后端一致的 `rustls-pemfile`（接受 ECDSA/RSA PKCS#8，不再被 Windows SChannel 误拒）。
+- **P2**：
+  6. Oracle 会话活跃判定改用 `V$SESSION.STATUS`（`ACTIVE/INACTIVE`），修正真实库 `is_slow` 恒 `false`。
+  7. Oracle SSL 模式对齐：`Required` 无自定义 CA 放行自签（`verify_server=false` 在本地 `oracle-rs` 补丁中真正生效）；`Preferred` 配置自定义 CA/mTLS 时启用 TLS 而非静默明文。
+  8. 本地 `tiberius` 补丁 `split_cert_blocks` 剥离 `BEGIN CERTIFICATE` 前导注释/空行（与 `tls_pem.rs` 同口径）。
+  9. 参数化 SQL 按方言区分词法：数值不加引号（`LIMIT :limit` / 整型列）、反斜杠转义与 `#` 行注释仅 MySQL 家族（保留 PG `#>` / `#>>` JSON 操作符），`SqlEditorPanel` 传入当前连接类型。
+  10. CTE 未使用列淡化修复 3 处：多行/Tab `AS` 别名偏移按实际匹配反推；`alias.*` 与 `alias.col` 正则大小写不敏感；外层混用非限定列引用（`SELECT c.id, name FROM c`）不再误淡化。
+- **P3**：侧栏操作栏支持 `group-focus-within` 与 `text-2xs`；分组深度上限隐藏 `+`、折叠态可直接新建子分组并展示空名称/重复/超深错误；搜索过滤隐藏空分组并强制展开命中分组；修正 `backupScheduleUi` 注释为 `jiff`；Oracle 计划同时保留 `ACCESS_PREDICATES` 与 `FILTER_PREDICATES`；Oracle 外键读取 `rc.OWNER` 并在跨 Schema 引用 DDL 中保留；Oracle 首关键字识别跳过前导注释/块注释。
+
 #### 未纳入本轮（留待后续迭代）
 - NoSQL 深度能力：MongoDB 集合管理、批量文档 CRUD 与流式 BSON 恢复；Redis 跨库传输与备份还原。
 - MySQL / MariaDB mTLS（需 PKCS#12 身份材料或调整 TLS 后端）；Oracle 数据导入 / 表设计器 / 传输目标端。

@@ -133,7 +133,7 @@ export function ConnectionSidebarCard({ conn, ctx }: { conn: ConnectionSummary; 
           </div>
         </div>
 
-        <div className="ml-1 hidden shrink-0 items-center gap-0.5 group-hover:flex">
+        <div className="ml-1 hidden shrink-0 items-center gap-0.5 group-hover:flex group-focus-within:flex">
           <select
             aria-label={`将 ${conn.name} 移动到分组`}
             title="移动到分组"
@@ -143,7 +143,7 @@ export function ConnectionSidebarCard({ conn, ctx }: { conn: ConnectionSummary; 
               e.stopPropagation();
               ctx.onAssignGroup(conn.id, e.target.value || null);
             }}
-            className="max-w-[72px] rounded border border-slate-700 bg-panel px-0.5 py-0.5 text-[10px] text-slate-300"
+            className="max-w-[72px] rounded border border-slate-700 bg-panel px-0.5 py-0.5 text-2xs text-slate-300"
           >
             <option value="">未分组</option>
             {ctx.groupOptions.map((g) => (

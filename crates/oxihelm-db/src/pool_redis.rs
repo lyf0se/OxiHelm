@@ -80,6 +80,40 @@ async fn try_connect_redis(
         .map_err(|e| OxiError::Execution(format!("连接 Redis 失败: {e}")))
 }
 
+/// 将归一化 TLS 策略映射为 Redis 连接参数：`(启用 TLS, insecure 跳过校验, 自定义 CA)`。
+///
+/// 与 `pool.rs` 原有语义保持一致：`Opportunistic` 仅在配置自定义 CA 时严格校验，
+/// 未配置 CA（含仅配置 mTLS 客户端证书）时允许自签证书；`Required` 由 `verify_chain` 决定。
+fn redis_ssl_transport(plan: SslPlan, custom_ca: Option<Vec<u8>>) -> (bool, bool, Option<Vec<u8>>) {
+    match plan {
+        SslPlan::Plaintext => (false, false, None),
+        SslPlan::Opportunistic { use_custom_ca } => (
+            true,
+            !use_custom_ca,
+            if use_custom_ca { custom_ca } else { None },
+        ),
+        SslPlan::Required {
+            verify_chain,
+            use_custom_ca,
+        } => (
+            true,
+            !verify_chain,
+            if use_custom_ca { custom_ca } else { None },
+        ),
+    }
+}
+
+/// `Preferred/Opportunistic` 且未配置任何自定义 PEM 时才允许 TLS 失败后降级明文。
+fn allows_plaintext_fallback(plan: SslPlan, has_custom_pem: bool) -> bool {
+    !has_custom_pem
+        && matches!(
+            plan,
+            SslPlan::Opportunistic {
+                use_custom_ca: false
+            }
+        )
+}
+
 pub(crate) async fn connect_redis_fresh(
     conn_info: &ConnectionSummary,
     password: Option<&str>,
@@ -103,19 +137,9 @@ pub(crate) async fn connect_redis_fresh(
         .map(|(cert, key)| (cert.as_bytes().to_vec(), key.as_bytes().to_vec()));
     let custom_ca = tls_pem::ca_pem(conn_info).map(|s| s.as_bytes().to_vec());
     let has_custom_pem = custom_ca.is_some() || client_tls.is_some();
-    let plan = effective_ssl_plan(conn_info.ssl_mode, has_custom_pem);
-    let (tls, insecure, ca_for_tls) = match plan {
-        SslPlan::Plaintext => (false, false, None),
-        SslPlan::Opportunistic { .. } => (true, false, custom_ca),
-        SslPlan::Required {
-            verify_chain,
-            use_custom_ca,
-        } => (
-            true,
-            !verify_chain,
-            if use_custom_ca { custom_ca } else { None },
-        ),
-    };
+    // 仅自定义 CA 参与证书链策略判定（mTLS 客户端证书不影响是否校验服务端证书）
+    let plan = effective_ssl_plan(conn_info.ssl_mode, custom_ca.is_some());
+    let (tls, insecure, ca_for_tls) = redis_ssl_transport(plan, custom_ca);
     // 明文模式忽略自定义 PEM
     let tls_identity = if tls { client_tls } else { None };
     let first = try_connect_redis(
@@ -128,7 +152,7 @@ pub(crate) async fn connect_redis_fresh(
         tls_identity.clone(),
     )
     .await;
-    if first.is_ok() || has_custom_pem || !matches!(plan, SslPlan::Opportunistic { .. }) {
+    if first.is_ok() || !allows_plaintext_fallback(plan, has_custom_pem) {
         return first;
     }
     // Preferred/None：未配置自定义 PEM 时，TLS 握手或协商失败自动降级明文
@@ -228,5 +252,36 @@ mod tests {
         let mut plain = conn(DbSslMode::Disabled);
         plain.ssl_key_pem = Some("KEY".into());
         assert!(connect_redis_fresh(&plain, None, 0).await.is_err());
+    }
+
+    #[test]
+    fn redis_ssl_plan_restores_opportunistic_and_mtls_semantics() {
+        let ca = b"ca-bytes".to_vec();
+        // Preferred 未配置 CA：允许自签（insecure=true），不降级前先走 TLS
+        let plan_pref = effective_ssl_plan(Some(DbSslMode::Preferred), false);
+        assert_eq!(redis_ssl_transport(plan_pref, None), (true, true, None));
+        // Preferred + 自定义 CA：严格校验并携带 CA
+        let plan_pref_ca = effective_ssl_plan(Some(DbSslMode::Preferred), true);
+        let (tls, insecure, ca_opt) = redis_ssl_transport(plan_pref_ca, Some(ca.clone()));
+        assert!(tls && !insecure);
+        assert_eq!(ca_opt.as_deref(), Some(ca.as_slice()));
+        // Required + 仅 mTLS（无自定义 CA）：历史策略 verify_chain=false → 允许自签
+        let plan_req_mtls = effective_ssl_plan(Some(DbSslMode::Required), false);
+        assert_eq!(redis_ssl_transport(plan_req_mtls, None), (true, true, None));
+        // VerifyCa：始终严格校验
+        let plan_verify = effective_ssl_plan(Some(DbSslMode::VerifyCa), false);
+        assert_eq!(redis_ssl_transport(plan_verify, None), (true, false, None));
+        // Disabled：明文
+        let plan_plain = effective_ssl_plan(Some(DbSslMode::Disabled), true);
+        assert_eq!(
+            redis_ssl_transport(plan_plain, Some(ca.clone())),
+            (false, false, None)
+        );
+
+        // 降级策略：仅 Preferred 且未配置任何自定义 PEM 时允许
+        assert!(allows_plaintext_fallback(plan_pref, false));
+        assert!(!allows_plaintext_fallback(plan_pref, true)); // 含 mTLS 客户端证书
+        assert!(!allows_plaintext_fallback(plan_pref_ca, false));
+        assert!(!allows_plaintext_fallback(plan_req_mtls, false));
     }
 }

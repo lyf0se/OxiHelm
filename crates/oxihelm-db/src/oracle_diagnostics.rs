@@ -19,6 +19,54 @@ pub const EXPLAIN_PLAN_SQL: &str =
     "SELECT ID, PARENT_ID, OPERATION, OPTIONS, OBJECT_NAME, COST, CARDINALITY, \
 ACCESS_PREDICATES, FILTER_PREDICATES FROM PLAN_TABLE WHERE STATEMENT_ID = :1 ORDER BY ID";
 
+/// Oracle `PLAN_TABLE.STATEMENT_ID` 列宽上限（VARCHAR2(30)）。
+pub const MAX_EXPLAIN_STATEMENT_ID_LEN: usize = 30;
+
+/// 生成不超过 30 字符的定长 STATEMENT_ID：`OXH_<pid 十六进制>_<低 48 位纳秒十六进制>`（最长 25 字符）。
+pub(crate) fn explain_statement_id(pid: u32, nanos: u128) -> String {
+    let short = (nanos as u64) & 0x0000_FFFF_FFFF_FFFF;
+    format!("OXH_{pid:x}_{short:x}")
+}
+
+/// 跳过前导空白与 `--` / `/* ... */` 注释后提取首个 SQL 关键字（大写）；
+/// 以 `(` 开头返回 `"("`（括号包裹的 SELECT），空/仅注释返回空串。
+pub(crate) fn first_sql_keyword(sql: &str) -> String {
+    let bytes = sql.as_bytes();
+    let mut i = 0usize;
+    loop {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if bytes[i..].starts_with(b"--") {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i..].starts_with(b"/*") {
+            match sql[i + 2..].find("*/") {
+                Some(pos) => {
+                    i += 2 + pos + 2;
+                    continue;
+                }
+                None => return String::new(),
+            }
+        }
+        break;
+    }
+    if i >= bytes.len() {
+        return String::new();
+    }
+    if bytes[i] == b'(' {
+        return "(".into();
+    }
+    let rest = &sql[i..];
+    let end = rest
+        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .unwrap_or(rest.len());
+    rest[..end].to_ascii_uppercase()
+}
+
 fn cell_text(row: &Row, idx: usize) -> Option<String> {
     match row.get(idx)? {
         Value::String(s) => Some(s.trim().to_string()),
@@ -74,7 +122,8 @@ pub fn parse_sessions(rows: &[Row]) -> Vec<DbActiveSession> {
         } else {
             state_text.clone()
         };
-        let active = state.eq_ignore_ascii_case("ACTIVE");
+        // V$SESSION.STATUS 才是 ACTIVE/INACTIVE；STATE 是等待状态（WAITING / ON CPU 等）
+        let active = status.eq_ignore_ascii_case("ACTIVE");
         out.push(DbActiveSession {
             session_id: format!("{sid},{serial}"),
             user,
@@ -155,11 +204,13 @@ pub fn parse_explain_plan(
                 HIGH_ROWS_THRESHOLD
             ));
         }
-        let filter_condition = filter_pred.or(access_pred);
-        let mut extra = Vec::new();
-        if let Some(pred) = &filter_condition {
-            let _ = pred;
-        }
+        // ACCESS_PREDICATES（访问路径谓词）与 FILTER_PREDICATES（过滤谓词）共存时全部保留
+        let filter_condition = match (access_pred, filter_pred) {
+            (Some(a), Some(f)) => Some(format!("{a} AND {f}")),
+            (Some(a), None) => Some(a),
+            (None, Some(f)) => Some(f),
+            (None, None) => None,
+        };
         seq += 1;
         raw_lines.push(format!(
             "{id} {} {} rows={} cost={}",
@@ -180,7 +231,7 @@ pub fn parse_explain_plan(
             estimated_cost: cost,
             filtered_pct: None,
             filter_condition,
-            extra: std::mem::take(&mut extra),
+            extra: vec![],
             is_full_table_scan,
             is_high_rows,
             warnings,
@@ -259,7 +310,7 @@ mod tests {
                 s("app-host"),
                 s("JDBC Thin Client"),
                 s("ACTIVE"),
-                s("ACTIVE"),
+                s("WAITING"),
                 Value::Integer(12),
                 s("SELECT * FROM emp"),
                 Value::Integer(200),
@@ -283,8 +334,42 @@ mod tests {
         assert_eq!(sessions[0].command, "JDBC Thin Client");
         assert_eq!(sessions[0].query.as_deref(), Some("SELECT * FROM emp"));
         assert!(sessions[0].is_slow && !sessions[0].is_current);
+        assert_eq!(sessions[0].state, "WAITING");
         assert!(sessions[1].is_current && !sessions[1].is_slow);
         assert!(sessions[1].query.is_none());
+    }
+
+    #[test]
+    fn first_sql_keyword_skips_leading_comments() {
+        assert_eq!(
+            first_sql_keyword("  -- note\n/* block */ select 1 from dual"),
+            "SELECT"
+        );
+        assert_eq!(
+            first_sql_keyword("/* only comment */ WITH x AS (SELECT 1) SELECT * FROM x"),
+            "WITH"
+        );
+        assert_eq!(first_sql_keyword("(SELECT 1 FROM DUAL)"), "(");
+        assert_eq!(first_sql_keyword("-- unterminated"), "");
+        assert_eq!(first_sql_keyword("/* unterminated"), "");
+        assert_eq!(first_sql_keyword("UPDATE t SET a = 1"), "UPDATE");
+    }
+
+    #[test]
+    fn explain_statement_id_never_exceeds_plan_table_limit() {
+        for pid in [0u32, 1, std::process::id(), 99_999, u32::MAX] {
+            for nanos in [0u128, 1, 123_456_789, u64::MAX as u128, u128::MAX] {
+                let id = explain_statement_id(pid, nanos);
+                assert!(id.starts_with("OXH_"), "{id}");
+                assert!(
+                    id.len() <= MAX_EXPLAIN_STATEMENT_ID_LEN,
+                    "STATEMENT_ID 超长（{} > {MAX_EXPLAIN_STATEMENT_ID_LEN}）: {id}",
+                    id.len()
+                );
+                assert!(id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+            }
+        }
+        assert!(explain_statement_id(100_000, 9_999_999_999_999).len() <= 30);
     }
 
     #[test]
@@ -309,8 +394,8 @@ mod tests {
                 s("EMP"),
                 Value::Float(3.0),
                 Value::Integer(15000),
-                Value::Null,
                 s("\"DEPT_ID\"=10"),
+                s("\"SAL\">100"),
             ]),
             Row::new(vec![
                 Value::Integer(2),
@@ -336,10 +421,11 @@ mod tests {
         assert!(table_node.is_high_rows);
         assert_eq!(
             table_node.filter_condition.as_deref(),
-            Some("\"DEPT_ID\"=10")
+            Some("\"DEPT_ID\"=10 AND \"SAL\">100")
         );
         let idx_node = &table_node.children[0];
         assert_eq!(idx_node.index_name.as_deref(), Some("PK_EMP"));
+        assert_eq!(idx_node.filter_condition.as_deref(), Some("ROWID=:B1"));
         assert!(idx_node.table_name.is_none());
         assert!(!idx_node.is_full_table_scan);
         assert_eq!(plan.total_cost, Some(3.5));

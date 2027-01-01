@@ -9,7 +9,7 @@ const TIME_OF_DAY_PATTERN = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 /** IANA 时区名形态校验（如 `Asia/Shanghai` / `Europe/Berlin` / `America/Argentina/Buenos_Aires` / `Etc/GMT+8`）。 */
 const IANA_TIMEZONE_PATTERN = /^[A-Za-z_][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)+$/;
 
-/** 是否为形态合法的 IANA 时区名（真实存在性以后端 chrono-tz 数据库为准）。 */
+/** 是否为形态合法的 IANA 时区名（真实存在性以后端 jiff 捆绑的 IANA 时区数据库为准）。 */
 export function isIanaTimezoneName(raw: string | null | undefined): boolean {
   const text = (raw ?? "").trim();
   return text.length > 0 && text.length <= 64 && IANA_TIMEZONE_PATTERN.test(text);

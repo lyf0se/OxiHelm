@@ -172,8 +172,9 @@ function deriveSelectColumns(masked: string, bodyStart: number, bodyEnd: number)
     let aliasEnd = end;
     const asMatch = /(?:^|\s)AS\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*$/i.exec(raw);
     if (asMatch) {
-      const idx = raw.toUpperCase().lastIndexOf(" AS ");
-      aliasStart = item.from + idx + 4;
+      // 以实际匹配到的别名标识符末端反推偏移，兼容换行/Tab 分隔的 `col\n AS alias`
+      const aliasName = asMatch[1];
+      aliasStart = item.from + raw.trimEnd().length - aliasName.length;
     } else {
       // 简单列 / 限定列（t.col）直接取末段标识符
       const simpleCol = /^\s*(?:[A-Za-z_$][A-Za-z0-9_$]*\.)?([A-Za-z_$][A-Za-z0-9_$]*)\s*$/.exec(raw);
@@ -279,6 +280,28 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** 外层以非限定形式引用 CTE 列（如 `SELECT c.id, name FROM c`）时视为已使用，避免误淡化。 */
+function hasUnqualifiedColumnReference(rest: string, cteName: string, column: string): boolean {
+  // 列名与 CTE 名同名时无法区分表引用与列引用，保守跳过
+  if (column.toLowerCase() === cteName.toLowerCase()) return false;
+  const re = new RegExp(`\\b${escapeRegExp(column)}\\b`, "gi");
+  let match: RegExpExecArray | null = re.exec(rest);
+  while (match) {
+    const start = match.index;
+    const end = start + match[0].length;
+    const before = rest.slice(0, start).trimEnd();
+    const after = rest.slice(end).trimStart();
+    const prevChar = before.length > 0 ? before[before.length - 1] : "";
+    const nextChar = after.length > 0 ? after[0] : "";
+    const isQualifiedColumn = prevChar === ".";
+    const isQualifier = nextChar === ".";
+    const isTableRef = /\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s*$/i.test(before);
+    if (!isQualifiedColumn && !isQualifier && !isTableRef) return true;
+    match = re.exec(rest);
+  }
+  return false;
+}
+
 /** 找出 CTE 中从未被外层限定引用的列，返回其在原文中的位置范围（按 from 升序）。 */
 export function findUnusedCteColumns(sql: string): UnusedCteColumn[] {
   const masked = maskSql(sql);
@@ -309,11 +332,11 @@ export function findUnusedCteColumns(sql: string): UnusedCteColumn[] {
     const referenced = new Set<string>();
     for (const alias of aliases) {
       const esc = escapeRegExp(alias);
-      if (new RegExp(`\\b${esc}\\s*\\.\\s*\\*`).test(rest)) {
+      if (new RegExp(`\\b${esc}\\s*\\.\\s*\\*`, "i").test(rest)) {
         hasStar = true;
         break;
       }
-      const colRe = new RegExp(`\\b${esc}\\s*\\.\\s*([A-Za-z_$][A-Za-z0-9_$]*)`, "g");
+      const colRe = new RegExp(`\\b${esc}\\s*\\.\\s*([A-Za-z_$][A-Za-z0-9_$]*)`, "gi");
       let cm: RegExpExecArray | null = colRe.exec(rest);
       while (cm) {
         referenced.add(cm[1].toLowerCase());
@@ -323,9 +346,9 @@ export function findUnusedCteColumns(sql: string): UnusedCteColumn[] {
     // 保守策略：出现通配或没有任何限定列引用时不淡化，避免误伤
     if (hasStar || referenced.size === 0) continue;
     for (const col of cte.columns) {
-      if (!referenced.has(col.name.toLowerCase())) {
-        results.push({ cte: cte.name, column: col.name, from: col.from, to: col.to });
-      }
+      if (referenced.has(col.name.toLowerCase())) continue;
+      if (hasUnqualifiedColumnReference(rest, cte.name, col.name)) continue;
+      results.push({ cte: cte.name, column: col.name, from: col.from, to: col.to });
     }
   }
   results.sort((a, b) => a.from - b.from);

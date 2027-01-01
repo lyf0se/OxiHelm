@@ -108,7 +108,7 @@ export function SqlEditorPanel({
   const [paramsOpen, setParamsOpen] = useState(false);
   const [paramValues, setParamValues] = useState<Record<string, string>>({});
   const [paramNulls, setParamNulls] = useState<Record<string, boolean>>({});
-  const sqlParams = useMemo(() => extractSqlParams(sqlText), [sqlText]);
+  const sqlParams = useMemo(() => extractSqlParams(sqlText, connection.kind), [sqlText, connection.kind]);
 
   const toggleVimMode = () => {
     setVimMode((prev) => {

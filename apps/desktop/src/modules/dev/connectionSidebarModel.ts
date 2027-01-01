@@ -246,6 +246,18 @@ export function buildSidebarTree(
   return { pinned, groups: roots, ungrouped };
 }
 
+/** 搜索过滤下裁剪没有任何（匹配）连接的分组子树，避免展示计数为 0 的空分组。 */
+export function pruneEmptyGroups(nodes: SidebarGroupNode[]): SidebarGroupNode[] {
+  const out: SidebarGroupNode[] = [];
+  for (const node of nodes) {
+    const children = pruneEmptyGroups(node.children);
+    if (node.connections.length > 0 || children.length > 0) {
+      out.push({ ...node, children });
+    }
+  }
+  return out;
+}
+
 /** 扁平化分组选项（用于「移动到分组」下拉与分组深度限制判断）。 */
 export function flattenGroups(prefs: ConnectionSidebarPrefs): Array<ConnectionGroup & { depth: number }> {
   const children = new Map<string | null, ConnectionGroup[]>();

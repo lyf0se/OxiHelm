@@ -14,8 +14,9 @@ use std::sync::Arc;
 
 use pkcs8::EncryptedPrivateKeyInfo;
 use pkcs8::SecretDocument;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
-use rustls::{ClientConfig, RootCertStore};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
 use rustls_pemfile::{certs, private_key};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
@@ -175,10 +176,18 @@ impl TlsConfig {
         // rustls 0.23.48+ 将 ring 默认 provider 标为 deprecated（缺少后量子算法）；OxiHelm 锁定 ring 后端，仅局部抑制
         #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let builder = ClientConfig::builder_with_provider(provider)
+        let base_builder = ClientConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
-            .map_err(|e| Error::Internal(format!("Failed to configure TLS versions: {}", e)))?
-            .with_root_certificates(root_store);
+            .map_err(|e| Error::Internal(format!("Failed to configure TLS versions: {}", e)))?;
+        // OxiHelm local patch: honor `verify_server=false`（Required 无自定义 CA 时放行自签 TCPS），
+        // 跳过服务端证书链/主机名校验但仍验证握手签名。
+        let builder = if self.verify_server {
+            base_builder.with_root_certificates(root_store)
+        } else {
+            base_builder
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(NoCertificateVerification { provider }))
+        };
 
         let config = if let (Some(cert_path), Some(key_path)) =
             (&self.client_cert_path, &self.client_key_path)
@@ -219,6 +228,59 @@ impl TlsConfig {
         };
 
         Ok(config)
+    }
+}
+
+/// 跳过服务端证书校验的 rustls 校验器（仅用于 `verify_server=false` / `danger_accept_invalid_certs`）。
+#[derive(Debug)]
+struct NoCertificateVerification {
+    provider: Arc<rustls::crypto::CryptoProvider>,
+}
+
+impl ServerCertVerifier for NoCertificateVerification {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> std::result::Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
     }
 }
 

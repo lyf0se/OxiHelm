@@ -6,7 +6,9 @@ import {
   flattenGroups,
   loadSidebarPrefs,
   matchesConnectionBasic,
+  MAX_GROUP_DEPTH,
   pinyinInitials,
+  pruneEmptyGroups,
   sanitizeSidebarPrefs,
   saveSidebarPrefs,
   SIDEBAR_PREFS_STORAGE_KEY,
@@ -144,5 +146,32 @@ describe("置顶与嵌套分组模型", () => {
     expect(loadSidebarPrefs(storage)).toEqual(prefs);
     storage.setItem(SIDEBAR_PREFS_STORAGE_KEY, "{not-json");
     expect(loadSidebarPrefs(storage)).toEqual(DEFAULT_SIDEBAR_PREFS);
+  });
+});
+
+describe("搜索裁剪与嵌套深度上限", () => {
+  it("pruneEmptyGroups 仅保留含匹配连接或子分组的分组子树", () => {
+    const c1 = conn("c1", "开发库");
+    let prefs = withNewGroup(DEFAULT_SIDEBAR_PREFS, "研发组", null, "g1")!.prefs;
+    prefs = withNewGroup(prefs, "子组", "g1", "g2")!.prefs;
+    prefs = withNewGroup(prefs, "空组", null, "g3")!.prefs;
+    prefs = assignConnectionGroup(prefs, "c1", "g2");
+    const tree = buildSidebarTree([c1], prefs);
+    const pruned = pruneEmptyGroups(tree.groups);
+    expect(pruned.map((g) => g.group.id)).toEqual(["g1"]);
+    expect(pruned[0].children.map((g) => g.group.id)).toEqual(["g2"]);
+    expect(pruned[0].children[0].connections.map((c) => c.id)).toEqual(["c1"]);
+  });
+
+  it("嵌套分组深度不超过 MAX_GROUP_DEPTH", () => {
+    let prefs = DEFAULT_SIDEBAR_PREFS;
+    let parent: string | null = null;
+    for (let depth = 1; depth <= MAX_GROUP_DEPTH; depth += 1) {
+      const created = withNewGroup(prefs, `L${depth}`, parent, `g${depth}`);
+      expect(created, `第 ${depth} 层应可创建`).not.toBeNull();
+      prefs = created!.prefs;
+      parent = created!.group.id;
+    }
+    expect(withNewGroup(prefs, "超限子组", parent)).toBeNull();
   });
 });
