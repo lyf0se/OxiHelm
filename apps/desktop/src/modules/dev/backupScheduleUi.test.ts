@@ -34,7 +34,10 @@ describe("定时备份调度展示与校验", () => {
     expect(validateBackupScheduleInput({ scheduleKind: "weekly", timeOfDay: "02:00", weekday: 0 })).toBeNull();
     expect(validateBackupScheduleInput({ scheduleKind: "daily", timeOfDay: "25:00" })).toContain("HH:MM");
     expect(validateBackupScheduleInput({ scheduleKind: "weekly", timeOfDay: "02:00", weekday: 9 })).toContain("周几");
-    expect(validateBackupScheduleInput({ scheduleKind: "hourly", timezone: "Asia/Shanghai" })).toContain("UTC");
+    expect(validateBackupScheduleInput({ scheduleKind: "daily", timeOfDay: "02:30", timezone: "Asia/Shanghai" })).toBeNull();
+    expect(validateBackupScheduleInput({ scheduleKind: "weekly", timeOfDay: "09:00", weekday: 1, timezone: "Europe/Berlin" })).toBeNull();
+    expect(validateBackupScheduleInput({ scheduleKind: "hourly", timezone: "Not a zone" })).toContain("不受支持");
+    expect(validateBackupScheduleInput({ scheduleKind: "hourly", timezone: "../etc/passwd" })).toContain("不受支持");
   });
 });
 
@@ -55,7 +58,7 @@ describe("时区偏移解析前后端同口径（对照 backup_schedule.rs 单�
     expect(backupTimezoneError("UTC+14:00")).toBeNull();
   });
 
-  it("拒绝越界偏移、非法格式与 IANA 时区名，并给出与后端一致类别的错误", () => {
+  it("拒绝越界偏移与非法格式，并接受 IANA 时区名形态", () => {
     for (const bad of ["UTC+15:00", "UTC+14:01", "UTC-13:00", "UTC+08:60", "UTC+ab", "UTC+"]) {
       expect(parseBackupTimezoneOffsetMinutes(bad)).toBeNull();
       const err = backupTimezoneError(bad);
@@ -64,7 +67,12 @@ describe("时区偏移解析前后端同口径（对照 backup_schedule.rs 单�
     }
     expect(backupTimezoneError("UTC+15:00")).toContain("超出合法范围（-12:00 ~ +14:00）");
     expect(backupTimezoneError("UTC+ab")).toContain("格式非法");
-    expect(backupTimezoneError("Asia/Shanghai")).toContain("暂不支持 IANA 时区名");
+    expect(backupTimezoneError("Asia/Shanghai")).toBeNull();
+    expect(backupTimezoneError("Europe/Berlin")).toBeNull();
+    expect(backupTimezoneError("America/Argentina/Buenos_Aires")).toBeNull();
+    expect(backupTimezoneError("Etc/GMT+8")).toBeNull();
+    expect(backupTimezoneError("Asia/Shanghai; DROP")).not.toBeNull();
+    expect(parseBackupTimezoneOffsetMinutes("Asia/Shanghai")).toBeNull();
     expect(validateBackupScheduleInput({ scheduleKind: "hourly", timezone: "UTC-13:00" })).toContain(
       "超出合法范围",
     );

@@ -6,10 +6,19 @@ export const BACKUP_WEEKDAY_LABELS = ["周日", "周一", "周二", "周三", "�
 
 const TIME_OF_DAY_PATTERN = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
+/** IANA 时区名形态校验（如 `Asia/Shanghai` / `Europe/Berlin` / `America/Argentina/Buenos_Aires` / `Etc/GMT+8`）。 */
+const IANA_TIMEZONE_PATTERN = /^[A-Za-z_][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)+$/;
+
+/** 是否为形态合法的 IANA 时区名（真实存在性以后端 chrono-tz 数据库为准）。 */
+export function isIanaTimezoneName(raw: string | null | undefined): boolean {
+  const text = (raw ?? "").trim();
+  return text.length > 0 && text.length <= 64 && IANA_TIMEZONE_PATTERN.test(text);
+}
+
 /**
  * 解析固定时区偏移（分钟，东为正），与后端 `backup_schedule::parse_timezone_offset` 同口径：
  * 接受 `UTC`/`GMT`/`Z`、`UTC±HH`/`UTC±HHMM`/`UTC±HH:MM`、`GMT±...` 及裸 `±HH:MM`；
- * 合法范围 `-12:00 ~ +14:00`（+14 仅允许整点）；返回 `null` 表示非法（IANA 名称同样拒绝）。
+ * 合法范围 `-12:00 ~ +14:00`（+14 仅允许整点）；返回 `null` 表示非法（IANA 名称由 `isIanaTimezoneName` 判断）。
  */
 export function parseBackupTimezoneOffsetMinutes(raw: string | null | undefined): number | null {
   const text = (raw ?? "").trim();
@@ -47,6 +56,7 @@ export function backupTimezoneError(raw: string | null | undefined): string | nu
   const text = (raw ?? "").trim();
   if (!text) return null;
   if (parseBackupTimezoneOffsetMinutes(text) !== null) return null;
+  if (isIanaTimezoneName(text)) return null;
   const upper = text.toUpperCase();
   if (upper === "UTC" || upper === "GMT" || upper === "Z") return null;
   const rest = upper.startsWith("UTC")
@@ -55,7 +65,7 @@ export function backupTimezoneError(raw: string | null | undefined): string | nu
       ? upper.slice(3)
       : upper;
   if (rest[0] !== "+" && rest[0] !== "-") {
-    return `时区 \`${text}\` 不受支持：仅支持 UTC 或固定偏移（如 UTC+08:00 / UTC-05:30）；暂不支持 IANA 时区名`;
+    return `时区 \`${text}\` 不受支持：仅支持 IANA 时区名（如 Asia/Shanghai / Europe/Berlin）或 UTC 固定偏移（如 UTC+08:00 / UTC-05:30）`;
   }
   const digits = rest.slice(1).replaceAll(":", "");
   if (!/^\d{1,4}$/.test(digits)) {

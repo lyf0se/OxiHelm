@@ -371,10 +371,10 @@ export function DbBackupModal({
               {scheduleKind !== "interval" && (
                 <input
                   aria-label="时区"
-                  placeholder="UTC 或 UTC+08:00"
+                  placeholder="UTC+08:00 / Asia/Shanghai"
                   value={timezone}
                   onChange={(e) => setTimezone(e.target.value)}
-                  className="w-32 rounded-lg border border-slate-700 bg-elevated px-2.5 py-1.5 font-mono text-slate-100 outline-none focus:border-accent"
+                  className="w-44 rounded-lg border border-slate-700 bg-elevated px-2.5 py-1.5 font-mono text-slate-100 outline-none focus:border-accent"
                 />
               )}
               <input

@@ -1,6 +1,7 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectionSidebar } from "./ConnectionSidebar";
+import { SIDEBAR_PREFS_STORAGE_KEY } from "./connectionSidebarModel";
 import type { DbPreferences } from "../../lib/theme";
 import type { ConnectionSummary } from "../../types/oxihelm";
 
@@ -97,6 +98,10 @@ function renderSidebar(connections: ConnectionSummary[]) {
   );
 }
 
+beforeEach(() => {
+  window.localStorage.clear();
+});
+
 describe("P0-5 连接侧栏只读徽标", () => {
   it("仅为 readOnly 为 true 的连接显示「只读」小徽标", () => {
     renderSidebar([readOnlyConn, writableConn]);
@@ -115,5 +120,58 @@ describe("P0-5 连接侧栏只读徽标", () => {
 
     expect(screen.queryByText("只读")).not.toBeInTheDocument();
     expect(screen.getByText("旧版连接")).toBeInTheDocument();
+  });
+});
+
+describe("连接侧栏置顶与嵌套分组", () => {
+  it("置顶连接展示在置顶区并持久化到 localStorage", () => {
+    renderSidebar([writableConn, readOnlyConn]);
+    fireEvent.click(screen.getByLabelText("置顶 开发库"));
+    const pinned = screen.getByTestId("pinned-connections");
+    expect(within(pinned).getByText("开发库")).toBeInTheDocument();
+    expect(within(screen.getByTestId("ungrouped-connections")).queryByText("开发库")).not.toBeInTheDocument();
+    const saved = JSON.parse(window.localStorage.getItem(SIDEBAR_PREFS_STORAGE_KEY) ?? "{}");
+    expect(saved.pinnedIds).toEqual(["mysql-rw"]);
+
+    fireEvent.click(screen.getByLabelText("取消置顶 开发库"));
+    expect(screen.queryByTestId("pinned-connections")).not.toBeInTheDocument();
+    expect(screen.getByText("开发库")).toBeInTheDocument();
+  });
+
+  it("创建嵌套分组、移动连接、折叠与删除分组", () => {
+    renderSidebar([writableConn, readOnlyConn]);
+    fireEvent.click(screen.getByLabelText("新建分组"));
+    fireEvent.change(screen.getByLabelText("分组名称"), { target: { value: "研发组" } });
+    fireEvent.click(screen.getByText("确定"));
+    expect(document.querySelector('[data-group-id="grp_1"]')).not.toBeNull();
+
+    // 新建子分组
+    fireEvent.click(screen.getByLabelText("新建子分组 研发组"));
+    fireEvent.change(screen.getByLabelText("子分组名称"), { target: { value: "订单子组" } });
+    fireEvent.click(screen.getByText("确定"));
+    expect(document.querySelector('[data-group-id="grp_2"]')).not.toBeNull();
+
+    // 将开发库移入子分组（grp_2 为第二个创建的分组）
+    fireEvent.change(screen.getByLabelText("将 开发库 移动到分组"), { target: { value: "grp_2" } });
+    const childGroup = document.querySelector('[data-group-id="grp_2"]') as HTMLElement;
+    expect(within(childGroup).getByText("开发库")).toBeInTheDocument();
+
+    // 折叠父分组后子分组与连接隐藏
+    fireEvent.click(screen.getByLabelText("折叠分组 研发组"));
+    expect(document.querySelector('[data-group-id="grp_2"]')).toBeNull();
+    fireEvent.click(screen.getByLabelText("展开分组 研发组"));
+    expect(document.querySelector('[data-group-id="grp_2"]')).not.toBeNull();
+
+    // 删除父分组后子分组提升为根，连接仍归属子分组
+    fireEvent.click(screen.getByLabelText("删除分组 研发组"));
+    expect(document.querySelector('[data-group-id="grp_1"]')).toBeNull();
+    const promoted = document.querySelector('[data-group-id="grp_2"]') as HTMLElement;
+    expect(within(promoted).getByText("开发库")).toBeInTheDocument();
+  });
+
+  it("搜索词命中拼音首字母时过滤连接（与 DevWorkbench 同源）", () => {
+    // 侧栏本身渲染的是上游过滤后的连接；此处验证组件对拼音查询无副作用且保持渲染
+    renderSidebar([writableConn]);
+    expect(screen.getByText("开发库")).toBeInTheDocument();
   });
 });

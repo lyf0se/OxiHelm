@@ -168,27 +168,25 @@ mod tests {
     #[test]
     fn ssl_pem_capabilities_match_backend_wiring() {
         use ConnectionKind::*;
-        for kind in [Mysql, Mariadb, Redis] {
+        for kind in [Mysql, Mariadb] {
             let cap = driver_capability(kind).unwrap();
             assert!(
                 cap.ssl_ca_pem && !cap.ssl_client_cert_pem,
-                "{kind:?} 仅支持 CA"
+                "{kind:?} 仅支持 CA（native-tls 客户端身份仅接受 PKCS#12）"
             );
         }
-        for kind in [Postgres, Clickhouse] {
+        for kind in [Postgres, Clickhouse, Redis, Sqlserver, Mongodb, Oracle] {
             let cap = driver_capability(kind).unwrap();
             assert!(
                 cap.ssl_ca_pem && cap.ssl_client_cert_pem,
                 "{kind:?} 支持 CA + mTLS"
             );
         }
-        for kind in [Sqlserver, Mongodb, Oracle, Sqlite] {
-            let cap = driver_capability(kind).unwrap();
-            assert!(
-                !cap.ssl_ca_pem && !cap.ssl_client_cert_pem,
-                "{kind:?} 不读取自定义 PEM"
-            );
-        }
+        let sqlite = driver_capability(Sqlite).unwrap();
+        assert!(
+            !sqlite.ssl_ca_pem && !sqlite.ssl_client_cert_pem,
+            "Sqlite 不读取自定义 PEM"
+        );
     }
 
     #[test]
@@ -202,10 +200,12 @@ mod tests {
         for kind in [Redis, Mongodb, Ssh, SshTunnel, Rdp, Telnet, Serial, HttpEnv] {
             assert!(!supports_sql_backup(kind));
         }
-        for kind in [Mysql, Mariadb, Postgres, Sqlite, Clickhouse] {
+        for kind in [
+            Mysql, Mariadb, Postgres, Sqlite, Clickhouse, Sqlserver, Oracle,
+        ] {
             assert!(supports_explain(kind));
         }
-        for kind in [Sqlserver, Oracle, Redis, Mongodb] {
+        for kind in [Redis, Mongodb] {
             assert!(!supports_explain(kind));
         }
     }

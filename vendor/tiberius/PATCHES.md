@@ -40,3 +40,16 @@
 
 升级 tiberius 时请先确认上游是否已提供等价的「结果集 + DONE 行数同流」API，再决定是否移除本目录与根
 `Cargo.toml` 中的 `[patch.crates-io]`。
+
+## 补丁 2：内存 CA PEM 与 mTLS 客户端身份（2027-01-01，迭代 F 3.2-4）
+
+- **上游问题**：`Config` 仅支持 `trust_cert()`（跳过全部校验）或 `trust_cert_ca(path)`（CA 文件路径），不支持
+  OxiHelm 连接级内存 PEM（自定义 CA / mTLS 客户端证书与 PKCS#8 私钥），也不支持客户端证书。
+- **改动范围**：
+  - `src/client/config.rs`：`Config` 新增 `ca_cert_pem: Option<Vec<u8>>` 与 `client_identity_pem: Option<ClientIdentityPem>`
+    （`Debug` 脱敏不输出私钥）；新增 `Config::trust_cert_ca_pem` 与 `Config::client_identity_pem`；
+  - `src/client/tls_stream/native_tls_stream.rs`：在原 trust 分支后加载内存 CA bundle（按 `-----END CERTIFICATE-----`
+    拆分逐证书 `add_root_certificate`）与 `Identity::from_pkcs8` 客户端身份；新增 `split_cert_blocks`。
+- **限制**：Windows SChannel 的 `Identity::from_pkcs8` 仅支持 RSA 私钥（native-tls 上游行为），非法/EC 私钥会返回明确错误。
+- **验证**：`cargo test --manifest-path vendor/tiberius/Cargo.toml --lib --offline` 仍为 77 passed；
+  `cargo test -p oxihelm-db --lib sqlserver_tls` 覆盖合法/非法 CA、PKCS#8 私钥与半对身份。

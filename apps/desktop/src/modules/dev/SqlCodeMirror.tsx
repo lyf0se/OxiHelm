@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from "react";
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { vim } from "@replit/codemirror-vim";
 import {
   MSSQL,
   MariaSQL,
@@ -34,6 +35,8 @@ import { tags } from "@lezer/highlight";
 import type { DbPreferences } from "../../lib/theme";
 import type { ConnectionKind } from "../../types/oxihelm";
 import { identifierChainAt, resolveTableRefFromSchema } from "./sqlIdentifierAt";
+import { findUnusedCteColumns } from "./sqlCteColumns";
+import { ClickHouseSQL } from "./sqlDialects";
 import { locateSqlErrorOffset } from "./sqlErrorLocation";
 
 /** SQL 编辑器对外暴露的控制句柄（兼容 CodeMirror 6 与 jsdom 兜底模式）。 */
@@ -64,6 +67,8 @@ export interface SqlCodeMirrorProps {
   errorRange?: { from: number; to: number } | null;
   /** 仅在 jsdom 测试环境或无 layout 引擎时退回原生 textarea。 */
   forceFallback?: boolean;
+  /** 启用 Vim 键位模式（CodeMirror Vim）。 */
+  vimMode?: boolean;
 }
 
 /** 根据 OxiHelm 连接类型选择对应的 CodeMirror SQL 方言。 */
@@ -82,7 +87,7 @@ export function resolveCodeMirrorDialect(kind: ConnectionKind) {
     case "oracle":
       return PLSQL;
     case "clickhouse":
-      return StandardSQL;
+      return ClickHouseSQL;
     default:
       return StandardSQL;
   }
@@ -115,6 +120,31 @@ const sqlErrorRangeField = StateField.define<DecorationSet>({
       );
     }
     return next;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+
+/** 依据当前文档重新计算 CTE 未使用列的淡化装饰（按位置排序以通过 Decoration.set 校验）。 */
+function buildCteUnusedDecorations(text: string): DecorationSet {
+  const len = text.length;
+  if (len === 0) return Decoration.none;
+  const ranges = findUnusedCteColumns(text)
+    .map((r) => ({ from: Math.min(Math.max(0, r.from), len), to: Math.min(Math.max(0, r.to), len) }))
+    .filter((r) => r.to > r.from)
+    .sort((a, b) => a.from - b.from);
+  if (ranges.length === 0) return Decoration.none;
+  return Decoration.set(
+    ranges.map((r) => Decoration.mark({ class: "oxi-sql-cte-unused" }).range(r.from, r.to)),
+    true,
+  );
+}
+
+/** CTE 未使用列淡化状态：文档变化时重新分析，其余事务映射既有范围。 */
+const cteUnusedField = StateField.define<DecorationSet>({
+  create: (state) => buildCteUnusedDecorations(state.doc.toString()),
+  update(value, tr) {
+    if (tr.docChanged) return buildCteUnusedDecorations(tr.newDoc.toString());
+    return value.map(tr.changes);
   },
   provide: (field) => EditorView.decorations.from(field),
 });
@@ -156,6 +186,7 @@ export const SqlCodeMirror = forwardRef<SqlEditorHandle, SqlCodeMirrorProps>(
       errorMessage = null,
       errorRange = null,
       forceFallback = false,
+      vimMode = false,
     },
     ref,
   ) {
@@ -165,6 +196,7 @@ export const SqlCodeMirror = forwardRef<SqlEditorHandle, SqlCodeMirrorProps>(
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
     const langCompartment = useRef(new Compartment());
     const prefsCompartment = useRef(new Compartment());
+    const vimCompartment = useRef(new Compartment());
     const schemaRef = useRef(schema);
     schemaRef.current = schema;
 
@@ -317,6 +349,10 @@ export const SqlCodeMirror = forwardRef<SqlEditorHandle, SqlCodeMirrorProps>(
               backgroundColor: "rgba(248, 113, 113, 0.18)",
               borderRadius: "2px",
             },
+            ".oxi-sql-cte-unused": {
+              opacity: "0.42",
+              textDecoration: "line-through",
+            },
           }),
         ];
         if (dbPrefs.showLineNumbers) {
@@ -374,7 +410,9 @@ export const SqlCodeMirror = forwardRef<SqlEditorHandle, SqlCodeMirrorProps>(
           ]),
           langCompartment.current.of(buildLangExtension()),
           prefsCompartment.current.of(buildPrefsExtension()),
+          vimCompartment.current.of(vimMode ? vim() : []),
           sqlErrorRangeField,
+          cteUnusedField,
           EditorView.domEventHandlers({
             mousedown: (event, view) => {
               if (!(event.ctrlKey || event.metaKey) || event.button !== 0) return false;
@@ -463,6 +501,14 @@ export const SqlCodeMirror = forwardRef<SqlEditorHandle, SqlCodeMirrorProps>(
         view.dispatch({ effects: setSqlErrorRange.of(null) });
       }
     }, [useFallback, errorMessage, errorRange, value]);
+
+    // 动态切换 Vim 键位模式
+    useEffect(() => {
+      if (useFallback || !viewRef.current) return;
+      viewRef.current.dispatch({
+        effects: vimCompartment.current.reconfigure(vimMode ? vim() : []),
+      });
+    }, [useFallback, vimMode]);
 
     // 动态更新方言与 Schema 补全表
     useEffect(() => {

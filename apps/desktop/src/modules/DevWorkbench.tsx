@@ -32,6 +32,7 @@ import {
 } from "./dev/helpers";
 import { DB_PREFS_CHANGE_EVENT, loadDbPreferences } from "../lib/theme";
 import { ConnectionSidebar } from "./dev/ConnectionSidebar";
+import { matchesConnectionBasic } from "./dev/connectionSidebarModel";
 import { EmptyWorkbenchState } from "./dev/EmptyWorkbenchState";
 import {
   LocalDataFilePanel,
@@ -442,10 +443,7 @@ export function DevWorkbench({
     return connections.filter((c) => {
       if (!DB_KINDS.includes(c.kind)) return false;
       if (!q) return true;
-      const basicMatch =
-        c.name.toLowerCase().includes(q) ||
-        c.host.toLowerCase().includes(q) ||
-        c.kind.toLowerCase().includes(q);
+      const basicMatch = matchesConnectionBasic(c, q);
       if (basicMatch) return true;
       const connSchema = schemasByConn[c.id];
       if (connSchema) {

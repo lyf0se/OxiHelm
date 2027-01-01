@@ -58,16 +58,16 @@ function renderEditor(kind: ConnectionSummary["kind"]) {
 
 describe("驱动能力清单生产 UI 消费（P2 Manifest 单一真相）", () => {
   it("SQL 编辑器按引擎能力展示 EXPLAIN / 事务多结果入口", () => {
-    for (const kind of ["postgres", "clickhouse", "mysql", "sqlite"] as const) {
+    for (const kind of ["postgres", "clickhouse", "mysql", "sqlite", "oracle", "sqlserver"] as const) {
       const { unmount } = renderEditor(kind);
       expect(screen.getByRole("button", { name: "执行计划" })).toBeInTheDocument();
       unmount();
     }
-    // Oracle / SQL Server 不支持 EXPLAIN；SQL Server/Oracle 无多结果与手动事务工作区
+    // Oracle / SQL Server 已补齐 EXPLAIN、原生多结果与手动事务工作区
     for (const kind of ["oracle", "sqlserver"] as const) {
       const { unmount } = renderEditor(kind);
-      expect(screen.queryByRole("button", { name: "执行计划" })).not.toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "事务 / 多结果" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "执行计划" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "事务 / 多结果" })).toBeInTheDocument();
       unmount();
     }
     const ch = renderEditor("clickhouse");
@@ -101,7 +101,7 @@ describe("驱动能力清单生产 UI 消费（P2 Manifest 单一真相）", () 
       );
     const oracle = makeBar("oracle", "SCOTT");
     expect(screen.getByLabelText("选择当前数据库")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "会话监控" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "会话监控" })).toBeInTheDocument();
     oracle.unmount();
     const pg = makeBar("postgres", "app");
     expect(screen.getByLabelText("选择当前数据库")).toBeInTheDocument();

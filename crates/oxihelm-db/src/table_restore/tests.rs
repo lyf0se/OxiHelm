@@ -429,3 +429,17 @@ async fn sqlite_schema_only_dump_uses_snapshot_session_and_same_conn_structure()
     let _ = fs::remove_file(src_db);
     let _ = fs::remove_file(dump_file);
 }
+
+#[test]
+fn sqlserver_dump_filter_keeps_bracket_identifiers_and_identity_insert() {
+    let dump = "-- MSSQL dump\nDROP TABLE IF EXISTS [dbo].[orders];\nCREATE TABLE [dbo].[orders] (\n  [id] bigint IDENTITY(1,1) NOT NULL,\n  PRIMARY KEY ([id])\n);\nSET IDENTITY_INSERT [dbo].[orders] ON;\nINSERT INTO [dbo].[orders] ([id], [note]) VALUES\n  (1, 'x');\nSET IDENTITY_INSERT [dbo].[orders] OFF;\nDROP TABLE IF EXISTS [dbo].[users];\nCREATE TABLE [dbo].[users] ([id] int);\nINSERT INTO [dbo].[users] VALUES (9);\n";
+    let path = temp_dump("mssql", dump);
+    let out =
+        extract_table_restore_sql(&path, ConnectionKind::Sqlserver, &["orders".into()]).unwrap();
+    assert!(out.sql.contains("DROP TABLE IF EXISTS [dbo].[orders]"));
+    assert!(out.sql.contains("SET IDENTITY_INSERT [dbo].[orders] ON"));
+    assert!(out.sql.contains("INSERT INTO [dbo].[orders]"));
+    assert!(out.sql.contains("SET IDENTITY_INSERT [dbo].[orders] OFF"));
+    assert!(!out.sql.contains("[users]"));
+    assert_eq!(out.found_tables, vec!["orders".to_string()]);
+}

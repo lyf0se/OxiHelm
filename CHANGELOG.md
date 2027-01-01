@@ -2,7 +2,39 @@
 
 本项目遵循 [语义化版本（Semantic Versioning）](https://semver.org/lang/zh-CN/) 规范。
 
-## [Unreleased] - 迭代 A–E（止血 → 正确性 → 体验追平 → 三端同源 → 第二轮报告缺陷修复） - 2027-01-01
+## [Unreleased] - 迭代 A–F（止血 → 正确性 → 体验追平 → 三端同源 → 第二轮报告缺陷修复 → 中优先级补齐） - 2027-01-01
+
+### 迭代 F：第二轮对比评估报告 3.2 中优先级补齐（2027-01-01）
+
+#### 引擎能力代差（3.2-4）
+- **Oracle**：表结构补齐索引、外键与本地合成的 `CREATE TABLE` DDL（含非主键索引/外键 `ALTER TABLE`）；
+  `list_database_objects` 通过 `ALL_SOURCE` / `ALL_TRIGGERS` / `ALL_SEQUENCES` 填充函数·过程·触发器定义、触发器所属表与序列 DDL，不再静默吞错；
+  新增 `EXPLAIN PLAN` + `PLAN_TABLE` 结构化执行计划、`V$SESSION` 活跃会话与 `ALTER SYSTEM KILL SESSION`（`SID,SERIAL#` 严格校验）；
+  原生多结果集与手动事务会话接入 `TxBackend::Oracle`；自定义 CA 与 mTLS 客户端证书经本地 `oracle-rs` 内存 PEM 补丁接入（不落盘）。
+- **SQL Server**：原生多结果集（复用同一次 TDS token 流）、手动事务会话（`TxBackend::Mssql`）、`SET SHOWPLAN_ALL ON` 执行计划树解析、
+  按表恢复启用（方括号标识符与 `SET IDENTITY_INSERT` 保留）及事务化 SQL 导入（`SAVE TRANSACTION` / `ROLLBACK TRANSACTION` 保存点）、
+  自定义 CA 与 mTLS 客户端证书经本地 `tiberius` 内存 PEM 补丁接入。
+- **自定义 PEM / mTLS 扩展**：新增 `tls_pem` 统一读取与成对校验（只填证书或私钥一半时明确报错）；Redis 支持 mTLS（`ClientTlsConfig`）；
+  MongoDB 支持自定义 CA 与 mTLS（进程私有临时目录 + 连接失效/锁库清理）；SQL Server / Oracle 支持 CA 与 mTLS。
+  MySQL / MariaDB 仍仅支持自定义 CA（`mysql_async` native-tls 客户端身份仅接受 PKCS#12，未切换 TLS 后端）。
+
+#### 桌面长尾体验（3.2-5）
+- **连接侧栏**：置顶连接、嵌套连接分组（新建根/子分组、移动连接、折叠、删除分组不删连接）与拼音首字母搜索（基于 ICU 拼音排序，零新增依赖），偏好持久化到 `localStorage`。
+- **SQL 编辑器**：ClickHouse 专用方言（补齐 `PREWHERE` / `SETTINGS` / `FINAL` / 类型与聚合函数）、Vim 键位模式切换（`@replit/codemirror-vim`，离线打包）、
+  命名参数 `:name` 参数化执行（跳过字符串/注释/`::`/`:=`，按方言转义并支持 NULL）、CTE 未使用列淡化（保守启发式，仅限定列引用时生效）。
+- **定时备份**：调度时区支持 IANA 时区名（复用依赖树已有纯 Rust `jiff` 捆绑时区数据库，含夏令时前跳/回拨处理），兼容 UTC 固定偏移。
+  因零知识边界约束，仍不提供关应用后独立 worker。
+
+#### 维护债务（3.2-6）
+- 修复 `vendor/oracle-rs` 上游 `deprecated` 编译告警（显式 `builder_with_provider` + ring provider），`cargo check` 零告警。
+- 大文件拆解继续推进：`sql_io.rs` 596 行退出 600 行基线；`diagnostics.rs` 1081 → 906、`sqlserver.rs` 941 → 924、`mongodb_driver.rs` 734 → 716、
+  `DevWorkbench.tsx` 3414 → 3412，上帝文件基线条目 54 → 53 条（新增 `diagnostics_sqlite.rs` / `diagnostics_sqlserver.rs` / `multi_query_mssql.rs` / `sql_import_tx.rs` / `sqlserver_tls.rs` / `mongo_tls.rs` / `pool_redis.rs` / `tls_pem.rs` / `oracle_structure.rs` / `oracle_objects.rs` / `oracle_diagnostics.rs` / `oracle_tls.rs`）。
+
+#### 未纳入本轮（留待后续迭代）
+- NoSQL 深度能力：MongoDB 集合管理、批量文档 CRUD 与流式 BSON 恢复；Redis 跨库传输与备份还原。
+- MySQL / MariaDB mTLS（需 PKCS#12 身份材料或调整 TLS 后端）；Oracle 数据导入 / 表设计器 / 传输目标端。
+- 桌面：外部客户端（Navicat / DBeaver / DataGrip）配置导入、多结果集对比、表设计器触发器页签 / 索引包含列与过滤条件 / 分区表。
+- 剩余 53 个基线大文件继续拆解。
 
 ### 迭代 E：第二轮对比评估报告缺陷修复（2027-01-01）
 

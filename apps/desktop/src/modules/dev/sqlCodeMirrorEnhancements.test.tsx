@@ -3,6 +3,7 @@ import { MSSQL, PLSQL, StandardSQL } from "@codemirror/lang-sql";
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_DB_PREFS } from "../../lib/theme";
 import { resolveCodeMirrorDialect, SqlCodeMirror } from "./SqlCodeMirror";
+import { ClickHouseSQL } from "./sqlDialects";
 import type { SqlEditorHandle } from "./SqlCodeMirror";
 import { buildCmSchema } from "./cmSchema";
 import { identifierChainAt, resolveTableRefFromSchema } from "./sqlIdentifierAt";
@@ -30,7 +31,8 @@ describe("P1-4 SQL 编辑器增强", () => {
   it("SQL Server / Oracle / ClickHouse 映射到对应 CodeMirror 方言", () => {
     expect(resolveCodeMirrorDialect("sqlserver")).toBe(MSSQL);
     expect(resolveCodeMirrorDialect("oracle")).toBe(PLSQL);
-    expect(resolveCodeMirrorDialect("clickhouse")).toBe(StandardSQL);
+    expect(resolveCodeMirrorDialect("clickhouse")).toBe(ClickHouseSQL);
+    expect(resolveCodeMirrorDialect("clickhouse")).not.toBe(StandardSQL);
     expect(resolveCodeMirrorDialect("mysql")).not.toBe(StandardSQL);
   });
 

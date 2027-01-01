@@ -6,6 +6,8 @@ pub(crate) mod clickhouse_types;
 pub mod data_import;
 pub mod data_io_ext;
 pub mod diagnostics;
+pub(crate) mod diagnostics_sqlite;
+pub(crate) mod diagnostics_sqlserver;
 pub mod dialect;
 pub mod engine_depth;
 pub mod excel_io;
@@ -18,8 +20,10 @@ pub(crate) mod lineage_names;
 pub mod local_file_query;
 pub(crate) mod managed_pools;
 pub mod mongo_admin;
+pub(crate) mod mongo_tls;
 pub mod mongodb_driver;
 pub mod multi_query;
+pub(crate) mod multi_query_mssql;
 #[cfg(test)]
 mod multi_query_tests;
 pub mod mysql;
@@ -30,11 +34,16 @@ mod mysql_import_splitter_tests;
 pub(crate) mod mysql_import_syntax;
 #[cfg(test)]
 mod mysql_import_tests;
+pub mod oracle_diagnostics;
 pub mod oracle_driver;
 pub(crate) mod oracle_export;
 pub mod oracle_meta;
+pub mod oracle_objects;
+pub mod oracle_structure;
+pub(crate) mod oracle_tls;
 pub mod pg_tls;
 pub mod pool;
+pub(crate) mod pool_redis;
 #[cfg(test)]
 mod pool_tests;
 pub mod postgres;
@@ -50,6 +59,7 @@ pub mod sql_dump;
 pub(crate) mod sql_dump_conn;
 #[cfg(test)]
 mod sql_dump_tests;
+pub(crate) mod sql_import_tx;
 pub mod sql_io;
 pub mod sql_split;
 pub mod sql_stream_splitter;
@@ -63,7 +73,9 @@ pub(crate) mod sqlserver_result;
 #[path = "tests/sqlserver_result_tests.rs"]
 mod sqlserver_result_tests;
 pub(crate) mod sqlserver_stream;
+pub(crate) mod sqlserver_tls;
 pub mod table_restore;
+pub(crate) mod tls_pem;
 use futures_util::stream::{self, StreamExt};
 use oxihelm_types::{
     ConnectionKind, ConnectionSummary, DbBatchTxResult, DbColumnMeta, DbDatabaseNode,

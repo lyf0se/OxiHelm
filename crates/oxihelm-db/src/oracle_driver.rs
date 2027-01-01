@@ -6,12 +6,16 @@ use std::time::Instant;
 
 use oracle_rs::{Config, Connection, Value};
 use oxihelm_types::{
-    ConnectionSummary, DbDatabaseNode, DbObjectNode, DbQueryResult, DbSchemaTree, DbTableNode,
-    DbTableStructure, DbTestResult, OxiError, OxiResult,
+    ConnectionSummary, DbDatabaseNode, DbExplainResult, DbQueryResult, DbResultSetItem,
+    DbSchemaTree, DbSessionListResult, DbTableNode, DbTableStructure, DbTestResult, OxiError,
+    OxiResult,
 };
 use serde_json::Value as JsonValue;
 
+use crate::oracle_diagnostics;
 use crate::oracle_meta;
+use crate::oracle_objects;
+use crate::oracle_structure;
 
 const MAX_PREVIEW_ROWS: usize = 2000;
 
@@ -42,14 +46,11 @@ pub(crate) async fn open_conn(
         .unwrap_or("");
     let pass = password.unwrap_or("");
     let mut cfg = Config::new(host, port, service, user, pass);
-    // oracle-rs 仅支持系统证书库 TLS（不读取自定义 PEM / 客户端证书），UI 能力清单已同步禁用对应字段。
     if matches!(
         conn_info.ssl_mode,
         Some(oxihelm_types::DbSslMode::Required | oxihelm_types::DbSslMode::VerifyCa)
     ) {
-        cfg = cfg
-            .with_tls()
-            .map_err(|e| OxiError::Execution(format!("初始化 Oracle TLS 配置失败: {e}")))?;
+        cfg = cfg.tls_config(crate::oracle_tls::build_oracle_tls_config(conn_info)?);
     }
     tokio::time::timeout(
         std::time::Duration::from_secs(15),
@@ -269,27 +270,37 @@ pub async fn list_database_objects(
     password: Option<&str>,
     database: &str,
 ) -> OxiResult<DbDatabaseNode> {
-    let (sql, params) = oracle_meta::build_list_objects_query(database)?;
     let tables = list_database_tables(conn_info, password, database).await?;
-    let mut objects = Vec::new();
-    if let Ok(conn) = crate::managed_pools::oracle_metadata_connection(conn_info, password).await {
-        if let Ok(res) = conn.query(sql, &params).await {
-            for row in &res.rows {
-                if let (Some(name), Some(kind)) = (
-                    row.get(0).and_then(|v| v.as_str()),
-                    row.get(1).and_then(|v| v.as_str()),
-                ) {
-                    objects.push(DbObjectNode {
-                        name: name.to_string(),
-                        object_type: kind.to_string(),
-                        definition: None,
-                        comment: None,
-                        parent_table: None,
-                    });
-                }
-            }
-        }
-    }
+    let (sql, params) = oracle_meta::build_list_objects_query(database)?;
+    let (src_sql, src_params) = oracle_objects::build_list_source_query(database)?;
+    let (trg_sql, trg_params) = oracle_objects::build_list_trigger_tables_query(database)?;
+    let (seq_sql, seq_params) = oracle_objects::build_list_sequences_query(database)?;
+    let conn = crate::managed_pools::oracle_metadata_connection(conn_info, password).await?;
+    let obj_res = conn
+        .query(sql, &params)
+        .await
+        .map_err(|e| OxiError::Execution(format!("读取 Oracle 对象列表失败: {e}")))?;
+    let src_res = conn
+        .query(src_sql, &src_params)
+        .await
+        .map_err(|e| OxiError::Execution(format!("读取 Oracle 对象源码失败: {e}")))?;
+    let trg_res = conn
+        .query(trg_sql, &trg_params)
+        .await
+        .map_err(|e| OxiError::Execution(format!("读取 Oracle 触发器所属表失败: {e}")))?;
+    let seq_res = conn
+        .query(seq_sql, &seq_params)
+        .await
+        .map_err(|e| OxiError::Execution(format!("读取 Oracle 序列元数据失败: {e}")))?;
+    let source_defs = oracle_objects::parse_source_definitions(&src_res.rows);
+    let trigger_parents = oracle_objects::parse_trigger_parent_tables(&trg_res.rows);
+    let sequence_defs = oracle_objects::parse_sequence_definitions(&seq_res.rows);
+    let objects = oracle_objects::parse_object_nodes(
+        &obj_res.rows,
+        &source_defs,
+        &trigger_parents,
+        &sequence_defs,
+    );
     Ok(DbDatabaseNode {
         name: database.trim().to_string(),
         tables,
@@ -333,8 +344,8 @@ pub async fn fetch_table_structure(
     database: Option<&str>,
     table: &str,
 ) -> OxiResult<DbTableStructure> {
-    // 两个分支统一做标识符白名单校验并以绑定变量下发，杜绝 SQL 注入。
-    let plan = oracle_meta::resolve_table_structure(database, table)?;
+    // 所有入参先经标识符白名单校验再以绑定变量下发，杜绝 SQL 注入。
+    let plan = oracle_structure::resolve_queries(database, table)?;
     let conn = crate::managed_pools::oracle_metadata_connection(conn_info, password).await?;
     let res = conn
         .query(plan.columns_sql, &plan.columns_params)
@@ -344,15 +355,150 @@ pub async fn fetch_table_structure(
         .query(plan.pk_sql, &plan.pk_params)
         .await
         .map_err(|e| OxiError::Execution(format!("读取 Oracle 主键信息失败: {e}")))?;
+    let idx_res = conn
+        .query(plan.indexes_sql, &plan.indexes_params)
+        .await
+        .map_err(|e| OxiError::Execution(format!("读取 Oracle 索引信息失败: {e}")))?;
+    let pk_idx_res = conn
+        .query(plan.pk_index_sql, &plan.pk_index_params)
+        .await
+        .map_err(|e| OxiError::Execution(format!("读取 Oracle 主键索引失败: {e}")))?;
+    let fk_res = conn
+        .query(plan.fk_sql, &plan.fk_params)
+        .await
+        .map_err(|e| OxiError::Execution(format!("读取 Oracle 外键信息失败: {e}")))?;
     let pk_columns = oracle_meta::parse_pk_names(&pk_res.rows);
-    let columns = oracle_meta::parse_columns(&res.rows, &pk_columns);
+    let column_defs = oracle_structure::parse_column_defs(&res.rows, &pk_columns);
+    let columns = oracle_structure::column_defs_to_meta(&column_defs);
+    let pk_index_names = oracle_structure::parse_pk_index_names(&pk_idx_res.rows);
+    let indexes = oracle_structure::parse_indexes(&idx_res.rows, &pk_index_names);
+    let foreign_keys = oracle_structure::parse_foreign_keys(&fk_res.rows);
+    let ddl = oracle_structure::build_create_table_ddl(
+        plan.schema.as_deref(),
+        &plan.table,
+        &column_defs,
+        &indexes,
+        &foreign_keys,
+    );
     Ok(DbTableStructure {
         database: plan.schema.unwrap_or_else(|| "USER".into()),
         table: table.trim().to_string(),
         columns,
-        indexes: Vec::new(),
-        foreign_keys: Vec::new(),
-        ddl: None,
+        indexes,
+        foreign_keys,
+        ddl: Some(ddl),
+    })
+}
+
+/// 执行只读 SQL 的 Oracle 执行计划（`EXPLAIN PLAN` + `PLAN_TABLE` 结构化读取，不实际执行查询）。
+pub async fn explain_query(
+    conn_info: &ConnectionSummary,
+    password: Option<&str>,
+    _database: Option<&str>,
+    target_sql: &str,
+) -> OxiResult<DbExplainResult> {
+    let start = Instant::now();
+    let conn = open_conn(conn_info, password).await?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let statement_id = format!("OXH_{}_{nanos}", std::process::id());
+    let explain_sql = format!("EXPLAIN PLAN SET STATEMENT_ID = '{statement_id}' FOR {target_sql}");
+    conn.execute(&explain_sql, &[])
+        .await
+        .map_err(|e| OxiError::Execution(format!("Oracle EXPLAIN PLAN 执行失败: {e}")))?;
+    let plan_res = conn
+        .query(
+            oracle_diagnostics::EXPLAIN_PLAN_SQL,
+            &[Value::String(statement_id.clone())],
+        )
+        .await
+        .map_err(|e| {
+            OxiError::Execution(format!(
+                "读取 Oracle PLAN_TABLE 失败（请确认 PLAN_TABLE 可用）: {e}"
+            ))
+        })?;
+    let elapsed_ms = start.elapsed().as_millis() as u64;
+    let executed = format!(
+        "{explain_sql}; SELECT ... FROM PLAN_TABLE WHERE STATEMENT_ID = '{}'",
+        statement_id
+    );
+    oracle_diagnostics::parse_explain_plan(&plan_res.rows, &executed, elapsed_ms)
+}
+
+/// 读取 Oracle 活跃用户会话（`V$SESSION` LEFT JOIN `V$SQL`）。
+pub async fn list_active_sessions(
+    conn_info: &ConnectionSummary,
+    password: Option<&str>,
+) -> OxiResult<DbSessionListResult> {
+    let start = Instant::now();
+    let conn = open_conn(conn_info, password).await?;
+    let res = conn
+        .query(oracle_diagnostics::LIST_SESSIONS_SQL, &[])
+        .await
+        .map_err(|e| OxiError::Execution(format!("读取 Oracle 活跃会话失败: {e}")))?;
+    let sessions = oracle_diagnostics::parse_sessions(&res.rows);
+    let elapsed_ms = start.elapsed().as_millis() as u64;
+    let count = sessions.len();
+    Ok(DbSessionListResult {
+        engine: "oracle".to_string(),
+        sessions,
+        elapsed_ms,
+        message: format!("已获取 {count} 个 Oracle 用户会话"),
+    })
+}
+
+/// Oracle 原生多结果集：同一连接内按分号词法切分后顺序执行（不支持分开提交的 PL/SQL 块）。
+pub(crate) async fn execute_multi(
+    conn_info: &ConnectionSummary,
+    password: Option<&str>,
+    sql: &str,
+) -> OxiResult<Vec<DbResultSetItem>> {
+    let conn = open_conn(conn_info, password).await?;
+    let statements = crate::sql_split::split_sql_statements(sql);
+    let mut sets = Vec::new();
+    for stmt in statements {
+        let clean = normalize_oracle_sql(&stmt)?;
+        sets.push(run_set_on_conn(&conn, clean).await?);
+    }
+    if sets.is_empty() {
+        sets.push(empty_result_set());
+    }
+    Ok(sets)
+}
+
+/// 在已开启的手动事务连接内执行一条或多条 SQL，返回全部结果集。
+pub(crate) async fn exec_in_tx_conn(
+    conn: &Connection,
+    sql: &str,
+) -> OxiResult<Vec<DbResultSetItem>> {
+    let statements = crate::sql_split::split_sql_statements(sql);
+    if statements.is_empty() {
+        return Err(OxiError::Validation("SQL 不能为空".to_string()));
+    }
+    let mut sets = Vec::new();
+    for stmt in statements {
+        let clean = normalize_oracle_sql(&stmt)?;
+        sets.push(run_set_on_conn(conn, clean).await?);
+    }
+    Ok(sets)
+}
+
+fn empty_result_set() -> DbResultSetItem {
+    DbResultSetItem {
+        columns: Vec::new(),
+        rows: Vec::new(),
+        affected_rows: 0,
+    }
+}
+
+async fn run_set_on_conn(conn: &Connection, clean_sql: &str) -> OxiResult<DbResultSetItem> {
+    let res = run_query_on_conn(conn, clean_sql).await?;
+    Ok(DbResultSetItem {
+        columns: res.columns,
+        rows: res.rows,
+        affected_rows: res.affected_rows,
     })
 }
 

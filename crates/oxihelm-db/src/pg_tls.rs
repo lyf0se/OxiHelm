@@ -8,6 +8,8 @@
 use std::time::Duration;
 
 use oxihelm_types::{ConnectionSummary, DbSslMode, OxiError, OxiResult};
+
+use crate::tls_pem;
 use postgres_native_tls::MakeTlsConnector;
 use tokio_postgres::config::SslMode;
 use tokio_postgres::{Client, Config, NoTls};
@@ -45,32 +47,26 @@ pub(crate) fn build_tls_connector(
     ssl_mode: DbSslMode,
 ) -> OxiResult<MakeTlsConnector> {
     let mut tls_builder = native_tls::TlsConnector::builder();
-    let custom_ca = conn_info
-        .ssl_ca_pem
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let custom_ca = tls_pem::ca_pem(conn_info);
     if matches!(ssl_mode, DbSslMode::Preferred | DbSslMode::Required) && custom_ca.is_none() {
         tls_builder.danger_accept_invalid_certs(true);
         tls_builder.danger_accept_invalid_hostnames(true);
     }
     if let Some(ca_pem) = custom_ca {
-        let cert = native_tls::Certificate::from_pem(ca_pem.as_bytes())
-            .map_err(|e| OxiError::Execution(format!("解析自定义 PostgreSQL CA 证书失败: {e}")))?;
-        tls_builder.add_root_certificate(cert);
+        let blocks = tls_pem::split_pem_certificate_blocks(ca_pem);
+        if blocks.is_empty() {
+            return Err(OxiError::Execution(
+                "解析自定义 PostgreSQL CA 证书失败: 未找到有效的 PEM 证书块".into(),
+            ));
+        }
+        for block in blocks {
+            let cert = native_tls::Certificate::from_pem(block.as_bytes()).map_err(|e| {
+                OxiError::Execution(format!("解析自定义 PostgreSQL CA 证书失败: {e}"))
+            })?;
+            tls_builder.add_root_certificate(cert);
+        }
     }
-    if let (Some(cert_pem), Some(key_pem)) = (
-        conn_info
-            .ssl_cert_pem
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty()),
-        conn_info
-            .ssl_key_pem
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty()),
-    ) {
+    if let Some((cert_pem, key_pem)) = tls_pem::client_identity_pems(conn_info)? {
         let identity = native_tls::Identity::from_pkcs8(cert_pem.as_bytes(), key_pem.as_bytes())
             .map_err(|e| {
                 OxiError::Execution(format!(

@@ -33,10 +33,16 @@ pub struct TlsConfig {
     pub server_name: Option<String>,
     /// Path to CA certificate file (PEM format)
     pub ca_cert_path: Option<String>,
+    /// In-memory CA certificate PEM bundle (OxiHelm local patch)
+    pub ca_cert_pem: Option<Vec<u8>>,
     /// Path to client certificate file (PEM format) for mTLS
     pub client_cert_path: Option<String>,
     /// Path to client private key file (PEM format)
     pub client_key_path: Option<String>,
+    /// In-memory client certificate chain PEM (OxiHelm local patch)
+    pub client_cert_pem: Option<Vec<u8>>,
+    /// In-memory client private key PEM (PKCS#8/PKCS#1/SEC1, OxiHelm local patch)
+    pub client_key_pem: Option<Vec<u8>>,
     /// Oracle wallet directory path
     pub wallet_path: Option<String>,
     /// Wallet password
@@ -53,8 +59,11 @@ impl Default for TlsConfig {
             verify_server: true,
             server_name: None,
             ca_cert_path: None,
+            ca_cert_pem: None,
             client_cert_path: None,
             client_key_path: None,
+            client_cert_pem: None,
+            client_key_pem: None,
             wallet_path: None,
             wallet_password: None,
             ssl_server_dn_match: false,
@@ -84,6 +93,23 @@ impl TlsConfig {
     /// Set the CA certificate path
     pub fn with_ca_cert(mut self, path: impl Into<String>) -> Self {
         self.ca_cert_path = Some(path.into());
+        self
+    }
+
+    /// Set the CA certificate from an in-memory PEM bundle (OxiHelm local patch)
+    pub fn with_ca_cert_pem(mut self, pem: impl Into<Vec<u8>>) -> Self {
+        self.ca_cert_pem = Some(pem.into());
+        self
+    }
+
+    /// Set the client certificate chain and private key from in-memory PEM (OxiHelm local patch)
+    pub fn with_client_cert_pem(
+        mut self,
+        cert_pem: impl Into<Vec<u8>>,
+        key_pem: impl Into<Vec<u8>>,
+    ) -> Self {
+        self.client_cert_pem = Some(cert_pem.into());
+        self.client_key_pem = Some(key_pem.into());
         self
     }
 
@@ -125,6 +151,13 @@ impl TlsConfig {
                     .add(cert)
                     .map_err(|e| Error::Internal(format!("Failed to add CA cert: {}", e)))?;
             }
+        } else if let Some(ca_pem) = &self.ca_cert_pem {
+            let ca_certs = load_certs_from_pem(ca_pem, "custom CA PEM")?;
+            for cert in ca_certs {
+                root_store
+                    .add(cert)
+                    .map_err(|e| Error::Internal(format!("Failed to add CA cert: {}", e)))?;
+            }
         } else if let Some(wallet_path) = &self.wallet_path {
             // Try to load from Oracle wallet
             let wallet_certs = load_certs_from_wallet(wallet_path)?;
@@ -138,8 +171,14 @@ impl TlsConfig {
             root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         }
 
-        // Build client config
-        let builder = ClientConfig::builder().with_root_certificates(root_store);
+        // Build client config（显式指定纯 Rust ring provider，避免使用已弃用的默认 builder）
+        // rustls 0.23.48+ 将 ring 默认 provider 标为 deprecated（缺少后量子算法）；OxiHelm 锁定 ring 后端，仅局部抑制
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let builder = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| Error::Internal(format!("Failed to configure TLS versions: {}", e)))?
+            .with_root_certificates(root_store);
 
         let config = if let (Some(cert_path), Some(key_path)) =
             (&self.client_cert_path, &self.client_key_path)
@@ -148,6 +187,14 @@ impl TlsConfig {
             let client_certs = load_certs_from_file(cert_path)?;
             let client_key = load_private_key_from_file(key_path)?;
 
+            builder
+                .with_client_auth_cert(client_certs, client_key)
+                .map_err(|e| Error::Internal(format!("Failed to configure client auth: {}", e)))?
+        } else if let (Some(cert_pem), Some(key_pem)) =
+            (&self.client_cert_pem, &self.client_key_pem)
+        {
+            let client_certs = load_certs_from_pem(cert_pem, "client certificate PEM")?;
+            let client_key = load_private_key_from_pem(key_pem)?;
             builder
                 .with_client_auth_cert(client_certs, client_key)
                 .map_err(|e| Error::Internal(format!("Failed to configure client auth: {}", e)))?
@@ -277,6 +324,27 @@ fn load_certs_from_file(path: &str) -> Result<Vec<CertificateDer<'static>>> {
     }
 
     Ok(certs)
+}
+
+/// Load certificates from an in-memory PEM buffer (OxiHelm local patch)
+fn load_certs_from_pem(pem: &[u8], label: &str) -> Result<Vec<CertificateDer<'static>>> {
+    let mut reader = BufReader::new(pem);
+    let parsed: Vec<CertificateDer<'static>> = certs(&mut reader).filter_map(|r| r.ok()).collect();
+    if parsed.is_empty() {
+        return Err(Error::Internal(format!(
+            "No certificates found in {}",
+            label
+        )));
+    }
+    Ok(parsed)
+}
+
+/// Load a private key from an in-memory PEM buffer (OxiHelm local patch)
+fn load_private_key_from_pem(pem: &[u8]) -> Result<PrivateKeyDer<'static>> {
+    let mut reader = BufReader::new(pem);
+    private_key(&mut reader)
+        .map_err(|e| Error::Internal(format!("Failed to parse private key PEM: {}", e)))?
+        .ok_or_else(|| Error::Internal("No private key found in key PEM".into()))
 }
 
 /// Load private key from a PEM file

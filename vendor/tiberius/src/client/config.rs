@@ -32,6 +32,23 @@ pub struct Config {
     pub(crate) trust: TrustConfig,
     pub(crate) auth: AuthMethod,
     pub(crate) readonly: bool,
+    /// In-memory CA certificate PEM bundle (OxiHelm local patch)
+    pub(crate) ca_cert_pem: Option<Vec<u8>>,
+    /// In-memory mTLS client certificate chain + PKCS#8 key PEM (OxiHelm local patch)
+    pub(crate) client_identity_pem: Option<ClientIdentityPem>,
+}
+
+/// In-memory mTLS client identity whose `Debug` redacts both certificate and private key.
+#[derive(Clone)]
+pub(crate) struct ClientIdentityPem {
+    pub(crate) cert: Vec<u8>,
+    pub(crate) key: Vec<u8>,
+}
+
+impl std::fmt::Debug for ClientIdentityPem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ClientIdentityPem(<redacted>)")
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -65,6 +82,8 @@ impl Default for Config {
             trust: TrustConfig::Default,
             auth: AuthMethod::None,
             readonly: false,
+            ca_cert_pem: None,
+            client_identity_pem: None,
         }
     }
 }
@@ -155,6 +174,27 @@ impl Config {
         } else {
             self.trust = TrustConfig::CaCertificateLocation(PathBuf::from(path.to_string()))
         }
+    }
+
+    /// OxiHelm local patch: validate the server certificate against an in-memory CA PEM bundle
+    /// (in addition to the system truststore). Mutually exclusive with `trust_cert`.
+    pub fn trust_cert_ca_pem(&mut self, pem: impl Into<Vec<u8>>) {
+        if let TrustConfig::TrustAll = &self.trust {
+            panic!("'trust_cert' and 'trust_cert_ca_pem' are mutual exclusive! Only use one.")
+        }
+        self.ca_cert_pem = Some(pem.into());
+    }
+
+    /// OxiHelm local patch: present an mTLS client certificate chain and PKCS#8 private key (PEM).
+    pub fn client_identity_pem(
+        &mut self,
+        cert_pem: impl Into<Vec<u8>>,
+        key_pem: impl Into<Vec<u8>>,
+    ) {
+        self.client_identity_pem = Some(ClientIdentityPem {
+            cert: cert_pem.into(),
+            key: key_pem.into(),
+        });
     }
 
     /// Sets the authentication method.

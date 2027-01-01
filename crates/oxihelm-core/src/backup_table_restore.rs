@@ -149,7 +149,7 @@ impl OxiHelmCore {
             .unwrap_or(false)
         {
             return Err(OxiError::NotImplemented(
-                "按表恢复暂仅支持 MySQL / MariaDB / PostgreSQL / SQLite（驱动能力清单 tableRestore）"
+                "按表恢复仅支持驱动能力清单 tableRestore 启用的引擎（MySQL / MariaDB / PostgreSQL / SQLite / SQL Server）"
                     .into(),
             ));
         }

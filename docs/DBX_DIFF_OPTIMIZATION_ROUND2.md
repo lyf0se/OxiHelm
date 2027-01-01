@@ -142,3 +142,44 @@
 8. **P2 MySQL 切批复杂度**：`build_mysql_insert_chunks` 单趟逐行格式化并按已序列化字节累加切批，不再整条构造后二分重算 `(实测：单测 + MySQL 8.4 实库 3 批)`。
 9. **P3 过期注释**：`sql_build_auto_create_tests.rs` 注释更正为内联外键 `(实测)`。
 10. **P3 超时覆盖边界**：`statement_timeout.rs` 模块文档与本节明确 `db_execute_query`/`db_explain_query`/Mongo 只读已覆盖，原生多结果集、手动事务会话与导入/传输/转储长任务不覆盖，留待后续接线。
+
+---
+
+## 六、迭代 F 修复记录（2027-01-01，3.2 中优先级：能力代差 / 桌面体验 / 维护债务）
+
+> 本节为第二轮报告 3.2 中优先级条目的补齐回执；标注约定沿用 `(实测)` / `(未验证)`。
+
+### 6.1 已修复并实测
+
+| 报告条目 | 修复内容 | 实证 |
+| :--- | :--- | :--- |
+| 3.2-4 Oracle 索引 / 外键 / DDL 恒空 | 新增 `oracle_structure.rs`：`ALL_INDEXES`/`ALL_IND_COLUMNS`、`ALL_CONSTRAINTS`/`ALL_CONS_COLUMNS`（含 `DELETE_RULE`）绑定变量查询与解析；列查询补齐长度/精度/小数位/字符长度并本地合成 `CREATE TABLE` DDL（含非主键索引与外键 `ALTER TABLE`）；`fetch_table_structure` 全量填充 `indexes`/`foreign_keys`/`ddl` | `(实测)` 单测 `oracle_structure::tests`（参数化绑定位、索引/外键解析、DDL 合成）；`(未验证)` 无 Oracle 实例实库回归 |
+| 3.2-4 `list_database_objects` 缺定义/所属表且静默吞错 | 新增 `oracle_objects.rs`：`ALL_SOURCE` 拼接函数/过程/触发器定义（单对象 256 KB 上限）、`ALL_TRIGGERS` 取触发器 `parent_table`、`ALL_SEQUENCES` 合成 `CREATE SEQUENCE`；所有查询错误显式上抛不再吞错 | `(实测)` 单测 `oracle_objects::tests`；`(未验证)` 无 Oracle 实库 |
+| 3.2-4 Oracle `explain`/`sessions`/`killSession`/`transactions`/`multiResult` 全 `false` | 新增 `oracle_diagnostics.rs`：`EXPLAIN PLAN` + `PLAN_TABLE` 结构化执行计划树（全表扫描/高估行数告警）；`V$SESSION` 活跃会话解析与 `ALTER SYSTEM KILL SESSION 'SID,SERIAL#' IMMEDIATE`（严格 `SID,SERIAL#` 校验，拒绝 `query_only`）；多结果集按词法切分顺序执行与 `TxBackend::Oracle` 手动事务；能力清单对应位翻转为 `true` | `(实测)` 单测 `oracle_diagnostics::tests`、`session_kill` Oracle 用例、`multi_query`/`dialect` 断言；`(未验证)` 无 Oracle 实库 |
+| 3.2-4 SQL Server 多结果 / 手动事务 / EXPLAIN / tableRestore / 自定义 PEM 全 `false` | 新增 `multi_query_mssql.rs` 复用同一次 TDS token 流归集多结果、`TxBackend::Mssql` 手动事务；`diagnostics_sqlserver.rs` 执行 `SET SHOWPLAN_ALL ON` 并解析计划树；`sql_import_tx.rs` 方言保存点（`SAVE TRANSACTION`/`ROLLBACK TRANSACTION`）与事务化放弃导入；按表恢复启用（方括号标识符与 `SET IDENTITY_INSERT` 分类测试）；`sqlserver_tls.rs` + 本地 `tiberius` 补丁支持内存 CA PEM 与 mTLS（PKCS#8） | `(实测)` 单测 `multi_query_mssql`、`diagnostics_sqlserver`、`sqlserver_tls`、`sql_import_tx`、`table_restore::tests::sqlserver_dump_filter_keeps_bracket_identifiers_and_identity_insert`、vendor tiberius 77 passed；`(未验证)` 无 SQL Server 实例实库回归 |
+| 3.2-4 自定义 PEM / mTLS 缺口 | 新增 `tls_pem.rs` 统一读取与成对校验（只填一半明确报错）；Redis 启用 mTLS（`ClientTlsConfig`）；MongoDB 通过 `mongo_tls.rs` 支持自定义 CA 与 mTLS（进程私有临时目录、Unix 0600、连接失效/锁库清理）；Oracle 经本地 `oracle-rs` 内存 PEM 补丁支持 CA + mTLS；MySQL/MariaDB 仍仅支持自定义 CA（`mysql_async` native-tls 身份仅接受 PKCS#12，未切换 TLS 后端） | `(实测)` 单测 `tls_pem`、`pool_redis`、`mongo_tls`、`oracle_tls`、`sqlserver_tls`（含非法 PEM / 半对身份拒绝）；`(未验证)` 无 mTLS 服务端实库握手 |
+| 3.2-5 连接侧栏置顶 / 嵌套分组 / 拼音首字母搜索 | 新增 `connectionSidebarModel.ts` + `ConnectionSidebarCard.tsx` + `ConnectionGroupSection.tsx`：置顶连接、嵌套分组（新建根/子分组、移动连接、折叠、删除分组不删连接）、基于 ICU 拼音排序边界的首字母搜索（零新增依赖），`localStorage` 持久化并清洗坏数据/分组环 | `(实测)` Vitest `connectionSidebarModel.test.ts` 5 项、`ConnectionSidebar.test.tsx` 5 项 |
+| 3.2-5 SQL 编辑器 ClickHouse 方言 / Vim / 参数化 SQL / CTE 未使用列淡化 | 新增 `sqlDialects.ts`（ClickHouse 专属关键字/类型/函数/反引号+双引号/`#` 注释，替代 `StandardSQL`）、`sqlParams.ts`（`:name` 提取与方言安全替换，跳过字符串/注释/`::`/`:=`，支持 NULL）、`sqlCteColumns.ts`（保守启发式 CTE 未使用列淡化，CodeMirror 装饰）；`@replit/codemirror-vim` 离线打包并接入 Vim 切换（本地持久化） | `(实测)` Vitest `sqlEditorEnhancements.test.ts` 7 项、`sqlCodeMirrorEnhancements.test.tsx`、`capabilityManifestUi.test.tsx`；`pnpm verify:fast` PASS |
+| 3.2-5 备份调度 IANA 时区 | `backup_schedule.rs` 支持 IANA 时区（复用依赖树已有纯 Rust `jiff` 捆绑 tzdb，处理夏令时前跳缺失后移 1 小时与回拨重复取较早一次，结果严格晚于当前时刻），兼容 UTC 固定偏移；前端 `backupScheduleUi.ts` 接受 IANA 形态并保留错误提示 | `(实测)` 单测 `schedule_iana_timezone_handles_dst_transitions_and_rejects_unknown`（Asia/Shanghai、Europe/Berlin 春跳/秋回拨、America/New_York 周调度、非法时区拒绝）与 Vitest `backupScheduleUi.test.ts`、`dbBackupModal.test.tsx` |
+| 3.2-6 `vendor/oracle-rs` 弃用告警 | 本地补丁改用 `ClientConfig::builder_with_provider(ring::default_provider())` 并局部 `#[allow(deprecated)]` 注明 rustls 0.23.48+ 弃用原因 | `(实测)` `cargo check -p oracle-rs` 零告警 |
+| 3.2-6 基线大文件拆解 | `sql_io.rs` 596 行退出 600 行基线；拆出 `diagnostics_sqlite.rs` / `diagnostics_sqlserver.rs` / `multi_query_mssql.rs` / `sql_import_tx.rs` / `sqlserver_tls.rs` / `mongo_tls.rs` / `pool_redis.rs` / `tls_pem.rs` / `oracle_structure.rs` / `oracle_objects.rs` / `oracle_diagnostics.rs` / `oracle_tls.rs`；基线条目 54 → 53（`diagnostics.rs` 1081→906、`sqlserver.rs` 941→924、`mongodb_driver.rs` 734→716、`DevWorkbench.tsx` 3414→3412 行锁定上限下调） | `(实测)` `pnpm verify:guard` PASS（基线跟踪 53 个大文件，违规 0） |
+| 3.2-5 关应用后独立 worker | 维持不跟进：与零知识保险库边界冲突（凭据仅在解锁态内存可用），按报告既有约束记录 | `(实测)` 设计原则第 3 节与报告 3.2-5 原文 |
+
+### 6.2 本轮未落地（留待后续迭代）
+
+- 3.2-4 NoSQL 深度能力：MongoDB 集合管理、批量文档 CRUD 与流式 BSON 恢复；Redis 跨库传输与备份还原。
+- 3.2-4 MySQL / MariaDB mTLS（需 PKCS#12 客户端身份或调整 TLS 后端与信任库策略）；Oracle 数据导入 / 表设计器 / 传输目标端；运行时 TLS 构建仍按驱动分散（仅 PEM 读取与配对校验收敛到 `tls_pem.rs`）。
+- 3.2-5 桌面长尾：外部客户端（Navicat / DBeaver / DataGrip）配置导入；多结果集对比；表设计器触发器页签、索引包含列/过滤条件、分区表。
+- 3.2-6 剩余 53 个基线大文件继续拆解。
+- **未验证范围**：Oracle 与 SQL Server 无可用实例，全部为源码 + 单元测试验证；mTLS 仅离线构建与非法 PEM 拒绝测试，未对真实 mTLS 服务端握手。
+
+### 6.3 本轮验证命令与结果（均为实测）
+
+1. `pnpm verify:guard` → **PASS**：IPC 193/193；上帝文件违规 0（基线 53 条）；卫生红线 0；零 `aws-lc-rs`/`cmake`；清单同步；方言单一实现。
+2. `pnpm verify:fast` → **PASS (68.28s)**：护栏 + Biome Lint + TypeScript + Vitest（84 文件 / 489 用例）。
+3. `cargo clippy -p oxihelm-db -p oxihelm-core --all-targets --offline -- -D warnings` → **PASS**。
+4. `cargo test --manifest-path vendor/tiberius/Cargo.toml --lib --offline` → **77 passed**。
+5. `cargo check -p oracle-rs` → **PASS，0 告警**。
+6. `cargo tree -p oxihelm-core --offline -i aws-lc-rs` / `-i cmake` → 无匹配。
+7. `cargo test --workspace --exclude oxihelm-desktop --offline --no-fail-fast` → **全部测试二进制通过**（含 `oxihelm-db` 223 项、`oxihelm-cli` e2e 6 项、`oxihelm-mcp` / `oxihelm-core` / `oxihelm-types` 等；0 failed）。
+8. 本地 Docker 实库回归（`cargo test -p oxihelm-core --test live_env_suite --offline -- --ignored --test-threads=1`）：`live_mysql_full_flow`（MySQL 8.4）、`live_postgres_full_flow`（PostgreSQL 18）、`live_redis_full_flow`（Redis 8）均 **ok**。

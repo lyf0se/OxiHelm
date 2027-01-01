@@ -1,9 +1,10 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Bookmark, Download, Gauge, History, Layers, Play, PlayCircle, Sparkles, Square, Upload } from "lucide-react";
 import type { SQLNamespace } from "@codemirror/lang-sql";
 import { oxiBridge } from "../../lib/bridge";
 import { splitSqlStatements } from "../../lib/sqlSplit";
 import { simpleFormatSql } from "./helpers";
+import { extractSqlParams, substituteSqlParams } from "./sqlParams";
 import {
   supportsExplain,
   supportsMultiResult,
@@ -29,6 +30,8 @@ import type { Dispatch, RefObject, SetStateAction } from "react";
  * - 支持执行选中 / 光标所在单条语句（Ctrl+Enter）与执行全部多语句（Ctrl+Shift+Enter）；
  * - 集成 SQL 历史与常用 SQL 片段收藏入口。
  */
+export const SQL_VIM_STORAGE_KEY = "oxihelm.sqlVimMode";
+
 export interface SqlEditorPanelProps {
   onNotify: (msg: string) => void;
   runningSql: boolean;
@@ -95,6 +98,40 @@ export function SqlEditorPanel({
   const canUseTransactionWorkspace =
     supportsTransactions(connection.kind) && supportsMultiResult(connection.kind);
   const multiWorkspaceOpen = useMultiResultWorkspaceOpen();
+  const [vimMode, setVimMode] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(SQL_VIM_STORAGE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [paramsOpen, setParamsOpen] = useState(false);
+  const [paramValues, setParamValues] = useState<Record<string, string>>({});
+  const [paramNulls, setParamNulls] = useState<Record<string, boolean>>({});
+  const sqlParams = useMemo(() => extractSqlParams(sqlText), [sqlText]);
+
+  const toggleVimMode = () => {
+    setVimMode((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SQL_VIM_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        // 存储不可用时仅切换当前会话
+      }
+      return next;
+    });
+    onNotify(!vimMode ? "已启用 Vim 键位模式（再点一次关闭）" : "已关闭 Vim 键位模式");
+  };
+
+  const runWithParams = () => {
+    const values: Record<string, string | null> = {};
+    for (const name of sqlParams) {
+      values[name] = paramNulls[name] ? null : (paramValues[name] ?? "");
+    }
+    const rendered = substituteSqlParams(sqlText, values, connection.kind);
+    setParamsOpen(false);
+    void handleRunSql(rendered, "all");
+  };
 
   return (
     <>
@@ -123,6 +160,37 @@ export function SqlEditorPanel({
               <span>执行全部 ({statementCount})</span>
             </button>
           )}
+
+          {sqlParams.length > 0 && (
+            <button
+              type="button"
+              disabled={runningSql}
+              aria-pressed={paramsOpen}
+              title="为命名参数 :name 填写值并按方言转义替换后执行"
+              onClick={() => setParamsOpen((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                paramsOpen
+                  ? "border-accent/50 bg-accent-soft text-accent"
+                  : "border-slate-700 bg-panel text-slate-200 hover:bg-elevated hover:text-accent"
+              } disabled:opacity-50`}
+            >
+              <span>参数执行 ({sqlParams.length})</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            aria-pressed={vimMode}
+            title="切换 Vim 键位模式（CodeMirror Vim：普通/插入/可视模式与 :w / / 搜索等）"
+            onClick={toggleVimMode}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 font-mono text-xs font-medium transition ${
+              vimMode
+                ? "border-accent/50 bg-accent-soft text-accent"
+                : "border-slate-700 bg-panel text-slate-200 hover:bg-elevated hover:text-accent"
+            }`}
+          >
+            Vim
+          </button>
 
           {runningSql && (
             <button
@@ -285,6 +353,47 @@ export function SqlEditorPanel({
         </span>
       </div>
 
+      {paramsOpen && sqlParams.length > 0 && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-800 bg-panel px-3 py-1.5 text-xs">
+          {sqlParams.map((name) => (
+            <div key={name} className="flex items-center gap-1 text-slate-300">
+              <span className="font-mono text-accent">:{name}</span>
+              <input
+                aria-label={`参数 ${name}`}
+                disabled={Boolean(paramNulls[name])}
+                value={paramValues[name] ?? ""}
+                onChange={(e) => setParamValues((prev) => ({ ...prev, [name]: e.target.value }))}
+                className="w-28 rounded border border-slate-700 bg-elevated px-1.5 py-0.5 font-mono text-slate-100 outline-none focus:border-accent disabled:opacity-40"
+              />
+              <label className="flex items-center gap-0.5 text-2xs text-slate-400">
+                <input
+                  type="checkbox"
+                  aria-label={`参数 ${name} 为 NULL`}
+                  checked={Boolean(paramNulls[name])}
+                  onChange={(e) => setParamNulls((prev) => ({ ...prev, [name]: e.target.checked }))}
+                />
+                NULL
+              </label>
+            </div>
+          ))}
+          <button
+            type="button"
+            disabled={runningSql}
+            onClick={runWithParams}
+            className="rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-50"
+          >
+            替换并执行
+          </button>
+          <button
+            type="button"
+            onClick={() => setParamsOpen(false)}
+            className="rounded-lg px-2 py-1 text-xs text-slate-400 hover:bg-elevated hover:text-slate-100"
+          >
+            取消
+          </button>
+        </div>
+      )}
+
       <div
         ref={editorBoxRef}
         style={{ height: editorHeight }}
@@ -299,6 +408,7 @@ export function SqlEditorPanel({
           dbPrefs={dbPrefs}
           errorMessage={errorMessage}
           errorRange={errorRange}
+          vimMode={vimMode}
           onChange={updateActiveSql}
           onRunSelectionOrCurrent={() => void handleRunSql(undefined, "current")}
           onRunAll={() => void handleRunSql(undefined, "all")}

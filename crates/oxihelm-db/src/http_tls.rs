@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use oxihelm_types::{ConnectionSummary, DbSslMode, OxiError, OxiResult};
 
+use crate::tls_pem;
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -18,11 +20,7 @@ pub(crate) fn build_reqwest_tls_client(
     is_https: bool,
     ssl_mode: DbSslMode,
 ) -> OxiResult<reqwest::Client> {
-    let custom_ca = conn_info
-        .ssl_ca_pem
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let custom_ca = tls_pem::ca_pem(conn_info);
     let mut builder = reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(REQUEST_TIMEOUT)
@@ -47,18 +45,7 @@ pub(crate) fn build_reqwest_tls_client(
                 builder = builder.add_root_certificate(cert);
             }
         }
-        if let (Some(cert_pem), Some(key_pem)) = (
-            conn_info
-                .ssl_cert_pem
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty()),
-            conn_info
-                .ssl_key_pem
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty()),
-        ) {
+        if let Some((cert_pem, key_pem)) = tls_pem::client_identity_pems(conn_info)? {
             let identity =
                 reqwest::Identity::from_pkcs8_pem(cert_pem.as_bytes(), key_pem.as_bytes())
                     .map_err(|e| {

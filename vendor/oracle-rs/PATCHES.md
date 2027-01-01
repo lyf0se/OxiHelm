@@ -14,3 +14,14 @@
 - **同步约束**：根 `Cargo.toml` 的 `[patch.crates-io] oracle-rs = { path = "vendor/oracle-rs" }`
   与 `exclude = [..., "vendor/oracle-rs"]` 必须保留；`scripts/verify.mjs` 的 TLS 依赖护栏会扫描 `Cargo.lock`，
   一旦重新出现 `aws-lc-rs` / `aws-lc-sys` / `cmake` 即失败。
+
+## 补丁 2：内存 PEM 自定义 CA / mTLS 与 rustls 弃用告警修复（2027-01-01，迭代 F 3.2-4 / 3.2-6）
+
+- **上游问题**：
+  - `TlsConfig` 只接受 CA / 客户端证书 / 私钥的文件路径，OxiHelm 连接级 PEM（`sslCaPem` / `sslCertPem` / `sslKeyPem`）无法直接接入；
+  - `build_client_config` 调用已弃用的 `rustls::ClientConfig::builder()`，产生 1 条编译 `deprecated` 告警。
+- **改动范围**：仅 `src/transport/tls.rs`：
+  - `TlsConfig` 新增 `ca_cert_pem` / `client_cert_pem` / `client_key_pem` 字段与 `with_ca_cert_pem` / `with_client_cert_pem` 构造器，在内存中解析 PEM（不落盘），优先级低于既有路径字段、高于系统证书库；
+  - `build_client_config` 改用 `ClientConfig::builder_with_provider(ring::default_provider())` 显式指定纯 Rust `ring` 后端；rustls 0.23.48+ 将 `ring::default_provider` 标为 deprecated（缺少后量子算法），在调用处局部 `#[allow(deprecated)]` 并注明原因；
+  - 新增 `load_certs_from_pem` / `load_private_key_from_pem` 辅助解析函数。
+- **验证**：`cargo check -p oracle-rs` 零告警；`cargo test -p oxihelm-db --lib oracle` 通过（含 `oracle_tls::tests::custom_ca_and_mtls_pem_are_parsed_in_memory`，覆盖合法/非法 CA、PKCS#8 私钥与半对身份）。

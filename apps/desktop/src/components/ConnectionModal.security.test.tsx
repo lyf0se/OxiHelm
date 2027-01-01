@@ -70,7 +70,7 @@ const CERT_PEM = "-----BEGIN CERTIFICATE-----\nCLIENT-CERT-DATA\n-----END CERTIF
 const KEY_PEM = "DUMMY-PKCS8-KEY-FOR-TEST";
 
 describe("P0-6 SSL PEM 驱动能力清单：不支持引擎不展示静默忽略字段", () => {
-  it("MongoDB 隐藏全部 PEM 输入框并明确注明不支持，保存载荷不提交 PEM", async () => {
+  it("MongoDB 现已接线自定义 CA 与 mTLS：展示全部 PEM 输入框并随保存载荷提交", async () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
     render(
       <ConnectionModal
@@ -97,19 +97,21 @@ describe("P0-6 SSL PEM 驱动能力清单：不支持引擎不展示静默忽略
       />,
     );
 
-    expect(screen.queryByLabelText("CA 证书")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("客户端证书")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("客户端私钥")).not.toBeInTheDocument();
-    expect(screen.getByRole("note")).toHaveTextContent("当前引擎暂不支持自定义 PEM 证书");
+    expect(screen.getByLabelText("CA 证书")).toHaveValue(CA_PEM);
+    expect(screen.getByLabelText("客户端证书")).toHaveValue(CERT_PEM);
+    const keyInput = screen.getByLabelText("客户端私钥") as HTMLInputElement;
+    expect(keyInput).toBeInTheDocument();
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
 
+    fireEvent.change(keyInput, { target: { value: KEY_PEM } });
     fireEvent.click(screen.getByRole("button", { name: "加密保存连接" }));
     await waitFor(() => {
       expect(onSave).toHaveBeenCalledWith(
         expect.objectContaining({
           id: "mongo-1",
-          sslCaPem: null,
-          sslCertPem: null,
-          sslKeyPem: "",
+          sslCaPem: CA_PEM,
+          sslCertPem: CERT_PEM,
+          sslKeyPem: KEY_PEM,
         }),
       );
     });

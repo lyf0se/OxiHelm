@@ -3,7 +3,7 @@ use crate::{
     error::{Error, IoErrorKind},
 };
 pub(crate) use async_native_tls::TlsStream;
-use async_native_tls::{Certificate, TlsConnector};
+use async_native_tls::{Certificate, Identity, TlsConnector};
 use futures_util::io::{AsyncRead, AsyncWrite};
 use std::fs;
 use tracing::{event, Level};
@@ -56,5 +56,35 @@ pub(crate) async fn create_tls_stream<S: AsyncRead + AsyncWrite + Unpin + Send>(
         }
     }
 
+    // OxiHelm local patch: in-memory CA PEM bundle + mTLS client identity (PEM / PKCS#8)
+    if let Some(pem) = &config.ca_cert_pem {
+        let blocks = split_cert_blocks(pem)?;
+        if blocks.is_empty() {
+            return Err(Error::Io {
+                kind: IoErrorKind::InvalidData,
+                message: "CA certificate PEM contains no certificate blocks!".into(),
+            });
+        }
+        for block in blocks {
+            builder = builder.add_root_certificate(Certificate::from_pem(block)?);
+        }
+    }
+    if let Some(identity) = &config.client_identity_pem {
+        builder = builder.identity(Identity::from_pkcs8(&identity.cert, &identity.key)?);
+    }
+
     Ok(builder.connect(config.get_host(), stream).await?)
+}
+
+/// Split a PEM certificate bundle into individual `-----BEGIN/END CERTIFICATE-----` blocks.
+fn split_cert_blocks(pem: &[u8]) -> crate::Result<Vec<&[u8]>> {
+    const END: &[u8] = b"-----END CERTIFICATE-----";
+    let mut out = Vec::new();
+    let mut rest = pem;
+    while let Some(pos) = rest.windows(END.len()).position(|w| w == END) {
+        let end = pos + END.len();
+        out.push(&rest[..end]);
+        rest = &rest[end..];
+    }
+    Ok(out)
 }

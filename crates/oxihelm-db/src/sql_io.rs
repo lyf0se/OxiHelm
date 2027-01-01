@@ -22,14 +22,9 @@ use oxihelm_types::{
 pub use crate::sql_dump::dump_sql_file;
 
 use crate::execute_sql;
-/// 导入执行统计。
-#[derive(Default)]
-struct ImportStats {
-    executed_count: usize,
-    failed_count: usize,
-    total_affected_rows: u64,
-    errors: Vec<String>,
-}
+use crate::sql_import_tx::{
+    savepoint_sql, supports_transactional_import, ImportStats, SavepointAction,
+};
 pub use crate::sql_stream_splitter::SqlStreamSplitter;
 
 /// 在事务会话或普通连接上执行单条导入语句，返回 `(是否成功, 影响行数, 错误信息)`。
@@ -45,10 +40,11 @@ async fn run_one_statement(
 ) -> (bool, u64, Option<String>) {
     if let Some(tx) = tx_id {
         let savepoint = format!("oxh_imp_{seq}");
+        let kind = conn_info.kind;
+        let sp_create =
+            savepoint_sql(kind, &savepoint, SavepointAction::Create).unwrap_or_default();
         if continue_on_error {
-            if let Err(e) =
-                crate::multi_query::exec_in_session(tx, &format!("SAVEPOINT {savepoint}")).await
-            {
+            if let Err(e) = crate::multi_query::exec_in_session(tx, &sp_create).await {
                 return (false, 0, Some(format!("创建保存点失败: {e}")));
             }
         }
@@ -60,26 +56,20 @@ async fn run_one_statement(
                     .map(|s| s.affected_rows)
                     .sum();
                 if continue_on_error {
-                    let _ = crate::multi_query::exec_in_session(
-                        tx,
-                        &format!("RELEASE SAVEPOINT {savepoint}"),
-                    )
-                    .await;
+                    if let Some(sql) = savepoint_sql(kind, &savepoint, SavepointAction::Release) {
+                        let _ = crate::multi_query::exec_in_session(tx, &sql).await;
+                    }
                 }
                 (true, affected, None)
             }
             Err(e) => {
                 if continue_on_error {
-                    let _ = crate::multi_query::exec_in_session(
-                        tx,
-                        &format!("ROLLBACK TO SAVEPOINT {savepoint}"),
-                    )
-                    .await;
-                    let _ = crate::multi_query::exec_in_session(
-                        tx,
-                        &format!("RELEASE SAVEPOINT {savepoint}"),
-                    )
-                    .await;
+                    if let Some(sql) = savepoint_sql(kind, &savepoint, SavepointAction::Rollback) {
+                        let _ = crate::multi_query::exec_in_session(tx, &sql).await;
+                    }
+                    if let Some(sql) = savepoint_sql(kind, &savepoint, SavepointAction::Release) {
+                        let _ = crate::multi_query::exec_in_session(tx, &sql).await;
+                    }
                 }
                 (false, 0, Some(format!("{e}")))
             }
@@ -146,13 +136,7 @@ where
         conn_info.kind,
         ConnectionKind::Mysql | ConnectionKind::Mariadb
     );
-    let supports_tx = matches!(
-        conn_info.kind,
-        ConnectionKind::Mysql
-            | ConnectionKind::Mariadb
-            | ConnectionKind::Postgres
-            | ConnectionKind::Sqlite
-    );
+    let supports_tx = supports_transactional_import(conn_info.kind);
     let mut splitter = SqlStreamSplitter::new(is_mysql);
     let tx_id = if supports_tx {
         Some(crate::multi_query::begin_session(conn_info, secret, db_opt).await?)

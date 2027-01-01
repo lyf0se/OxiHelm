@@ -1047,6 +1047,7 @@ fn schedule_compute_next_run_hourly_daily_weekly_with_offsets() {
         minute,
         weekday,
         offset_minutes,
+        iana_tz: None,
     };
     // 固定间隔
     assert_eq!(
@@ -1176,7 +1177,7 @@ fn schedule_parse_validation_and_legacy_defaults() {
             ..base.clone()
         },
         SaveDbBackupJobInput {
-            timezone: Some("Asia/Shanghai".into()),
+            timezone: Some("Not/AZone".into()),
             ..base.clone()
         },
         SaveDbBackupJobInput {
@@ -1293,7 +1294,7 @@ async fn save_backup_job_persists_schedule_fields_and_rejects_invalid() {
             ..base.clone()
         },
         SaveDbBackupJobInput {
-            timezone: Some("Asia/Shanghai".into()),
+            timezone: Some("Not/AZone".into()),
             ..base.clone()
         },
         SaveDbBackupJobInput {
@@ -1338,4 +1339,102 @@ async fn save_backup_job_persists_schedule_fields_and_rejects_invalid() {
     assert!(legacy_job.time_of_day.is_none());
     assert!(legacy_job.timezone.is_none());
     drop(core);
+}
+
+#[test]
+fn schedule_iana_timezone_handles_dst_transitions_and_rejects_unknown() {
+    use crate::backup_schedule::{
+        compute_next_run_at, parse_schedule, parse_timezone, ScheduleSpec,
+    };
+    use oxihelm_types::DbBackupScheduleKind::{Daily, Hourly, Weekly};
+    let at = |s: &str| {
+        chrono::DateTime::parse_from_rfc3339(s)
+            .unwrap()
+            .with_timezone(&Utc)
+    };
+    let mk = |kind, hour, minute, weekday, tz: &str| {
+        let (offset_minutes, iana_tz) = parse_timezone(Some(tz)).unwrap();
+        ScheduleSpec {
+            kind,
+            interval_hours: 24,
+            hour,
+            minute,
+            weekday,
+            offset_minutes,
+            iana_tz,
+        }
+    };
+    // 无夏令时 IANA 时区（Asia/Shanghai = UTC+8）：每日 02:30 → UTC 前一日 18:30
+    let sh = mk(Daily, 2, 30, None, "Asia/Shanghai");
+    assert_eq!(
+        compute_next_run_at(&sh, at("2027-01-01T12:00:00Z")),
+        at("2027-01-01T18:30:00Z")
+    );
+    // Europe/Berlin 2027-03-28 02:00 夏令时前跳：02:30 缺失 → 顺延至 03:30 CEST = 01:30 UTC
+    let berlin = mk(Daily, 2, 30, None, "Europe/Berlin");
+    assert_eq!(
+        compute_next_run_at(&berlin, at("2027-03-27T12:00:00Z")),
+        at("2027-03-28T01:30:00Z")
+    );
+    // Europe/Berlin 2027-10-31 03:00 夏令时回拨：02:30 重复 → 取较早一次 CEST = 00:30 UTC
+    assert_eq!(
+        compute_next_run_at(&berlin, at("2027-10-30T12:00:00Z")),
+        at("2027-10-31T00:30:00Z")
+    );
+    // 恰逢较早一次时严格晚于 after_utc：顺延到次日 02:30 CET = 01:30 UTC
+    assert_eq!(
+        compute_next_run_at(&berlin, at("2027-10-31T00:30:00Z")),
+        at("2027-11-01T01:30:00Z")
+    );
+    // America/New_York 周一 09:00：夏令时期间 EDT = UTC-4 → 13:00 UTC
+    let ny = mk(Weekly, 9, 0, Some(1), "America/New_York");
+    assert_eq!(
+        compute_next_run_at(&ny, at("2027-07-04T00:00:00Z")),
+        at("2027-07-05T13:00:00Z")
+    );
+    // 每小时第 15 分在 IANA 时区：跨回拨小时不重复、不早于 after_utc
+    let hourly = mk(Hourly, 0, 15, None, "Europe/Berlin");
+    let next = compute_next_run_at(&hourly, at("2027-10-31T00:05:00Z"));
+    assert!(next > at("2027-10-31T00:05:00Z"));
+    assert_eq!(next, at("2027-10-31T00:15:00Z"));
+
+    // 非法时区名（注入/未知）必须拒绝
+    for bad in [
+        "Mars/Olympus",
+        "Asia/Shanghai; DROP TABLE x",
+        "UTC+15:00",
+        "../etc/passwd",
+    ] {
+        assert!(parse_timezone(Some(bad)).is_err(), "应拒绝时区: {bad}");
+    }
+    let input: oxihelm_types::SaveDbBackupJobInput = serde_json::from_value(serde_json::json!({
+        "name": "iana-job",
+        "connectionId": "conn-1",
+        "database": "app",
+        "intervalHours": 24,
+        "outputDir": "D:/backups",
+        "retentionCount": 3,
+        "enabled": true,
+        "scheduleKind": "daily",
+        "timeOfDay": "02:30",
+        "timezone": "Europe/Berlin"
+    }))
+    .unwrap();
+    let spec = parse_schedule(&input).unwrap();
+    assert!(spec.iana_tz.is_some());
+    let bad_input: oxihelm_types::SaveDbBackupJobInput =
+        serde_json::from_value(serde_json::json!({
+            "name": "bad-job",
+            "connectionId": "conn-1",
+            "database": "app",
+            "intervalHours": 24,
+            "outputDir": "D:/backups",
+            "retentionCount": 3,
+            "enabled": true,
+            "scheduleKind": "daily",
+            "timeOfDay": "02:30",
+            "timezone": "Not/AZone"
+        }))
+        .unwrap();
+    assert!(parse_schedule(&bad_input).is_err());
 }

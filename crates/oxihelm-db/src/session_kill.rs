@@ -26,6 +26,18 @@ pub fn build_kill_session_sql(
         return Ok(format!("KILL QUERY WHERE query_id = '{session_id}'"));
     }
 
+    if kind == ConnectionKind::Oracle {
+        if query_only {
+            return Err(OxiError::Validation(
+                "Oracle 不支持仅中断查询（KILL SESSION 会终止整个会话），请使用「断开会话」".into(),
+            ));
+        }
+        let (sid, serial) = crate::oracle_objects::parse_kill_target(session_id)?;
+        return Ok(format!(
+            "ALTER SYSTEM KILL SESSION '{sid},{serial}' IMMEDIATE"
+        ));
+    }
+
     let cleaned = session_id.trim();
     if cleaned.is_empty() || !cleaned.chars().all(|c| c.is_ascii_digit()) {
         return Err(OxiError::Validation(format!(
@@ -120,6 +132,15 @@ mod tests {
         assert!(build_kill_session_sql(ConnectionKind::Mysql, "42; DROP TABLE a", false).is_err());
         assert!(build_kill_session_sql(ConnectionKind::Postgres, "-1", false).is_err());
         assert!(build_kill_session_sql(ConnectionKind::Sqlite, "1", false).is_err());
+        // Oracle 使用 SID,SERIAL# 目标格式，且 KILL SESSION 只能断开整个会话
+        assert_eq!(
+            build_kill_session_sql(ConnectionKind::Oracle, "123,456", false).unwrap(),
+            "ALTER SYSTEM KILL SESSION '123,456' IMMEDIATE"
+        );
+        assert!(build_kill_session_sql(ConnectionKind::Oracle, "123,456", true).is_err());
+        for bad in ["123", "123,456; DROP", "0,1", "12a,45"] {
+            assert!(build_kill_session_sql(ConnectionKind::Oracle, bad, false).is_err());
+        }
     }
 
     #[test]

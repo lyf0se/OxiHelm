@@ -662,13 +662,15 @@ fn cli_conn_add_readonly_ssl_tunnel_flags_and_capability_validation() {
                 "--name",
                 "bad2",
                 "--kind",
-                "sqlserver",
+                "mysql",
                 "--host",
                 "1.2.3.4",
-                "--ssl-ca",
-                "ca.pem",
+                "--ssl-cert",
+                "-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----",
+                "--ssl-key",
+                "-----BEGIN PRIVATE KEY-----\nK\n-----END PRIVATE KEY-----",
             ],
-            "不读取自定义 CA",
+            "不支持 mTLS 客户端证书/私钥",
         ),
         (
             vec![
@@ -977,16 +979,16 @@ fn cli_explain_lineage_docs_subcommands_on_sqlite() {
         "{stdout}"
     );
 
-    // 不支持 EXPLAIN 的引擎明确报错（不需要真实连接）
+    // 不支持 EXPLAIN 的引擎明确报错（不需要真实连接；SQL Server / Oracle 现已支持）
     let out = oxh_cmd(&dir)
         .env("OXIHELM_VAULT_PASSWORD", pw)
         .args([
             "conn",
             "add",
             "--name",
-            "mssql占位",
+            "mongo占位",
             "--kind",
-            "sqlserver",
+            "mongodb",
             "--host",
             "127.0.0.1",
             "--json",
@@ -1000,7 +1002,7 @@ fn cli_explain_lineage_docs_subcommands_on_sqlite() {
     );
     let out = oxh_cmd(&dir)
         .env("OXIHELM_VAULT_PASSWORD", pw)
-        .args(["explain", "mssql占位", "SELECT 1"])
+        .args(["explain", "mongo占位", "SELECT 1"])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));

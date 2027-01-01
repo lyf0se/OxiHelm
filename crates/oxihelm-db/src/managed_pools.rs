@@ -458,6 +458,7 @@ pub fn invalidate_connection(conn_id: &str) {
     clickhouse_cache().retain_conn(conn_id);
     mssql_pool().invalidate_conn(conn_id);
     mongo_cache().retain_conn(conn_id);
+    crate::mongo_tls::cleanup_mongo_tls(conn_id);
     oracle_pool().invalidate_conn(conn_id);
 }
 
@@ -467,6 +468,7 @@ pub fn clear_all_pools() {
     clickhouse_cache().clear();
     mssql_pool().clear();
     mongo_cache().clear();
+    crate::mongo_tls::cleanup_all_mongo_tls();
     oracle_pool().clear();
 }
 

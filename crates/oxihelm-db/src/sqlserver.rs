@@ -12,11 +12,10 @@ use std::time::{Duration, Instant};
 use oxihelm_types::{
     ConnectionKind, ConnectionSummary, DbActiveSession, DbBatchTxResult, DbColumnMeta,
     DbDatabaseNode, DbForeignKeyMeta, DbIndexMeta, DbQueryResult, DbSchemaTree,
-    DbSessionListResult, DbSslMode, DbTableNode, DbTableStructure, DbTestResult, OxiError,
-    OxiResult,
+    DbSessionListResult, DbTableNode, DbTableStructure, DbTestResult, OxiError, OxiResult,
 };
 use serde_json::Value as JsonValue;
-use tiberius::{AuthMethod, Client, ColumnData, Config, EncryptionLevel, Row};
+use tiberius::{AuthMethod, Client, ColumnData, Config, Row};
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
@@ -73,23 +72,7 @@ pub fn build_tds_config(
         config.database(db);
     }
 
-    let ssl_mode = conn_info.ssl_mode.unwrap_or(DbSslMode::Preferred);
-    match ssl_mode {
-        DbSslMode::Disabled => {
-            config.encryption(EncryptionLevel::NotSupported);
-        }
-        DbSslMode::Preferred => {
-            config.encryption(EncryptionLevel::On);
-            config.trust_cert();
-        }
-        DbSslMode::Required => {
-            config.encryption(EncryptionLevel::Required);
-            config.trust_cert();
-        }
-        DbSslMode::VerifyCa => {
-            config.encryption(EncryptionLevel::Required);
-        }
-    }
+    crate::sqlserver_tls::apply_tds_tls(conn_info, &mut config)?;
 
     Ok(config)
 }
@@ -872,7 +855,7 @@ pub async fn list_active_sessions(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxihelm_types::{ConnectionKind, EnvironmentTag};
+    use oxihelm_types::{ConnectionKind, DbSslMode, EnvironmentTag};
 
     #[test]
     fn test_split_schema_table_and_ddl_synthesis() {

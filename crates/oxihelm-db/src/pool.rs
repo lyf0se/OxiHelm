@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 use mysql_async::{Conn, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts};
 use oxihelm_types::{ConnectionSummary, DbSslMode, OxiError, OxiResult};
 use redis::aio::MultiplexedConnection;
-use redis::{Client, ConnectionAddr, ConnectionInfo, IntoConnectionInfo, RedisConnectionInfo};
 use sha2::{Digest, Sha256};
 /// 最大缓存连接池/复用连接数量，防止多实例长期驻留占用过多描述符。
 const MAX_POOLS: usize = 32;
@@ -371,119 +370,6 @@ pub(crate) fn should_fallback_to_plaintext(plan: SslPlan, error_text: &str) -> b
     !deny_markers.iter().any(|marker| lower.contains(marker))
 }
 
-fn build_redis_client(
-    conn_info: &ConnectionSummary,
-    rci: &RedisConnectionInfo,
-    port: u16,
-    tls: bool,
-    insecure: bool,
-    custom_ca: Option<Vec<u8>>,
-) -> OxiResult<Client> {
-    let info: ConnectionInfo = if tls {
-        ConnectionAddr::TcpTls {
-            host: conn_info.host.clone(),
-            port,
-            insecure,
-            tls_params: None,
-        }
-        .into_connection_info()
-        .map_err(|e| OxiError::Execution(format!("构造 Redis TLS 连接地址失败: {e}")))?
-        .set_redis_settings(rci.clone())
-    } else {
-        (conn_info.host.clone(), port)
-            .into_connection_info()
-            .map_err(|e| OxiError::Execution(format!("构造 Redis 连接地址失败: {e}")))?
-            .set_redis_settings(rci.clone())
-    };
-
-    let build_res = if tls {
-        if let Some(root_cert) = custom_ca {
-            Client::build_with_tls(
-                info,
-                redis::TlsCertificates {
-                    client_tls: None,
-                    root_cert: Some(root_cert),
-                },
-            )
-        } else {
-            Client::open(info)
-        }
-    } else {
-        Client::open(info)
-    };
-    build_res.map_err(|e| OxiError::Execution(format!("构造 Redis 客户端失败: {e}")))
-}
-
-async fn try_connect_redis(
-    conn_info: &ConnectionSummary,
-    rci: &RedisConnectionInfo,
-    port: u16,
-    tls: bool,
-    insecure: bool,
-    custom_ca: Option<Vec<u8>>,
-) -> OxiResult<MultiplexedConnection> {
-    let client = build_redis_client(conn_info, rci, port, tls, insecure, custom_ca)?;
-    tokio::time::timeout(CONNECT_TIMEOUT, client.get_multiplexed_async_connection())
-        .await
-        .map_err(|_| {
-            OxiError::Execution(format!(
-                "连接 Redis {}:{} 超时（{}秒）",
-                conn_info.host,
-                port,
-                CONNECT_TIMEOUT.as_secs()
-            ))
-        })?
-        .map_err(|e| OxiError::Execution(format!("连接 Redis 失败: {e}")))
-}
-
-async fn connect_redis_fresh(
-    conn_info: &ConnectionSummary,
-    password: Option<&str>,
-    db_index: i64,
-) -> OxiResult<MultiplexedConnection> {
-    let port = if conn_info.port == 0 {
-        6379
-    } else {
-        conn_info.port
-    };
-    let mut rci = RedisConnectionInfo::default().set_db(db_index);
-    if let Some(user) = conn_info.username.as_deref().filter(|s| !s.is_empty()) {
-        rci = rci.set_username(user);
-    }
-    if let Some(pass) = password.filter(|s| !s.is_empty()) {
-        rci = rci.set_password(pass);
-    }
-
-    let custom_ca = conn_info
-        .ssl_ca_pem
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.as_bytes().to_vec());
-    let plan = effective_ssl_plan(conn_info.ssl_mode, custom_ca.is_some());
-    let (tls, insecure, ca_for_tls) = match plan {
-        SslPlan::Plaintext => (false, false, None),
-        SslPlan::Opportunistic { use_custom_ca } => (
-            true,
-            !use_custom_ca,
-            if use_custom_ca { custom_ca } else { None },
-        ),
-        SslPlan::Required {
-            verify_chain,
-            use_custom_ca,
-        } => (
-            true,
-            !verify_chain,
-            if use_custom_ca { custom_ca } else { None },
-        ),
-    };
-    let first = try_connect_redis(conn_info, &rci, port, tls, insecure, ca_for_tls).await;
-    if first.is_ok() || !matches!(plan, SslPlan::Opportunistic { .. }) {
-        return first;
-    }
-    // Preferred/None：TLS 握手或协商失败时自动降级明文
-    try_connect_redis(conn_info, &rci, port, false, false, None).await
-}
 /// 获取（或按指纹复用）Redis 多路复用异步连接，复用前执行 `PING` 探活并在断线时透明重连。
 pub(crate) async fn acquire_redis_conn(
     conn_info: &ConnectionSummary,
@@ -532,7 +418,7 @@ pub(crate) async fn acquire_redis_conn(
         }
     }
 
-    let fresh = connect_redis_fresh(conn_info, password, db_index).await?;
+    let fresh = crate::pool_redis::connect_redis_fresh(conn_info, password, db_index).await?;
     if let Ok(mut guard) = redis_map().lock() {
         if guard.len() >= MAX_POOLS {
             if let Some(oldest) = guard

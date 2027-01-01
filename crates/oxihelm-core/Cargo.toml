@@ -19,6 +19,7 @@ oxihelm-toolbox.workspace = true
 oxihelm-runtime.workspace = true
 dirs.workspace = true
 chrono.workspace = true
+jiff.workspace = true
 tokio.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

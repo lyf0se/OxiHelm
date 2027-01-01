@@ -30,6 +30,8 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
 chrono = { version = "0.4", features = ["serde"] }
+# IANA 时区数据库（纯 Rust，零本地编译依赖；复用已有传递依赖 jiff 的捆绑 tzdb）：定时备份调度支持夏令时规则
+jiff = "1"
 uuid = { version = "1.11", features = ["v4", "serde"] }
 base64 = "0.22"
 dirs = "6.0"

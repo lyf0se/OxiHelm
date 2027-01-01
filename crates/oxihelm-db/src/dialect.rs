@@ -179,12 +179,16 @@ mod tests {
 
         let mssql = dialect_profile(ConnectionKind::Sqlserver);
         assert_eq!(mssql.quote_style, QuoteStyle::Bracket);
-        assert!(!mssql.supports_explain && !mssql.supports_ssl_ca_pem);
+        assert!(
+            mssql.supports_explain && mssql.supports_multi_result && mssql.supports_table_restore
+        );
+        assert!(mssql.supports_ssl_ca_pem && mssql.supports_ssl_client_cert_pem);
 
         let oracle = dialect_profile(ConnectionKind::Oracle);
         assert_eq!(oracle.quote_style, QuoteStyle::DoubleQuote);
         assert!(oracle.supports_backup);
-        assert!(!oracle.supports_explain && !oracle.supports_table_designer_alter);
+        assert!(oracle.supports_explain && oracle.supports_multi_result);
+        assert!(!oracle.supports_table_designer_alter);
 
         let redis = dialect_profile(ConnectionKind::Redis);
         assert!(!redis.supports_explain && !redis.supports_backup && !redis.supports_multi_result);

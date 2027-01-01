@@ -11,13 +11,12 @@ use std::time::{Duration, Instant};
 
 use futures_util::TryStreamExt;
 use mongodb::bson::{doc, oid::ObjectId, Bson, Document};
-use mongodb::options::{ClientOptions, Tls, TlsOptions};
+use mongodb::options::ClientOptions;
 use mongodb::Client;
 use oxihelm_types::{
-    ConnectionSummary, DbColumnMeta, DbDatabaseNode, DbIndexMeta, DbSchemaTree, DbSslMode,
-    DbTableNode, DbTableStructure, DbTestResult, MongoDeleteDocInput, MongoInsertDocInput,
-    MongoMutationResult, MongoQueryInput, MongoQueryResult, MongoUpdateDocInput, OxiError,
-    OxiResult,
+    ConnectionSummary, DbColumnMeta, DbDatabaseNode, DbIndexMeta, DbSchemaTree, DbTableNode,
+    DbTableStructure, DbTestResult, MongoDeleteDocInput, MongoInsertDocInput, MongoMutationResult,
+    MongoQueryInput, MongoQueryResult, MongoUpdateDocInput, OxiError, OxiResult,
 };
 use serde_json::Value as JsonValue;
 
@@ -93,24 +92,7 @@ pub(crate) async fn open_fresh(c: &ConnectionSummary, p: Option<&str>) -> OxiRes
         opts.direct_connection = Some(true);
     }
 
-    match c.ssl_mode.unwrap_or(DbSslMode::Disabled) {
-        DbSslMode::Disabled => {
-            if !uri.starts_with("mongodb+srv://") {
-                opts.tls = Some(Tls::Disabled);
-            }
-        }
-        DbSslMode::Preferred => {}
-        DbSslMode::Required => {
-            opts.tls = Some(Tls::Enabled(
-                TlsOptions::builder()
-                    .allow_invalid_certificates(Some(true))
-                    .build(),
-            ));
-        }
-        DbSslMode::VerifyCa => {
-            opts.tls = Some(Tls::Enabled(TlsOptions::default()));
-        }
-    }
+    crate::mongo_tls::apply_mongo_tls(c, &mut opts, &uri)?;
 
     Client::with_options(opts)
         .map_err(|e| OxiError::Execution(format!("初始化 MongoDB 客户端失败: {e}")))

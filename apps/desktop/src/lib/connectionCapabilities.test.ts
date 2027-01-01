@@ -29,21 +29,19 @@ describe("P0-6 SSL PEM 驱动能力清单单一真相", () => {
     for (const kind of ALL_KINDS) {
       expect(SSL_PEM_CAPABILITIES[kind]).toBeDefined();
     }
-    // 仅 CA（无 mTLS）
-    for (const kind of ["mysql", "mariadb", "redis"] as const) {
+    // 仅 CA（无 mTLS）：MySQL / MariaDB 的 native-tls 客户端身份仅接受 PKCS#12
+    for (const kind of ["mysql", "mariadb"] as const) {
       expect(getSslPemCapabilities(kind)).toEqual({ caPem: true, clientCertPem: false });
       expect(sslPemCapabilityNotice(kind)).toContain("仅支持自定义 CA");
     }
-    // CA + 客户端证书（PKCS#8 mTLS）
-    for (const kind of ["postgres", "clickhouse"] as const) {
+    // CA + 客户端证书（PKCS#8 mTLS）：PG / ClickHouse / Redis / SQL Server / MongoDB / Oracle
+    for (const kind of ["postgres", "clickhouse", "redis", "sqlserver", "mongodb", "oracle"] as const) {
       expect(getSslPemCapabilities(kind)).toEqual({ caPem: true, clientCertPem: true });
       expect(sslPemCapabilityNotice(kind)).toBeNull();
     }
-    // 暂不支持自定义 PEM
-    for (const kind of ["sqlserver", "mongodb", "oracle", "sqlite"] as const) {
-      expect(getSslPemCapabilities(kind)).toEqual({ caPem: false, clientCertPem: false });
-      expect(sslPemCapabilityNotice(kind)).toContain("暂不支持自定义 PEM 证书");
-    }
+    // 暂不支持自定义 PEM（嵌入式 SQLite）
+    expect(getSslPemCapabilities("sqlite")).toEqual({ caPem: false, clientCertPem: false });
+    expect(sslPemCapabilityNotice("sqlite")).toContain("暂不支持自定义 PEM 证书");
   });
 });
 
@@ -71,27 +69,27 @@ describe("驱动能力清单单一真相（P2-2 Manifest）", () => {
     for (const kind of ["redis", "mongodb", "ssh", "rdp", "serial", "http_env"] as const) {
       expect(caps.supportsSqlExecution(kind)).toBe(false);
     }
-    // EXPLAIN：不含 SQL Server / Oracle
-    for (const kind of ["mysql", "mariadb", "postgres", "sqlite", "clickhouse"] as const) {
+    // EXPLAIN：7 种 SQL 引擎（含 SQL Server SHOWPLAN_ALL / Oracle PLAN_TABLE）
+    for (const kind of ["mysql", "mariadb", "postgres", "sqlite", "clickhouse", "sqlserver", "oracle"] as const) {
       expect(caps.supportsExplain(kind)).toBe(true);
     }
-    for (const kind of ["sqlserver", "oracle", "redis", "mongodb"] as const) {
+    for (const kind of ["redis", "mongodb"] as const) {
       expect(caps.supportsExplain(kind)).toBe(false);
     }
-    // 会话监控 / 终止：MySQL 系列 + PG + ClickHouse + SQL Server
-    for (const kind of ["mysql", "mariadb", "postgres", "clickhouse", "sqlserver"] as const) {
+    // 会话监控 / 终止：MySQL 系列 + PG + ClickHouse + SQL Server + Oracle
+    for (const kind of ["mysql", "mariadb", "postgres", "clickhouse", "sqlserver", "oracle"] as const) {
       expect(caps.supportsSessions(kind)).toBe(true);
       expect(caps.getDriverCapability(kind).killSession).toBe(true);
     }
-    for (const kind of ["sqlite", "oracle", "redis", "mongodb"] as const) {
+    for (const kind of ["sqlite", "redis", "mongodb"] as const) {
       expect(caps.supportsSessions(kind)).toBe(false);
     }
-    // 多结果 / 事务：仅 MySQL 系列 / PG / SQLite
-    for (const kind of ["mysql", "mariadb", "postgres", "sqlite"] as const) {
+    // 多结果 / 事务：MySQL 系列 / PG / SQLite / SQL Server / Oracle
+    for (const kind of ["mysql", "mariadb", "postgres", "sqlite", "sqlserver", "oracle"] as const) {
       expect(caps.supportsTransactions(kind)).toBe(true);
       expect(caps.supportsMultiResult(kind)).toBe(true);
     }
-    for (const kind of ["clickhouse", "sqlserver", "oracle", "redis"] as const) {
+    for (const kind of ["clickhouse", "redis", "mongodb"] as const) {
       expect(caps.supportsTransactions(kind)).toBe(false);
       expect(caps.supportsMultiResult(kind)).toBe(false);
     }
@@ -100,8 +98,8 @@ describe("驱动能力清单单一真相（P2-2 Manifest）", () => {
       expect(caps.supportsTableDesignerAlter(kind)).toBe(true);
     }
     expect(caps.supportsTableDesignerAlter("oracle")).toBe(false);
-    // 按表恢复：MySQL 系列 / PG / SQLite
-    for (const kind of ["mysql", "mariadb", "postgres", "sqlite"] as const) {
+    // 按表恢复：MySQL 系列 / PG / SQLite / SQL Server
+    for (const kind of ["mysql", "mariadb", "postgres", "sqlite", "sqlserver"] as const) {
       expect(caps.supportsTableRestore(kind)).toBe(true);
     }
     expect(caps.supportsTableRestore("oracle")).toBe(false);

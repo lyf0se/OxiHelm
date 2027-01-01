@@ -45,6 +45,7 @@ const redisConn = makeConn({ id: "redis-1", name: "Redis 缓存", kind: "redis",
 const mongoConn = makeConn({ id: "mongo-1", name: "Mongo 文档库", kind: "mongodb", port: 27017 });
 const readOnlyConn = makeConn({ id: "ro-1", name: "只读分析库", kind: "postgres", port: 5432, readOnly: true });
 const sqlserverConn = makeConn({ id: "mssql-1", name: "SQL Server 业务库", kind: "sqlserver", port: 1433 });
+const oracleConn = makeConn({ id: "oracle-1", name: "Oracle 业务库", kind: "oracle", port: 1521 });
 
 function makeJob(overrides: Partial<DbBackupJob> = {}): DbBackupJob {
   return {
@@ -173,15 +174,16 @@ describe("P1-6 定时备份调度方式（hourly / daily / weekly + 时区）", 
     fireEvent.change(screen.getByLabelText("调度方式"), { target: { value: "weekly" } });
     fireEvent.change(screen.getByLabelText("执行时间"), { target: { value: "03:30" } });
     fireEvent.change(screen.getByLabelText("执行星期"), { target: { value: "5" } });
-    fireEvent.change(screen.getByLabelText("时区"), { target: { value: "Asia/Shanghai" } });
+    fireEvent.change(screen.getByLabelText("时区"), { target: { value: "BadZone" } });
     fireEvent.click(screen.getByRole("button", { name: "添加定时任务" }));
     await waitFor(() => {
-      expect(screen.getByRole("alert")).toHaveTextContent("暂不支持 IANA 时区名");
+      expect(screen.getByRole("alert")).toHaveTextContent("不受支持");
     });
     expect(oxiBridge.dbSaveBackupJob).not.toHaveBeenCalled();
 
-    fireEvent.change(screen.getByLabelText("时区"), { target: { value: "UTC+08:00" } });
-    await waitFor(() => expect(screen.getByLabelText("时区")).toHaveValue("UTC+08:00"));
+    // IANA 时区名（含夏令时规则）现已被接受并随载荷保存
+    fireEvent.change(screen.getByLabelText("时区"), { target: { value: "Asia/Shanghai" } });
+    await waitFor(() => expect(screen.getByLabelText("时区")).toHaveValue("Asia/Shanghai"));
     fireEvent.click(screen.getByRole("button", { name: "添加定时任务" }));
     await waitFor(() => {
       expect(oxiBridge.dbSaveBackupJob).toHaveBeenCalledWith(
@@ -191,7 +193,7 @@ describe("P1-6 定时备份调度方式（hourly / daily / weekly + 时区）", 
           scheduleKind: "weekly",
           timeOfDay: "03:30",
           weekday: 5,
-          timezone: "UTC+08:00",
+          timezone: "Asia/Shanghai",
         }),
       );
     });
@@ -332,7 +334,7 @@ describe("P1-6 按表恢复 SQL 备份", () => {
     );
     render(
       <DbBackupModal
-        connections={[mysqlConn, sqlserverConn]}
+        connections={[mysqlConn, sqlserverConn, oracleConn]}
         onClose={vi.fn()}
         onNotify={vi.fn()}
         onRequestRisk={onRequestRisk}
@@ -359,14 +361,18 @@ describe("P1-6 按表恢复 SQL 备份", () => {
       expect.objectContaining({ command: "IMPORT SQL FILE /tmp/backup.sql" }),
     );
 
-    // 切换到不支持按表恢复的 SQL Server：表名输入禁用，且即使残留表名也只做整库恢复
+    // SQL Server 现已支持按表恢复：表名输入保持可用
     fireEvent.change(screen.getByLabelText("恢复目标连接"), { target: { value: "mssql-1" } });
+    expect(screen.getByLabelText("按表恢复表名")).not.toBeDisabled();
+
+    // 切换到不支持按表恢复的 Oracle：表名输入禁用，且即使残留表名也只做整库恢复
+    fireEvent.change(screen.getByLabelText("恢复目标连接"), { target: { value: "oracle-1" } });
     expect(screen.getByLabelText("按表恢复表名")).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "恢复备份" }));
     await waitFor(() => expect(oxiBridge.dbRestoreSqlBackup).toHaveBeenCalled());
     expect(oxiBridge.dbRestoreSqlBackupTables).toHaveBeenCalledTimes(1);
     expect(vi.mocked(oxiBridge.dbRestoreSqlBackup).mock.calls[0][0]).toMatchObject({
-      connectionId: "mssql-1",
+      connectionId: "oracle-1",
     });
   });
 });

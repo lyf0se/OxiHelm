@@ -193,6 +193,13 @@ pub async fn execute_multi_query(
             execute_pg_multi(&client, sql).await
         }
         ConnectionKind::Sqlite => execute_sqlite_multi(conn_info.host.trim(), sql).await,
+        ConnectionKind::Sqlserver => {
+            let mut client = crate::sqlserver::open_client(conn_info, password, database).await?;
+            crate::multi_query_mssql::execute_mssql_multi(&mut client, sql).await
+        }
+        ConnectionKind::Oracle => {
+            crate::oracle_driver::execute_multi(conn_info, password, sql).await
+        }
         other => Err(OxiError::NotImplemented(format!(
             "原生多结果集暂不支持 {other:?}，请逐条执行"
         ))),
@@ -207,6 +214,8 @@ enum TxBackend {
     Mysql(mysql_async::Conn),
     Pg(Arc<tokio_postgres::Client>),
     Sqlite(Arc<Mutex<rusqlite::Connection>>),
+    Mssql(crate::sqlserver::MssqlClient),
+    Oracle(oracle_rs::Connection),
 }
 
 struct ActiveTxSession {
@@ -275,6 +284,12 @@ async fn rollback_backend(backend: &tokio::sync::Mutex<TxBackend>) {
             })
             .await;
         }
+        TxBackend::Mssql(c) => {
+            let _ = c.execute("ROLLBACK", &[]).await;
+        }
+        TxBackend::Oracle(c) => {
+            let _ = c.execute("ROLLBACK", &[]).await;
+        }
     }
 }
 
@@ -323,6 +338,18 @@ pub async fn begin_session(
             .await
             .map_err(|e| OxiError::Execution(format!("SQLite 事务任务异常: {e}")))??;
             TxBackend::Sqlite(Arc::new(Mutex::new(conn)))
+        }
+        ConnectionKind::Sqlserver => {
+            let mut c = crate::sqlserver::open_client(conn_info, password, database).await?;
+            crate::multi_query_mssql::exec_control(&mut c, "BEGIN TRANSACTION").await?;
+            TxBackend::Mssql(c)
+        }
+        ConnectionKind::Oracle => {
+            let c = crate::oracle_driver::open_conn(conn_info, password).await?;
+            c.execute("SET TRANSACTION READ WRITE", &[])
+                .await
+                .map_err(|e| OxiError::Execution(format!("开启 Oracle 事务失败: {e}")))?;
+            TxBackend::Oracle(c)
         }
         other => {
             return Err(OxiError::NotImplemented(format!(
@@ -396,6 +423,8 @@ pub async fn exec_in_session(tx_id: &str, sql: &str) -> OxiResult<Vec<DbResultSe
     match &mut *guard {
         TxBackend::Mysql(c) => execute_mysql_multi(c, sql).await,
         TxBackend::Pg(client) => execute_pg_multi(client, sql).await,
+        TxBackend::Mssql(c) => crate::multi_query_mssql::execute_mssql_multi(c, sql).await,
+        TxBackend::Oracle(c) => crate::oracle_driver::exec_in_tx_conn(c, sql).await,
         TxBackend::Sqlite(c) => {
             let conn = c.clone();
             let sql_owned = sql.to_string();
@@ -513,6 +542,16 @@ pub async fn end_session(tx_id: &str, commit: bool) -> OxiResult<String> {
             })
             .await
             .map_err(|e| OxiError::Execution(format!("结束事务异常: {e}")))??
+        }
+        TxBackend::Mssql(c) => {
+            let sql = if commit { "COMMIT" } else { "ROLLBACK" };
+            crate::multi_query_mssql::exec_control(c, sql).await?;
+        }
+        TxBackend::Oracle(c) => {
+            let sql = if commit { "COMMIT" } else { "ROLLBACK" };
+            c.execute(sql, &[])
+                .await
+                .map_err(|e| OxiError::Execution(format!("{sql} 失败: {e}")))?;
         }
     }
     Ok(format!(
