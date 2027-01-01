@@ -1,4 +1,6 @@
 use super::*;
+use crate::engine_depth::redis_scan::ScanPageBuilder;
+use std::collections::HashSet;
 
 fn bulk(text: &str) -> RedisValue {
     RedisValue::BulkString(text.as_bytes().to_vec())
@@ -156,30 +158,106 @@ fn test_parse_stream_entries_preserves_duplicate_fields_and_binary_values() {
 }
 
 #[test]
-fn test_merge_scan_batch_dedupes_and_enforces_page_cap() {
-    // 单轮 SCAN 返回远超请求 count 的整批键：本页严格截断到 limit，不突破 200 硬上限
-    let batch: Vec<String> = (0..350).map(|i| format!("k{i}")).collect();
-    let mut collected: Vec<String> = Vec::new();
-    assert!(merge_scan_batch(&mut collected, batch.clone(), 10));
-    assert_eq!(collected.len(), 10);
-    assert_eq!(collected[0], "k0");
-    assert_eq!(collected[9], "k9");
+fn test_scan_page_preserves_overflow_keys_without_loss_across_pages() {
+    // 单轮 SCAN 返回 350 个键（远超 count=10）：本页只返回 10 个，其余 340 个按返回游标暂存，
+    // 后续以同一游标请求时逐页归还，最终所有 350 个键全部可取回，且每页严格不超过 10。
+    let base = format!(
+        "test-no-loss-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default()
+    );
+    let all: Vec<String> = (0..350).map(|i| format!("k{i:03}")).collect();
+    let mut builder = ScanPageBuilder::new(&base, 0, 10);
+    assert!(builder.needs_round());
+    assert_eq!(builder.query_cursor(), 0);
+    builder.ingest_round(7, all.clone());
+    let (first, mut cursor) = builder.finish();
+    assert_eq!(first.len(), 10);
+    assert_eq!(cursor, 7);
 
-    // limit 超过 MAX_SCAN_LIMIT 时按 200 收敛
-    let mut collected_big: Vec<String> = Vec::new();
-    assert!(merge_scan_batch(&mut collected_big, batch.clone(), 10_000));
-    assert_eq!(collected_big.len(), 200);
+    let mut gathered: Vec<String> = first;
+    let mut pages = 0usize;
+    loop {
+        let mut builder = ScanPageBuilder::new(&base, cursor, 10);
+        if builder.needs_round() {
+            // 暂存已排空：下一轮 SCAN 从游标 7 继续并返回结束游标 0
+            assert_eq!(builder.query_cursor(), 7);
+            builder.ingest_round(0, Vec::new());
+            let (page, next) = builder.finish();
+            assert!(page.is_empty());
+            assert_eq!(next, 0);
+            cursor = 0;
+            break;
+        }
+        // 暂存未排空时必须使用原游标归还，不得推进游标
+        let (page, next) = builder.finish();
+        assert!(page.len() <= 10, "page too large: {}", page.len());
+        assert_eq!(next, cursor);
+        gathered.extend(page);
+        pages += 1;
+        assert!(pages < 50, "unexpected page loop");
+    }
+    assert_eq!(cursor, 0);
+    assert_eq!(gathered.len(), 350, "暂存键不得丢失");
+    let unique: HashSet<String> = gathered.iter().cloned().collect();
+    assert_eq!(unique.len(), 350);
+    for key in &all {
+        assert!(unique.contains(key), "missing key {key}");
+    }
+    // 暂存队列已清空，可重复从 0 开始新一轮扫描
+    let fresh = ScanPageBuilder::new(&base, 0, 10);
+    assert!(fresh.needs_round());
+    let _ = fresh.finish();
+}
 
-    // 去重 + 跨轮累积：第一轮不足一页返回 false，第二轮凑满
-    let mut acc: Vec<String> = Vec::new();
-    assert!(!merge_scan_batch(&mut acc, vec!["a".into()], 3));
-    assert!(!merge_scan_batch(&mut acc, vec!["a".into(), "b".into()], 3));
-    assert_eq!(acc, vec!["a", "b"]);
-    assert!(merge_scan_batch(&mut acc, vec!["c".into(), "d".into()], 3));
-    assert_eq!(acc, vec!["a", "b", "c"]);
+#[test]
+fn test_scan_page_clamps_limit_and_handles_sparse_empty_rounds() {
+    let base = format!(
+        "test-clamp-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default()
+    );
+    let batch: Vec<String> = (0..350).map(|i| format!("b{i:03}")).collect();
+    // limit 超过 MAX_SCAN_LIMIT 时按 200 收敛，超出部分仍进入暂存
+    let mut builder = ScanPageBuilder::new(&base, 0, 10_000);
+    builder.ingest_round(9, batch.clone());
+    let (page, cursor) = builder.finish();
+    assert_eq!(page.len(), 200);
+    assert_eq!(cursor, 9);
+    let mut builder = ScanPageBuilder::new(&base, 9, 10_000);
+    // 归还剩余 150 个暂存键后不足 200 上限：继续从游标 9 扫描，服务端返回结束游标 0
+    assert!(builder.needs_round());
+    assert_eq!(builder.query_cursor(), 9);
+    builder.ingest_round(0, Vec::new());
+    let (rest, done) = builder.finish();
+    assert_eq!(rest.len(), 150);
+    assert_eq!(done, 0);
 
-    // 空批次保持未满页
-    let mut empty: Vec<String> = Vec::new();
-    assert!(!merge_scan_batch(&mut empty, Vec::new(), 200));
-    assert!(empty.is_empty());
+    // 稀疏 MATCH：首轮空批次 + 非零游标继续推进，第二轮命中
+    let sparse = format!("{base}-sparse");
+    let mut builder = ScanPageBuilder::new(&sparse, 0, 10);
+    builder.ingest_round(5, Vec::new());
+    assert!(builder.needs_round(), "空批次 + 非零游标应继续扫描下一轮");
+    assert_eq!(builder.query_cursor(), 5);
+    builder.ingest_round(0, vec!["hit".to_owned()]);
+    assert!(!builder.needs_round());
+    let (page, cursor) = builder.finish();
+    assert_eq!(page, vec!["hit".to_owned()]);
+    assert_eq!(cursor, 0);
+
+    // 连续空轮耗尽 MAX_SCAN_ROUNDS：返回空页 + 非零游标（前端可继续加载），不误报结束
+    let always_empty = format!("{base}-empty");
+    let mut builder = ScanPageBuilder::new(&always_empty, 0, 10);
+    let mut next = 1u64;
+    while builder.needs_round() {
+        builder.ingest_round(next, Vec::new());
+        next += 1;
+    }
+    let (page, cursor) = builder.finish();
+    assert!(page.is_empty());
+    assert!(cursor > 0);
 }

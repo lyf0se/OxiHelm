@@ -71,11 +71,13 @@ export function buildCmSchema(
           bulkColumns.get(qualified) ?? [],
         );
         dbTables[tbl.name] = cols;
-        // PostgreSQL 的表节点可能以 `schema.table` 命名（public 为裸表名）：同时写入 schema 命名空间，
-        // 使 `sales.orders.` / `public.orders.` 限定补全与 Ctrl+Click 解析口径一致。
-        if (kind === "postgres") {
+        // PostgreSQL / SQL Server 的表节点可能以 `schema.table` 命名（默认 schema 为裸表名）：
+        // 同时写入 schema 命名空间，使 `sales.orders.` / `public.orders.` / `dbo.orders.` 限定补全与
+        // Ctrl+Click 解析口径一致。
+        if (kind === "postgres" || kind === "sqlserver") {
           const dot = tbl.name.indexOf(".");
-          const schemaName = dot > 0 ? tbl.name.slice(0, dot) : "public";
+          const defaultSchema = kind === "sqlserver" ? "dbo" : "public";
+          const schemaName = dot > 0 ? tbl.name.slice(0, dot) : defaultSchema;
           const tableName = dot > 0 ? tbl.name.slice(dot + 1) : tbl.name;
           if (schemaName && tableName) {
             const existing = ns[schemaName];

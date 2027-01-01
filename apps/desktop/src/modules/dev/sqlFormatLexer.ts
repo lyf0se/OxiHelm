@@ -42,6 +42,8 @@ const TWO_CHAR_OPERATORS = new Set([
   "~*",
   "!~",
   "^@",
+  "@@",
+  "@?",
 ]);
 
 /** 常见 SQL 关键字（仅用于统一大小写，字符串/注释/引号标识符不会被改写）。 */
@@ -256,8 +258,13 @@ export function tokenizeSqlForFormat(sql: string): SqlFormatToken[] {
       // 退化为单字符 `@` 操作符（如 PG 绝对取值 / 范围运算）
     }
 
-    // 命名参数 `:name`（排除 `::` 类型转换与 `:=` 赋值）：整体保留，避免被拆成 `: name`
-    if (ch === ":" && sql[i + 1] !== ":" && sql[i + 1] !== "=" && WORD_START_RE.test(sql[i + 1] ?? "")) {
+    // 命名参数 `:name` / Oracle 位置绑定 `:1`（排除 `::` 类型转换与 `:=` 赋值）：整体保留
+    if (
+      ch === ":" &&
+      sql[i + 1] !== ":" &&
+      sql[i + 1] !== "=" &&
+      (WORD_START_RE.test(sql[i + 1] ?? "") || /[0-9]/.test(sql[i + 1] ?? ""))
+    ) {
       let j = i + 2;
       while (j < n && WORD_PART_RE.test(sql[j])) j += 1;
       push("param", i, j);
@@ -309,6 +316,10 @@ export function tokenizeSqlForFormat(sql: string): SqlFormatToken[] {
         // 十六进制字面量 0xFF 原样保留
         j = i + 2;
         while (j < n && /[0-9A-Fa-f_]/.test(sql[j])) j += 1;
+      } else if (ch === "0" && (sql[i + 1] === "b" || sql[i + 1] === "B")) {
+        // MySQL 位字面量 0b101 原样保留（不可拆成 `0 b101`）
+        j = i + 2;
+        while (j < n && /[01_]/.test(sql[j])) j += 1;
       } else {
         while (j < n && /[0-9_]/.test(sql[j])) j += 1;
         if (sql[j] === "." && (/[0-9]/.test(sql[j + 1] ?? "") || j > i)) {

@@ -158,6 +158,24 @@ pub(super) async fn mssql_structure(
             }
         })
         .collect();
+    let ddl = build_mssql_create_table_ddl(schema_name, table_name, &columns, &pk_cols);
+    Ok(DbTableStructure {
+        database: db_name,
+        table: table.to_string(),
+        columns,
+        indexes,
+        foreign_keys: Vec::new(),
+        ddl: Some(ddl),
+    })
+}
+
+/// 依据列元数据与主键合成 SQL Server `CREATE TABLE` DDL（含 IDENTITY / NULL / DEFAULT / 主键）。
+fn build_mssql_create_table_ddl(
+    schema_name: &str,
+    table_name: &str,
+    columns: &[DbColumnMeta],
+    pk_cols: &[String],
+) -> String {
     let mut defs: Vec<String> = columns
         .iter()
         .map(|c| {
@@ -174,6 +192,15 @@ pub(super) async fn mssql_structure(
             } else {
                 line.push_str(" NULL");
             }
+            // 保留列默认值约束表达式（INFORMATION_SCHEMA.COLUMNS.COLUMN_DEFAULT，如 ((0)) / ('x') / (getdate())）
+            if let Some(def) = c
+                .default_value
+                .as_deref()
+                .map(str::trim)
+                .filter(|d| !d.is_empty())
+            {
+                line.push_str(&format!(" DEFAULT {def}"));
+            }
             line
         })
         .collect();
@@ -187,18 +214,80 @@ pub(super) async fn mssql_structure(
                 .join(", ")
         ));
     }
-    let ddl = format!(
+    format!(
         "CREATE TABLE {}.{} (\n{}\n);",
         quote(ConnectionKind::Sqlserver, schema_name),
         quote(ConnectionKind::Sqlserver, table_name),
         defs.join(",\n")
-    );
-    Ok(DbTableStructure {
-        database: db_name,
-        table: table.to_string(),
-        columns,
-        indexes,
-        foreign_keys: Vec::new(),
-        ddl: Some(ddl),
-    })
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn col(
+        name: &str,
+        data_type: &str,
+        nullable: bool,
+        is_primary_key: bool,
+        default_value: Option<&str>,
+        extra: Option<&str>,
+    ) -> DbColumnMeta {
+        DbColumnMeta {
+            name: name.into(),
+            data_type: data_type.into(),
+            nullable,
+            is_primary_key,
+            default_value: default_value.map(str::to_string),
+            extra: extra.map(str::to_string),
+            comment: None,
+        }
+    }
+
+    #[test]
+    fn build_ddl_preserves_identity_not_null_and_column_defaults() {
+        let columns = vec![
+            col("id", "int", false, true, None, Some("IDENTITY")),
+            col(
+                "status",
+                "nvarchar(20)",
+                false,
+                false,
+                Some("('pending')"),
+                None,
+            ),
+            col(
+                "created_at",
+                "datetime",
+                true,
+                false,
+                Some("(getdate())"),
+                None,
+            ),
+            col("note", "nvarchar(100)", true, false, None, None),
+            col("empty_default", "int", true, false, Some("   "), None),
+        ];
+        let ddl = build_mssql_create_table_ddl("dbo", "orders", &columns, &["id".to_string()]);
+        assert!(ddl.contains("[id] int IDENTITY(1,1) NOT NULL"), "{ddl}");
+        assert!(
+            ddl.contains("[status] nvarchar(20) NOT NULL DEFAULT ('pending')"),
+            "{ddl}"
+        );
+        assert!(
+            ddl.contains("[created_at] datetime NULL DEFAULT (getdate())"),
+            "{ddl}"
+        );
+        assert!(ddl.contains("[note] nvarchar(100) NULL"), "{ddl}");
+        assert!(!ddl.contains("[note] nvarchar(100) NULL DEFAULT"), "{ddl}");
+        assert!(ddl.contains("[empty_default] int NULL,"), "{ddl}");
+        assert!(
+            !ddl.contains(
+                "DEFAULT 
+"
+            ) && !ddl.contains("DEFAULT ,"),
+            "{ddl}"
+        );
+        assert!(ddl.contains("PRIMARY KEY ([id])"), "{ddl}");
+    }
 }

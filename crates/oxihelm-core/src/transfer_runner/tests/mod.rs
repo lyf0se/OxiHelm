@@ -708,6 +708,39 @@ async fn transfer_rejects_same_storage_source_target_overlap_before_any_write() 
         2
     );
 
+    // 1b) SQLite 同一文件填写不同库名（sourceDatabase=main / targetDatabase=other）仍是同一存储作用域：
+    //     同表 replace 必须在写入前拒绝，避免任意库名绕过同表保护
+    let mut events = Vec::new();
+    let err = run_transfer(
+        &core,
+        json!({
+            "sourceConnectionId": same.id,
+            "sourceDatabase": "main",
+            "sourceTables": ["orders"],
+            "targetConnectionId": same.id,
+            "targetDatabase": "other",
+            "targetTables": ["orders"],
+            "mode": "replace",
+            "autoCreate": false,
+            "confirmed": true,
+            "confirmPhrase": "同库连接",
+        }),
+        "task-overlap-sqlite-alias-db",
+        &mut events,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, OxiError::Validation(_)), "err={err}");
+    assert!(err.to_string().contains("交集"), "err={err}");
+    assert!(
+        events.is_empty(),
+        "规划阶段拒绝不应产生任何进度事件：{events:?}"
+    );
+    assert_eq!(
+        scalar_i64(&core, &same.id, "SELECT COUNT(*) FROM orders").await,
+        2
+    );
+
     // 2) a→b, b→c 批量 replace：交集 b 必须提前拒绝，b/c 数据均保持不变
     let mut events = Vec::new();
     let err = run_transfer(

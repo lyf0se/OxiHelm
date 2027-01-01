@@ -200,11 +200,8 @@ pub fn stream_table_restore_sql<W: Write, F: FnMut(TableRestoreProgress)>(
         .unwrap_or(0);
     let (mut reader, _encoding) =
         crate::data_io_ext::encoding::EncodedLines::open_path(Path::new(file_path))?;
-    let is_mysql = matches!(
-        options.kind,
-        ConnectionKind::Mysql | ConnectionKind::Mariadb
-    );
-    let mut splitter = crate::sql_stream_splitter::SqlStreamSplitter::new(is_mysql);
+    // 按引擎构造切分器：MariaDB 启用 `/*M! ... */` 可执行注释语义，MySQL 启用反斜杠转义
+    let mut splitter = crate::sql_stream_splitter::SqlStreamSplitter::for_kind(options.kind);
     let ctx = MatchCtx {
         selected: &selected,
         renames: options.renames,

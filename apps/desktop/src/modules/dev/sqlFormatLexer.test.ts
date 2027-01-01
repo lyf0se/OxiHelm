@@ -87,3 +87,27 @@ describe("P1-4 修复：SQL 格式化不篡改合法语法 token", () => {
     expect(kinds).toContain("operator:?|");
   });
 });
+
+describe("复审回归：@@ / :1 / 0b101 词法边界", () => {
+  it("PostgreSQL @@ 操作符与变量形式区分保留，Oracle :1 与 MySQL 0b101 不被拆开", () => {
+    const raw = "SELECT a @@ b, @@version, :1, :name, 0b101, 0x1F, a @> b FROM t";
+    const formatted = formatSqlWithLexer(raw, "upper", 2);
+    expect(formatted).toContain("a @@ b");
+    expect(formatted).not.toMatch(/@\s+@/);
+    expect(formatted).toContain("@@version");
+    expect(formatted).toContain(":1");
+    expect(formatted).not.toMatch(/:\s+1/);
+    expect(formatted).toContain(":name");
+    expect(formatted).toContain("0b101");
+    expect(formatted).not.toMatch(/0\s+b101/);
+    expect(formatted).toContain("0x1F");
+    expect(formatted).toContain("a @> b");
+    const tokens = tokenizeSqlForFormat(raw);
+    expect(tokens.some((t) => t.kind === "operator" && t.text === "@@")).toBe(true);
+    expect(tokens.some((t) => t.kind === "param" && t.text === ":1")).toBe(true);
+    expect(tokens.some((t) => t.kind === "param" && t.text === ":name")).toBe(true);
+    expect(tokens.some((t) => t.kind === "number" && t.text === "0b101")).toBe(true);
+    expect(tokens.some((t) => t.kind === "param" && t.text === "@@version")).toBe(true);
+    expect(formatSqlWithLexer(formatted, "upper", 2)).toBe(formatted);
+  });
+});

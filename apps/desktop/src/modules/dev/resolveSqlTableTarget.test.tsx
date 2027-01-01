@@ -99,3 +99,73 @@ describe("PostgreSQL 树形（库节点 + schema.table 表名）下的补全命�
     expect(salesNs.orders.map((c) => c.label)).toEqual(["total"]);
   });
 });
+
+const MSSQL_SCHEMA: DbSchemaTree = {
+  databases: [
+    {
+      name: "appdb",
+      tables: [
+        { name: "dbo.orders", tableType: "TABLE", rowEstimate: 1, comment: null },
+        { name: "sales.orders", tableType: "VIEW", rowEstimate: null, comment: null },
+      ],
+    },
+  ],
+};
+
+describe("SQL Server 限定名导航（复审回归）", () => {
+  it("cmSchema 为 SQL Server 建立 sales/dbo schema 命名空间并解析限定链", () => {
+    const ns = buildCmSchema(
+      MSSQL_SCHEMA,
+      [],
+      "appdb",
+      {
+        appdb: {
+          "dbo.orders": [{ name: "id", dataType: "int", nullable: false, isPrimaryKey: true }],
+          "sales.orders": [
+            { name: "total", dataType: "decimal(10,2)", nullable: true, isPrimaryKey: false },
+          ],
+        },
+      },
+      "sqlserver",
+    );
+    expect(resolveTableRefFromSchema(ns, ["sales", "orders"])).toEqual({
+      database: "sales",
+      table: "orders",
+    });
+    expect(resolveTableRefFromSchema(ns, ["dbo", "orders"])).toEqual({
+      database: "dbo",
+      table: "orders",
+    });
+    expect(resolveTableRefFromSchema(ns, ["other", "orders"])).toBeNull();
+    const root = ns as Record<string, Record<string, Array<{ label: string }>>>;
+    expect(root.sales.orders.map((c) => c.label)).toEqual(["total"]);
+    expect(root.dbo.orders.map((c) => c.label)).toEqual(["id"]);
+  });
+
+  it("resolveSqlTableTarget 将 sales.orders / dbo.orders 映射回真实节点与类型", () => {
+    expect(resolveSqlTableTarget(MSSQL_SCHEMA, "appdb", "sales", "orders")).toEqual({
+      database: "appdb",
+      tableName: "sales.orders",
+      tableType: "VIEW",
+    });
+    expect(resolveSqlTableTarget(MSSQL_SCHEMA, "appdb", "dbo", "orders")).toEqual({
+      database: "appdb",
+      tableName: "dbo.orders",
+      tableType: "TABLE",
+    });
+    // SQL Server 默认 schema 裸表名（dbo 折叠显示）场景
+    const bareSchema: DbSchemaTree = {
+      databases: [
+        {
+          name: "appdb",
+          tables: [{ name: "orders", tableType: "VIEW", rowEstimate: null, comment: null }],
+        },
+      ],
+    };
+    expect(resolveSqlTableTarget(bareSchema, "appdb", "dbo", "orders")).toEqual({
+      database: "appdb",
+      tableName: "orders",
+      tableType: "VIEW",
+    });
+  });
+});

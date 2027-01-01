@@ -2,14 +2,12 @@
 //! 批量删键 / 直接改 TTL / Slowlog 命令构造与解析。
 
 use oxihelm_types::{ConnectionSummary, OxiError, OxiResult, RedisKeyEntry};
+
+use super::redis_scan::{ScanPageBuilder, MAX_SCAN_LIMIT};
 use redis::aio::MultiplexedConnection;
 use redis::Value as RedisValue;
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
-/// 单次 SCAN 返回的最大键数量。
-const MAX_SCAN_LIMIT: usize = 200;
-/// 单页扫描最多推进的 SCAN 轮数，防止超大库上空转阻塞；稀疏 MATCH 时允许跨多轮凑满一页。
-const MAX_SCAN_ROUNDS: usize = 64;
 /// 集合限长读取最多推进的 SCAN 轮数。
 const MAX_COLLECTION_SCAN_ROUNDS: usize = 64;
 /// HSCAN/SSCAN 的 COUNT 提示上限。
@@ -285,33 +283,11 @@ pub async fn fetch_slowlog(
     Ok(parse_slowlog_entries(&reply))
 }
 
-/// 将单轮 `SCAN` 批次去重合并进本页收集器，返回是否已达到页上限。
-///
-/// - 去重并保持首次出现顺序；
-/// - 本页返回条数严格不超过 `limit`（且不超过 `MAX_SCAN_LIMIT` 硬上限），
-///   避免单轮 `SCAN` 返回远超 `COUNT` 提示的整批键时突破每页上限；
-/// - 若整批仍不足以凑满一页则返回 `false`，由调用方继续推进游标扫描下一轮。
-pub(crate) fn merge_scan_batch(
-    collected: &mut Vec<String>,
-    batch: Vec<String>,
-    limit: usize,
-) -> bool {
-    let cap = limit.clamp(1, MAX_SCAN_LIMIT);
-    for key in batch {
-        if collected.len() >= cap {
-            break;
-        }
-        if !collected.contains(&key) {
-            collected.push(key);
-        }
-    }
-    collected.len() >= cap
-}
-
 /// 使用 `SCAN` 游标分页扫描键列表（`count` 为单页上限 1–200）。
 ///
 /// 返回 `(entries, next_cursor)`：`next_cursor == 0` 表示扫描已遍历完毕；
 /// 否则把 `next_cursor` 传回本函数即可继续加载下一页，避免一次性扫描超大库。
+/// 单轮 SCAN 返回超过页上限的键会暂存并在同游标的后续页归还，不会丢失。
 pub async fn scan_keys_page(
     conn_info: &ConnectionSummary,
     password: Option<&str>,
@@ -326,12 +302,20 @@ pub async fn scan_keys_page(
         pattern.trim()
     };
     let limit = count.clamp(1, MAX_SCAN_LIMIT);
+    let base_key = format!(
+        "{}|{}|{}|{}|{}",
+        conn_info.id,
+        conn_info.host.trim(),
+        conn_info.port,
+        conn_info.database.as_deref().unwrap_or(""),
+        match_pat
+    );
 
-    let mut cursor = cursor;
-    let mut collected_keys: Vec<String> = Vec::new();
-    for _ in 0..MAX_SCAN_ROUNDS {
+    let mut builder = ScanPageBuilder::new(&base_key, cursor, limit);
+    while builder.needs_round() {
+        let round_cursor = builder.query_cursor();
         let (next_cursor, batch): (u64, Vec<String>) = redis::cmd("SCAN")
-            .arg(cursor)
+            .arg(round_cursor)
             .arg("MATCH")
             .arg(match_pat)
             .arg("COUNT")
@@ -339,17 +323,13 @@ pub async fn scan_keys_page(
             .query_async(&mut conn)
             .await
             .map_err(|e| OxiError::Execution(format!("Redis SCAN 失败: {e}")))?;
-
-        let reached_page_cap = merge_scan_batch(&mut collected_keys, batch, limit);
-        cursor = next_cursor;
-        if cursor == 0 || reached_page_cap {
-            break;
-        }
+        builder.ingest_round(next_cursor, batch);
     }
+    let (mut collected_keys, next_cursor) = builder.finish();
 
     collected_keys.sort();
     if collected_keys.is_empty() {
-        return Ok((Vec::new(), cursor));
+        return Ok((Vec::new(), next_cursor));
     }
 
     let mut pipe = redis::pipe();
@@ -366,7 +346,7 @@ pub async fn scan_keys_page(
         let key_type = meta
             .get(idx * 2)
             .and_then(value_to_text)
-            .unwrap_or_else(|| "unknown".to_string());
+            .unwrap_or_else(|| "unknown".to_owned());
         let ttl_secs = meta.get(idx * 2 + 1).and_then(value_to_i64).unwrap_or(-2);
         entries.push(RedisKeyEntry {
             key,
@@ -374,7 +354,7 @@ pub async fn scan_keys_page(
             ttl_secs,
         });
     }
-    Ok((entries, cursor))
+    Ok((entries, next_cursor))
 }
 
 async fn scan_collection_limited(

@@ -57,6 +57,7 @@ import { ErDiagramModal } from "./dev/ErDiagramModal";
 import { SchemaDiffModal } from "./dev/SchemaDiffModal";
 import { buildCmSchema } from "./dev/cmSchema";
 import { resolveSqlTableTarget } from "./dev/resolveSqlTableTarget";
+import { useAiDiagnoseSql } from "./dev/useAiDiagnoseSql";
 import { blockReadOnlyWrite } from "./dev/readOnly";
 import { useBulkColumns } from "./dev/useBulkColumns";
 import { useTableDraftRowInsertion } from "./dev/useTableDraftRowInsertion";
@@ -163,7 +164,8 @@ export function DevWorkbench({
   const [expandedDbs, setExpandedDbs] = useState<Record<string, boolean>>({});
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [activeDbByConn, setActiveDbByConn] = useState<Record<string, string>>({});
-  const [error, setError] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<{ message: string; connId?: string; tabId?: string } | null>(null);
+  const setError = useCallback((message: string | null) => setErrorState(message ? { message } : null), []);
 
   // 按连接隔离保存的多标签页与多结果集状态
   const [tabsByConn, setTabsByConn] = useState<Record<string, DevTab[]>>({});
@@ -528,11 +530,19 @@ export function DevWorkbench({
   const sqlText = activeTab && activeTab.kind === "query" ? activeTab.sql : "";
   const activeErrorRange = useMemo(
     () =>
-      lastFailedSql && connection && lastFailedSql.tabId === activeTabId
+      lastFailedSql &&
+      connection &&
+      lastFailedSql.connId === connection.id &&
+      lastFailedSql.tabId === activeTabId
         ? mapErrorRange(sqlText, lastFailedSql.executedRange, lastFailedSql.error)
         : null,
     [lastFailedSql, connection, activeTabId, sqlText],
   );
+  // 带标签作用域的错误仅在所属标签处于活动状态时展示（其它非 SQL 错误无作用域，照常全局展示）
+  const errorHiddenByTab =
+    Boolean(errorState?.tabId) &&
+    (!connection || errorState?.connId !== connection.id || errorState?.tabId !== activeTabId);
+  const error = errorState && !errorHiddenByTab ? errorState.message : null;
   const testInfo = connection ? testInfoMap[connection.id] ?? null : null;
   const testing = connection ? Boolean(connectingConns[connection.id]) : false;
   const activeRedisDb =
@@ -960,6 +970,8 @@ export function DevWorkbench({
             },
             queryId,
           );
+          // 已被停止或同标签已开始新一轮执行：丢弃陈旧响应，不写结果/历史/通知
+          if (!sqlExec.isCurrentToken(conn.id, execTabId, runToken)) break;
           totalElapsed += res.elapsedMs;
           collected.push({ id: queryId, sql: stmt, result: res });
           const nextHistory = appendSqlHistory({
@@ -975,9 +987,11 @@ export function DevWorkbench({
             setSqlHistoryList(nextHistory);
           }
         } catch (err) {
+          // 陈旧请求的失败不写错误横幅/诊断入口/历史
+          if (!sqlExec.isCurrentToken(conn.id, execTabId, runToken)) break;
           const errMsg = err instanceof Error ? err.message : String(err);
           const prefix = statements.length > 1 ? `第 ${i + 1} 条语句失败：` : "";
-          setError(`${prefix}${errMsg}`);
+          setErrorState({ message: `${prefix}${errMsg}`, connId: conn.id, tabId: execTabId });
           setLastFailedSql({
             connId: conn.id,
             tabId: execTabId,
@@ -1002,7 +1016,7 @@ export function DevWorkbench({
         }
       }
 
-      if (collected.length > 0) {
+      if (collected.length > 0 && sqlExec.isCurrentToken(conn.id, execTabId, runToken)) {
         resultStore.setResults(scopeKey, collected);
         resultStore.setActiveIdx(scopeKey, collected.length - 1);
         if (collected.length === 1) {
@@ -2448,44 +2462,17 @@ export function DevWorkbench({
     }
   };
 
-  /** 当 SQL 执行报错时，一键携带错误详情与当前库表 Schema 请求 AI 诊断并回填修复后的 SQL。 */
-  const handleAiDiagnoseSql = async () => {
-    if (!connection || !lastFailedSql || lastFailedSql.connId !== connection.id) return;
-    setAiDiagnosing(true);
-    try {
-      const schemaHint = currentSchema
-        ? currentSchema.databases
-            .slice(0, 3)
-            .map((d) => `${d.name}(${d.tables.map((t) => t.name).slice(0, 12).join(",")})`)
-            .join("; ")
-        : "";
-      const reply = await oxiBridge.aiChat({
-        messages: [
-          {
-            role: "user",
-            content: `以下 ${connection.kind.toUpperCase()} SQL 执行报错，请定位原因并给出修复后的可执行 SQL 代码块：\n\n报错信息：${lastFailedSql.error}\n\n原始 SQL：\n\`\`\`sql\n${lastFailedSql.sql}\n\`\`\``,
-          },
-        ],
-        connectionId: connection.id,
-        extraContext: schemaHint || null,
-      });
-      const sqlAction = reply.actions.find((a) => a.domain === "sql");
-      const codeMatch = reply.reply.match(/```(?:sql)?\s*([\s\S]*?)```/i);
-      const fixedSql = (sqlAction?.command ?? codeMatch?.[1] ?? "").trim();
-      if (fixedSql) {
-        updateActiveSql(fixedSql);
-        setError(null);
-        setLastFailedSql(null);
-        onNotify("AI 已诊断并回填修复后的 SQL，请复核后执行");
-      } else {
-        onNotify(reply.reply.slice(0, 120) || "AI 未返回可直接执行的修复 SQL");
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setAiDiagnosing(false);
-    }
-  };
+  const handleAiDiagnoseSql = useAiDiagnoseSql({
+    connection,
+    lastFailedSql,
+    activeTabId,
+    currentSchema,
+    updateActiveSql,
+    setError,
+    setLastFailedSql,
+    setAiDiagnosing,
+    onNotify,
+  });
 
   /** 对选中文本或光标所在单条查询运行 EXPLAIN 执行计划可视化。 */
   const handleExplainSql = async (overrideSql?: string, tabIdOverride?: string) => {
@@ -2995,7 +2982,8 @@ export function DevWorkbench({
               canAiDiagnose={
                 activeTab?.kind === "query" &&
                 Boolean(lastFailedSql) &&
-                lastFailedSql?.connId === connection.id
+                lastFailedSql?.connId === connection.id &&
+                lastFailedSql?.tabId === activeTabId
               }
               onAiDiagnose={() => void handleAiDiagnoseSql()}
               onDismiss={() => setError(null)}

@@ -10,7 +10,7 @@ export interface ResolvedSqlTableTarget {
 /**
  * 将 SQL 中命中的 `[schema|db.]table` 映射回对象树中的真实表/视图节点：
  * - 同名库节点直接包含裸表名（MySQL / MariaDB / ClickHouse / SQL Server / SQLite）；
- * - PostgreSQL 当前库节点内表名可能为 `schema.table`（public 为裸表名）；
+ * - PostgreSQL / SQL Server 当前库节点内表名可能为 `schema.table`（public/dbo 为裸表名）；
  * - 未限定时优先当前活跃库，再回退其它库的裸表名；
  * - 无法命中时按 TABLE 回退到给定库/表名（保持旧行为）。
  */
@@ -34,8 +34,8 @@ export function resolveSqlTableTarget(
         return { database: node.name, tableName: qualified.name, tableType: qualified.tableType };
       }
     }
-    // PostgreSQL `public.orders`：树中表名为裸 `orders`，位于当前/默认库节点
-    if (database.toLowerCase() === "public") {
+    // PostgreSQL `public.orders` / SQL Server `dbo.orders`：树中表名为裸 `orders`，位于当前/默认库节点
+    if (database.toLowerCase() === "public" || database.toLowerCase() === "dbo") {
       const defaultNode = databases.find((d) => d.name === defaultDatabase);
       const bare = defaultNode?.tables.find((t) => t.name === table);
       if (bare && defaultNode) {

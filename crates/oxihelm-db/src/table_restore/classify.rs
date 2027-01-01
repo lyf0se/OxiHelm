@@ -42,8 +42,10 @@ pub(super) struct MatchCtx<'a> {
 }
 
 impl MatchCtx<'_> {
-    /// 匹配所选表：限定选择 `schema.表` 仅匹配同 qualifier 目标（大小写不敏感）及未限定目标
-    /// （转储输出常省略默认 schema）；未限定选择按表名匹配任意 schema。
+    /// 匹配所选表：限定选择 `schema.表` 仅匹配同 qualifier 目标（大小写不敏感）；
+    /// 未限定的语句目标仅当所选 qualifier 是转储会折叠省略的默认 schema（`public` / `dbo`）时才匹配，
+    /// 避免选 `sales.orders` 时把 PG 转储中代表 `public` 表的裸 `orders` 一并带入。
+    /// 未限定选择按表名匹配任意 schema。
     fn match_indices(&self, tref: &TableRef<'_>) -> Vec<usize> {
         let mut out = Vec::new();
         for (idx, sel) in self.selected.iter().enumerate() {
@@ -51,7 +53,7 @@ impl MatchCtx<'_> {
             let hit = match sel_q {
                 Some(q) => match &tref.qualifier {
                     Some(tq) => *tq == q && tref.name == sel.name,
-                    None => tref.name == sel.name,
+                    None => matches!(q.as_str(), "public" | "dbo") && tref.name == sel.name,
                 },
                 None => tref.name == sel.name,
             };
@@ -360,9 +362,12 @@ fn classify_plain(base: &str, ctx: &MatchCtx<'_>) -> Classified {
             },
             _ => Classified::skip(),
         },
-        "BEGIN" | "START" | "COMMIT" | "ROLLBACK" | "USE" | "PRAGMA" | "LOCK" | "UNLOCK" => {
-            Classified::keep(base, Vec::new())
+        // 事务控制与 `USE` 不随备份带入：导入通道自行管理事务/目标库，
+        // 保留它们会提交/切换导入会话，破坏按表恢复的原子性与目标库隔离。
+        "BEGIN" | "START" | "COMMIT" | "ROLLBACK" | "SAVEPOINT" | "RELEASE" | "USE" => {
+            Classified::skip()
         }
+        "PRAGMA" | "LOCK" | "UNLOCK" => Classified::keep(base, Vec::new()),
         _ => Classified::skip(),
     }
 }

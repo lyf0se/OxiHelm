@@ -66,6 +66,11 @@ export function useParallelSqlExecution() {
     return Boolean(entriesRef.current[executionKey(connId, tabId)]);
   }, []);
 
+  /** 判断某次执行令牌是否仍是该标签的当前运行任务（停止/重跑后旧响应即失效）。 */
+  const isCurrentToken = useCallback((connId: string, tabId: string, token: string): boolean => {
+    return entriesRef.current[executionKey(connId, tabId)]?.token === token;
+  }, []);
+
   const tabIdsFor = useCallback((connId: string): string[] => {
     const prefix = `${connId}::`;
     return Object.keys(entriesRef.current)
@@ -116,6 +121,7 @@ export function useParallelSqlExecution() {
     setQueryId,
     end,
     isRunning,
+    isCurrentToken,
     tabIdsFor,
     cancelAndClearTab,
     cancelAndClearConnection,

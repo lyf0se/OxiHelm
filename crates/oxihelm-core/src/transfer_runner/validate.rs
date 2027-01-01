@@ -19,17 +19,19 @@ pub(super) fn effective_database(
     conn: &ConnectionSummary,
     requested: Option<&str>,
 ) -> Option<String> {
-    if let Some(db) = requested.map(str::trim).filter(|s| !s.is_empty()) {
-        return Some(db.to_string());
-    }
+    // SQLite 单个文件只有一个主库（附加库不在传输范围内）：无论前端填写什么库名都归一化为 main，
+    // 避免 `main` / `other` 等任意库名把同一文件的同一张表误判为不同库作用域。
     if conn.kind == ConnectionKind::Sqlite {
-        return Some("main".to_string());
+        return Some(String::from("main"));
+    }
+    if let Some(db) = requested.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(String::from(db));
     }
     conn.database
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
+        .map(String::from)
 }
 
 pub(super) fn normalize_source_tables(raw: &[String]) -> OxiResult<Vec<String>> {
@@ -177,7 +179,9 @@ pub(super) fn same_connection_table_overlap(ep: &TransferEndpoints<'_>) -> Vec<S
         return Vec::new();
     }
     let normalize_db = |db: Option<&str>| db.map(|d| d.trim().to_ascii_lowercase());
-    if normalize_db(ep.source_database) != normalize_db(ep.target_database) {
+    // SQLite 的同一文件始终只有一个可操作库：忽略客户端填写的库名（main/other 等均指同一存储作用域）
+    let sqlite_storage = ep.source_storage_key.starts_with("sqlite:");
+    if !sqlite_storage && normalize_db(ep.source_database) != normalize_db(ep.target_database) {
         return Vec::new();
     }
     let source_set: HashSet<String> = ep

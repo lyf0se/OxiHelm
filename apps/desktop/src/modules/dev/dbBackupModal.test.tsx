@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DbBackupModal } from "./DbBackupModal";
 import { oxiBridge } from "../../lib/bridge";
@@ -13,6 +13,7 @@ vi.mock("../../lib/bridge", () => ({
     dbRunBackupJobNow: vi.fn(),
     dbRestoreSqlBackup: vi.fn(),
     dbRestoreSqlBackupTables: vi.fn(),
+    dbCancelSqlIo: vi.fn(),
     assessCommandRisk: vi.fn(),
     pickDirectory: vi.fn(),
     pickOpenFile: vi.fn(),
@@ -274,6 +275,8 @@ describe("P1-6 按表恢复 SQL 备份", () => {
           confirmed: true,
           confirmPhrase: null,
         }),
+        expect.any(String),
+        expect.any(Function),
       );
     });
     expect(oxiBridge.dbRestoreSqlBackup).not.toHaveBeenCalled();
@@ -347,6 +350,8 @@ describe("P1-6 按表恢复 SQL 备份", () => {
     await waitFor(() => {
       expect(oxiBridge.dbRestoreSqlBackupTables).toHaveBeenCalledWith(
         expect.objectContaining({ tables: ["orders"], confirmPhrase: "MySQL 业务库" }),
+        expect.any(String),
+        expect.any(Function),
       );
     });
     expect(onRequestRisk).toHaveBeenCalledTimes(1);
@@ -362,6 +367,80 @@ describe("P1-6 按表恢复 SQL 备份", () => {
     expect(oxiBridge.dbRestoreSqlBackupTables).toHaveBeenCalledTimes(1);
     expect(vi.mocked(oxiBridge.dbRestoreSqlBackup).mock.calls[0][0]).toMatchObject({
       connectionId: "mssql-1",
+    });
+  });
+});
+
+describe("P1-6 按表恢复进度与取消（复审非阻断项）", () => {
+  it("按表恢复订阅进度并展示进度条，取消按钮调用 db_cancel_sql_io", async () => {
+    vi.mocked(oxiBridge.assessCommandRisk).mockResolvedValue({
+      level: "l0_read_only",
+      summary: "只读导入评估",
+      reasons: [],
+      requiresConfirmation: false,
+      requiredConfirmPhrase: null,
+      detectedActions: ["IMPORT"],
+    });
+    let progressCb: ((p: { taskId: string; phase: string; current: number; total: number; currentItem: string; message: string }) => void) | undefined;
+    let resolveRestore: (value: {
+      executedCount: number;
+      failedCount: number;
+      totalAffectedRows: number;
+      elapsedMs: number;
+      errors: string[];
+      message: string;
+    }) => void = () => {};
+    vi.mocked(oxiBridge.dbCancelSqlIo).mockResolvedValue(true);
+    vi.mocked(oxiBridge.dbRestoreSqlBackupTables).mockImplementation((_input, _taskId, onProgress) => {
+      progressCb = onProgress as typeof progressCb;
+      return new Promise((resolve) => {
+        resolveRestore = resolve;
+      });
+    });
+    render(
+      <DbBackupModal connections={[mysqlConn]} onClose={vi.fn()} onNotify={vi.fn()} />,
+    );
+    await waitFor(() => expect(oxiBridge.dbListBackupJobs).toHaveBeenCalled());
+    fireEvent.change(screen.getByLabelText("备份 SQL 文件路径"), {
+      target: { value: "/tmp/backup.sql" },
+    });
+    fireEvent.change(screen.getByLabelText("按表恢复表名"), {
+      target: { value: "orders" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "恢复备份" }));
+    await waitFor(() => expect(oxiBridge.dbRestoreSqlBackupTables).toHaveBeenCalled());
+
+    const [inputArg, taskIdArg] = vi.mocked(oxiBridge.dbRestoreSqlBackupTables).mock.calls[0];
+    expect(taskIdArg).toEqual(expect.any(String));
+    expect(inputArg.taskId).toBe(taskIdArg);
+    await act(async () => {
+      progressCb?.({
+        taskId: taskIdArg as string,
+        phase: "table_restore",
+        current: 3,
+        total: 9,
+        currentItem: "orders",
+        message: "正在筛选 orders",
+      });
+    });
+    expect(await screen.findByRole("status")).toHaveTextContent("正在筛选 orders");
+    expect(screen.getByText("3/9")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "取消按表恢复" }));
+    await waitFor(() => expect(oxiBridge.dbCancelSqlIo).toHaveBeenCalledWith(taskIdArg));
+
+    await act(async () => {
+      resolveRestore({
+        executedCount: 1,
+        failedCount: 0,
+        totalAffectedRows: 0,
+        elapsedMs: 1,
+        errors: [],
+        message: "已取消",
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
     });
   });
 });

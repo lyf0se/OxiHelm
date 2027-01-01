@@ -4,3 +4,4 @@
 pub mod clickhouse_ext;
 pub mod pg_types;
 pub mod redis_ext;
+pub(crate) mod redis_scan;

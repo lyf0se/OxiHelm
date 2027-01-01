@@ -64,6 +64,12 @@ export function DbBackupModal({
   const [restoreTables, setRestoreTables] = useState("");
   const [restoreConnId, setRestoreConnId] = useState(initialConnId);
   const [restoreRunning, setRestoreRunning] = useState(false);
+  const [restoreTaskId, setRestoreTaskId] = useState<string | null>(null);
+  const [restoreProgress, setRestoreProgress] = useState<{
+    message: string;
+    current: number;
+    total: number;
+  } | null>(null);
   const failedJobs = jobs.filter((j) => j.lastStatus === "error");
   const restoreTargetConn = dbConns.find((c) => c.id === restoreConnId);
   const tableRestoreSupported = Boolean(
@@ -188,17 +194,33 @@ export function DbBackupModal({
     try {
       const assessment = await oxiBridge.assessCommandRisk(req);
       const run = async (phrase?: string) => {
+        const taskId =
+          tables.length > 0
+            ? `table-restore-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+            : null;
+        setRestoreTaskId(taskId);
+        setRestoreProgress(null);
         try {
           const res =
-            tables.length > 0
-              ? await oxiBridge.dbRestoreSqlBackupTables({
-                  connectionId: targetConn.id,
-                  database: targetConn.database ?? null,
-                  filePath: restoreFile.trim(),
-                  tables,
-                  confirmed: true,
-                  confirmPhrase: phrase ?? null,
-                })
+            tables.length > 0 && taskId
+              ? await oxiBridge.dbRestoreSqlBackupTables(
+                  {
+                    connectionId: targetConn.id,
+                    database: targetConn.database ?? null,
+                    filePath: restoreFile.trim(),
+                    tables,
+                    confirmed: true,
+                    confirmPhrase: phrase ?? null,
+                    taskId,
+                  },
+                  taskId,
+                  (progress) =>
+                    setRestoreProgress({
+                      message: progress.message,
+                      current: progress.current,
+                      total: progress.total,
+                    }),
+                )
               : await oxiBridge.dbRestoreSqlBackup({
                   connectionId: targetConn.id,
                   database: targetConn.database ?? null,
@@ -212,6 +234,8 @@ export function DbBackupModal({
           setError(e instanceof Error ? e.message : String(e));
         } finally {
           setRestoreRunning(false);
+          setRestoreTaskId(null);
+          setRestoreProgress(null);
         }
       };
       if (assessment.requiresConfirmation && onRequestRisk) {
@@ -527,7 +551,41 @@ export function DbBackupModal({
                 <Upload className="h-3.5 w-3.5" />
                 {restoreRunning ? "恢复中..." : "恢复备份"}
               </button>
+              {restoreRunning && restoreTaskId && (
+                <button
+                  type="button"
+                  aria-label="取消按表恢复"
+                  onClick={() => {
+                    const tid = restoreTaskId;
+                    if (!tid) return;
+                    void oxiBridge
+                      .dbCancelSqlIo(tid)
+                      .then((ok) => onNotify(ok ? "已请求取消按表恢复" : "任务已结束或无法取消"));
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 py-1.5 font-medium text-red-300 hover:bg-red-500/20"
+                >
+                  取消恢复
+                </button>
+              )}
             </div>
+            {restoreRunning && restoreTaskId && restoreProgress && (
+              <div role="status" className="mt-2 space-y-1 text-2xs text-slate-300">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate">{restoreProgress.message}</span>
+                  <span className="shrink-0 font-mono tabular-nums">
+                    {restoreProgress.current}/{restoreProgress.total}
+                  </span>
+                </div>
+                <div className="h-1 overflow-hidden rounded bg-elevated">
+                  <div
+                    className="h-full bg-accent transition-[width]"
+                    style={{
+                      width: `${restoreProgress.total > 0 ? Math.min(100, Math.round((restoreProgress.current / restoreProgress.total) * 100)) : 0}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
           </section>
         </div>
       </div>

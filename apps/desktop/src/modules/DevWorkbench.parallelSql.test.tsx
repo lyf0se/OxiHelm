@@ -338,3 +338,98 @@ describe("P1-4 修复：并行标签结果分仓与多语句错误位置映射",
     expect(editor.getAttribute("data-sql-error-to")).toBe(String(formIndex + 4));
   });
 });
+
+describe("复审回归：陈旧执行令牌与错误态标签作用域", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("停止后同标签立即重跑：旧响应成功/失败晚到均不覆盖新结果、不写错误横幅与历史", async () => {
+    const pending: Record<string, { resolve: (v: DbQueryResult) => void; reject: (e: Error) => void }> = {};
+    const calls: string[] = [];
+    vi.spyOn(oxiBridge, "dbExecuteQuery").mockImplementation((input) => {
+      calls.push(input.sql);
+      if (input.sql.includes("old")) {
+        return new Promise<DbQueryResult>((resolve, reject) => {
+          pending[input.sql.includes("old2") ? "old2" : "old1"] = { resolve, reject };
+        });
+      }
+      if (input.sql.includes("new2")) return Promise.resolve(makeResult("new2-result"));
+      return Promise.resolve(makeResult("new1-result"));
+    });
+    const onNotify = setupWorkbench();
+    const editor = await findEditor();
+    await waitFor(() => expect(oxiBridge.dbTestConnection).toHaveBeenCalled());
+
+    // 场景 A：旧请求挂起 → 停止 → 立即重跑新查询成功 → 旧请求成功晚到
+    fireEvent.change(editor, { target: { value: "SELECT 'old1' AS v" } });
+    fireEvent.click(screen.getByRole("button", { name: "执行 SQL" }));
+    await waitFor(() => expect(calls.some((s) => s.includes("old1"))).toBe(true));
+    fireEvent.click(screen.getByRole("button", { name: "停止标签 查询 1 的查询" }));
+    await waitFor(() => expect(oxiBridge.dbCancelQuery).toHaveBeenCalledTimes(1));
+
+    fireEvent.change(editor, { target: { value: "SELECT 'new1' AS v" } });
+    fireEvent.click(screen.getByRole("button", { name: "执行 SQL" }));
+    expect(await screen.findByText("new1-result")).toBeInTheDocument();
+    await act(async () => {
+      pending.old1?.resolve(makeResult("old1-result"));
+      await Promise.resolve();
+    });
+    expect(screen.getByText("new1-result")).toBeInTheDocument();
+    expect(screen.queryByText("old1-result")).not.toBeInTheDocument();
+
+    // 场景 B：旧请求挂起 → 停止 → 立即重跑新查询成功 → 旧请求失败晚到
+    fireEvent.change(editor, { target: { value: "SELECT 'old2' AS v" } });
+    fireEvent.click(screen.getByRole("button", { name: "执行 SQL" }));
+    await waitFor(() => expect(calls.some((s) => s.includes("old2"))).toBe(true));
+    fireEvent.click(screen.getByRole("button", { name: "停止标签 查询 1 的查询" }));
+    await waitFor(() => expect(oxiBridge.dbCancelQuery).toHaveBeenCalledTimes(2));
+
+    fireEvent.change(editor, { target: { value: "SELECT 'new2' AS v" } });
+    fireEvent.click(screen.getByRole("button", { name: "执行 SQL" }));
+    expect(await screen.findByText("new2-result")).toBeInTheDocument();
+    await act(async () => {
+      pending.old2?.reject(new Error("stale failure from old run"));
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "停止标签 查询 1 的查询" })).not.toBeInTheDocument();
+    });
+    expect(screen.getByText("new2-result")).toBeInTheDocument();
+    expect(screen.queryByText(/stale failure from old run/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "AI 诊断修复" })).not.toBeInTheDocument();
+    expect(onNotify).not.toHaveBeenCalledWith(expect.stringContaining("stale failure"));
+  });
+
+  it("SQL 错误横幅与 AI 诊断入口仅作用于报错标签：切换标签隐藏，切回报错标签恢复", async () => {
+    vi.spyOn(oxiBridge, "dbExecuteQuery").mockImplementation((input) => {
+      if (input.sql.includes("boom")) return Promise.reject(new Error("syntax boom"));
+      return Promise.resolve(makeResult("ok-result"));
+    });
+    setupWorkbench();
+    const editor = await findEditor();
+    await waitFor(() => expect(oxiBridge.dbTestConnection).toHaveBeenCalled());
+
+    fireEvent.change(editor, { target: { value: "SELECT boom" } });
+    fireEvent.click(screen.getByRole("button", { name: "执行 SQL" }));
+    expect(await screen.findByText(/syntax boom/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "AI 诊断修复" })).toBeInTheDocument();
+
+    // 新建标签 2：标签 1 的错误横幅、AI 诊断入口与编辑器错误高亮均不串到标签 2
+    createSecondQueryTab();
+    const editor2 = await findEditor();
+    expect(screen.queryByText(/syntax boom/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "AI 诊断修复" })).not.toBeInTheDocument();
+    expect(editor2.getAttribute("data-sql-error-from")).toBeNull();
+    expect(editor2.getAttribute("data-sql-error-to")).toBeNull();
+
+    // 切回报错标签 1：错误横幅与 AI 诊断入口恢复
+    fireEvent.click(screen.getByText("查询 1"));
+    expect(await screen.findByText(/syntax boom/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "AI 诊断修复" })).toBeInTheDocument();
+  });
+});
