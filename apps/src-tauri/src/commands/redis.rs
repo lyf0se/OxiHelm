@@ -1,8 +1,9 @@
 //! Redis 键空间扫描、详情、命令执行与写入 IPC 命令。
 
 use oxihelm_types::{
-    RedisCommandInput, RedisCommandResult, RedisDeleteKeyInput, RedisKeyDetail, RedisKeyEntry,
-    RedisSaveKeyInput, RedisScanInput,
+    RedisBatchDeleteInput, RedisCommandInput, RedisCommandResult, RedisDeleteKeyInput,
+    RedisKeyDetail, RedisKeyEntry, RedisSaveKeyInput, RedisScanInput, RedisScanPage,
+    RedisSetTtlInput,
 };
 use tauri::State;
 
@@ -66,6 +67,57 @@ pub(crate) async fn redis_delete_key(
     state
         .core
         .redis_delete_key(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn redis_scan_keys_page(
+    state: State<'_, AppState>,
+    input: RedisScanInput,
+    cursor: u64,
+) -> Result<RedisScanPage, String> {
+    state
+        .core
+        .redis_scan_keys_page(input, cursor)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn redis_delete_keys(
+    state: State<'_, AppState>,
+    input: RedisBatchDeleteInput,
+) -> Result<u64, String> {
+    state
+        .core
+        .redis_delete_keys(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn redis_set_key_ttl(
+    state: State<'_, AppState>,
+    input: RedisSetTtlInput,
+) -> Result<bool, String> {
+    state
+        .core
+        .redis_set_key_ttl(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn redis_slowlog(
+    state: State<'_, AppState>,
+    connection_id: String,
+    db: Option<i64>,
+    count: Option<usize>,
+) -> Result<serde_json::Value, String> {
+    state
+        .core
+        .redis_slowlog(&connection_id, db, count.unwrap_or(20))
         .await
         .map_err(|e| e.to_string())
 }

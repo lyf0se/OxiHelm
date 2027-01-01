@@ -90,7 +90,8 @@ impl DumpConn {
                 crate::sqlserver::open_client(conn_info, password, db_opt).await?,
             ))),
             ConnectionKind::Clickhouse => {
-                let (client, base_url) = crate::clickhouse::build_client_and_url(conn_info)?;
+                let (client, base_url) =
+                    crate::managed_pools::clickhouse_client_and_url(conn_info)?;
                 let headers = crate::clickhouse::build_auth_headers(conn_info, password, db_opt);
                 Ok(Self::ClickHouse {
                     client,

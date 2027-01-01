@@ -294,66 +294,16 @@ export interface DbSqlIoProgress {
   message: string;
 }
 
-export type DbDataFileFormat = "csv" | "json" | "ndjson" | "xlsx" | "xls" | "ods";
-
-export type DbDataImportConflictMode = "abort" | "skip" | "replace";
-export interface DbDataPreviewInput {
-  filePath: string;
-  format?: DbDataFileFormat | null;
-  delimiter?: string | null;
-  hasHeader?: boolean | null;
-  maxRows?: number | null;
-}
-
-export interface DbDataPreviewColumn {
-  name: string;
-  inferredType: "integer" | "float" | "boolean" | "json" | "text" | "null" | string;
-  sampleValues: string[];
-}
-
-export interface DbDataPreviewResult {
-  filePath: string;
-  format: DbDataFileFormat;
-  delimiter: string;
-  hasHeader: boolean;
-  fileSizeBytes: number;
-  encoding: string;
-  columns: DbDataPreviewColumn[];
-  rows: unknown[][];
-  estimatedTotalRows?: number | null;
-}
-
-export interface DbColumnMapping {
-  sourceColumn: string;
-  targetColumn: string;
-  emptyAsNull: boolean;
-}
-
-export interface DbImportDataInput {
-  connectionId: string;
-  database?: string | null;
-  table: string;
-  filePath: string;
-  format?: DbDataFileFormat | null;
-  delimiter?: string | null;
-  hasHeader?: boolean | null;
-  mappings: DbColumnMapping[];
-  batchSize?: number | null;
-  conflictMode: DbDataImportConflictMode;
-  continueOnError: boolean;
-  confirmed: boolean;
-  confirmPhrase?: string | null;
-}
-
-export interface DbImportDataResult {
-  importedRows: number;
-  skippedRows: number;
-  failedRows: number;
-  batchesExecuted: number;
-  elapsedMs: number;
-  errors: string[];
-  message: string;
-}
+export type {
+  DbDataFileFormat,
+  DbDataImportConflictMode,
+  DbDataPreviewInput,
+  DbDataPreviewColumn,
+  DbDataPreviewResult,
+  DbColumnMapping,
+  DbImportDataInput,
+  DbImportDataResult,
+} from "./dataImport";
 
 // ===========================================================================
 // 查询性能诊断：EXPLAIN 执行计划与活跃会话监控（M2.4）

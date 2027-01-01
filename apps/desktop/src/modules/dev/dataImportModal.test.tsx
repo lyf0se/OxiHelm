@@ -186,3 +186,138 @@ describe("M2.3 DataImportModal CSV/JSON 向导式数据导入", () => {
     });
   });
 });
+
+describe("P1-5 DataImportModal Excel 多 Sheet 选择与写入 SQL 预览", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("多工作表切换重新预览并透传 sheet 到导入，写入 SQL 预览按当前映射与冲突策略展示", async () => {
+    const sheet1Preview = {
+      filePath: "D:\\book.xlsx",
+      format: "xlsx" as const,
+      delimiter: ",",
+      hasHeader: true,
+      fileSizeBytes: 2048,
+      encoding: "UTF-8",
+      estimatedTotalRows: 1,
+      sheets: ["Sheet1", "Sheet2"],
+      selectedSheet: "Sheet1",
+      columns: [
+        { name: "id", inferredType: "integer", sampleValues: ["1"] },
+        { name: "userName", inferredType: "text", sampleValues: ["Alice"] },
+      ],
+      rows: [["1", "Alice"]],
+    };
+    const sheet2Preview = {
+      ...sheet1Preview,
+      selectedSheet: "Sheet2",
+      rows: [["2", "Bob"]],
+      columns: [
+        { name: "id", inferredType: "integer", sampleValues: ["2"] },
+        { name: "userName", inferredType: "text", sampleValues: ["Bob"] },
+      ],
+    };
+    vi.mocked(oxiBridge.dbPreviewDataFile)
+      .mockResolvedValueOnce(sheet1Preview)
+      .mockResolvedValueOnce(sheet2Preview);
+    vi.mocked(oxiBridge.assessCommandRisk).mockResolvedValue({
+      level: "l1_write_change",
+      summary: "包含数据新增操作",
+      reasons: ["INSERT 写入目标表"],
+      requiresConfirmation: true,
+      requiredConfirmPhrase: null,
+      detectedActions: ["INSERT"],
+    });
+    vi.mocked(oxiBridge.dbImportDataFile).mockResolvedValue({
+      importedRows: 1,
+      skippedRows: 0,
+      failedRows: 0,
+      batchesExecuted: 1,
+      elapsedMs: 6,
+      errors: [],
+      message: "导入完成：成功 1 行（6 ms）",
+    });
+    const onRequestRisk = vi.fn((_req, _assessment, run) => {
+      void run();
+    });
+
+    render(
+      <DataImportModal
+        connection={sampleConn}
+        database="main"
+        tableName="users"
+        initialStructure={sampleStructure}
+        onClose={vi.fn()}
+        onRequestRisk={onRequestRisk}
+        onSuccess={vi.fn()}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText(/本地数据文件路径/), { target: { value: "D:\\book.xlsx" } });
+    fireEvent.click(screen.getByRole("button", { name: "解析预览" }));
+    await waitFor(() => {
+      expect(screen.getByLabelText("工作表")).toHaveValue("Sheet1");
+      expect(screen.getByText("Alice")).toBeInTheDocument();
+    });
+    expect(oxiBridge.dbPreviewDataFile).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ filePath: "D:\\book.xlsx", sheet: null }),
+    );
+
+    fireEvent.change(screen.getByLabelText("工作表"), { target: { value: "Sheet2" } });
+    await waitFor(() => {
+      expect(oxiBridge.dbPreviewDataFile).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ filePath: "D:\\book.xlsx", sheet: "Sheet2" }),
+      );
+      expect(screen.getByText("Bob")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /下一步：列映射/ }));
+    fireEvent.click(screen.getByRole("button", { name: /下一步：确认导入/ }));
+    fireEvent.click(screen.getByRole("button", { name: "预览写入 SQL" }));
+    const sqlBlock = await screen.findByLabelText("写入 SQL 预览");
+    expect(sqlBlock).toHaveTextContent('INSERT INTO "users" ("id", "user_name") VALUES (2, \'Bob\');');
+    expect(screen.getByText(/展示前 1 条 \/ 共 1 行预览数据/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "开始导入" }));
+    await waitFor(() => {
+      expect(onRequestRisk).toHaveBeenCalledTimes(1);
+      expect(oxiBridge.dbImportDataFile).toHaveBeenCalledWith(
+        expect.objectContaining({ filePath: "D:\\book.xlsx", sheet: "Sheet2", table: "users" }),
+        expect.any(String),
+        expect.any(Function),
+      );
+    });
+  });
+
+  it("单一工作表（CSV 或单 Sheet）不展示工作表选择器", async () => {
+    vi.mocked(oxiBridge.dbPreviewDataFile).mockResolvedValue({
+      filePath: "D:\\users.csv",
+      format: "csv",
+      delimiter: ",",
+      hasHeader: true,
+      fileSizeBytes: 128,
+      encoding: "UTF-8",
+      sheets: [],
+      columns: [{ name: "id", inferredType: "integer", sampleValues: ["1"] }],
+      rows: [["1"]],
+    });
+    render(
+      <DataImportModal
+        connection={sampleConn}
+        database="main"
+        tableName="users"
+        initialStructure={sampleStructure}
+        onClose={vi.fn()}
+        onRequestRisk={vi.fn()}
+        onSuccess={vi.fn()}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText(/本地数据文件路径/), { target: { value: "D:\\users.csv" } });
+    fireEvent.click(screen.getByRole("button", { name: "解析预览" }));
+    await waitFor(() => expect(screen.getByText(/编码: UTF-8/)).toBeInTheDocument());
+    expect(screen.queryByLabelText("工作表")).not.toBeInTheDocument();
+  });
+});

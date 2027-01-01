@@ -117,6 +117,18 @@ export function clampColumnWidth(width: number): number {
   return Math.round(Math.min(MAX_COLUMN_WIDTH, Math.max(MIN_COLUMN_WIDTH, width)));
 }
 
+/**
+ * 冻结列始终排在展示顺序最前（“固定在左侧”）：保持冻结列彼此顺序与非冻结列彼此顺序不变。
+ * 这样冻结列的 sticky left 偏移才能从行号列之后连续累加，不会与未冻结列交叠错位。
+ */
+export function partitionFrozenFirst(order: string[], frozen: string[]): string[] {
+  const frozenSet = new Set(frozen);
+  return [
+    ...order.filter((col) => frozenSet.has(col)),
+    ...order.filter((col) => !frozenSet.has(col)),
+  ];
+}
+
 /** 将任意历史布局规范化到当前列集合：丢弃已消失列、补齐新列、限幅列宽并保持冻结顺序。 */
 export function normalizeColumnLayout(
   layout: GridColumnLayout,
@@ -131,16 +143,17 @@ export function normalizeColumnLayout(
       order.push(col);
     }
   }
+  const frozenSet = new Set(layout.frozen);
+  const frozen = order.filter((col) => frozenSet.has(col));
+  const displayOrder = partitionFrozenFirst(order, frozen);
   const widths: Record<string, number> = {};
-  for (const col of order) {
+  for (const col of displayOrder) {
     const width = layout.widths[col];
     if (typeof width === "number" && Number.isFinite(width)) {
       widths[col] = clampColumnWidth(width);
     }
   }
-  const frozenSet = new Set(layout.frozen);
-  const frozen = order.filter((col) => frozenSet.has(col));
-  return { order, widths, frozen };
+  return { order: displayOrder, widths, frozen };
 }
 
 /** 依据布局计算展示列（含源列下标、生效宽度与冻结列 sticky 偏移）。 */
@@ -192,7 +205,7 @@ export function reorderColumnTo(
   const order = [...norm.order];
   const [moved] = order.splice(fromIdx, 1);
   order.splice(toIdx, 0, moved);
-  return { ...norm, order };
+  return { ...norm, order: partitionFrozenFirst(order, norm.frozen) };
 }
 
 /** 按位移调整列顺序（左移 -1 / 右移 +1），供列菜单键盘友好操作使用。 */
@@ -209,15 +222,15 @@ export function moveColumnBy(
   const order = [...norm.order];
   const [moved] = order.splice(idx, 1);
   order.splice(targetIdx, 0, moved);
-  return { ...norm, order };
+  return { ...norm, order: partitionFrozenFirst(order, norm.frozen) };
 }
 
-/** 切换某列的冻结状态。 */
+/** 切换某列的冻结状态；新冻结列移到冻结区末尾（仍位于所有未冻结列之前）。 */
 export function toggleFrozenColumn(layout: GridColumnLayout, col: string): GridColumnLayout {
   const frozen = layout.frozen.includes(col)
     ? layout.frozen.filter((c) => c !== col)
     : [...layout.frozen, col];
-  return { ...layout, frozen };
+  return { ...layout, order: partitionFrozenFirst(layout.order, frozen), frozen };
 }
 
 /** 设置列宽（自动 clamp 到合法区间）。 */
@@ -426,4 +439,66 @@ export function resolveFilteredRowPosition(
 ): number {
   if (originalRowIndex === null) return -1;
   return indexedRows.findIndex((item) => item.rIdx === originalRowIndex);
+}
+
+/** 浮动菜单锚点（触发按钮的视口坐标）。 */
+export interface FloatingMenuAnchor {
+  left: number;
+  top: number;
+  bottom: number;
+}
+
+export interface FloatingMenuSize {
+  width: number;
+  height: number;
+}
+
+export interface FloatingMenuViewport {
+  width: number;
+  height: number;
+}
+
+export interface FloatingMenuPosition {
+  left: number;
+  top: number;
+  placement: "below" | "above";
+}
+
+export const FLOATING_MENU_MARGIN = 8;
+export const FLOATING_MENU_GAP = 4;
+
+/**
+ * 计算 `position: fixed` 浮动菜单的视口坐标：默认贴在锚点下方，底部空间不足时向上翻转，
+ * 左右/上下均夹紧在视口安全边距内，避免被滚动容器（overflow-auto）裁切或溢出视口。
+ */
+export function computeFloatingMenuPosition(
+  anchor: FloatingMenuAnchor,
+  viewport: FloatingMenuViewport,
+  menu: FloatingMenuSize,
+  margin = FLOATING_MENU_MARGIN,
+  gap = FLOATING_MENU_GAP,
+): FloatingMenuPosition {
+  const safeWidth = Math.max(0, viewport.width);
+  const safeHeight = Math.max(0, viewport.height);
+  const menuWidth = Math.max(0, menu.width);
+  const menuHeight = Math.max(0, menu.height);
+  const maxLeft = Math.max(margin, safeWidth - margin - menuWidth);
+  const left = Math.min(Math.max(margin, anchor.left), maxLeft);
+
+  const belowTop = anchor.bottom + gap;
+  const aboveTop = anchor.top - gap - menuHeight;
+  const fitsBelow = belowTop + menuHeight <= safeHeight - margin;
+  const fitsAbove = aboveTop >= margin;
+  let top: number;
+  let placement: "below" | "above";
+  if (fitsBelow || !fitsAbove) {
+    const maxTop = Math.max(margin, safeHeight - margin - menuHeight);
+    top = Math.min(Math.max(margin, belowTop), maxTop);
+    placement = "below";
+  } else {
+    const maxTop = Math.max(margin, safeHeight - margin - menuHeight);
+    top = Math.min(Math.max(margin, aboveTop), maxTop);
+    placement = "above";
+  }
+  return { left: Math.round(left), top: Math.round(top), placement };
 }

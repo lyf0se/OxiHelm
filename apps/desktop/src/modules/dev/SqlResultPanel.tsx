@@ -5,7 +5,10 @@ import { exportResultJson, formatCellValue, inferColumnType } from "./helpers";
 import { exportTableCsv, exportTableMarkdown, exportTableTsv } from "./gridExport";
 import { oxiBridge } from "../../lib/bridge";
 import { MultiResultAndTxPanel } from "./MultiResultAndTxPanel";
+import { useMultiResultWorkspaceOpen } from "./multiResultWorkspace";
+import { multiResultToEntries, summarizeSqlText } from "./nativeMultiResults";
 import { useEffect, useRef, useState } from "react";
+import type { DbMultiQueryResult } from "../../types/multiQuery";
 import type { DbPreferences } from "../../lib/theme";
 import type {
   ConnectionKind,
@@ -27,6 +30,8 @@ export interface SqlResultEntry {
   id: string;
   sql: string;
   result: DbQueryResult;
+  /** 多结果标签上的简短摘要（缺省时按 SQL 压缩截取）。 */
+  summary?: string;
 }
 
 /**
@@ -80,9 +85,22 @@ export function SqlResultPanel({
   const [exportingExcel, setExportingExcel] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  // 原生多结果 / 事务执行返回的结果集，与 split-statement 多结果统一进入同一组多结果标签页
+  const [nativeEntries, setNativeEntries] = useState<SqlResultEntry[]>([]);
+  const [nativeActiveId, setNativeActiveId] = useState<string | null>(null);
+  const nativeSeqRef = useRef(1);
+  const multiWorkspaceOpen = useMultiResultWorkspaceOpen();
+  const mergedEntries = nativeEntries.length > 0 ? [...results, ...nativeEntries] : results;
+  const nativeActiveIdx = nativeActiveId
+    ? mergedEntries.findIndex((entry) => entry.id === nativeActiveId)
+    : -1;
   const safeIdx =
-    results.length > 0 ? Math.min(Math.max(0, activeResultIndex), results.length - 1) : 0;
-  const activeEntry = results[safeIdx] ?? null;
+    nativeActiveIdx >= 0
+      ? nativeActiveIdx
+      : mergedEntries.length > 0
+        ? Math.min(Math.max(0, activeResultIndex), mergedEntries.length - 1)
+        : 0;
+  const activeEntry = mergedEntries[safeIdx] ?? null;
   const queryResult = activeEntry?.result ?? null;
   const hasExplain = Boolean(
     explainState && (explainState.loading || explainState.result || explainState.error),
@@ -132,6 +150,42 @@ export function SqlResultPanel({
       setScrollTop(maxScroll);
     }
   }, [totalRows, scrollTop]);
+
+  // 新的常规查询结果到达（结果 ID 签名变化）时清空旧的原生多结果，避免标签混杂
+  const resultsSignatureRef = useRef(results.map((entry) => entry.id).join("|"));
+  useEffect(() => {
+    const signature = results.map((entry) => entry.id).join("|");
+    if (signature !== resultsSignatureRef.current) {
+      resultsSignatureRef.current = signature;
+      setNativeEntries((prev) => (prev.length > 0 ? [] : prev));
+      setNativeActiveId(null);
+    }
+  }, [results]);
+
+  // 切换连接时清空原生多结果标签，避免跨连接串结果
+  useEffect(() => {
+    setNativeEntries((prev) => (prev.length > 0 ? [] : prev));
+    setNativeActiveId(null);
+  }, [connectionId]);
+
+  /** 接收原生多结果 / 事务内执行结果，并转换为统一多结果标签条目。 */
+  const handleNativeMultiResult = (
+    res: DbMultiQueryResult,
+    meta: { source: "multi" | "tx"; sql: string },
+  ) => {
+    const entries = multiResultToEntries(res, { ...meta, seq: nativeSeqRef.current++ });
+    setNativeEntries(entries);
+    setNativeActiveId(entries[0]?.id ?? null);
+  };
+
+  const selectMergedResult = (idx: number, entry: SqlResultEntry) => {
+    if (idx < results.length) {
+      setNativeActiveId(null);
+      onSelectResultIndex(idx);
+    } else {
+      setNativeActiveId(entry.id);
+    }
+  };
 
   const handleExportExcel = async () => {
     if (!connectionId || !queryResult || !activeEntry?.sql) return;
@@ -190,8 +244,8 @@ export function SqlResultPanel({
             >
               <Table2 className="h-3 w-3" />
               <span>查询结果</span>
-              {results.length > 0 && (
-                <span className="font-mono text-[10px] opacity-75">({results.length})</span>
+              {mergedEntries.length > 0 && (
+                <span className="font-mono text-[10px] opacity-75">({mergedEntries.length})</span>
               )}
             </button>
             <button
@@ -231,18 +285,35 @@ export function SqlResultPanel({
         />
       ) : (
         <>
-          {results.length > 1 && (
+          {connectionId && connectionEnv && connectionName && (
+            <MultiResultAndTxPanel
+              key={connectionId}
+              connectionId={connectionId}
+              database={database}
+              defaultSql={activeEntry?.sql ?? ""}
+              connectionEnv={connectionEnv}
+              connectionName={connectionName}
+              connectionKind={connectionKind}
+              readOnly={connectionReadOnly}
+              onNotify={onNotify}
+              open={multiWorkspaceOpen}
+              hideToggle
+              onMultiResult={handleNativeMultiResult}
+            />
+          )}
+          {mergedEntries.length > 1 && (
         <div
           role="tablist"
           aria-label="多结果集切换"
           className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-slate-800 bg-surface/60 px-3 py-1 text-2xs"
         >
-          {results.map((entry, idx) => {
+          {mergedEntries.map((entry, idx) => {
             const active = idx === safeIdx;
             const summary =
               entry.result.columns.length > 0
                 ? `${entry.result.rows.length} 行`
                 : `影响 ${entry.result.affectedRows}`;
+            const statementSummary = entry.summary || summarizeSqlText(entry.sql);
             return (
               <button
                 key={entry.id}
@@ -250,7 +321,7 @@ export function SqlResultPanel({
                 role="tab"
                 aria-selected={active}
                 title={entry.sql}
-                onClick={() => onSelectResultIndex(idx)}
+                onClick={() => selectMergedResult(idx, entry)}
                 className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition ${
                   active
                     ? "bg-accent-soft text-accent"
@@ -258,6 +329,11 @@ export function SqlResultPanel({
                 }`}
               >
                 <span>结果 {idx + 1}</span>
+                {statementSummary && (
+                  <span className="max-w-40 truncate font-mono text-[10px] opacity-70">
+                    {statementSummary}
+                  </span>
+                )}
                 <span className="font-mono text-[10px] opacity-75">
                   {summary} · {entry.result.elapsedMs}ms
                 </span>
@@ -475,19 +551,6 @@ export function SqlResultPanel({
         </div>
       )}
         </>
-      )}
-      {connectionId && connectionEnv && connectionName && (
-        <MultiResultAndTxPanel
-          key={connectionId}
-          connectionId={connectionId}
-          database={database}
-          defaultSql={activeEntry?.sql ?? ""}
-          connectionEnv={connectionEnv}
-          connectionName={connectionName}
-          connectionKind={connectionKind}
-          readOnly={connectionReadOnly}
-          onNotify={onNotify}
-        />
       )}
     </div>
   );

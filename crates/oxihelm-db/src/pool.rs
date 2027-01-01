@@ -557,6 +557,7 @@ pub(crate) async fn acquire_redis_conn(
 }
 /// 按连接 ID 立即失效对应的 MySQL 池与 Redis 复用连接（编辑或删除连接时调用）。
 pub fn invalidate_connection(conn_id: &str) {
+    crate::managed_pools::invalidate_connection(conn_id);
     if let Ok(mut guard) = mysql_map().lock() {
         let keys: Vec<String> = guard
             .iter()
@@ -579,6 +580,7 @@ pub fn invalidate_connection(conn_id: &str) {
 }
 /// 清空全部数据库与 Redis 复用连接池（锁定保险库或退出应用时调用）。
 pub fn clear_all_pools() {
+    crate::managed_pools::clear_all_pools();
     if let Ok(mut guard) = mysql_map().lock() {
         let drained: Vec<CachedMysqlPool> = guard.drain().map(|(_, v)| v).collect();
         if let Ok(rt) = tokio::runtime::Handle::try_current() {

@@ -1,7 +1,8 @@
 //! 数据库定时备份任务与 SQL 恢复 IPC 命令。
 
 use oxihelm_types::{
-    DbBackupJob, DbBackupRunResult, DbImportSqlInput, DbImportSqlResult, SaveDbBackupJobInput,
+    DbBackupJob, DbBackupRunResult, DbImportSqlInput, DbImportSqlResult, DbTableRestoreInput,
+    SaveDbBackupJobInput,
 };
 use tauri::State;
 
@@ -45,6 +46,18 @@ pub(crate) async fn db_restore_sql_backup(
     state
         .core
         .restore_sql_backup(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn db_restore_sql_backup_tables(
+    state: State<'_, AppState>,
+    input: DbTableRestoreInput,
+) -> Result<DbImportSqlResult, String> {
+    state
+        .core
+        .restore_sql_backup_tables(input)
         .await
         .map_err(|e| e.to_string())
 }

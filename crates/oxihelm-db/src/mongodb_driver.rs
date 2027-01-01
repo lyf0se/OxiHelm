@@ -77,8 +77,8 @@ pub fn build_mongo_uri(conn_info: &ConnectionSummary, password: Option<&str>) ->
     ))
 }
 
-async fn open_client(conn_info: &ConnectionSummary, password: Option<&str>) -> OxiResult<Client> {
-    let uri = build_mongo_uri(conn_info, password)?;
+pub(crate) async fn open_fresh(c: &ConnectionSummary, p: Option<&str>) -> OxiResult<Client> {
+    let uri = build_mongo_uri(c, p)?;
     let mut opts = ClientOptions::parse(&uri)
         .await
         .map_err(|e| OxiError::Execution(format!("解析 MongoDB 连接配置失败: {e}")))?;
@@ -87,13 +87,13 @@ async fn open_client(conn_info: &ConnectionSummary, password: Option<&str>) -> O
     opts.app_name = Some("OxiHelm".to_string());
 
     // 若经本地回环或单节点直连，强制 direct_connection 可避免容器副本集内网主机名不可达
-    let is_loopback = conn_info.host.trim() == "127.0.0.1"
-        || conn_info.host.trim().eq_ignore_ascii_case("localhost");
+    let is_loopback =
+        c.host.trim() == "127.0.0.1" || c.host.trim().eq_ignore_ascii_case("localhost");
     if is_loopback && opts.direct_connection.is_none() && !uri.starts_with("mongodb+srv://") {
         opts.direct_connection = Some(true);
     }
 
-    match conn_info.ssl_mode.unwrap_or(DbSslMode::Disabled) {
+    match c.ssl_mode.unwrap_or(DbSslMode::Disabled) {
         DbSslMode::Disabled => {
             if !uri.starts_with("mongodb+srv://") {
                 opts.tls = Some(Tls::Disabled);
@@ -220,7 +220,7 @@ pub async fn test_connection(
     password: Option<&str>,
 ) -> OxiResult<DbTestResult> {
     let start = Instant::now();
-    let client = open_client(conn_info, password).await?;
+    let client = crate::managed_pools::mongo_client(conn_info, password).await?;
     let auth_db = conn_info
         .database
         .as_deref()
@@ -257,7 +257,7 @@ pub async fn fetch_schema_tree(
     conn_info: &ConnectionSummary,
     password: Option<&str>,
 ) -> OxiResult<DbSchemaTree> {
-    let client = open_client(conn_info, password).await?;
+    let client = crate::managed_pools::mongo_client(conn_info, password).await?;
     let mut db_names = match client.list_database_names().await {
         Ok(names) => names,
         Err(_) => conn_info
@@ -313,7 +313,7 @@ pub async fn list_database_tables(
     password: Option<&str>,
     database: &str,
 ) -> OxiResult<Vec<DbTableNode>> {
-    let client = open_client(conn_info, password).await?;
+    let client = crate::managed_pools::mongo_client(conn_info, password).await?;
     list_collections_with_client(&client, database).await
 }
 
@@ -364,7 +364,7 @@ pub async fn fetch_table_structure(
         })
         .unwrap_or("test");
 
-    let client = open_client(conn_info, password).await?;
+    let client = crate::managed_pools::mongo_client(conn_info, password).await?;
     let coll = client.database(db_name).collection::<Document>(collection);
 
     // 1. 采样前 20 条文档推断字段类型与出现频次
@@ -497,7 +497,7 @@ pub async fn query_documents(
     let skip = (page - 1).saturating_mul(page_size);
 
     let start = Instant::now();
-    let client = open_client(conn_info, password).await?;
+    let client = crate::managed_pools::mongo_client(conn_info, password).await?;
     let coll = client.database(db_name).collection::<Document>(coll_name);
 
     let total_count = if filter.is_empty() {
@@ -564,7 +564,7 @@ pub async fn insert_document(
 ) -> OxiResult<MongoMutationResult> {
     let doc_to_insert = parse_json_to_bson_doc(&input.document_json, true)?;
     let start = Instant::now();
-    let client = open_client(conn_info, password).await?;
+    let client = crate::managed_pools::mongo_client(conn_info, password).await?;
     let coll = client
         .database(input.database.trim())
         .collection::<Document>(input.collection.trim());
@@ -605,7 +605,7 @@ pub async fn update_document(
     let has_operator = payload.keys().any(|k| k.starts_with('$'));
 
     let start = Instant::now();
-    let client = open_client(conn_info, password).await?;
+    let client = crate::managed_pools::mongo_client(conn_info, password).await?;
     let coll = client
         .database(input.database.trim())
         .collection::<Document>(input.collection.trim());
@@ -649,7 +649,7 @@ pub async fn delete_document(
         ));
     }
     let start = Instant::now();
-    let client = open_client(conn_info, password).await?;
+    let client = crate::managed_pools::mongo_client(conn_info, password).await?;
     let coll = client
         .database(input.database.trim())
         .collection::<Document>(input.collection.trim());

@@ -94,3 +94,24 @@ pub struct DbBackupRunResult {
     pub elapsed_ms: u64,
     pub message: String,
 }
+
+/// 按表恢复 SQL 备份输入参数（仅恢复所选表的 DDL 与数据语句）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbTableRestoreInput {
+    /// 目标连接 ID。
+    pub connection_id: String,
+    /// 可选目标数据库名。
+    #[serde(default)]
+    pub database: Option<String>,
+    /// 备份 SQL 文件路径。
+    pub file_path: String,
+    /// 待恢复的表名列表（支持 `表名` 或 `schema.表名`）。
+    pub tables: Vec<String>,
+    /// 用户是否已完成 L1/L2 风控确认。
+    #[serde(default)]
+    pub confirmed: bool,
+    /// L2 高危场景确认口令。
+    #[serde(default)]
+    pub confirm_phrase: Option<String>,
+}

@@ -22,10 +22,8 @@ const MAX_PREVIEW_ROWS: usize = 2000;
 /// 对象树自动展开表信息的非系统库数量上限。
 const MAX_SCHEMA_DBS: usize = 10;
 
-/// 构造 ClickHouse HTTP 基础 URL 与客户端。
-pub(crate) fn build_client_and_url(
-    conn_info: &ConnectionSummary,
-) -> OxiResult<(reqwest::Client, String)> {
+/// 按连接配置推导 ClickHouse HTTP 基础 URL 与是否启用 HTTPS。
+pub(crate) fn build_base_url(conn_info: &ConnectionSummary) -> OxiResult<(String, bool)> {
     let raw_host = conn_info.host.trim();
     if raw_host.is_empty() {
         return Err(OxiError::Validation(
@@ -66,8 +64,16 @@ pub(crate) fn build_client_and_url(
         (format!("{scheme}://{raw_host}:{port}"), use_https)
     };
 
-    let client = crate::http_tls::build_reqwest_tls_client(conn_info, is_https, ssl_mode)?;
+    Ok((base_url, is_https))
+}
 
+/// 构造 ClickHouse HTTP 基础 URL 与全新客户端（测试/一次性请求使用；运行时走受管池复用）。
+pub(crate) fn build_client_and_url(
+    conn_info: &ConnectionSummary,
+) -> OxiResult<(reqwest::Client, String)> {
+    let (base_url, is_https) = build_base_url(conn_info)?;
+    let ssl_mode = conn_info.ssl_mode.unwrap_or(DbSslMode::Preferred);
+    let client = crate::http_tls::build_reqwest_tls_client(conn_info, is_https, ssl_mode)?;
     Ok((client, base_url))
 }
 
@@ -569,7 +575,7 @@ pub async fn execute_query_cancellable(
     }
 
     let start = Instant::now();
-    let (client, base_url) = build_client_and_url(conn_info)?;
+    let (client, base_url) = crate::managed_pools::clickhouse_client_and_url(conn_info)?;
     let headers = build_auth_headers(conn_info, password, database);
 
     let is_result_query = is_clickhouse_result_query(trimmed);

@@ -12,6 +12,7 @@ vi.mock("../../lib/bridge", () => ({
     dbDeleteBackupJob: vi.fn(),
     dbRunBackupJobNow: vi.fn(),
     dbRestoreSqlBackup: vi.fn(),
+    dbRestoreSqlBackupTables: vi.fn(),
     assessCommandRisk: vi.fn(),
     pickDirectory: vi.fn(),
     pickOpenFile: vi.fn(),
@@ -221,5 +222,65 @@ describe("P1-6 定时备份调度方式（hourly / daily / weekly + 时区）", 
       expect(screen.getByText(/每天 02:00（UTC） · 保留 7 份/)).toBeInTheDocument();
       expect(screen.getByText(/每周六 23:00（UTC\+08:00） · 保留 7 份/)).toBeInTheDocument();
     });
+  });
+});
+
+describe("P1-6 按表恢复 SQL 备份", () => {
+  it("填写表名后走按表恢复接口并透传表列表；留空仍走整库恢复", async () => {
+    vi.mocked(oxiBridge.assessCommandRisk).mockResolvedValue({
+      level: "l0_read_only",
+      summary: "只读导入评估",
+      reasons: [],
+      requiresConfirmation: false,
+      requiredConfirmPhrase: null,
+      detectedActions: ["IMPORT"],
+    });
+    vi.mocked(oxiBridge.dbRestoreSqlBackupTables).mockResolvedValue({
+      executedCount: 4,
+      failedCount: 0,
+      totalAffectedRows: 3,
+      elapsedMs: 5,
+      errors: [],
+      message: "已按表恢复 2 张表",
+    });
+    vi.mocked(oxiBridge.dbRestoreSqlBackup).mockResolvedValue({
+      executedCount: 1,
+      failedCount: 0,
+      totalAffectedRows: 1,
+      elapsedMs: 5,
+      errors: [],
+      message: "整库恢复完成",
+    });
+    const onNotify = vi.fn();
+    render(
+      <DbBackupModal connections={[mysqlConn]} onClose={vi.fn()} onNotify={onNotify} />,
+    );
+    await waitFor(() => expect(oxiBridge.dbListBackupJobs).toHaveBeenCalled());
+
+    fireEvent.change(screen.getByLabelText("备份 SQL 文件路径"), {
+      target: { value: "D:\\backups\\dump.sql" },
+    });
+    fireEvent.change(screen.getByLabelText("按表恢复表名"), {
+      target: { value: "orders, users;logs" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "恢复备份" }));
+    await waitFor(() => {
+      expect(oxiBridge.dbRestoreSqlBackupTables).toHaveBeenCalledWith(
+        expect.objectContaining({
+          connectionId: "mysql-1",
+          filePath: "D:\\backups\\dump.sql",
+          tables: ["orders", "users", "logs"],
+          confirmed: true,
+          confirmPhrase: null,
+        }),
+      );
+    });
+    expect(oxiBridge.dbRestoreSqlBackup).not.toHaveBeenCalled();
+    expect(onNotify).toHaveBeenCalledWith("恢复完成：已按表恢复 2 张表");
+
+    fireEvent.change(screen.getByLabelText("按表恢复表名"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "恢复备份" }));
+    await waitFor(() => expect(oxiBridge.dbRestoreSqlBackup).toHaveBeenCalled());
+    expect(oxiBridge.dbRestoreSqlBackupTables).toHaveBeenCalledTimes(1);
   });
 });

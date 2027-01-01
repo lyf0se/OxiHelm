@@ -1,4 +1,4 @@
-import { Activity, Code2, GitCompare, Network, PlugZap, Plus, Table2, X } from "lucide-react";
+import { Activity, Code2, GitCompare, Network, PlugZap, Plus, RefreshCw, Square, Table2, X } from "lucide-react";
 import { formatCompactServerVersion } from "./helpers";
 import type { DevTab } from "./helpers";
 import type { ConnectionSummary, DbSchemaTree, DbTestResult } from "../../types/oxihelm";
@@ -22,6 +22,10 @@ export interface SqlTabBarProps {
   openConnection: (conn: ConnectionSummary) => Promise<void>;
   handleNewQueryTab: (prefillSql?: string) => void;
   handleCloseTab: (id: string) => void;
+  /** 当前连接下正在执行查询的标签 ID 列表（多标签并行执行状态指示）。 */
+  runningTabIds?: string[];
+  /** 停止指定标签正在执行的查询（仅取消该标签的 query_id）。 */
+  onCancelTabQuery?: (tabId: string) => void;
   onOpenSessionMonitor?: () => void;
   onOpenErDiagram?: () => void;
   onOpenSchemaDiff?: () => void;
@@ -40,6 +44,8 @@ export function SqlTabBar({
   openConnection,
   handleNewQueryTab,
   handleCloseTab,
+  runningTabIds = [],
+  onCancelTabQuery,
   onOpenSessionMonitor,
   onOpenErDiagram,
   onOpenSchemaDiff,
@@ -49,9 +55,11 @@ export function SqlTabBar({
       <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pt-1.5">
         {currentTabs.map((tab) => {
           const active = tab.id === activeTab?.id;
+          const tabRunning = tab.kind === "query" && runningTabIds.includes(tab.id);
           return (
             <div
               key={tab.id}
+              data-running-tab={tabRunning ? tab.id : undefined}
               onClick={() =>
                 setActiveTabByConn((prev) => ({ ...prev, [connection.id]: tab.id }))
               }
@@ -63,10 +71,26 @@ export function SqlTabBar({
             >
               {tab.kind === "table" ? (
                 <Table2 className="h-3 w-3 shrink-0 text-accent" />
+              ) : tabRunning ? (
+                <RefreshCw className="h-3 w-3 shrink-0 animate-spin text-accent" aria-hidden="true" />
               ) : (
                 <Code2 className="h-3 w-3 shrink-0" />
               )}
               <span className="max-w-36 truncate font-mono">{tab.title}</span>
+              {tabRunning && onCancelTabQuery && (
+                <button
+                  type="button"
+                  aria-label={`停止标签 ${tab.title} 的查询`}
+                  title={`停止「${tab.title}」正在执行的查询（不影响其它标签）`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onCancelTabQuery(tab.id);
+                  }}
+                  className="rounded p-0.5 text-red-400 hover:bg-red-500/20"
+                >
+                  <Square className="h-2.5 w-2.5 fill-current" />
+                </button>
+              )}
               {currentTabs.length > 1 && (
                 <button
                   type="button"

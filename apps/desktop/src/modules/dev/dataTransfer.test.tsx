@@ -25,6 +25,8 @@ vi.mock("../../lib/bridge", () => ({
     dbExecuteQuery: vi.fn(),
     assessCommandRisk: vi.fn(),
     dbExecuteBatchTx: vi.fn(),
+    dbTransferData: vi.fn(),
+    dbCancelTransfer: vi.fn(),
   },
 }));
 
@@ -50,7 +52,15 @@ const mysqlConn = makeConn({ id: "mysql-1", name: "MySQL 目标", kind: "mysql",
 const readOnlyMysqlConn = makeConn({ id: "mysql-ro", name: "只读目标", kind: "mysql", host: "127.0.0.1", port: 3306, database: "app_db", readOnly: true });
 
 const sourceSchema: DbSchemaTree = {
-  databases: [{ name: "main", tables: [{ name: "users", tableType: "TABLE" }] }],
+  databases: [
+    {
+      name: "main",
+      tables: [
+        { name: "users", tableType: "TABLE" },
+        { name: "orders", tableType: "TABLE" },
+      ],
+    },
+  ],
 };
 const targetSchema: DbSchemaTree = {
   databases: [{ name: "analytics", tables: [{ name: "users_archive", tableType: "TABLE" }] }],
@@ -248,8 +258,16 @@ describe("P2 跨连接数据传输纯函数", () => {
   });
 });
 
-describe("P2 DataTransferModal 预览 → 生成 → 风控确认 → 批量执行", () => {
-  it("完整交互：预览前 10 行、生成 INSERT、一次性风控确认后执行并复制 SQL", async () => {
+describe("P1-5 DataTransferModal Rust transfer_runner 执行链路", () => {
+  const okResult = {
+    tables: [{ sourceTable: "users", targetTable: "users_archive", rowsCopied: 2, batches: 1, created: false }],
+    totalRows: 2,
+    totalBatches: 1,
+    elapsedMs: 5,
+    message: "传输完成：共写入 2 行（1 张表，1 个事务批次，耗时 5 ms）",
+  };
+
+  it("预览采样后一次性风控确认，调用 dbTransferData 并展示进度与结果", async () => {
     vi.mocked(oxiBridge.dbExecuteQuery).mockResolvedValue({
       columns: ["id", "name", "score", "active"],
       rows: [
@@ -262,8 +280,20 @@ describe("P2 DataTransferModal 预览 → 生成 → 风控确认 → 批量执�
       message: "ok",
     });
     vi.mocked(oxiBridge.assessCommandRisk).mockResolvedValue(l1Assessment);
-    vi.mocked(oxiBridge.dbExecuteBatchTx).mockResolvedValue({
-      executedCount: 1, totalAffectedRows: 2, elapsedMs: 5, message: "ok",
+    const progressCalls: string[] = [];
+    vi.mocked(oxiBridge.dbTransferData).mockImplementation(async (_input, taskId, onProgress) => {
+      progressCalls.push(taskId);
+      onProgress?.({
+        taskId,
+        phase: "copy",
+        table: "users_archive",
+        tableIndex: 1,
+        tableTotal: 1,
+        rowsCopied: 2,
+        percent: 0,
+        message: "表 1/1（users_archive）：已读取 2 行，已提交 2 行",
+      });
+      return okResult;
     });
     const onRequestRisk = vi.fn((_req, _assessment, run: (phrase?: string) => Promise<void>) => {
       void run();
@@ -286,9 +316,8 @@ describe("P2 DataTransferModal 预览 → 生成 → 风控确认 → 批量执�
 
     fireEvent.click(screen.getByRole("button", { name: "预览源数据" }));
     await waitFor(() => {
-      expect(screen.getByText(/共 2 行，展示前 2 行/)).toBeInTheDocument();
+      expect(screen.getByText(/采样 2 行，展示前 2 行/)).toBeInTheDocument();
       expect(screen.getByText("O'Neil")).toBeInTheDocument();
-      expect(screen.getByText("NULL")).toBeInTheDocument();
     });
     expect(oxiBridge.dbExecuteQuery).toHaveBeenCalledWith({
       connectionId: "sqlite-1",
@@ -296,191 +325,233 @@ describe("P2 DataTransferModal 预览 → 生成 → 风控确认 → 批量执�
       sql: 'SELECT * FROM "users" LIMIT 2000',
       confirmed: false,
     });
-
-    fireEvent.click(screen.getByRole("button", { name: "生成同步 SQL" }));
-    expect(screen.getByText(/影响行数：2 行/)).toBeInTheDocument();
-    expect(screen.getByText(/INSERT INTO "users_archive" \("id", "name", "score", "active"\) VALUES/)).toBeInTheDocument();
-    expect(screen.getByText(/\(1, 'Alice', 9\.5, TRUE\),\s*\(2, 'O''Neil', NULL, FALSE\);/)).toBeInTheDocument();
-    expect(screen.getByText(/传输计划：/)).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Copy SQL" }));
-    await waitFor(() => expect(onNotify).toHaveBeenCalledWith("已复制同步 SQL，可人工审阅"));
+    // 计划摘要声明流式不限 2000 行
+    expect(screen.getByText(/不受 2000 行预览限制/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "传输数据" }));
     await waitFor(() => {
       expect(onRequestRisk).toHaveBeenCalledTimes(1);
       expect(oxiBridge.assessCommandRisk).toHaveBeenCalledWith({
         domain: "sql",
-        command: expect.stringContaining('INSERT INTO "users_archive"'),
+        command: expect.stringContaining('INSERT INTO "users_archive" (col1) VALUES (NULL);'),
         env: "dev",
         targetName: "PG 目标",
         dialect: "postgres",
       });
-      expect(oxiBridge.dbExecuteBatchTx).toHaveBeenCalledWith({
-        connectionId: "pg-1",
-        database: "analytics",
-        statements: [expect.stringContaining('INSERT INTO "users_archive"')],
-        confirmed: true,
-        confirmPhrase: null,
-      });
-      expect(screen.getByText(/传输完成：共写入 2 行（1 步），全部经一次性风控确认/)).toBeInTheDocument();
+      expect(oxiBridge.dbTransferData).toHaveBeenCalledTimes(1);
+      expect(oxiBridge.dbTransferData).toHaveBeenCalledWith(
+        {
+          sourceConnectionId: "sqlite-1",
+          sourceDatabase: "main",
+          sourceTables: ["users"],
+          targetConnectionId: "pg-1",
+          targetDatabase: "analytics",
+          targetTables: ["users_archive"],
+          mode: "append",
+          autoCreate: false,
+          batchSize: 200,
+          confirmed: true,
+          confirmPhrase: null,
+        },
+        expect.stringMatching(/^transfer-/),
+        expect.any(Function),
+      );
+      expect(screen.getByText(okResult.message)).toBeInTheDocument();
+      expect(onNotify).toHaveBeenCalledWith(okResult.message);
+      expect(progressCalls).toHaveLength(1);
     });
+    expect(screen.getByText(/表 1\/1（users_archive） · 已写入 2 行/)).toBeInTheDocument();
+    expect(oxiBridge.dbExecuteBatchTx).not.toHaveBeenCalled();
   });
 
-  it("P0-7 205 行 replace 模式仅弹 1 次 L2 确认，清空独立为第 1 步并显式提示不可回滚", async () => {
-    const rows = Array.from({ length: 205 }, (_, i) => [i + 1, `user_${i + 1}`]);
-    vi.mocked(oxiBridge.dbExecuteQuery).mockResolvedValue({
-      columns: ["id", "name"], rows, affectedRows: 0, elapsedMs: 6, truncated: false, message: "ok",
-    });
+  it("replace 模式显式警示 TRUNCATE 不可回滚，L2 口令确认一次后携带 confirmPhrase 执行", async () => {
     vi.mocked(oxiBridge.assessCommandRisk).mockResolvedValue(l2Assessment);
-    vi.mocked(oxiBridge.dbExecuteBatchTx)
-      .mockResolvedValueOnce({ executedCount: 1, totalAffectedRows: 0, elapsedMs: 3, message: "truncated" })
-      .mockResolvedValueOnce({ executedCount: 1, totalAffectedRows: 200, elapsedMs: 9, message: "ok" })
-      .mockResolvedValueOnce({ executedCount: 1, totalAffectedRows: 5, elapsedMs: 4, message: "ok" });
+    vi.mocked(oxiBridge.dbTransferData).mockResolvedValue({
+      ...okResult,
+      tables: [{ sourceTable: "users", targetTable: "users_new", rowsCopied: 205, batches: 2, created: false }],
+      totalRows: 205,
+      totalBatches: 2,
+      message: "传输完成：共写入 205 行（1 张表，2 个事务批次，耗时 9 ms）",
+    });
     const onNotify = vi.fn();
 
     render(<DataTransferModal connections={[sqliteConn, mysqlConn]} onClose={vi.fn()} onNotify={onNotify} />);
     await waitFor(() => expect(screen.getByLabelText("目标表")).toHaveValue("users_archive"));
 
     fireEvent.change(screen.getByLabelText("写入模式"), { target: { value: "replace" } });
-    // 选中 replace 后立即显式警示 TRUNCATE/DELETE 不可回滚
     expect(screen.getByRole("alert")).toHaveTextContent(TRUNCATE_ROLLBACK_WARNING);
     fireEvent.change(screen.getByLabelText("目标表"), { target: { value: "users_new" } });
-    fireEvent.click(screen.getByRole("button", { name: "预览源数据" }));
-    await waitFor(() => expect(screen.getByText(/共 205 行，展示前 10 行/)).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("button", { name: "生成同步 SQL" }));
-    expect(screen.getByText(/TRUNCATE TABLE `users_new`/)).toBeInTheDocument();
-    expect(screen.getByText(/影响行数：205 行 · 3 个执行步骤/)).toBeInTheDocument();
-
     fireEvent.click(screen.getByRole("button", { name: "传输数据" }));
-    // 整个传输（含 TRUNCATE 与全部 INSERT 批次）只评估一次、只弹一次 L2 口令确认
+
     await waitFor(() => expect(screen.getByPlaceholderText("请输入 MySQL 目标")).toBeInTheDocument());
     expect(oxiBridge.assessCommandRisk).toHaveBeenCalledTimes(1);
     expect(oxiBridge.assessCommandRisk).toHaveBeenCalledWith(
       expect.objectContaining({
-        command: expect.stringContaining("TRUNCATE TABLE `users_new`"),
+        command: expect.stringContaining("TRUNCATE TABLE `analytics`.`users_new`;"),
         dialect: "mysql",
       }),
     );
-    expect(oxiBridge.dbExecuteBatchTx).not.toHaveBeenCalled();
+    expect(oxiBridge.dbTransferData).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByPlaceholderText("请输入 MySQL 目标"), { target: { value: "MySQL 目标" } });
     fireEvent.click(screen.getByRole("button", { name: "确认解锁并执行高危操作" }));
     await waitFor(() => {
-      expect(oxiBridge.dbExecuteBatchTx).toHaveBeenCalledTimes(3);
-      expect(screen.getByText(/传输完成：共写入 205 行（3 步），全部经一次性风控确认/)).toBeInTheDocument();
+      expect(oxiBridge.dbTransferData).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(/传输完成：共写入 205 行/)).toBeInTheDocument();
     });
-    const calls = vi.mocked(oxiBridge.dbExecuteBatchTx).mock.calls.map((c) => c[0]);
-    // 第 1 步：仅 TRUNCATE 独立执行（不可回滚）
-    expect(calls[0].statements).toEqual(["TRUNCATE TABLE `users_new`"]);
-    expect(calls[0].confirmPhrase).toBe("MySQL 目标");
-    // 第 2/3 步：每批 ≤200 行 INSERT，复用同一次确认口令，不再弹窗
-    expect(calls[1].statements).toHaveLength(1);
-    expect(calls[1].statements[0]).toContain("INSERT INTO `users_new`");
-    expect(calls[1].statements[0].split("),\n(")).toHaveLength(200);
-    expect(calls[2].statements[0].split("),\n(")).toHaveLength(5);
-    expect(calls[1].confirmPhrase).toBe("MySQL 目标");
-    expect(screen.queryByPlaceholderText("请输入 MySQL 目标")).not.toBeInTheDocument();
+    const [input, taskId, cb] = vi.mocked(oxiBridge.dbTransferData).mock.calls[0];
+    expect(input.mode).toBe("replace");
+    expect(input.confirmed).toBe(true);
+    expect(input.confirmPhrase).toBe("MySQL 目标");
+    expect(input.targetTables).toEqual(["users_new"]);
+    expect(taskId).toMatch(/^transfer-/);
+    expect(typeof cb).toBe("function");
     expect(oxiBridge.assessCommandRisk).toHaveBeenCalledTimes(1);
   });
 
-  it("某一批失败立即停止并报告错误，不再提交后续批次", async () => {
-    const rows = Array.from({ length: 210 }, (_, i) => [i + 1, `v${i + 1}`]);
-    vi.mocked(oxiBridge.dbExecuteQuery).mockResolvedValue({
-      columns: ["id", "name"], rows, affectedRows: 0, elapsedMs: 3, truncated: false, message: "ok",
-    });
+  it("批量源表多选 + 自动建表 + Upsert + 每批行数透传到 dbTransferData", async () => {
     vi.mocked(oxiBridge.assessCommandRisk).mockResolvedValue(l1Assessment);
-    vi.mocked(oxiBridge.dbExecuteBatchTx)
-      .mockResolvedValueOnce({ executedCount: 1, totalAffectedRows: 200, elapsedMs: 7, message: "ok" })
-      .mockRejectedValueOnce(new Error("UNIQUE constraint failed: users_archive.id"));
+    vi.mocked(oxiBridge.dbTransferData).mockResolvedValue({
+      tables: [
+        { sourceTable: "users", targetTable: "users", rowsCopied: 1, batches: 1, created: true },
+        { sourceTable: "orders", targetTable: "orders", rowsCopied: 1, batches: 1, created: true },
+      ],
+      totalRows: 2,
+      totalBatches: 2,
+      elapsedMs: 8,
+      message: "传输完成：共写入 2 行（2 张表，2 个事务批次，耗时 8 ms）",
+    });
+    const onRequestRisk = vi.fn((_req, _assessment, run: (phrase?: string) => Promise<void>) => { void run(); });
+    render(<DataTransferModal connections={[sqliteConn, sqliteConn]} onClose={vi.fn()} onNotify={vi.fn()} onRequestRisk={onRequestRisk} />);
+    await waitFor(() => expect(screen.getByLabelText("源表")).toHaveValue("users"));
+    // 目标为 SQLite 支持 Upsert；选择批量源表 users + orders
+    const batchSelect = screen.getByLabelText("批量源表") as HTMLSelectElement;
+    Array.from(batchSelect.options).forEach((opt) => { opt.selected = opt.value === "users" || opt.value === "orders"; });
+    fireEvent.change(batchSelect);
+    fireEvent.change(screen.getByLabelText("写入模式"), { target: { value: "upsert" } });
+    fireEvent.click(screen.getByLabelText("自动创建目标表"));
+    fireEvent.change(screen.getByLabelText("每批行数"), { target: { value: "500" } });
+    expect(screen.getByText(/共 2 张表/)).toBeInTheDocument();
+    expect(screen.getByText(/Upsert 按主键冲突覆盖/)).toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole("button", { name: "传输数据" }));
+    await waitFor(() => expect(oxiBridge.dbTransferData).toHaveBeenCalledTimes(1));
+    expect(oxiBridge.assessCommandRisk).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command: expect.stringContaining('ON CONFLICT (col1) DO UPDATE SET col1 = EXCLUDED.col1;'),
+      }),
+    );
+    const [input] = vi.mocked(oxiBridge.dbTransferData).mock.calls[0];
+    expect(input.sourceTables).toEqual(["users", "orders"]);
+    expect(input.targetTables).toEqual(["users", "orders"]);
+    expect(input.mode).toBe("upsert");
+    expect(input.autoCreate).toBe(true);
+    expect(input.batchSize).toBe(500);
+    expect(input.confirmed).toBe(true);
+  });
+
+  it("执行失败显示错误并通知；运行中取消调用 dbCancelTransfer 并展示已取消提示", async () => {
+    vi.mocked(oxiBridge.assessCommandRisk).mockResolvedValue(l1Assessment);
+    let rejectRun: (err: Error) => void = () => {};
+    vi.mocked(oxiBridge.dbTransferData).mockImplementation(
+      () => new Promise((_resolve, reject) => { rejectRun = reject; }),
+    );
+    vi.mocked(oxiBridge.dbCancelTransfer).mockResolvedValue(true);
     const onRequestRisk = vi.fn((_req, _assessment, run: (phrase?: string) => Promise<void>) => { void run(); });
     const onNotify = vi.fn();
-    render(
-      <DataTransferModal connections={[sqliteConn, pgConn]} onClose={vi.fn()} onNotify={onNotify} onRequestRisk={onRequestRisk} />,
-    );
+    render(<DataTransferModal connections={[sqliteConn, pgConn]} onClose={vi.fn()} onNotify={onNotify} onRequestRisk={onRequestRisk} />);
     await waitFor(() => expect(screen.getByLabelText("目标表")).toHaveValue("users_archive"));
 
-    fireEvent.click(screen.getByRole("button", { name: "预览源数据" }));
-    await waitFor(() => expect(screen.getByText(/共 210 行，展示前 10 行/)).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("button", { name: "生成同步 SQL" }));
     fireEvent.click(screen.getByRole("button", { name: "传输数据" }));
+    await waitFor(() => expect(oxiBridge.dbTransferData).toHaveBeenCalledTimes(1));
+    const taskId = vi.mocked(oxiBridge.dbTransferData).mock.calls[0][1];
 
-    await waitFor(() => {
-      expect(oxiBridge.dbExecuteBatchTx).toHaveBeenCalledTimes(2);
-      expect(screen.getByText(/第 2\/2 步执行失败，已停止：UNIQUE constraint failed/)).toBeInTheDocument();
-      expect(onNotify).toHaveBeenCalledWith(expect.stringContaining("已停止"));
-    });
-    expect(onRequestRisk).toHaveBeenCalledTimes(1);
-  });
-
-  it("P0-7 传输中途卸载弹窗会触发取消，不再继续提交后续批次", async () => {
-    const rows = Array.from({ length: 205 }, (_, i) => [i + 1, `u${i + 1}`]);
-    vi.mocked(oxiBridge.dbExecuteQuery).mockResolvedValue({
-      columns: ["id", "name"], rows, affectedRows: 0, elapsedMs: 3, truncated: false, message: "ok",
-    });
-    vi.mocked(oxiBridge.assessCommandRisk).mockResolvedValue(l1Assessment);
-    let resolveFirst: (value: { executedCount: number; totalAffectedRows: number; elapsedMs: number; message: string }) => void = () => {};
-    vi.mocked(oxiBridge.dbExecuteBatchTx).mockImplementation(
-      () => new Promise((resolve) => { resolveFirst = resolve; }),
-    );
-    const onRequestRisk = vi.fn((_req, _assessment, run: (phrase?: string) => Promise<void>) => { void run(); });
-    const { unmount } = render(
-      <DataTransferModal connections={[sqliteConn, pgConn]} onClose={vi.fn()} onNotify={vi.fn()} onRequestRisk={onRequestRisk} />,
-    );
-    await waitFor(() => expect(screen.getByLabelText("目标表")).toHaveValue("users_archive"));
-    fireEvent.click(screen.getByRole("button", { name: "预览源数据" }));
-    await waitFor(() => expect(screen.getByText(/共 205 行，展示前 10 行/)).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("button", { name: "生成同步 SQL" }));
-    fireEvent.click(screen.getByRole("button", { name: "传输数据" }));
-    await waitFor(() => expect(oxiBridge.dbExecuteBatchTx).toHaveBeenCalledTimes(1));
-
-    unmount();
+    fireEvent.click(screen.getByRole("button", { name: "取消传输" }));
+    expect(oxiBridge.dbCancelTransfer).toHaveBeenCalledWith(taskId);
     await act(async () => {
-      resolveFirst({ executedCount: 1, totalAffectedRows: 200, elapsedMs: 2, message: "ok" });
+      rejectRun(new Error("数据传输已取消：已完成 0/1 张表，已提交 0 行"));
       await Promise.resolve();
     });
-    // 卸载后即使首批次返回，也不得继续提交第 2 批（205 行应为 2 批）
-    expect(oxiBridge.dbExecuteBatchTx).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("数据传输已取消");
+      expect(onNotify).toHaveBeenCalledWith("已取消跨连接数据传输");
+    });
+    expect(screen.queryByRole("button", { name: "取消传输" })).not.toBeInTheDocument();
   });
 
-  it("P2 StrictMode 双重挂载后传输仍能正常执行（mountedRef 在二次 setup 恢复为 true）", async () => {
-    vi.mocked(oxiBridge.dbExecuteQuery).mockResolvedValue({
-      columns: ["id", "name"], rows: [[1, "alice"]], affectedRows: 0, elapsedMs: 3, truncated: false, message: "ok",
-    });
+  it("写入失败明确报错；只读目标禁用按钮；不支持的 Upsert 组合前端拦截", async () => {
     vi.mocked(oxiBridge.assessCommandRisk).mockResolvedValue(l1Assessment);
-    vi.mocked(oxiBridge.dbExecuteBatchTx).mockResolvedValue({
-      executedCount: 1, totalAffectedRows: 1, elapsedMs: 4, message: "ok",
-    });
+    vi.mocked(oxiBridge.dbTransferData).mockRejectedValue(new Error("UNIQUE constraint failed: users_archive.id"));
     const onRequestRisk = vi.fn((_req, _assessment, run: (phrase?: string) => Promise<void>) => { void run(); });
-    render(
+    const onNotify = vi.fn();
+    render(<DataTransferModal connections={[sqliteConn, pgConn]} onClose={vi.fn()} onNotify={onNotify} onRequestRisk={onRequestRisk} />);
+    await waitFor(() => expect(screen.getByLabelText("目标表")).toHaveValue("users_archive"));
+    fireEvent.click(screen.getByRole("button", { name: "传输数据" }));
+    await waitFor(() => {
+      expect(screen.getByText(/数据传输失败：UNIQUE constraint failed/)).toBeInTheDocument();
+      expect(onNotify).toHaveBeenCalledWith(expect.stringContaining("UNIQUE constraint failed"));
+    });
+  });
+
+  it("只读目标禁用「传输数据」并附说明；SQL Server 目标 Upsert 被明确拦截", async () => {
+    const sqlserverConn = makeConn({ id: "mssql-1", name: "MSSQL 目标", kind: "sqlserver", host: "127.0.0.1", port: 1433, database: "app" });
+    const { unmount } = render(<DataTransferModal connections={[sqliteConn, readOnlyMysqlConn]} onClose={vi.fn()} onNotify={vi.fn()} />);
+    await waitFor(() => expect(screen.getByLabelText("目标表")).toHaveValue("users_archive"));
+    const transferBtn = screen.getByRole("button", { name: "传输数据" });
+    expect(transferBtn).toBeDisabled();
+    expect(transferBtn).toHaveAttribute("title", expect.stringContaining("只读模式"));
+    expect(oxiBridge.assessCommandRisk).not.toHaveBeenCalled();
+    unmount();
+
+    render(<DataTransferModal connections={[sqliteConn, sqlserverConn]} onClose={vi.fn()} onNotify={vi.fn()} />);
+    await waitFor(() => expect(screen.getByLabelText("目标连接")).toHaveValue("mssql-1"));
+    fireEvent.change(screen.getByLabelText("写入模式"), { target: { value: "upsert" } });
+    fireEvent.click(screen.getByRole("button", { name: "传输数据" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Upsert 模式仅支持 MySQL \/ MariaDB \/ PostgreSQL \/ SQLite/)).toBeInTheDocument();
+    });
+    expect(oxiBridge.assessCommandRisk).not.toHaveBeenCalled();
+  });
+
+  it("StrictMode 双挂载后仍可执行；卸载运行中任务触发取消", async () => {
+    vi.mocked(oxiBridge.assessCommandRisk).mockResolvedValue(l1Assessment);
+    vi.mocked(oxiBridge.dbTransferData).mockResolvedValue({
+      ...okResult,
+      tables: [{ sourceTable: "users", targetTable: "users_archive", rowsCopied: 1, batches: 1, created: false }],
+      totalRows: 1,
+      message: "传输完成：共写入 1 行（1 张表，1 个事务批次，耗时 4 ms）",
+    });
+    vi.mocked(oxiBridge.dbCancelTransfer).mockResolvedValue(true);
+    const onRequestRisk = vi.fn((_req, _assessment, run: (phrase?: string) => Promise<void>) => { void run(); });
+    const { unmount } = render(
       <StrictMode>
         <DataTransferModal connections={[sqliteConn, pgConn]} onClose={vi.fn()} onNotify={vi.fn()} onRequestRisk={onRequestRisk} />
       </StrictMode>,
     );
     await waitFor(() => expect(screen.getByLabelText("目标表")).toHaveValue("users_archive"));
-    fireEvent.click(screen.getByRole("button", { name: "预览源数据" }));
-    await waitFor(() => expect(screen.getByText(/共 1 行，展示前 1 行/)).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("button", { name: "生成同步 SQL" }));
     fireEvent.click(screen.getByRole("button", { name: "传输数据" }));
     await waitFor(() => {
-      expect(oxiBridge.dbExecuteBatchTx).toHaveBeenCalledTimes(1);
-      expect(screen.getByText(/传输完成：共写入 1 行（1 步）/)).toBeInTheDocument();
+      expect(oxiBridge.dbTransferData).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(/传输完成：共写入 1 行/)).toBeInTheDocument();
     });
-  });
+    unmount();
 
-  it("P0-12 目标连接为只读时禁用「传输数据」按钮并附 Tooltip 说明", async () => {
-    vi.mocked(oxiBridge.dbExecuteQuery).mockResolvedValue({
-      columns: ["id", "name"], rows: [[1, "a"]], affectedRows: 0, elapsedMs: 3, truncated: false, message: "ok",
-    });
-    render(<DataTransferModal connections={[sqliteConn, readOnlyMysqlConn]} onClose={vi.fn()} onNotify={vi.fn()} />);
+    // 运行中卸载：必须向 Rust 取消任务
+    let pendingReject: (err: Error) => void = () => {};
+    vi.mocked(oxiBridge.dbTransferData).mockImplementation(
+      () => new Promise((_resolve, reject) => { pendingReject = reject; }),
+    );
+    vi.mocked(oxiBridge.dbCancelTransfer).mockClear();
+    const second = render(<DataTransferModal connections={[sqliteConn, pgConn]} onClose={vi.fn()} onNotify={vi.fn()} onRequestRisk={onRequestRisk} />);
     await waitFor(() => expect(screen.getByLabelText("目标表")).toHaveValue("users_archive"));
-    fireEvent.click(screen.getByRole("button", { name: "预览源数据" }));
-    await waitFor(() => expect(screen.getByText(/共 1 行，展示前 1 行/)).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("button", { name: "生成同步 SQL" }));
-    const transferBtn = screen.getByRole("button", { name: "传输数据" });
-    expect(transferBtn).toBeDisabled();
-    expect(transferBtn).toHaveAttribute("title", expect.stringContaining("只读模式"));
-    expect(oxiBridge.assessCommandRisk).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "传输数据" }));
+    await waitFor(() => expect(oxiBridge.dbTransferData).toHaveBeenCalledTimes(2));
+    const taskId = vi.mocked(oxiBridge.dbTransferData).mock.calls[1][1];
+    second.unmount();
+    expect(oxiBridge.dbCancelTransfer).toHaveBeenCalledWith(taskId);
+    await act(async () => {
+      pendingReject(new Error("数据传输已取消"));
+      await Promise.resolve();
+    });
   });
 });

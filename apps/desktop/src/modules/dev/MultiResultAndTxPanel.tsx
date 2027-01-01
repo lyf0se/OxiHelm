@@ -24,6 +24,14 @@ export interface MultiResultAndTxPanelProps {
   /** 连接是否处于只读模式（只读时禁用「开启事务 BEGIN」）。 */
   readOnly?: boolean;
   onNotify?: (message: string) => void;
+  /** 受控展开状态（由主工作区「事务 / 多结果」入口控制时传入）。 */
+  open?: boolean;
+  /** 展开状态变更回调（配合受控 `open` 使用）。 */
+  onOpenChange?: (open: boolean) => void;
+  /** 隐藏内置折叠标题栏（由主工作区工具栏充当入口，面板仅展示操作区）。 */
+  hideToggle?: boolean;
+  /** 将原生多结果集回传给主结果区统一多结果标签页渲染（传入后组件内部不再重复渲染结果表格）。 */
+  onMultiResult?: (res: DbMultiQueryResult, meta: { source: "multi" | "tx"; sql: string }) => void;
 }
 
 interface PendingRiskConfirm {
@@ -42,8 +50,12 @@ export function MultiResultAndTxPanel({
   connectionKind,
   readOnly = false,
   onNotify,
+  open: controlledOpen,
+  onOpenChange,
+  hideToggle = false,
+  onMultiResult,
 }: MultiResultAndTxPanelProps) {
-  const [open, setOpen] = useState(false);
+  const [innerOpen, setInnerOpen] = useState(false);
   const [sql, setSql] = useState(defaultSql);
   const [busy, setBusy] = useState(false);
   const [multiResult, setMultiResult] = useState<DbMultiQueryResult | null>(null);
@@ -56,6 +68,21 @@ export function MultiResultAndTxPanel({
   const mountedRef = useRef(true);
   const notifyRef = useRef(onNotify);
   notifyRef.current = onNotify;
+  const effectiveOpen = controlledOpen ?? innerOpen;
+  const prevOpenRef = useRef(false);
+
+  const setOpen = (next: boolean) => {
+    if (controlledOpen === undefined) setInnerOpen(next);
+    onOpenChange?.(next);
+  };
+
+  // 展开工作区时自动把当前结果区 SQL 填入编辑框（仅在由关闭到展开的上升沿同步）
+  useEffect(() => {
+    if (effectiveOpen && !prevOpenRef.current && defaultSql.trim()) {
+      setSql(defaultSql);
+    }
+    prevOpenRef.current = effectiveOpen;
+  }, [effectiveOpen, defaultSql]);
 
   // 事务状态绑定当前连接：组件卸载（切换连接/关闭面板）时自动回滚未提交事务，避免隐藏泄漏
   useEffect(() => {
@@ -101,10 +128,20 @@ export function MultiResultAndTxPanel({
     }
   };
 
-  const showResultSets = (res: DbMultiQueryResult, feedback: string) => {
+  const showResultSets = (
+    res: DbMultiQueryResult,
+    feedback: string,
+    source: "multi" | "tx",
+    sqlAtRun: string,
+  ) => {
+    setTxFeedback(feedback);
+    if (onMultiResult) {
+      // 结果交给主结果区统一多结果标签页渲染（虚拟滚动/导出/标签切换同源）
+      onMultiResult(res, { source, sql: sqlAtRun });
+      return;
+    }
     setMultiResult(res);
     setActiveSet(0);
-    setTxFeedback(feedback);
   };
 
   const runMulti = () => {
@@ -117,7 +154,7 @@ export function MultiResultAndTxPanel({
           confirmed,
           confirmPhrase: phrase ?? null,
         });
-        showResultSets(res, res.message);
+        showResultSets(res, res.message, "multi", sql);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         setError(msg);
@@ -137,7 +174,7 @@ export function MultiResultAndTxPanel({
           confirmed,
           confirmPhrase: phrase ?? null,
         });
-        showResultSets(res, res.message);
+        showResultSets(res, res.message, "tx", sql);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         setError(msg);
@@ -202,158 +239,190 @@ export function MultiResultAndTxPanel({
     }
   };
 
+  // 受控模式且处于收起态：保持组件挂载以保留事务会话，但不渲染任何 DOM
+  if (hideToggle && !effectiveOpen) {
+    return null;
+  }
+
+  const txBadge = txId ? (
+    <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-300">事务进行中</span>
+  ) : null;
+
+  const actionButtons = (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <button
+        type="button"
+        onClick={() => setSql(defaultSql)}
+        className="rounded border border-slate-700 px-2 py-0.5 text-slate-400 hover:bg-elevated"
+      >
+        填入当前 SQL
+      </button>
+      <button
+        type="button"
+        disabled={busy || !sql.trim()}
+        onClick={runMulti}
+        className="inline-flex items-center gap-1 rounded bg-accent px-2 py-0.5 font-medium text-accent-fg disabled:opacity-50"
+      >
+        <Play className="h-3 w-3" />
+        原生多结果执行
+      </button>
+      {!txId ? (
+        <button
+          type="button"
+          disabled={busy || readOnly}
+          title={readOnly ? READ_ONLY_TOOLTIP : undefined}
+          onClick={() => void beginTx()}
+          className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-amber-200 hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          开启事务 BEGIN
+        </button>
+      ) : (
+        <>
+          <button
+            type="button"
+            disabled={busy || !sql.trim()}
+            onClick={runInTx}
+            className="rounded border border-slate-700 px-2 py-0.5 text-slate-200 hover:bg-elevated disabled:opacity-50"
+          >
+            在事务中执行
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void finishTx(true)}
+            className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-0.5 text-white hover:bg-emerald-500 disabled:opacity-50"
+          >
+            <Check className="h-3 w-3" />
+            提交 COMMIT
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void finishTx(false)}
+            className="inline-flex items-center gap-1 rounded border border-red-500/40 px-2 py-0.5 text-red-300 hover:bg-red-500/10 disabled:opacity-50"
+          >
+            <RotateCcw className="h-3 w-3" />
+            回滚 ROLLBACK
+          </button>
+        </>
+      )}
+    </div>
+  );
+
+  const editorBody = (
+    <div className="mt-2 space-y-2">
+      <textarea
+        aria-label="多结果或事务 SQL"
+        value={sql}
+        onChange={(e) => setSql(e.target.value)}
+        rows={2}
+        className="w-full rounded-lg border border-slate-700 bg-code px-2.5 py-1.5 font-mono text-xs text-slate-100 outline-none focus:border-accent"
+      />
+      {error && <div className="text-red-400">{error}</div>}
+      {txFeedback && <div className="text-emerald-300">{txFeedback}</div>}
+      {multiResult && !onMultiResult && multiResult.results.length > 0 && (
+        <div className="rounded-lg border border-slate-800 bg-surface">
+          <div className="flex flex-wrap gap-1 border-b border-slate-800 px-2 py-1">
+            {multiResult.results.map((set, idx) => (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => setActiveSet(idx)}
+                className={`rounded px-2 py-0.5 ${
+                  activeSet === idx ? "bg-accent-soft text-accent" : "text-slate-400 hover:bg-elevated"
+                }`}
+              >
+                结果 {idx + 1}
+                {set.columns.length > 0 ? ` (${set.rows.length}行)` : ` (影响${set.affectedRows})`}
+              </button>
+            ))}
+          </div>
+          <div className="max-h-44 overflow-auto">
+            {multiResult.results[activeSet]?.columns.length ? (
+              <table className="w-full text-left font-mono text-2xs">
+                <thead>
+                  <tr className="border-b border-slate-800 text-slate-400">
+                    {multiResult.results[activeSet].columns.map((c, i) => (
+                      <th key={i} className="px-2 py-1">
+                        {c}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {multiResult.results[activeSet].rows.map((row, ri) => (
+                    <tr key={ri} className="border-b border-slate-800/50 text-slate-200">
+                      {row.map((cell, ci) => (
+                        <td key={ci} className="px-2 py-1">
+                          {cell === null ? "NULL" : String(cell)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <div className="px-2 py-2 text-slate-400">
+                写入完成，影响行数：{multiResult.results[activeSet]?.affectedRows ?? 0}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  const riskModal = pendingRisk ? (
+    <RiskConfirmModal
+      request={pendingRisk.request}
+      assessment={pendingRisk.assessment}
+      onCancel={() => setPendingRisk(null)}
+      onConfirm={(phrase) => {
+        const pending = pendingRisk;
+        setPendingRisk(null);
+        setBusy(true);
+        void pending.run(true, phrase).finally(() => setBusy(false));
+      }}
+    />
+  ) : null;
+
+  if (hideToggle) {
+    return (
+      <div
+        data-multi-workspace
+        className="shrink-0 border-b border-slate-800 bg-panel px-3 py-2 text-2xs"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="flex items-center gap-1.5 font-medium text-slate-300">
+            <Layers className="h-3 w-3 text-accent" />
+            <span>原生多结果集 / 手动事务</span>
+            {txBadge}
+          </span>
+          {actionButtons}
+        </div>
+        {editorBody}
+        {riskModal}
+      </div>
+    );
+  }
+
   return (
     <div className="shrink-0 border-t border-slate-800 bg-panel px-3 py-1.5 text-2xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <button
           type="button"
-          onClick={() => setOpen((v) => !v)}
+          onClick={() => setOpen(!effectiveOpen)}
           className="flex items-center gap-1.5 font-medium text-slate-300 hover:text-slate-100"
         >
           <Layers className="h-3 w-3 text-accent" />
           <span>原生多结果集 / 手动事务</span>
-          {txId && (
-            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-300">事务进行中</span>
-          )}
+          {txBadge}
         </button>
-        {open && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setSql(defaultSql)}
-              className="rounded border border-slate-700 px-2 py-0.5 text-slate-400 hover:bg-elevated"
-            >
-              填入当前 SQL
-            </button>
-            <button
-              type="button"
-              disabled={busy || !sql.trim()}
-              onClick={runMulti}
-              className="inline-flex items-center gap-1 rounded bg-accent px-2 py-0.5 font-medium text-accent-fg disabled:opacity-50"
-            >
-              <Play className="h-3 w-3" />
-              原生多结果执行
-            </button>
-            {!txId ? (
-              <button
-                type="button"
-                disabled={busy || readOnly}
-                title={readOnly ? READ_ONLY_TOOLTIP : undefined}
-                onClick={() => void beginTx()}
-                className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-amber-200 hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                开启事务 BEGIN
-              </button>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  disabled={busy || !sql.trim()}
-                  onClick={runInTx}
-                  className="rounded border border-slate-700 px-2 py-0.5 text-slate-200 hover:bg-elevated disabled:opacity-50"
-                >
-                  在事务中执行
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void finishTx(true)}
-                  className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-0.5 text-white hover:bg-emerald-500 disabled:opacity-50"
-                >
-                  <Check className="h-3 w-3" />
-                  提交 COMMIT
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void finishTx(false)}
-                  className="inline-flex items-center gap-1 rounded border border-red-500/40 px-2 py-0.5 text-red-300 hover:bg-red-500/10 disabled:opacity-50"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  回滚 ROLLBACK
-                </button>
-              </>
-            )}
-          </div>
-        )}
+        {effectiveOpen && actionButtons}
       </div>
 
-      {open && (
-        <div className="mt-2 space-y-2">
-          <textarea
-            aria-label="多结果或事务 SQL"
-            value={sql}
-            onChange={(e) => setSql(e.target.value)}
-            rows={2}
-            className="w-full rounded-lg border border-slate-700 bg-code px-2.5 py-1.5 font-mono text-xs text-slate-100 outline-none focus:border-accent"
-          />
-          {error && <div className="text-red-400">{error}</div>}
-          {txFeedback && <div className="text-emerald-300">{txFeedback}</div>}
-          {multiResult && multiResult.results.length > 0 && (
-            <div className="rounded-lg border border-slate-800 bg-surface">
-              <div className="flex flex-wrap gap-1 border-b border-slate-800 px-2 py-1">
-                {multiResult.results.map((set, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => setActiveSet(idx)}
-                    className={`rounded px-2 py-0.5 ${
-                      activeSet === idx ? "bg-accent-soft text-accent" : "text-slate-400 hover:bg-elevated"
-                    }`}
-                  >
-                    结果 {idx + 1}
-                    {set.columns.length > 0 ? ` (${set.rows.length}行)` : ` (影响${set.affectedRows})`}
-                  </button>
-                ))}
-              </div>
-              <div className="max-h-44 overflow-auto">
-                {multiResult.results[activeSet]?.columns.length ? (
-                  <table className="w-full text-left font-mono text-2xs">
-                    <thead>
-                      <tr className="border-b border-slate-800 text-slate-400">
-                        {multiResult.results[activeSet].columns.map((c, i) => (
-                          <th key={i} className="px-2 py-1">
-                            {c}
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {multiResult.results[activeSet].rows.map((row, ri) => (
-                        <tr key={ri} className="border-b border-slate-800/50 text-slate-200">
-                          {row.map((cell, ci) => (
-                            <td key={ci} className="px-2 py-1">
-                              {cell === null ? "NULL" : String(cell)}
-                            </td>
-                          ))}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                ) : (
-                  <div className="px-2 py-2 text-slate-400">
-                    写入完成，影响行数：{multiResult.results[activeSet]?.affectedRows ?? 0}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {pendingRisk && (
-        <RiskConfirmModal
-          request={pendingRisk.request}
-          assessment={pendingRisk.assessment}
-          onCancel={() => setPendingRisk(null)}
-          onConfirm={(phrase) => {
-            const pending = pendingRisk;
-            setPendingRisk(null);
-            setBusy(true);
-            void pending.run(true, phrase).finally(() => setBusy(false));
-          }}
-        />
-      )}
+      {effectiveOpen && editorBody}
+      {riskModal}
     </div>
   );
 }

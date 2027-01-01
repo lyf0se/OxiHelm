@@ -1,0 +1,216 @@
+//! 自动建表的源类型归类与目标方言类型映射（`sql_build` 子模块，避免单文件超 600 行）。
+
+use oxihelm_db::sql_dump::{quote_ident, quote_table};
+use oxihelm_types::{ConnectionKind, DbColumnMeta, DbTableStructure, OxiError, OxiResult};
+
+/// 将源列类型归类为可移植的通用类型族。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PortableType {
+    Integer,
+    Float,
+    Decimal,
+    Bool,
+    Text,
+    Binary,
+    Date,
+    DateTime,
+    Json,
+}
+
+fn classify_source_type(raw: &str) -> OxiResult<PortableType> {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return Err(OxiError::Validation(
+            "源列缺少类型信息，无法自动建表".into(),
+        ));
+    }
+    let base = lower.split('(').next().unwrap_or("").trim();
+    let base = base.split_whitespace().next().unwrap_or(base);
+    if base.contains("bool") || base == "bit" {
+        return Ok(PortableType::Bool);
+    }
+    if base.contains("json") {
+        return Ok(PortableType::Json);
+    }
+    if base.contains("bytea")
+        || base.contains("blob")
+        || base.contains("binary")
+        || base == "image"
+        || base == "raw"
+    {
+        return Ok(PortableType::Binary);
+    }
+    if base == "date" {
+        return Ok(PortableType::Date);
+    }
+    if base.contains("timestamp") || base.contains("datetime") {
+        return Ok(PortableType::DateTime);
+    }
+    if base.contains("decimal")
+        || base.contains("numeric")
+        || base.contains("number")
+        || base.contains("money")
+        || base == "dec"
+    {
+        return Ok(PortableType::Decimal);
+    }
+    if base.contains("float") || base.contains("double") || base == "real" {
+        return Ok(PortableType::Float);
+    }
+    if base.contains("int") || base.contains("serial") {
+        return Ok(PortableType::Integer);
+    }
+    if base.contains("char")
+        || base.contains("text")
+        || base.contains("clob")
+        || base.contains("string")
+        || base.contains("enum")
+        || base.contains("set")
+        || base.contains("uuid")
+        || base.contains("time")
+        || base.contains("interval")
+        || base.contains("xml")
+    {
+        return Ok(PortableType::Text);
+    }
+    Err(OxiError::Validation(format!(
+        "自动建表无法映射源列类型「{raw}」，请先在目标库手动建表后关闭自动建表再重试"
+    )))
+}
+
+fn portable_sql_type(target: ConnectionKind, portable: PortableType) -> &'static str {
+    match (target, portable) {
+        (ConnectionKind::Sqlite, PortableType::Integer) => "INTEGER",
+        (ConnectionKind::Sqlite, PortableType::Float) => "REAL",
+        (ConnectionKind::Sqlite, PortableType::Decimal) => "NUMERIC",
+        (ConnectionKind::Sqlite, PortableType::Bool) => "INTEGER",
+        (ConnectionKind::Sqlite, PortableType::Text) => "TEXT",
+        (ConnectionKind::Sqlite, PortableType::Binary) => "BLOB",
+        (ConnectionKind::Sqlite, PortableType::Date) => "TEXT",
+        (ConnectionKind::Sqlite, PortableType::DateTime) => "TEXT",
+        (ConnectionKind::Sqlite, PortableType::Json) => "TEXT",
+
+        (ConnectionKind::Mysql | ConnectionKind::Mariadb, PortableType::Integer) => "BIGINT",
+        (ConnectionKind::Mysql | ConnectionKind::Mariadb, PortableType::Float) => "DOUBLE",
+        (ConnectionKind::Mysql | ConnectionKind::Mariadb, PortableType::Decimal) => {
+            "DECIMAL(38,10)"
+        }
+        (ConnectionKind::Mysql | ConnectionKind::Mariadb, PortableType::Bool) => "TINYINT(1)",
+        (ConnectionKind::Mysql | ConnectionKind::Mariadb, PortableType::Text) => "LONGTEXT",
+        (ConnectionKind::Mysql | ConnectionKind::Mariadb, PortableType::Binary) => "LONGBLOB",
+        (ConnectionKind::Mysql | ConnectionKind::Mariadb, PortableType::Date) => "DATE",
+        (ConnectionKind::Mysql | ConnectionKind::Mariadb, PortableType::DateTime) => "DATETIME",
+        (ConnectionKind::Mysql | ConnectionKind::Mariadb, PortableType::Json) => "JSON",
+
+        (ConnectionKind::Postgres, PortableType::Integer) => "BIGINT",
+        (ConnectionKind::Postgres, PortableType::Float) => "DOUBLE PRECISION",
+        (ConnectionKind::Postgres, PortableType::Decimal) => "NUMERIC",
+        (ConnectionKind::Postgres, PortableType::Bool) => "BOOLEAN",
+        (ConnectionKind::Postgres, PortableType::Text) => "TEXT",
+        (ConnectionKind::Postgres, PortableType::Binary) => "BYTEA",
+        (ConnectionKind::Postgres, PortableType::Date) => "DATE",
+        (ConnectionKind::Postgres, PortableType::DateTime) => "TIMESTAMP",
+        (ConnectionKind::Postgres, PortableType::Json) => "JSONB",
+
+        (ConnectionKind::Sqlserver, PortableType::Integer) => "BIGINT",
+        (ConnectionKind::Sqlserver, PortableType::Float) => "FLOAT",
+        (ConnectionKind::Sqlserver, PortableType::Decimal) => "DECIMAL(38,10)",
+        (ConnectionKind::Sqlserver, PortableType::Bool) => "BIT",
+        (ConnectionKind::Sqlserver, PortableType::Text) => "NVARCHAR(MAX)",
+        (ConnectionKind::Sqlserver, PortableType::Binary) => "VARBINARY(MAX)",
+        (ConnectionKind::Sqlserver, PortableType::Date) => "DATE",
+        (ConnectionKind::Sqlserver, PortableType::DateTime) => "DATETIME2",
+        (ConnectionKind::Sqlserver, PortableType::Json) => "NVARCHAR(MAX)",
+
+        (ConnectionKind::Clickhouse, PortableType::Integer) => "Int64",
+        (ConnectionKind::Clickhouse, PortableType::Float) => "Float64",
+        (ConnectionKind::Clickhouse, PortableType::Decimal) => "Decimal(38,10)",
+        (ConnectionKind::Clickhouse, PortableType::Bool) => "UInt8",
+        (ConnectionKind::Clickhouse, PortableType::Text) => "String",
+        (ConnectionKind::Clickhouse, PortableType::Binary) => "String",
+        (ConnectionKind::Clickhouse, PortableType::Date) => "Date",
+        (ConnectionKind::Clickhouse, PortableType::DateTime) => "DateTime",
+        (ConnectionKind::Clickhouse, PortableType::Json) => "String",
+
+        (_, PortableType::Integer) => "INTEGER",
+        (_, PortableType::Float) => "DOUBLE PRECISION",
+        (_, PortableType::Decimal) => "DECIMAL(38,10)",
+        (_, PortableType::Bool) => "BOOLEAN",
+        (_, PortableType::Text) => "TEXT",
+        (_, PortableType::Binary) => "BLOB",
+        (_, PortableType::Date) => "DATE",
+        (_, PortableType::DateTime) => "TIMESTAMP",
+        (_, PortableType::Json) => "TEXT",
+    }
+}
+
+/// 由源表结构推导目标表的列元数据（用于自动建表后的 upsert 主键识别与字面量类型格式化）。
+pub(crate) fn map_structure_for_target(
+    target: ConnectionKind,
+    source: &DbTableStructure,
+) -> OxiResult<Vec<DbColumnMeta>> {
+    if source.columns.is_empty() {
+        return Err(OxiError::Validation(format!(
+            "无法读取源表 {} 的字段结构，自动建表缺少列定义",
+            source.table
+        )));
+    }
+    let mut mapped = Vec::with_capacity(source.columns.len());
+    for col in &source.columns {
+        let portable = classify_source_type(&col.data_type)?;
+        mapped.push(DbColumnMeta {
+            name: col.name.clone(),
+            data_type: portable_sql_type(target, portable).to_string(),
+            nullable: col.nullable,
+            is_primary_key: col.is_primary_key,
+            default_value: None,
+            extra: None,
+            comment: None,
+        });
+    }
+    Ok(mapped)
+}
+
+/// 生成 `CREATE TABLE IF NOT EXISTS` 语句（只含列与主键约束；不复制索引、外键、默认值与注释）。
+pub(crate) fn build_create_table_sql(
+    kind: ConnectionKind,
+    database: Option<&str>,
+    table: &str,
+    target_columns: &[DbColumnMeta],
+) -> OxiResult<String> {
+    if target_columns.is_empty() {
+        return Err(OxiError::Validation("自动建表缺少列定义".into()));
+    }
+    let q_table = quote_table(kind, database, table);
+    let mut defs = Vec::with_capacity(target_columns.len());
+    for col in target_columns {
+        let null_sql = if col.nullable { "" } else { " NOT NULL" };
+        defs.push(format!(
+            "{} {}{}",
+            quote_ident(kind, &col.name),
+            col.data_type,
+            null_sql
+        ));
+    }
+    let pk_cols: Vec<String> = target_columns
+        .iter()
+        .filter(|c| c.is_primary_key)
+        .map(|c| quote_ident(kind, &c.name))
+        .collect();
+    let sql = if kind == ConnectionKind::Clickhouse {
+        // ClickHouse 不支持传统 PRIMARY KEY 约束语句，使用 MergeTree 默认排序键
+        format!(
+            "CREATE TABLE IF NOT EXISTS {q_table} ({}) ENGINE = MergeTree ORDER BY tuple();",
+            defs.join(", ")
+        )
+    } else {
+        if !pk_cols.is_empty() {
+            defs.push(format!("PRIMARY KEY ({})", pk_cols.join(", ")));
+        }
+        format!(
+            "CREATE TABLE IF NOT EXISTS {q_table} ({});",
+            defs.join(", ")
+        )
+    };
+    Ok(sql)
+}

@@ -9,6 +9,7 @@ pub(crate) mod sql_lex;
 pub mod sql_risk;
 #[cfg(test)]
 mod sql_risk_tests;
+pub mod sql_scope;
 
 pub use client::{
     chat_completion, chat_completion_stream, extract_suggested_actions, generate_ai_test_cases,

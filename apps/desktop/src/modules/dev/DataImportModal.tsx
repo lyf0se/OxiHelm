@@ -15,6 +15,8 @@ import {
 } from "lucide-react";
 import { ModalBackdrop } from "../../components/ModalBackdrop";
 import { oxiBridge } from "../../lib/bridge";
+import { DataImportPreviewTable } from "./dataImportPreviewTable";
+import { buildImportSqlPreview } from "./dataImportSqlPreview";
 import type {
   ConnectionSummary,
   DbColumnMapping,
@@ -85,19 +87,6 @@ export function buildAutoColumnMappings(
   });
 }
 
-function formatByteSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
-
-function formatPreviewCell(val: unknown): string {
-  if (val === null || val === undefined) return "NULL";
-  if (typeof val === "string") return val;
-  if (typeof val === "number" || typeof val === "boolean") return String(val);
-  return JSON.stringify(val);
-}
-
 /**
  * CSV / JSON / NDJSON 三步向导式数据导入弹窗（M2.3）：
  * 1. 选择本地文件并自动预览前 20 行与推断列类型；
@@ -124,12 +113,15 @@ export function DataImportModal({
   const [hasHeader, setHasHeader] = useState(true);
   const [previewing, setPreviewing] = useState(false);
   const [preview, setPreview] = useState<DbDataPreviewResult | null>(null);
+  // Excel 工作簿目标工作表（为空时由后端返回的首个工作表决定）
+  const [sheetOverride, setSheetOverride] = useState<string | null>(null);
 
   // Step 2: 列映射与策略
   const [mappings, setMappings] = useState<DbColumnMapping[]>([]);
   const [batchSize, setBatchSize] = useState<number>(200);
   const [conflictMode, setConflictMode] = useState<DbDataImportConflictMode>("abort");
   const [continueOnError, setContinueOnError] = useState(false);
+  const [sqlPreviewOpen, setSqlPreviewOpen] = useState(false);
 
   // Step 3: 导入运行态与结果
   const [running, setRunning] = useState(false);
@@ -188,6 +180,7 @@ export function DataImportModal({
       fmt: "auto" | DbDataFileFormat,
       delim: string,
       headerFlag: boolean,
+      sheetName: string | null,
     ) => {
       const trimmed = pathToRead.trim();
       if (!trimmed) {
@@ -204,8 +197,18 @@ export function DataImportModal({
           delimiter: delim === "auto" ? null : delim,
           hasHeader: headerFlag,
           maxRows: 20,
+          sheet: sheetName,
         });
         setPreview(res);
+        if (res.sheets && res.sheets.length > 0) {
+          const nextSheet =
+            sheetName && res.sheets.includes(sheetName)
+              ? sheetName
+              : (res.selectedSheet ?? res.sheets[0] ?? null);
+          setSheetOverride(nextSheet);
+        } else {
+          setSheetOverride(null);
+        }
         setMappings(
           buildAutoColumnMappings(
             res.columns.map((c) => c.name),
@@ -244,7 +247,8 @@ export function DataImportModal({
       });
       if (picked) {
         setFilePath(picked);
-        await runPreview(picked, formatOverride, delimiterOverride, hasHeader);
+        setSheetOverride(null);
+        await runPreview(picked, formatOverride, delimiterOverride, hasHeader, null);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -304,6 +308,7 @@ export function DataImportModal({
             format: formatOverride === "auto" ? preview.format : formatOverride,
             delimiter: delimiterOverride === "auto" ? preview.delimiter : delimiterOverride,
             hasHeader,
+            sheet: sheetOverride ?? preview.selectedSheet ?? null,
             mappings: activeMappings,
             batchSize,
             conflictMode,
@@ -336,6 +341,22 @@ export function DataImportModal({
       setError(e instanceof Error ? e.message : String(e));
     }
   };
+
+  const sqlPreview = useMemo(() => {
+    if (!preview) return null;
+    return buildImportSqlPreview({
+      kind: connection.kind,
+      database: database || null,
+      table: tableName,
+      sourceColumns: preview.columns.map((c) => c.name),
+      mappings,
+      rows: preview.rows,
+      targetColumns,
+      conflictMode,
+      maxStatements: 20,
+    });
+  }, [preview, mappings, connection.kind, database, tableName, targetColumns, conflictMode]);
+  const activeSheet = sheetOverride ?? preview?.selectedSheet ?? preview?.sheets?.[0] ?? "";
 
   const percent =
     progress && progress.total > 0
@@ -451,7 +472,7 @@ export function DataImportModal({
                     type="button"
                     disabled={previewing || !filePath.trim()}
                     onClick={() =>
-                      void runPreview(filePath, formatOverride, delimiterOverride, hasHeader)
+                      void runPreview(filePath, formatOverride, delimiterOverride, hasHeader, sheetOverride)
                     }
                     className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-accent px-3 py-1.5 font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-45"
                   >
@@ -471,8 +492,9 @@ export function DataImportModal({
                     onChange={(e) => {
                       const next = e.target.value as "auto" | DbDataFileFormat;
                       setFormatOverride(next);
+                      setSheetOverride(null);
                       if (filePath.trim()) {
-                        void runPreview(filePath, next, delimiterOverride, hasHeader);
+                        void runPreview(filePath, next, delimiterOverride, hasHeader, null);
                       }
                     }}
                     className="rounded-md border border-slate-700 bg-surface px-2 py-1 text-xs text-slate-100 outline-none focus:border-accent"
@@ -498,7 +520,7 @@ export function DataImportModal({
                           const next = e.target.value;
                           setDelimiterOverride(next);
                           if (filePath.trim()) {
-                            void runPreview(filePath, formatOverride, next, hasHeader);
+                            void runPreview(filePath, formatOverride, next, hasHeader, sheetOverride);
                           }
                         }}
                         className="rounded-md border border-slate-700 bg-surface px-2 py-1 text-xs text-slate-100 outline-none focus:border-accent"
@@ -518,7 +540,7 @@ export function DataImportModal({
                           const next = e.target.checked;
                           setHasHeader(next);
                           if (filePath.trim()) {
-                            void runPreview(filePath, formatOverride, delimiterOverride, next);
+                            void runPreview(filePath, formatOverride, delimiterOverride, next, sheetOverride);
                           }
                         }}
                         className="accent-accent"
@@ -529,89 +551,27 @@ export function DataImportModal({
                 )}
               </div>
 
-              {/* 预览结果表格 */}
-              {preview && (
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center gap-2 text-2xs text-slate-400">
-                    <span className="rounded bg-elevated px-2 py-0.5 font-mono text-slate-200">
-                      格式: {preview.format.toUpperCase()}
-                    </span>
-                    <span className="rounded bg-elevated px-2 py-0.5 font-mono text-slate-200">
-                      编码: {preview.encoding}
-                    </span>
-                    <span className="rounded bg-elevated px-2 py-0.5 font-mono text-slate-200">
-                      大小: {formatByteSize(preview.fileSizeBytes)}
-                    </span>
-                    <span className="rounded bg-elevated px-2 py-0.5 font-mono text-slate-200">
-                      列数: {preview.columns.length}
-                    </span>
-                    {typeof preview.estimatedTotalRows === "number" && (
-                      <span className="rounded bg-accent-soft px-2 py-0.5 font-mono font-semibold text-accent">
-                        预计总行数: {preview.estimatedTotalRows.toLocaleString()}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="max-h-64 overflow-auto rounded-xl border border-slate-800 bg-panel">
-                    <table className="w-full border-collapse text-left font-mono text-2xs">
-                      <thead className="sticky top-0 bg-elevated text-slate-300">
-                        <tr>
-                          <th className="border-b border-slate-800 px-2.5 py-1.5 text-slate-500">
-                            #
-                          </th>
-                          {preview.columns.map((col) => (
-                            <th
-                              key={col.name}
-                              className="border-b border-slate-800 px-2.5 py-1.5 whitespace-nowrap"
-                            >
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-semibold text-slate-100">{col.name}</span>
-                                <span className="rounded bg-surface px-1 py-0.2 text-[10px] font-normal text-accent">
-                                  {col.inferredType}
-                                </span>
-                              </div>
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-800/70">
-                        {preview.rows.slice(0, 10).map((row, rIdx) => (
-                          <tr key={rIdx} className="hover:bg-elevated/40">
-                            <td className="px-2.5 py-1 text-slate-500">{rIdx + 1}</td>
-                            {preview.columns.map((col, cIdx) => {
-                              const raw = row[cIdx];
-                              const text = formatPreviewCell(raw);
-                              return (
-                                <td
-                                  key={col.name}
-                                  className={`max-w-[200px] truncate px-2.5 py-1 ${
-                                    raw === null || raw === undefined
-                                      ? "italic text-slate-500"
-                                      : "text-slate-200"
-                                  }`}
-                                  title={text}
-                                >
-                                  {text}
-                                </td>
-                              );
-                            })}
-                          </tr>
-                        ))}
-                        {preview.rows.length === 0 && (
-                          <tr>
-                            <td
-                              colSpan={preview.columns.length + 1}
-                              className="px-3 py-6 text-center text-slate-500"
-                            >
-                              文件中未解析到数据行
-                            </td>
-                          </tr>
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
+              {/* Excel 多工作表选择器（工作簿含多个 Sheet 时展示） */}
+              {preview && (preview.sheets?.length ?? 0) > 1 && (
+                <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-800 bg-panel/70 p-3">
+                  <label className="inline-flex items-center gap-1.5 text-slate-300">
+                    <span>工作表：</span>
+                    <select aria-label="工作表" value={activeSheet} disabled={previewing}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setSheetOverride(next);
+                        if (filePath.trim()) void runPreview(filePath, formatOverride, delimiterOverride, hasHeader, next);
+                      }}
+                      className="rounded-md border border-slate-700 bg-surface px-2 py-1 text-xs text-slate-100 outline-none focus:border-accent">
+                      {(preview.sheets ?? []).map((name) => <option key={name} value={name}>{name}</option>)}
+                    </select>
+                  </label>
+                  <span className="text-2xs text-slate-500">工作簿共 {preview.sheets?.length} 个工作表，切换后自动重新预览并用于导入</span>
                 </div>
               )}
+
+              {/* 预览结果表格 */}
+              {preview && <DataImportPreviewTable preview={preview} />}
             </>
           )}
 
@@ -819,6 +779,30 @@ export function DataImportModal({
                 <span>
                   数据导入属于写入变更操作，点击「开始导入」后将自动经由 OxiHelm 服务端风控复核（生产环境强制 L2 口令确认）并记入审计日志。
                 </span>
+              </div>
+
+              <div className="space-y-2 rounded-xl border border-slate-800 bg-panel/60 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-slate-200">写入 SQL 预览（按当前映射与冲突策略生成，仅展示）</span>
+                  <button type="button" aria-label="预览写入 SQL" onClick={() => setSqlPreviewOpen((prev) => !prev)}
+                    className="rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-2xs font-medium text-slate-200 hover:bg-elevated">
+                    {sqlPreviewOpen ? "收起写入 SQL 预览" : "预览写入 SQL"}
+                  </button>
+                </div>
+                {sqlPreviewOpen && sqlPreview && (
+                  <div className="space-y-1.5">
+                    {sqlPreview.sql && (
+                      <pre aria-label="写入 SQL 预览" className="max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-slate-800 bg-code p-3 font-mono text-2xs leading-relaxed text-slate-100">
+                        {sqlPreview.sql}
+                      </pre>
+                    )}
+                    {sqlPreview.warning && <div className="text-2xs text-amber-300">{sqlPreview.warning}</div>}
+                    <div className="text-2xs text-slate-500">
+                      展示前 {sqlPreview.shownRows} 条 / 共 {sqlPreview.totalRows} 行预览数据
+                      {sqlPreview.truncated ? "（已截断，仅展示前 20 条）" : ""}；实际导入由服务端按 {batchSize} 行/批事务执行。
+                    </div>
+                  </div>
+                )}
               </div>
 
               {running && (

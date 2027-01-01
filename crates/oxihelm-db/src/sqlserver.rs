@@ -290,7 +290,8 @@ pub async fn fetch_schema_tree(
     conn_info: &ConnectionSummary,
     password: Option<&str>,
 ) -> OxiResult<DbSchemaTree> {
-    let mut client = open_client(conn_info, password, None).await?;
+    let client_handle = crate::managed_pools::sqlserver_client(conn_info, password, None).await?;
+    let mut client = client_handle.lock().await;
     let rows = client
         .simple_query("SELECT name FROM sys.databases WHERE state = 0 ORDER BY name")
         .await
@@ -351,7 +352,9 @@ pub async fn list_database_tables(
     password: Option<&str>,
     database: &str,
 ) -> OxiResult<Vec<DbTableNode>> {
-    let mut client = open_client(conn_info, password, Some(database)).await?;
+    let client_handle =
+        crate::managed_pools::sqlserver_client(conn_info, password, Some(database)).await?;
+    let mut client = client_handle.lock().await;
     let sql = "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE \
                FROM INFORMATION_SCHEMA.TABLES \
                ORDER BY TABLE_SCHEMA, TABLE_NAME";
@@ -411,7 +414,9 @@ pub async fn fetch_table_structure(
         })
         .unwrap_or("master");
     let (schema_name, table_name) = split_mssql_schema_table(table);
-    let mut client = open_client(conn_info, password, Some(db_name)).await?;
+    let client_handle =
+        crate::managed_pools::sqlserver_client(conn_info, password, Some(db_name)).await?;
+    let mut client = client_handle.lock().await;
 
     // 1. 字段列表
     let cols_sql = format!(
@@ -662,7 +667,9 @@ pub async fn execute_query_cancellable(
     }
 
     let start = Instant::now();
-    let mut client = open_client(conn_info, password, database).await?;
+    let client_handle =
+        crate::managed_pools::sqlserver_client(conn_info, password, database).await?;
+    let mut client = client_handle.lock().await;
 
     // 记录 SPID 以便取消令牌通过 `KILL <spid>` 中断慢查询
     let spid: Option<i16> = if query_id.is_some() {

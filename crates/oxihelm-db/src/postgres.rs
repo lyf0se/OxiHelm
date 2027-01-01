@@ -47,7 +47,7 @@ pub async fn test_connection(
     password: Option<&str>,
 ) -> OxiResult<DbTestResult> {
     let start = Instant::now();
-    let client = open_client(conn_info, password, None).await?;
+    let client = crate::managed_pools::postgres_client(conn_info, password, None).await?;
     let row = client
         .query_one("SELECT version()", &[])
         .await
@@ -258,7 +258,7 @@ pub async fn fetch_schema_tree(
     conn_info: &ConnectionSummary,
     password: Option<&str>,
 ) -> OxiResult<DbSchemaTree> {
-    let client = open_client(conn_info, password, None).await?;
+    let client = crate::managed_pools::postgres_client(conn_info, password, None).await?;
     let current_db: String = client
         .query_one("SELECT current_database()", &[])
         .await
@@ -310,7 +310,7 @@ pub async fn list_database_tables(
     if target.is_empty() {
         return Err(OxiError::Validation("数据库名不能为空".to_string()));
     }
-    let client = open_client(conn_info, password, Some(target)).await?;
+    let client = crate::managed_pools::postgres_client(conn_info, password, Some(target)).await?;
     query_current_db_tables(&client).await
 }
 
@@ -324,7 +324,7 @@ pub async fn list_database_objects(
     if target.is_empty() {
         return Err(OxiError::Validation("数据库名不能为空".to_string()));
     }
-    let client = open_client(conn_info, password, Some(target)).await?;
+    let client = crate::managed_pools::postgres_client(conn_info, password, Some(target)).await?;
     let tables = query_current_db_tables(&client).await.unwrap_or_default();
     let objects = query_current_db_objects(&client).await;
     Ok(DbDatabaseNode {
@@ -355,7 +355,7 @@ pub async fn fetch_table_structure(
         _ => ("public", raw_table),
     };
 
-    let client = open_client(conn_info, password, database).await?;
+    let client = crate::managed_pools::postgres_client(conn_info, password, database).await?;
     let current_db: String = client
         .query_one("SELECT current_database()", &[])
         .await
@@ -647,7 +647,7 @@ pub async fn execute_query_cancellable(
     }
 
     let start = Instant::now();
-    let client = open_client(conn_info, password, database).await?;
+    let client = crate::managed_pools::postgres_client(conn_info, password, database).await?;
     let _cancel_guard = if query_id.is_some() {
         let token = client.cancel_token();
         let conn_info_for_cancel = conn_info.clone();

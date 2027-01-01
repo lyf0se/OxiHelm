@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { Layers, Loader2, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { oxiBridge } from "../../lib/bridge";
+import { MongoAggregateResultView } from "./MongoAggregateResultView";
+import { buildMongoCreateIndexRiskSql } from "./mongoAggregateTable";
 import type { ConnectionSummary, RiskAssessInput, RiskAssessment } from "../../types/oxihelm";
 import { blockReadOnlyWrite, isReadOnlyConnection, READ_ONLY_TOOLTIP } from "./readOnly";
 
@@ -87,16 +89,14 @@ export function MongoAdminTools({
 
   const handleCreateIndex = async () => {
     if (blockReadOnlyWrite(connection, "创建 MongoDB 索引", onNotify)) return;
-    let firstField = "field";
-    try {
-      const parsed = JSON.parse(keysJson) as Record<string, unknown>;
-      firstField = Object.keys(parsed)[0] ?? "field";
-    } catch {
-      setIdxError("索引键不是合法 JSON");
+    const target = `${database.trim()}.${collection.trim()}`;
+    // 风控伪 SQL 需覆盖全部复合键方向、UNIQUE 与索引名，与后端 build_mongo_create_index_risk_sql 口径一致
+    const built = buildMongoCreateIndexRiskSql(keysJson, unique, indexName, target);
+    if (!built.ok) {
+      setIdxError(built.error);
       return;
     }
-    const target = `${database.trim()}.${collection.trim()}`;
-    const riskSql = `CREATE INDEX mongo_idx ON ${target} (${firstField})`;
+    const riskSql = built.sql;
     const req: RiskAssessInput = {
       domain: "sql",
       command: riskSql,
@@ -173,7 +173,7 @@ export function MongoAdminTools({
   };
 
   return (
-    <div className="space-y-4">
+    <div id="mongo-admin-tools" className="space-y-4">
       <section className="rounded-xl border border-slate-800 bg-elevated/20 p-3.5">
         <div className="mb-2 flex items-center justify-between">
           <h4 className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
@@ -191,6 +191,7 @@ export function MongoAdminTools({
           </button>
         </div>
         <textarea
+          id="mongo-aggregate-pipeline"
           aria-label="MongoDB 聚合管道 JSON"
           value={pipeline}
           onChange={(e) => setPipeline(e.target.value)}
@@ -198,19 +199,7 @@ export function MongoAdminTools({
           className="w-full rounded-lg border border-slate-700 bg-code px-3 py-2 font-mono text-xs text-slate-100 outline-none focus:border-accent"
         />
         {aggError && <p className="mt-2 text-2xs text-red-400">{aggError}</p>}
-        {aggResult.length > 0 && (
-          <div className="mt-2 max-h-64 space-y-1.5 overflow-auto">
-            <p className="text-2xs text-slate-400">返回 {aggResult.length} 条聚合结果：</p>
-            {aggResult.map((doc, idx) => (
-              <pre
-                key={idx}
-                className="overflow-auto rounded-lg border border-slate-800 bg-code px-2.5 py-1.5 font-mono text-2xs text-slate-200"
-              >
-                {JSON.stringify(doc)}
-              </pre>
-            ))}
-          </div>
-        )}
+        {aggResult.length > 0 && <MongoAggregateResultView documents={aggResult} />}
       </section>
 
       <section className="rounded-xl border border-slate-800 bg-elevated/20 p-3.5">

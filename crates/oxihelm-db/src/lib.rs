@@ -10,6 +10,7 @@ pub mod excel_io;
 pub mod http_tls;
 pub mod java_ser;
 pub mod local_file_query;
+pub(crate) mod managed_pools;
 pub mod mongo_admin;
 pub mod mongodb_driver;
 pub mod multi_query;
@@ -53,6 +54,7 @@ pub(crate) mod sqlserver_result;
 #[path = "tests/sqlserver_result_tests.rs"]
 mod sqlserver_result_tests;
 pub(crate) mod sqlserver_stream;
+pub mod table_restore;
 use futures_util::stream::{self, StreamExt};
 use oxihelm_types::{
     ConnectionKind, ConnectionSummary, DbBatchTxResult, DbColumnMeta, DbDatabaseNode,

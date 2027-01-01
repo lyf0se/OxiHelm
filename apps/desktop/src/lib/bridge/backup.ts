@@ -4,6 +4,7 @@ import { isTauriRuntime } from "./shared";
 import type {
   DbBackupJob,
   DbBackupRunResult,
+  DbTableRestoreInput,
   SaveDbBackupJobInput,
 } from "../../types/backup";
 import type { DbImportSqlInput, DbImportSqlResult } from "../../types/oxihelm";
@@ -30,6 +31,11 @@ export const backupBridge = {
   async dbRestoreSqlBackup(input: DbImportSqlInput): Promise<DbImportSqlResult> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY);
     return invoke<DbImportSqlResult>("db_restore_sql_backup", { input });
+  },
+  /** 按表恢复 SQL 备份：仅导入所选表的 DDL 与数据语句（优先 MySQL/PG，同时支持 SQLite）。 */
+  async dbRestoreSqlBackupTables(input: DbTableRestoreInput): Promise<DbImportSqlResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY);
+    return invoke<DbImportSqlResult>("db_restore_sql_backup_tables", { input });
   },
   /** 订阅后台定时备份调度错误（由 Tauri ticker 推送 `backup-scheduler-error` 事件）。 */
   async subscribeBackupSchedulerErrors(onError: (message: string) => void): Promise<UnlistenFn> {

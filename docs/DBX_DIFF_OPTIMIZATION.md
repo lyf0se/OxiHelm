@@ -208,3 +208,12 @@ flowchart LR
 - **OxiHelm 关键核查文件**：
   - 后端：`crates/oxihelm-db/src/{oracle_driver,multi_query,excel_io,sql_io,data_import,pool,postgres,redis_driver,mongodb_driver,clickhouse,sqlserver,mongo_admin,local_file_query,diagnostics,lib}.rs` · `crates/oxihelm-core/src/{lib,excel_admin,backup_scheduler,multi_query,mongo_admin}.rs` · `crates/oxihelm-ai/src/lib.rs` · `crates/oxihelm-cli/src/main.rs` · `crates/oxihelm-mcp/src/tools.rs` · `apps/src-tauri/src/lib.rs`
   - 前端：`apps/desktop/src/modules/DevWorkbench.tsx` · `apps/desktop/src/components/ConnectionModal.tsx` · `apps/desktop/src/modules/dev/{SchemaTree,SchemaContextMenu,TableStructureView,TableDesignerModal,ddlBuilder,TableDataGrid,TablePaginationBar,SqlCodeMirror,SqlResultPanel,MultiResultAndTxPanel,useBulkColumns,DataTransferModal,dataTransfer,DbBackupModal,ObjectBrowserModal,DevAnalysisTools,DatabaseDocsModal,FieldLineageLoader,fieldLineage,DataImportModal,ErDiagramModal,SchemaDiffModal,SessionMonitorDrawer,MongoPanel,MongoAdminTools,RedisPanel,LocalDataFilePanel,helpers}.ts(x)`
+
+---
+
+## 十三、迭代 C（P1）落地记录与评估结论（2026-01-01）
+
+- **P1-6 独立备份状态库：选 A（不拆分）**：`DbBackupJob` 清单继续保存在零知识保险库的 `sealed_configs`（`db_backup_jobs`）中，不另建明文 `state.db`。现有加密存储已满足跨重启持久化与机密性，拆分明文状态库会削弱零知识边界且需维护双轨迁移；仅当未来引入无保险库上下文的后台常驻 worker 时再评估加密状态库方案。
+- **P1-6 按表恢复（优先 MySQL/PG，同时支持 SQLite）**：`OxiHelmCore::restore_sql_backup_tables` 通过 `oxihelm_db::table_restore::extract_table_restore_sql` 流式（自动编码识别）筛选所选表的 `DROP/CREATE/ALTER TABLE`、`CREATE INDEX`、`INSERT/REPLACE`、`TRUNCATE/DELETE`、`SET IDENTITY_INSERT`、`COMMENT ON` 及会话控制语句，写入临时过滤文件后复用 `db_import_sql`（文件内容预扫描风控 + 事务导入 + 行号错误定位），结束后清理临时文件；所选表在备份文件中不存在时直接报错且不执行任何写入；SQL Server / ClickHouse / Oracle 返回明确不支持错误。
+- **P1-6 失败告警通知**：后台调度 ticker 在 `run_due_backup_jobs` 出错时推送 `backup-scheduler-error` 事件，`App.tsx` 订阅后弹出 warning toast；弹窗内对最近失败任务显示告警横幅（既有实现，已核对）。
+- **P1-6 `oxh --backup-worker` 评估结论（暂不实现）**：① 常驻 worker 需脱离保险库主密码上下文运行，与零知识加密（备份任务清单与数据库凭据需解锁后使用）冲突，必须引入新的本地密钥托管（OS 钥匙串或加密状态库）与解锁授权模型；② 桌面端 Tauri 运行时已按 tick 调度 `run_due_backup_jobs`，覆盖个人桌面场景；③ 若需桌面关闭后仍定时备份，优先方案是复用系统计划任务（Windows 任务计划 / launchd / systemd timer）周期性调用 `oxh` 一次性子命令（需在 CLI 侧设计非交互解锁或受控密钥环），属于 P2「三端同源」范畴，不在本轮自建守护进程。

@@ -128,3 +128,54 @@ pub struct RedisDeleteKeyInput {
     /// L2 高危场景确认口令。
     pub confirm_phrase: Option<String>,
 }
+
+/// Redis 游标分页扫描结果（`next_cursor == 0` 表示已遍历完毕）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisScanPage {
+    /// 本页键列表项。
+    pub entries: Vec<RedisKeyEntry>,
+    /// 下一页游标；`0` 表示扫描结束。
+    pub next_cursor: u64,
+}
+
+/// Redis 批量删除键输入参数（自动经服务端风控复核）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisBatchDeleteInput {
+    /// 目标连接 ID。
+    pub connection_id: String,
+    /// 可选逻辑库索引（`0`–`15`）。
+    #[serde(default)]
+    pub db: Option<i64>,
+    /// 待删除键名列表。
+    pub keys: Vec<String>,
+    /// 用户是否已完成 L1/L2 弹窗确认。
+    #[serde(default)]
+    pub confirmed: bool,
+    /// L2 高危场景确认口令。
+    #[serde(default)]
+    pub confirm_phrase: Option<String>,
+}
+
+/// Redis 直接修改键 TTL 输入参数（自动经服务端风控复核）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisSetTtlInput {
+    /// 目标连接 ID。
+    pub connection_id: String,
+    /// 可选逻辑库索引（`0`–`15`）。
+    #[serde(default)]
+    pub db: Option<i64>,
+    /// 目标键名。
+    pub key: String,
+    /// 正数表示过期秒数；`-1` 或留空表示永久（`PERSIST`）。
+    #[serde(default)]
+    pub expire_secs: Option<i64>,
+    /// 用户是否已完成 L1/L2 弹窗确认。
+    #[serde(default)]
+    pub confirmed: bool,
+    /// L2 高危场景确认口令。
+    #[serde(default)]
+    pub confirm_phrase: Option<String>,
+}

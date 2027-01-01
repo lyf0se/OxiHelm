@@ -49,3 +49,13 @@ export interface DbBackupRunResult {
   elapsedMs: number;
   message: string;
 }
+
+/** 按表恢复 SQL 备份输入参数（仅恢复所选表的 DDL 与数据语句）。 */
+export interface DbTableRestoreInput {
+  connectionId: string;
+  database?: string | null;
+  filePath: string;
+  tables: string[];
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}

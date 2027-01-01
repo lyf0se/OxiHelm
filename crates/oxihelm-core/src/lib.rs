@@ -19,15 +19,19 @@ mod backup_scheduler;
 #[cfg(test)]
 #[path = "tests/backup_scheduler_tests.rs"]
 mod backup_scheduler_tests;
+mod backup_table_restore;
 mod db_io;
 mod excel_admin;
 #[cfg(test)]
 mod import_scan_tests;
 mod mongo_admin;
 mod multi_query;
+mod redis_admin;
 mod risk_guard;
 #[cfg(test)]
 mod risk_guard_tests;
+pub mod statement_timeout;
+mod transfer_runner;
 use oxihelm_types::{
     ActionDomain, AiChatInput, AiChatReply, AiConfigView, AppOverview, AuditLogEntry,
     CapturedHttpDetail, CapturedHttpSummary, ConnectionKind, ConnectionSummary,
@@ -784,14 +788,61 @@ impl OxiHelmCore {
             input.confirm_phrase.as_deref(),
         )?;
         let conn = self.resolve_tunneled_db_conn(raw_conn).await?;
-        oxihelm_db::execute_sql_cancellable(
-            &conn,
-            secret.as_deref(),
-            input.database.as_deref(),
+        // 语句超时模型：读默认 60s 主动取消服务端，写默认不设限（设限时仅 detach），DDL 不限时
+        let scope = oxihelm_ai::sql_scope::classify_statement_scope(
             &input.sql,
-            query_id,
+            Some(crate::risk_guard::dialect_hint_for_kind(conn.kind)),
+        );
+        let timeout = statement_timeout::current_policy().resolve(scope);
+        let internal_id = match timeout {
+            statement_timeout::StatementTimeout::Cancel(_) => Some(
+                query_id
+                    .map(str::to_string)
+                    .unwrap_or_else(statement_timeout::next_internal_query_id),
+            ),
+            _ => None,
+        };
+        let effective_query_id = internal_id.as_deref().or(query_id);
+        let cancel_id = internal_id.clone();
+        let outcome = statement_timeout::run_with_statement_timeout(
+            timeout,
+            oxihelm_db::execute_sql_cancellable(
+                &conn,
+                secret.as_deref(),
+                input.database.as_deref(),
+                &input.sql,
+                effective_query_id,
+            ),
+            move || {
+                cancel_id
+                    .as_deref()
+                    .map(oxihelm_db::query_cancel::cancel_query)
+                    .unwrap_or(false)
+            },
         )
-        .await
+        .await;
+        match outcome {
+            statement_timeout::StatementRunOutcome::Completed(result) => result,
+            statement_timeout::StatementRunOutcome::Canceled { after, cancel_sent } => {
+                Err(oxihelm_types::OxiError::Execution(format!(
+                    "只读查询超过 {}，已{}：请缩小查询范围或补充过滤条件后重试",
+                    statement_timeout::format_timeout(after),
+                    if cancel_sent {
+                        "向服务端发送取消请求"
+                    } else {
+                        "停止等待（当前驱动未注册服务端取消钩子）"
+                    }
+                )))
+            }
+            statement_timeout::StatementRunOutcome::Detached { after } => {
+                // 写操作 detach 后连接可能仍在服务端执行，立即失效池中该连接的复用句柄
+                oxihelm_db::pool::invalidate_connection(&conn.id);
+                Err(oxihelm_types::OxiError::Execution(format!(
+                    "写操作等待超过 {} 已停止等待并分离（未向服务端发送取消，语句可能仍在目标库执行，请核对最终状态）",
+                    statement_timeout::format_timeout(after)
+                )))
+            }
+        }
     }
 
     /// 按 `query_id` 取消正在执行的 SQL 查询（SQLite/PG/MySQL 原生中断）。

@@ -105,7 +105,8 @@ pub async fn execute_query(
     if clean_sql.is_empty() {
         return Err(OxiError::Validation("SQL 语句不能为空".into()));
     }
-    let conn = open_conn(conn_info, password).await?;
+    let conn_handle = crate::managed_pools::oracle_connection(conn_info, password).await?;
+    let conn = conn_handle.lock().await;
     let first_kw = clean_sql
         .split_whitespace()
         .next()
@@ -135,7 +136,6 @@ pub async fn execute_query(
             .collect();
         let n = rows.len();
         let elapsed_ms = start.elapsed().as_millis() as u64;
-        let _ = conn.close().await;
         Ok(DbQueryResult {
             columns,
             rows,
@@ -151,7 +151,6 @@ pub async fn execute_query(
             .map_err(|e| OxiError::Execution(format!("Oracle 执行失败: {e}")))?;
         let affected = res.rows_affected;
         let elapsed_ms = start.elapsed().as_millis() as u64;
-        let _ = conn.close().await;
         Ok(DbQueryResult {
             columns: Vec::new(),
             rows: Vec::new(),
@@ -169,13 +168,13 @@ pub async fn list_database_tables(
     database: &str,
 ) -> OxiResult<Vec<DbTableNode>> {
     let (sql, params) = oracle_meta::build_list_tables_query(database)?;
-    let conn = open_conn(conn_info, password).await?;
+    let conn_handle = crate::managed_pools::oracle_connection(conn_info, password).await?;
+    let conn = conn_handle.lock().await;
     let res = conn
         .query(sql, &params)
         .await
         .map_err(|e| OxiError::Execution(format!("读取 Oracle 表列表失败: {e}")))?;
     let nodes = oracle_meta::parse_table_nodes(&res.rows);
-    let _ = conn.close().await;
     Ok(nodes)
 }
 
@@ -187,7 +186,8 @@ pub async fn list_database_objects(
     let (sql, params) = oracle_meta::build_list_objects_query(database)?;
     let tables = list_database_tables(conn_info, password, database).await?;
     let mut objects = Vec::new();
-    if let Ok(conn) = open_conn(conn_info, password).await {
+    if let Ok(conn_handle) = crate::managed_pools::oracle_connection(conn_info, password).await {
+        let conn = conn_handle.lock().await;
         if let Ok(res) = conn.query(sql, &params).await {
             for row in &res.rows {
                 if let (Some(name), Some(kind)) = (
@@ -204,7 +204,6 @@ pub async fn list_database_objects(
                 }
             }
         }
-        let _ = conn.close().await;
     }
     Ok(DbDatabaseNode {
         name: database.trim().to_string(),
@@ -217,7 +216,8 @@ pub async fn fetch_schema_tree(
     conn_info: &ConnectionSummary,
     password: Option<&str>,
 ) -> OxiResult<DbSchemaTree> {
-    let conn = open_conn(conn_info, password).await?;
+    let conn_handle = crate::managed_pools::oracle_connection(conn_info, password).await?;
+    let conn = conn_handle.lock().await;
     let sql = "SELECT OWNER FROM ALL_TABLES WHERE OWNER NOT IN ('SYS','SYSTEM','OUTLN','DBSNMP','APPQOSSYS','DBSFWUSER','GSMADMIN_INTERNAL','LBACSYS','ORACLE_OCM','REMOTE_SCHEDULER_AGENT','SYS$UMF','SYSBACKUP','SYSDG','SYSKM','SYSRAC','XS$NULL') GROUP BY OWNER ORDER BY OWNER";
     let res = conn
         .query(sql, &[])
@@ -228,7 +228,8 @@ pub async fn fetch_schema_tree(
         .iter()
         .filter_map(|r| r.get(0).and_then(|v| v.as_str()).map(str::to_string))
         .collect();
-    let _ = conn.close().await;
+    drop(conn);
+    drop(conn_handle);
     let mut databases = Vec::with_capacity(owners.len());
     for owner in owners.into_iter().take(20) {
         let tables = list_database_tables(conn_info, password, &owner)
@@ -251,7 +252,8 @@ pub async fn fetch_table_structure(
 ) -> OxiResult<DbTableStructure> {
     // 两个分支统一做标识符白名单校验并以绑定变量下发，杜绝 SQL 注入。
     let plan = oracle_meta::resolve_table_structure(database, table)?;
-    let conn = open_conn(conn_info, password).await?;
+    let conn_handle = crate::managed_pools::oracle_connection(conn_info, password).await?;
+    let conn = conn_handle.lock().await;
     let res = conn
         .query(plan.columns_sql, &plan.columns_params)
         .await
@@ -262,7 +264,6 @@ pub async fn fetch_table_structure(
         .map_err(|e| OxiError::Execution(format!("读取 Oracle 主键信息失败: {e}")))?;
     let pk_columns = oracle_meta::parse_pk_names(&pk_res.rows);
     let columns = oracle_meta::parse_columns(&res.rows, &pk_columns);
-    let _ = conn.close().await;
     Ok(DbTableStructure {
         database: plan.schema.unwrap_or_else(|| "USER".into()),
         table: table.trim().to_string(),

@@ -1,24 +1,20 @@
 import {
-  ChevronDown,
-  ChevronRight,
-  Copy,
-  Folder,
-  FolderOpen,
+  Clock,
   FolderTree,
-  Key,
   List,
-  Pencil,
   Play,
   PlugZap,
   Plus,
   RefreshCw,
   TerminalSquare,
-  Trash2,
+  X,
 } from "lucide-react";
 import { ConnectionBrandIcon } from "../../components/SoftwareBrandIcon";
-import { buildRedisKeyTree } from "../redisTree";
-import { REDIS_DB_INDICES, REDIS_TYPE_BADGE, formatCompactServerVersion } from "./helpers";
-import type { RedisTreeNode } from "../redisTree";
+import { REDIS_DB_INDICES, formatCompactServerVersion } from "./helpers";
+import { RedisAdminOverlays } from "./redisAdminOverlays";
+import { RedisKeyDetailView } from "./redisKeyDetailView";
+import { RedisKeyListView } from "./redisKeyListView";
+import { useRedisPanelAdmin } from "./useRedisPanelAdmin";
 import type {
   ConnectionSummary,
   DbTestResult,
@@ -101,7 +97,6 @@ export function RedisPanel({
   redisKeyspace,
   selectedRedisKey,
   redisCmdResult,
-  handleScanRedisForConn,
   handleSwitchRedisDb,
   openConnection,
   handleCopyText,
@@ -110,6 +105,16 @@ export function RedisPanel({
   handleDeleteRedisKey,
 }: RedisPanelProps) {
   const readOnly = isReadOnlyConnection(connection);
+  const admin = useRedisPanelAdmin({
+    connection,
+    activeRedisDb,
+    redisPattern,
+    redisKeys,
+    selectedRedisKey,
+    readOnly,
+    onRefreshKeyDetail: handleSelectRedisKey,
+  });
+  const scanning = scanningRedis || admin.cursorScanning;
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-panel px-4 py-2">
@@ -167,6 +172,15 @@ export function RedisPanel({
           </button>
           <button
             type="button"
+            onClick={admin.openSlowlog}
+            title="查看 Redis SLOWLOG GET 慢日志（只读）"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-xs font-medium text-slate-200 hover:bg-elevated"
+          >
+            <Clock className="h-3.5 w-3.5" />
+            <span>慢日志</span>
+          </button>
+          <button
+            type="button"
             disabled={testing}
             onClick={() => void openConnection(connection)}
             className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-elevated disabled:opacity-50"
@@ -176,19 +190,31 @@ export function RedisPanel({
           </button>
           <button
             type="button"
-            disabled={scanningRedis}
-            onClick={() =>
-              void handleScanRedisForConn(connection, activeRedisDb, {
-                refreshKeyspace: true,
-              })
-            }
+            disabled={scanning}
+            onClick={() => void admin.handleScanClick()}
             className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-xs text-slate-300 hover:bg-elevated disabled:opacity-50"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${scanningRedis ? "animate-spin" : ""}`} />
+            <RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
             <span>刷新</span>
           </button>
         </div>
       </div>
+      {(admin.error || admin.notice) && (
+        <div
+          role={admin.error ? "alert" : "status"}
+          className={`flex shrink-0 items-center justify-between gap-2 border-b px-4 py-1 text-2xs ${admin.error ? "border-red-500/30 bg-red-500/10 text-red-300" : "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"}`}
+        >
+          <span className="min-w-0 flex-1 truncate">{admin.error ?? admin.notice}</span>
+          <button
+            type="button"
+            aria-label="关闭 Redis 提示"
+            onClick={admin.dismissFeedback}
+            className="rounded p-0.5 hover:bg-elevated"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="flex w-72 shrink-0 flex-col border-r border-slate-800 bg-panel">
           <div className="space-y-1.5 border-b border-slate-800 p-2.5">
@@ -202,28 +228,22 @@ export function RedisPanel({
                 onKeyDown={(e) =>
                   e.key === "Enter" &&
                   !imeGateRef.current.isComposingOrRecent(e) &&
-                  void handleScanRedisForConn(connection, activeRedisDb, {
-                    refreshKeyspace: true,
-                  })
+                  void admin.handleScanClick()
                 }
                 placeholder="SCAN 模式，如 user:*"
                 className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-elevated/50 px-2.5 py-1 font-mono text-xs text-slate-100 outline-none focus:border-accent focus:bg-panel"
               />
               <button
                 type="button"
-                disabled={scanningRedis}
-                onClick={() =>
-                  void handleScanRedisForConn(connection, activeRedisDb, {
-                    refreshKeyspace: true,
-                  })
-                }
+                disabled={scanning}
+                onClick={() => void admin.handleScanClick()}
                 className="rounded-lg border border-accent-border bg-accent-soft px-2.5 py-1 text-xs font-medium text-accent hover:brightness-95"
               >
                 扫描
               </button>
             </div>
             <div className="flex items-center justify-between text-2xs text-slate-500">
-              <span>共 {redisKeys.length} 个键</span>
+              <span>共 {admin.displayKeys.length} 个键</span>
               <div
                 role="group"
                 aria-label="Redis 键列表视图切换"
@@ -258,335 +278,65 @@ export function RedisPanel({
               </div>
             </div>
           </div>
-          <div className="flex-1 space-y-0.5 overflow-y-auto p-2">
-            {redisKeys.length === 0 ? (
-              <div className="space-y-2.5 p-4 text-center text-xs text-slate-500">
-                {scanningRedis ? (
-                  <div className="inline-flex items-center gap-1.5 text-slate-400">
-                    <RefreshCw className="h-3.5 w-3.5 animate-spin text-accent" />
-                    <span>正在扫描 db{activeRedisDb} 键空间...</span>
-                  </div>
-                ) : redisScanned || openConns[connection.id] ? (
-                  <>
-                    <div className="font-medium text-slate-300">
-                      db{activeRedisDb} 当前暂无键（匹配 {redisPattern.trim() || "*"}）
-                    </div>
-                    {(() => {
-                      const others = Object.entries(redisKeyspace)
-                        .map(([idx, cnt]) => ({ idx: Number(idx), cnt }))
-                        .filter((it) => it.idx !== activeRedisDb && it.cnt > 0)
-                        .sort((a, b) => a.idx - b.idx);
-                      if (others.length === 0) {
-                        return (
-                          <div className="text-2xs leading-relaxed text-slate-500">
-                            整个 Redis 实例当前无数据，可在下方输入{" "}
-                            <code className="rounded bg-elevated px-1 py-0.5 font-mono text-slate-300">
-                              SET demo hello
-                            </code>{" "}
-                            写入测试键，或通过上方下拉切换 db0–db15
-                          </div>
-                        );
-                      }
-                      return (
-                        <div className="space-y-1.5">
-                          <div className="text-2xs text-slate-400">
-                            检测到其他逻辑库有数据，点击切换：
-                          </div>
-                          <div className="flex flex-wrap justify-center gap-1.5">
-                            {others.map((it) => (
-                              <button
-                                key={it.idx}
-                                type="button"
-                                onClick={() =>
-                                  void handleSwitchRedisDb(connection, it.idx)
-                                }
-                                className="rounded-md border border-accent-border bg-accent-soft px-2 py-0.5 font-mono text-2xs font-medium text-accent hover:brightness-95"
-                              >
-                                db{it.idx} ({it.cnt})
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      );
-                    })()}
-                  </>
-                ) : (
-                  <div>双击连接或点击「扫描」浏览键空间</div>
-                )}
-              </div>
-            ) : redisDisplayMode === "tree" ? (
-              (() => {
-                const treeNodes = buildRedisKeyTree(redisKeys);
-                const renderNodes = (nodes: RedisTreeNode[], depth = 0) =>
-                  nodes.map((node) => {
-                    if (node.kind === "folder") {
-                      const folderStateKey = `${connection.id}:${activeRedisDb}:${node.id}`;
-                      const isExpanded = Boolean(expandedRedisFolders[folderStateKey]);
-                      return (
-                        <div key={node.id}>
-                          <button
-                            type="button"
-                            style={{ paddingLeft: `${8 + depth * 12}px` }}
-                            onClick={() =>
-                              setExpandedRedisFolders((prev) => ({
-                                ...prev,
-                                [folderStateKey]: !prev[folderStateKey],
-                              }))
-                            }
-                            className="flex w-full items-center justify-between gap-1.5 rounded-lg py-1.5 pr-2 text-left text-xs text-slate-300 transition hover:bg-elevated hover:text-slate-100"
-                          >
-                            <span className="flex min-w-0 items-center gap-1.5">
-                              {isExpanded ? (
-                                <ChevronDown className="h-3 w-3 shrink-0 text-slate-500" />
-                              ) : (
-                                <ChevronRight className="h-3 w-3 shrink-0 text-slate-500" />
-                              )}
-                              {isExpanded ? (
-                                <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-                              ) : (
-                                <Folder className="h-3.5 w-3.5 shrink-0 text-amber-400/80" />
-                              )}
-                              <span className="truncate font-mono font-medium">
-                                {node.label}
-                              </span>
-                            </span>
-                            <span className="shrink-0 rounded-full bg-elevated px-1.5 py-0.5 font-mono text-2xs text-slate-500">
-                              {node.keyCount}
-                            </span>
-                          </button>
-                          {isExpanded && (
-                            <div className="space-y-0.5">
-                              {renderNodes(node.children, depth + 1)}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    }
-                    const item = node.entry;
-                    return (
-                      <button
-                        key={item.key}
-                        type="button"
-                        style={{ paddingLeft: `${10 + depth * 12}px` }}
-                        title={item.key}
-                        onClick={() => void handleSelectRedisKey(item.key)}
-                        className={`flex w-full items-center justify-between gap-2 rounded-lg py-1.5 pr-2 text-left text-xs transition ${
-                          selectedRedisKey?.key === item.key
-                            ? "bg-accent-soft font-medium text-accent"
-                            : "text-slate-300 hover:bg-elevated"
-                        }`}
-                      >
-                        <span className="flex min-w-0 items-center gap-1.5">
-                          <Key className="h-3 w-3 shrink-0 opacity-70" />
-                          <span className="truncate font-mono">{node.label}</span>
-                        </span>
-                        <span
-                          className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase ${
-                            REDIS_TYPE_BADGE[item.keyType] ?? "bg-elevated text-slate-400"
-                          }`}
-                        >
-                          {item.keyType}
-                        </span>
-                      </button>
-                    );
-                  });
-                return renderNodes(treeNodes);
-              })()
-            ) : (
-              redisKeys.map((item) => (
-                <button
-                  key={item.key}
-                  type="button"
-                  onClick={() => void handleSelectRedisKey(item.key)}
-                  className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
-                    selectedRedisKey?.key === item.key
-                      ? "bg-accent-soft font-medium text-accent"
-                      : "text-slate-300 hover:bg-elevated"
-                  }`}
-                >
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    <Key className="h-3 w-3 shrink-0 opacity-70" />
-                    <span className="truncate font-mono">{item.key}</span>
-                  </span>
-                  <span
-                    className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase ${
-                      REDIS_TYPE_BADGE[item.keyType] ?? "bg-elevated text-slate-400"
-                    }`}
-                  >
-                    {item.keyType}
-                  </span>
-                </button>
-              ))
-            )}
-          </div>
+          <RedisKeyListView
+            activeRedisDb={activeRedisDb}
+            keys={admin.displayKeys}
+            scanning={scanning}
+            scanned={redisScanned || admin.cursorScanned}
+            connected={Boolean(openConns[connection.id])}
+            redisPattern={redisPattern}
+            displayMode={redisDisplayMode}
+            expandedFolders={expandedRedisFolders}
+            setExpandedFolders={setExpandedRedisFolders}
+            selectedKeyName={selectedRedisKey?.key ?? null}
+            onSelectKey={(key) => void handleSelectRedisKey(key)}
+            keyspace={redisKeyspace}
+            onSwitchDb={(db) => void handleSwitchRedisDb(connection, db)}
+            selectedKeys={admin.selectedKeySet}
+            onToggleSelect={admin.toggleKeySelected}
+            onToggleAll={admin.toggleAllKeys}
+            readOnly={readOnly}
+            onDeleteSelected={admin.handleDeleteSelected}
+            batchDeleting={admin.batchDeleting}
+            hasMore={admin.hasMore}
+            loadingMore={admin.loadingMore}
+            onLoadMore={() => void admin.handleLoadMore()}
+            folderScope={`${connection.id}:${activeRedisDb}`}
+          />
         </div>
 
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-canvas/50">
           <div className="flex-1 overflow-auto p-4">
             {selectedRedisKey ? (
-              (() => {
-                const hasDecoded =
-                  selectedRedisKey.decodedValue !== undefined &&
-                  selectedRedisKey.decodedValue !== null;
-                const hasHex = Boolean(selectedRedisKey.hexDump);
-                const effectiveMode: "decoded" | "text" | "hex" =
-                  redisViewMode === "decoded" && hasDecoded
-                    ? "decoded"
-                    : redisViewMode === "hex" && hasHex
-                      ? "hex"
-                      : "text";
-
-                const formatBadge =
-                  selectedRedisKey.valueFormat === "java_serialized"
-                    ? {
-                        label: "Java 序列化",
-                        cls: "bg-purple-500/15 text-purple-300 border border-purple-500/30",
-                      }
-                    : selectedRedisKey.valueFormat === "json"
-                      ? {
-                          label: "JSON",
-                          cls: "bg-sky-500/15 text-sky-400 border border-sky-500/30",
-                        }
-                      : selectedRedisKey.valueFormat === "binary"
-                        ? {
-                            label: "二进制",
-                            cls: "bg-amber-500/15 text-amber-400 border border-amber-500/30",
-                          }
-                        : null;
-
-                const renderDisplayText = (): string => {
-                  if (effectiveMode === "hex" && selectedRedisKey.hexDump) {
-                    return selectedRedisKey.hexDump;
-                  }
-                  if (effectiveMode === "decoded" && hasDecoded) {
-                    return typeof selectedRedisKey.decodedValue === "string"
-                      ? selectedRedisKey.decodedValue
-                      : JSON.stringify(selectedRedisKey.decodedValue, null, 2);
-                  }
-                  return typeof selectedRedisKey.value === "string"
-                    ? selectedRedisKey.value
-                    : JSON.stringify(selectedRedisKey.value, null, 2);
-                };
-                const displayText = renderDisplayText();
-
-                return (
-                  <div className="space-y-3">
-                    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-surface px-3.5 py-2.5 text-xs">
-                      <span className="font-mono font-semibold text-slate-100">
-                        {selectedRedisKey.key}
-                      </span>
-                      <span
-                        className={`rounded px-1.5 py-0.5 font-mono text-2xs font-semibold uppercase ${
-                          REDIS_TYPE_BADGE[selectedRedisKey.keyType] ??
-                          "bg-elevated text-slate-400"
-                        }`}
-                      >
-                        {selectedRedisKey.keyType}
-                      </span>
-                      {formatBadge && (
-                        <span
-                          className={`rounded px-1.5 py-0.5 text-2xs font-semibold ${formatBadge.cls}`}
-                        >
-                          {formatBadge.label}
-                        </span>
-                      )}
-
-                      <div className="ml-auto flex flex-wrap items-center gap-2">
-                        {(hasDecoded || hasHex) && (
-                          <div
-                            role="group"
-                            aria-label="Redis 键值视图切换"
-                            className="inline-flex rounded-lg border border-slate-800 bg-elevated/70 p-0.5 text-2xs"
-                          >
-                            {hasDecoded && (
-                              <button
-                                type="button"
-                                onClick={() => setRedisViewMode("decoded")}
-                                className={`rounded-md px-2 py-0.5 font-medium transition ${effectiveMode === "decoded" ? "bg-panel font-semibold text-accent shadow-2xs" : "text-slate-400 hover:text-slate-100"}`}
-                              >
-                                {selectedRedisKey.valueFormat === "json"
-                                  ? "JSON 格式化"
-                                  : "自动解码"}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => setRedisViewMode("text")}
-                              className={`rounded-md px-2 py-0.5 font-medium transition ${effectiveMode === "text" ? "bg-panel font-semibold text-accent shadow-2xs" : "text-slate-400 hover:text-slate-100"}`}
-                            >
-                              原始文本
-                            </button>
-                            {hasHex && (
-                              <button
-                                type="button"
-                                onClick={() => setRedisViewMode("hex")}
-                                className={`rounded-md px-2 py-0.5 font-medium transition ${effectiveMode === "hex" ? "bg-panel font-semibold text-accent shadow-2xs" : "text-slate-400 hover:text-slate-100"}`}
-                              >
-                                Hex
-                              </button>
-                            )}
-                          </div>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => void handleCopyText(displayText, "键值内容")}
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs text-slate-300 hover:bg-elevated hover:text-slate-100"
-                        >
-                          <Copy className="h-3 w-3" />
-                          <span>复制</span>
-                        </button>
-                        {["string", "hash", "list", "set", "zset"].includes(
-                          selectedRedisKey.keyType.toLowerCase(),
-                        ) && (
-                          <button
-                            type="button"
-                            disabled={readOnly}
-                            title={readOnly ? READ_ONLY_TOOLTIP : undefined}
-                            onClick={() => {
-                              setRedisEditorError(null);
-                              setRedisEditor({
-                                mode: "edit",
-                                conn: connection,
-                                dbIndex: activeRedisDb,
-                                detail: selectedRedisKey,
-                              });
-                            }}
-                            className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs text-slate-300 hover:bg-elevated hover:text-slate-100"
-                          >
-                            <Pencil className="h-3 w-3" />
-                            <span>编辑</span>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          disabled={readOnly}
-                          title={readOnly ? READ_ONLY_TOOLTIP : undefined}
-                          onClick={() =>
-                            void handleDeleteRedisKey(
-                              connection,
-                              activeRedisDb,
-                              selectedRedisKey.key,
-                            )
-                          }
-                          className="inline-flex items-center gap-1 rounded-md border border-red-500/35 bg-red-500/10 px-2 py-0.5 text-2xs text-red-400 hover:bg-red-500/20"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                          <span>删除</span>
-                        </button>
-                        <span className="font-mono text-2xs text-slate-500">
-                          TTL：
-                          {selectedRedisKey.ttlSecs === -1
-                            ? "永不过期"
-                            : `${selectedRedisKey.ttlSecs} s`}
-                        </span>
-                      </div>
-                    </div>
-                    <pre className="overflow-auto rounded-xl border border-slate-800 bg-panel p-4 font-mono text-xs leading-relaxed text-slate-100">
-                      {displayText}
-                    </pre>
-                  </div>
-                );
-              })()
+              <RedisKeyDetailView
+                detail={selectedRedisKey}
+                viewMode={redisViewMode}
+                setViewMode={setRedisViewMode}
+                readOnly={readOnly}
+                onCopyText={handleCopyText}
+                onEdit={() => {
+                  setRedisEditorError(null);
+                  setRedisEditor({
+                    mode: "edit",
+                    conn: connection,
+                    dbIndex: activeRedisDb,
+                    detail: selectedRedisKey,
+                  });
+                }}
+                onDelete={() =>
+                  void handleDeleteRedisKey(connection, activeRedisDb, selectedRedisKey.key)
+                }
+                ttlEditing={admin.ttlEditing}
+                ttlInput={admin.ttlInput}
+                onTtlInputChange={admin.setTtlInput}
+                ttlPermanent={admin.ttlPermanent}
+                onTtlPermanentChange={admin.setTtlPermanent}
+                ttlBusy={admin.ttlBusy}
+                ttlError={admin.ttlError}
+                onStartTtlEdit={admin.startTtlEdit}
+                onCancelTtlEdit={admin.cancelTtlEdit}
+                onSubmitTtlEdit={admin.submitTtlEdit}
+              />
             ) : (
               <div className="flex h-full flex-col items-center justify-center gap-3 text-center text-xs text-slate-500">
                 <div>
@@ -648,6 +398,7 @@ export function RedisPanel({
           </div>
         </div>
       </div>
+      <RedisAdminOverlays admin={admin} />
     </div>
   );
 }

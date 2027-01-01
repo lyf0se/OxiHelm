@@ -2,6 +2,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
+  RedisBatchDeleteInput,
+  RedisScanPage,
+  RedisSetTtlInput,
+} from "../../types/redisAdmin";
+import type {
   DbBatchTxInput,
   DbBatchTxResult,
   DbBulkColumnsResult,
@@ -333,5 +338,29 @@ export const devBridge = {
   async redisDeleteKey(input: RedisDeleteKeyInput): Promise<number> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
     return invoke<number>("redis_delete_key", { input });
+  },
+
+  async redisScanKeysPage(input: RedisScanInput, cursor: number): Promise<RedisScanPage> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<RedisScanPage>("redis_scan_keys_page", { input, cursor });
+  },
+
+  async redisDeleteKeys(input: RedisBatchDeleteInput): Promise<number> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<number>("redis_delete_keys", { input });
+  },
+
+  async redisSetKeyTtl(input: RedisSetTtlInput): Promise<boolean> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<boolean>("redis_set_key_ttl", { input });
+  },
+
+  async redisSlowlog(
+    connectionId: string,
+    db: number | null,
+    count: number,
+  ): Promise<unknown> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<unknown>("redis_slowlog", { connectionId, db, count });
   },
 };

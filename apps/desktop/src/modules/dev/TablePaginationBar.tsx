@@ -89,6 +89,21 @@ export function TablePaginationBar({
     setPageNotice(null);
   }, [tab.id]);
 
+  // 每页条数变化（含外部更新）时作废在途翻页观察与提示，避免旧空页响应误触发回退
+  useEffect(() => {
+    pendingNavRef.current = null;
+    setPageNotice(null);
+  }, [tab.pageSize]);
+
+  // 组件卸载后递增序号，晚到的 COUNT(*) 响应不得回写已卸载组件状态
+  useEffect(
+    () => () => {
+      countSeqRef.current += 1;
+      pendingNavRef.current = null;
+    },
+    [],
+  );
+
   const handleCountTotal = async () => {
     const built = buildTableCountSql(
       conn.kind,
@@ -97,6 +112,7 @@ export function TablePaginationBar({
       tab.whereClause,
     );
     if (!built.ok) {
+      setCounting(false);
       setTotalState(null);
       setCountError({ key: countKey, message: built.error });
       return;
@@ -133,6 +149,8 @@ export function TablePaginationBar({
   };
 
   const navigateToPage = (targetPage: number) => {
+    // 翻页请求在途时忽略重复导航（快速连点 / 跳页回车），避免旧响应覆盖新页码或重复回退
+    if (tab.loading) return;
     const target = Math.max(1, targetPage);
     setPageNotice(null);
     pendingNavRef.current =
@@ -286,6 +304,7 @@ export function TablePaginationBar({
             type="number"
             min={1}
             aria-label="跳转页码"
+            disabled={tab.loading}
             value={jumpVal}
             onChange={(e) =>
               setJumpPageInput((prev) => ({ ...prev, [tab.id]: e.target.value }))

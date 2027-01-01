@@ -263,3 +263,89 @@ describe("P0-3 MultiResultAndTxPanel 风控上下文透传与多结果集", () =
   });
 
 });
+describe("P1-4 多结果/事务面板受控融合", () => {
+  it("hideToggle + open + onMultiResult：结果回传主结果区统一渲染，组件内不再重复渲染表格", async () => {
+    vi.mocked(oxiBridge.assessCommandRisk).mockResolvedValue(l0Assessment);
+    vi.mocked(oxiBridge.dbExecuteMultiResult).mockResolvedValue({
+      results: [{ columns: ["id"], rows: [[1]], affectedRows: 0 }],
+      elapsedMs: 4,
+      message: "原生执行完成",
+    });
+    const onMultiResult = vi.fn();
+    render(
+      <MultiResultAndTxPanel
+        connectionId="conn-dev"
+        database="app"
+        defaultSql="SELECT 1 AS id"
+        connectionEnv="dev"
+        connectionName="dev_pg"
+        connectionKind="postgres"
+        open
+        hideToggle
+        onMultiResult={onMultiResult}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "原生多结果执行" }));
+    await waitFor(() => {
+      expect(onMultiResult).toHaveBeenCalledWith(
+        expect.objectContaining({ message: "原生执行完成" }),
+        { source: "multi", sql: "SELECT 1 AS id" },
+      );
+    });
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(screen.queryByText(/结果 1 \(1行\)/)).not.toBeInTheDocument();
+  });
+
+  it("事务内执行结果以 source=tx 回传；受控收起时保持挂载，重新展开后事务仍有效且卸载才回滚", async () => {
+    vi.mocked(oxiBridge.assessCommandRisk).mockResolvedValue(l0Assessment);
+    vi.mocked(oxiBridge.dbBeginTransaction).mockResolvedValue({
+      txId: "tx_ctrl",
+      connectionId: "conn-dev",
+      database: null,
+    });
+    vi.mocked(oxiBridge.dbExecuteInTransaction).mockResolvedValue({
+      results: [{ columns: ["n"], rows: [[1], [2]], affectedRows: 0 }],
+      elapsedMs: 2,
+      message: "事务内执行完成",
+    });
+    vi.mocked(oxiBridge.dbRollbackTransaction).mockResolvedValue({
+      txId: "tx_ctrl",
+      action: "rollback",
+      message: "已回滚",
+    });
+    const onMultiResult = vi.fn();
+    const baseProps = {
+      connectionId: "conn-dev",
+      defaultSql: "SELECT n FROM t",
+      connectionEnv: "dev" as const,
+      connectionName: "dev_pg",
+      connectionKind: "postgres" as const,
+      hideToggle: true,
+      onMultiResult,
+    };
+    const view = render(<MultiResultAndTxPanel {...baseProps} open />);
+    fireEvent.click(screen.getByRole("button", { name: "开启事务 BEGIN" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "在事务中执行" })).toBeInTheDocument();
+    });
+
+    // 收起工作区：DOM 消失但组件仍挂载，事务不回滚
+    view.rerender(<MultiResultAndTxPanel {...baseProps} open={false} />);
+    expect(document.querySelector("[data-multi-workspace]")).toBeNull();
+    expect(oxiBridge.dbRollbackTransaction).not.toHaveBeenCalled();
+
+    view.rerender(<MultiResultAndTxPanel {...baseProps} open />);
+    fireEvent.click(screen.getByRole("button", { name: "在事务中执行" }));
+    await waitFor(() => {
+      expect(onMultiResult).toHaveBeenCalledWith(
+        expect.objectContaining({ message: "事务内执行完成" }),
+        { source: "tx", sql: "SELECT n FROM t" },
+      );
+    });
+
+    view.unmount();
+    await waitFor(() => {
+      expect(oxiBridge.dbRollbackTransaction).toHaveBeenCalledWith("tx_ctrl");
+    });
+  });
+});

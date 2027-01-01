@@ -4,12 +4,14 @@ import {
   buildDisplayColumns,
   clampColumnWidth,
   clearColumnWidth,
+  computeFloatingMenuPosition,
   computeVirtualWindow,
   gridLayoutStorageKey,
   maxVirtualScrollTop,
   moveColumnBy,
   normalizeColumnLayout,
   parseStoredColumnLayout,
+  partitionFrozenFirst,
   reorderColumnTo,
   resolveFilteredRowPosition,
   rowHeightForDensity,
@@ -298,5 +300,199 @@ describe("P1-3 导出公式防护与全量 SQL", () => {
       sql: 'SELECT * FROM "orders";',
     });
     expect(buildTableFullSelectSql("postgres", "public", "orders", "id > 1; ", "").ok).toBe(false);
+  });
+});
+
+describe("P1-3 冻结列前序不变量（sticky left 连续无交叠）", () => {
+  it("冻结非首列时移到冻结区（展示最左），取消冻结后回到未冻结列", () => {
+    const cols = ["id", "name", "email"];
+    const frozenEmail = toggleFrozenColumn(
+      normalizeColumnLayout(EMPTY_GRID_LAYOUT, cols),
+      "email",
+    );
+    expect(frozenEmail.order).toEqual(["email", "id", "name"]);
+    const display = buildDisplayColumns(cols, frozenEmail);
+    expect(display.map((c) => [c.name, c.sourceIndex, c.left])).toEqual([
+      ["email", 2, 44],
+      ["id", 0, null],
+      ["name", 1, null],
+    ]);
+    const unfrozen = toggleFrozenColumn(frozenEmail, "email");
+    // 取消冻结保留当前列序（不跳回原位置），仅解除 sticky 冻结
+    expect(unfrozen.order).toEqual(["email", "id", "name"]);
+    expect(unfrozen.frozen).toEqual([]);
+    expect(buildDisplayColumns(cols, unfrozen).map((c) => c.left)).toEqual([null, null, null]);
+  });
+
+  it("多冻结列偏移按列宽累计，重排/取消后偏移仍正确且冻结列并集不交叠", () => {
+    const cols = ["a", "b", "c", "d"];
+    let layout = normalizeColumnLayout(EMPTY_GRID_LAYOUT, cols);
+    layout = setColumnWidth(cols, layout, "b", 200);
+    layout = toggleFrozenColumn(layout, "b");
+    layout = toggleFrozenColumn(layout, "d");
+    expect(layout.order).toEqual(["b", "d", "a", "c"]);
+    expect(layout.frozen).toEqual(["b", "d"]);
+    let display = buildDisplayColumns(cols, layout);
+    expect(display.map((c) => [c.name, c.left, c.width])).toEqual([
+      ["b", 44, 200],
+      ["d", 244, 140],
+      ["a", null, null],
+      ["c", null, null],
+    ]);
+    // 冻结区内左移 b：b 与 d 互换，偏移随新顺序重算
+    layout = moveColumnBy(cols, layout, "b", 1);
+    expect(layout.order).toEqual(["d", "b", "a", "c"]);
+    display = buildDisplayColumns(cols, layout);
+    expect(display.map((c) => [c.name, c.left])).toEqual([
+      ["d", 44],
+      ["b", 184],
+      ["a", null],
+      ["c", null],
+    ]);
+    // 冻结列拖到未冻结列上时只会在冻结区末尾落位，不会越过未冻结列
+    const moved = reorderColumnTo(cols, layout, "d", "c");
+    expect(moved.order).toEqual(["b", "d", "a", "c"]);
+    // 取消 b 冻结后 b 落入未冻结区首位，d 仍固定最左
+    layout = toggleFrozenColumn(layout, "b");
+    expect(layout.order).toEqual(["d", "b", "a", "c"]);
+    expect(layout.frozen).toEqual(["d"]);
+  });
+
+  it("partitionFrozenFirst 保持两组内部相对顺序且不修改入参", () => {
+    const order = ["a", "b", "c", "d"];
+    expect(partitionFrozenFirst(order, ["c", "a"])).toEqual(["a", "c", "b", "d"]);
+    expect(order).toEqual(["a", "b", "c", "d"]);
+    expect(partitionFrozenFirst([], ["x"])).toEqual([]);
+  });
+});
+
+describe("P1-3 浮动列菜单视口定位纯函数", () => {
+  const viewport = { width: 1024, height: 768 };
+
+  it("默认贴在锚点下方，左边界夹紧到安全边距", () => {
+    expect(
+      computeFloatingMenuPosition({ left: 100, top: 100, bottom: 120 }, viewport, {
+        width: 240,
+        height: 300,
+      }),
+    ).toEqual({ left: 100, top: 124, placement: "below" });
+    expect(
+      computeFloatingMenuPosition({ left: -20, top: 100, bottom: 120 }, viewport, {
+        width: 240,
+        height: 300,
+      }),
+    ).toEqual({ left: 8, top: 124, placement: "below" });
+    // 锚点为 0 的 jsdom/未布局场景也落在安全边距内
+    expect(
+      computeFloatingMenuPosition({ left: 0, top: 0, bottom: 0 }, viewport, {
+        width: 240,
+        height: 300,
+      }),
+    ).toEqual({ left: 8, top: 8, placement: "below" });
+  });
+
+  it("右下角锚点向左夹紧并在下方空间不足时向上翻转", () => {
+    expect(
+      computeFloatingMenuPosition({ left: 900, top: 700, bottom: 720 }, viewport, {
+        width: 240,
+        height: 300,
+      }),
+    ).toEqual({ left: 776, top: 396, placement: "above" });
+    // 刚好放得下则保持向下
+    expect(
+      computeFloatingMenuPosition({ left: 900, top: 420, bottom: 440 }, viewport, {
+        width: 240,
+        height: 300,
+      }),
+    ).toEqual({ left: 776, top: 444, placement: "below" });
+  });
+
+  it("视口比菜单还小时上下左右均夹紧到安全边距内", () => {
+    const pos = computeFloatingMenuPosition(
+      { left: 50, top: 220, bottom: 240 },
+      { width: 300, height: 260 },
+      { width: 240, height: 300 },
+    );
+    expect(pos.left).toBeGreaterThanOrEqual(8);
+    expect(pos.left + 240).toBeLessThanOrEqual(300 - 8);
+    expect(pos.top).toBeGreaterThanOrEqual(8);
+    expect(pos.placement).toBe("below");
+  });
+});
+
+describe("P1-3 字段统计边界（布尔/数值字符串/大整数/混合类型）", () => {
+  it("全 NULL 与空表安全兜底，空值率与唯一数正确", () => {
+    expect(computeColumnStats([[null], [undefined], [null]], 0)).toMatchObject({
+      total: 3,
+      nonNull: 0,
+      nullCount: 3,
+      nullRate: 1,
+      uniqueCount: 0,
+      min: null,
+      max: null,
+    });
+    expect(formatNullRate(1)).toBe("100.0%");
+  });
+
+  it("布尔列按文本比较 min/max，唯一值按类型区分", () => {
+    const stats = computeColumnStats([[true], [false], [true], [null]], 0);
+    expect(stats).toMatchObject({
+      nonNull: 3,
+      nullCount: 1,
+      uniqueCount: 2,
+      min: "false",
+      max: "true",
+    });
+  });
+
+  it("数值字符串按数值比较并保留原始文本（不被字典序误判 10 < 9）", () => {
+    const stats = computeColumnStats([["10"], ["9"], ["100"], ["-2.5"], [null]], 0);
+    expect(stats.min).toBe("-2.5");
+    expect(stats.max).toBe("100");
+    expect(stats.uniqueCount).toBe(4);
+    const ints = computeColumnStats([["010"], ["9"]], 0);
+    expect(ints.min).toBe("9");
+    expect(ints.max).toBe("010");
+  });
+
+  it("超出安全整数范围的大整数（bigint 与大整数字符串）保持精确极值", () => {
+    const bigints = computeColumnStats(
+      [[9007199254740993n], [2n], [null], [9007199254740992n]],
+      0,
+    );
+    expect(bigints.min).toBe("2");
+    expect(bigints.max).toBe("9007199254740993");
+    const bigStrings = computeColumnStats(
+      [["9007199254740993"], ["9007199254740992"], ["-9007199254740995"]],
+      0,
+    );
+    expect(bigStrings.min).toBe("-9007199254740995");
+    expect(bigStrings.max).toBe("9007199254740993");
+  });
+
+  it("混合类型：数值集合参与极值，非数值文本忽略；纯数值字符串与浮点混合走数值比较", () => {
+    const mixed = computeColumnStats([[1], [2], [null], ["x"], [1], [undefined]], 0);
+    expect(mixed).toMatchObject({
+      nonNull: 4,
+      uniqueCount: 3,
+      min: "1",
+      max: "2",
+    });
+    const decimalMix = computeColumnStats([[2], ["10.5"], ["3"]], 0);
+    expect(decimalMix.min).toBe("2");
+    expect(decimalMix.max).toBe("10.5");
+    const textAndNumericString = computeColumnStats([["10"], ["abc"], ["9"]], 0);
+    expect(textAndNumericString.min).toBe("9");
+    expect(textAndNumericString.max).toBe("10");
+    // 非有限数值不参与数值极值
+    const nonFinite = computeColumnStats([[Number.NaN], [5], [null]], 0);
+    expect(nonFinite).toMatchObject({ nonNull: 2, uniqueCount: 2, min: "5", max: "5" });
+  });
+
+  it("对象单元格按 JSON 文本参与文本极值且同内容去重", () => {
+    const stats = computeColumnStats([[{ a: 1 }], [{ a: 1 }], [{ b: 2 }]], 0);
+    expect(stats.uniqueCount).toBe(2);
+    expect(stats.min).toBe('{"a":1}');
+    expect(stats.max).toBe('{"b":2}');
   });
 });

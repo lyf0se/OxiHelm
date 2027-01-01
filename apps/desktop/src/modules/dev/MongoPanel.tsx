@@ -22,6 +22,9 @@ import { ModalBackdrop } from "../../components/ModalBackdrop";
 import { blockReadOnlyWrite, isReadOnlyConnection, READ_ONLY_TOOLTIP } from "./readOnly";
 import { formatCompactServerVersion } from "./helpers";
 import { MongoAdminTools } from "./MongoAdminTools";
+import { MongoCollectionContextMenu } from "./MongoCollectionContextMenu";
+import { MongoTargetSelector } from "./MongoTargetSelector";
+import type { MongoCollectionMenuState } from "./MongoCollectionContextMenu";
 import type {
   ConnectionSummary,
   DbSchemaTree,
@@ -134,6 +137,7 @@ export function MongoPanel({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const [viewMode, setViewMode] = useState<"cards" | "table" | "structure">("cards");
+  const [collectionMenu, setCollectionMenu] = useState<MongoCollectionMenuState | null>(null);
 
   const [queryResult, setQueryResult] = useState<MongoQueryResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -209,6 +213,15 @@ export function MongoPanel({
     },
     [connection.id],
   );
+
+  const focusMongoAdminTools = useCallback((target: "indexes" | "aggregate") => {
+    setViewMode("structure");
+    if (activeDb && activeColl) void loadStructure(activeDb, activeColl);
+    window.setTimeout(() => {
+      document.getElementById("mongo-admin-tools")?.scrollIntoView?.({ block: "start" });
+      if (target === "aggregate") document.getElementById("mongo-aggregate-pipeline")?.focus?.();
+    }, 0);
+  }, [activeDb, activeColl, loadStructure]);
 
   // 切换连接或集合时自动加载第一页文档
   useEffect(() => {
@@ -342,40 +355,14 @@ export function MongoPanel({
             </span>
           )}
 
-          {databases.length > 0 && (
-            <select
-              aria-label="选择 MongoDB 数据库"
-              value={activeDb}
-              onChange={(e) => {
-                const nextDb = e.target.value;
-                const nextColls = databases.find((d) => d.name === nextDb)?.tables ?? [];
-                onSelectTarget({ database: nextDb, collection: nextColls[0]?.name ?? "" });
-              }}
-              className="rounded-md border border-slate-700 bg-panel px-2 py-1 font-mono text-2xs text-slate-200 outline-none focus:border-accent"
-            >
-              {databases.map((d) => (
-                <option key={d.name} value={d.name}>
-                  {d.name}
-                </option>
-              ))}
-            </select>
-          )}
-
-          {collections.length > 0 && (
-            <select
-              aria-label="选择 MongoDB 集合"
-              value={activeColl}
-              onChange={(e) => onSelectTarget({ database: activeDb, collection: e.target.value })}
-              className="rounded-md border border-slate-700 bg-panel px-2 py-1 font-mono text-2xs text-slate-200 outline-none focus:border-accent"
-            >
-              {collections.map((c) => (
-                <option key={c.name} value={c.name}>
-                  {c.name}
-                  {typeof c.rowEstimate === "number" ? ` (~${c.rowEstimate})` : ""}
-                </option>
-              ))}
-            </select>
-          )}
+          <MongoTargetSelector
+            databases={databases}
+            activeDb={activeDb}
+            collections={collections}
+            activeColl={activeColl}
+            onSelectTarget={onSelectTarget}
+            onOpenCollectionMenu={setCollectionMenu}
+          />
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -817,6 +804,16 @@ export function MongoPanel({
             </div>
           </div>
         </>
+      )}
+
+      {collectionMenu && (
+        <MongoCollectionContextMenu
+          menu={collectionMenu}
+          onClose={() => setCollectionMenu(null)}
+          onCopyText={onCopyText}
+          onInspectIndexes={() => focusMongoAdminTools("indexes")}
+          onUseInAggregate={() => focusMongoAdminTools("aggregate")}
+        />
       )}
 
       {/* 新增 / 编辑文档 JSON 弹窗 */}

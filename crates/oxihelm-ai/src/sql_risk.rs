@@ -138,7 +138,7 @@ impl Verdict {
 }
 
 /// 依据连接驱动名选择 `sqlparser` 方言。
-fn sql_dialect(hint: Option<&str>) -> Box<dyn Dialect> {
+pub(crate) fn sql_dialect(hint: Option<&str>) -> Box<dyn Dialect> {
     let normalized = hint
         .unwrap_or("")
         .trim()
@@ -443,7 +443,7 @@ fn parse_pg_bool(raw: &str) -> Option<bool> {
 
 /// 解析 PostgreSQL EXPLAIN 布尔选项：仅按真实规则判定为真值时才视为实际执行 ANALYZE，
 /// 假值与未识别参数不误报（归一化 AST 中字符串字面量统一为 `'x'`，解析失败即 false）。
-fn utility_arg_truthy(arg: Option<&sqlparser::ast::Expr>) -> bool {
+pub(crate) fn utility_arg_truthy(arg: Option<&sqlparser::ast::Expr>) -> bool {
     use sqlparser::ast::{Expr, Value};
     match arg {
         None => true,

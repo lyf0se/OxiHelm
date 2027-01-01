@@ -1,8 +1,6 @@
 import { useMemo, useState } from "react";
 import {
   AlertTriangle,
-  Code2,
-  Copy,
   KeyRound,
   Link2,
   Play,
@@ -13,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { ModalBackdrop } from "../../components/ModalBackdrop";
+import { SqlDiffPanel } from "./SqlDiffPanel";
 import { buildAlterTableDdl, buildCreateTableDdl, commonTypesForKind, defaultColumnType, defaultInitialColumns, hasBlockingDdlWarning, structureToDesignerDraft } from "./ddlBuilder";
 import type {
   DesignerColumnDraft,
@@ -711,31 +710,14 @@ export function TableDesignerModal({
             </div>
           )}
 
-          {/* 实时 DDL 预览区 */}
-          <div className="mt-4 overflow-hidden rounded-xl border border-slate-800 bg-code">
-            <div className="flex items-center justify-between border-b border-slate-800 px-3 py-1.5 text-2xs text-slate-400">
-              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-300">
-                <Code2 className="h-3.5 w-3.5 text-accent" />
-                <span>实时 DDL 预览（{ddlResult.statements.length} 条语句）</span>
-              </span>
-              {previewSql && (
-                <button
-                  type="button"
-                  onClick={() => void onCopyText(previewSql, "变更 DDL")}
-                  className="inline-flex items-center gap-1 rounded border border-slate-700 bg-panel px-2 py-0.5 text-2xs text-slate-300 hover:bg-elevated"
-                >
-                  <Copy className="h-3 w-3" />
-                  <span>复制 DDL</span>
-                </button>
-              )}
-            </div>
-            <pre className="max-h-40 overflow-auto p-3 font-mono text-2xs leading-relaxed text-slate-200">
-              {previewSql ||
-                (mode === "create"
-                  ? "-- 填写表名与至少一个字段后自动生成 CREATE TABLE 语句"
-                  : "-- 当前未检测到结构变更")}
-            </pre>
-          </div>
+          {/* 保存前 DDL 预览：修改表存在原始 DDL 时展示行级差异高亮 */}
+          <SqlDiffPanel
+            mode={mode}
+            originalDdl={initialStructure?.ddl ?? null}
+            previewSql={previewSql}
+            statementCount={ddlResult.statements.length}
+            onCopyText={onCopyText}
+          />
         </div>
 
         {/* 底部操作栏 */}

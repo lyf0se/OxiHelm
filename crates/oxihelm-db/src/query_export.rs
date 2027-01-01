@@ -401,7 +401,7 @@ async fn stream_clickhouse_export<S: ExportSink>(
     limit: usize,
     sink: &mut S,
 ) -> OxiResult<ExportSummary> {
-    let (client, base_url) = crate::clickhouse::build_client_and_url(conn_info)?;
+    let (client, base_url) = crate::managed_pools::clickhouse_client_and_url(conn_info)?;
     let headers = crate::clickhouse::build_auth_headers(conn_info, password, database);
     let request_sql = format!("{sql} FORMAT JSONCompactEachRowWithNames");
     let url = format!("{base_url}/");

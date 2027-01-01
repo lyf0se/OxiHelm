@@ -14,6 +14,7 @@ import { runtimeBridge } from "./bridge/runtime";
 import { sshBridge } from "./bridge/ssh";
 import { testSuiteBridge } from "./bridge/testSuite";
 import { toolboxBridge } from "./bridge/toolbox";
+import { transferBridge } from "./bridge/transfer";
 import { updateBridge } from "./bridge/update";
 import { vaultBridge } from "./bridge/vault";
 
@@ -39,4 +40,5 @@ export const oxiBridge = {
   ...integrationBridge,
   ...backupBridge,
   ...txMultiBridge,
+  ...transferBridge,
 };

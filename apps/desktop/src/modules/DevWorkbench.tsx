@@ -59,6 +59,7 @@ import { buildCmSchema } from "./dev/cmSchema";
 import { blockReadOnlyWrite } from "./dev/readOnly";
 import { useBulkColumns } from "./dev/useBulkColumns";
 import { useTableDraftRowInsertion } from "./dev/useTableDraftRowInsertion";
+import { executionKey, useParallelSqlExecution } from "./dev/useParallelSqlExecution";
 import {
   EditorResizeHandle,
   SidebarResizeHandle,
@@ -198,7 +199,7 @@ export function DevWorkbench({
     database: string;
     object: DbObjectNode;
   } | null>(null);
-  const [runningSql, setRunningSql] = useState(false);
+  const sqlExec = useParallelSqlExecution();
   const [aiConverting, setAiConverting] = useState(false);
   const [aiDiagnosing, setAiDiagnosing] = useState(false);
   const [lastFailedSql, setLastFailedSql] = useState<{
@@ -508,6 +509,9 @@ export function DevWorkbench({
     () => currentTabs.find((t) => t.id === activeTabId) ?? currentTabs[0] ?? null,
     [currentTabs, activeTabId],
   );
+  const activeExecEntry = connection ? sqlExec.entries[executionKey(connection.id, activeTabId)] : undefined;
+  activeQueryIdRef.current = activeExecEntry?.queryId || null;
+  const runningSql = Boolean(activeExecEntry);
   const activeDatabase = connection
     ? activeDbByConn[connection.id] ?? connection.database ?? ""
     : "";
@@ -757,6 +761,7 @@ export function DevWorkbench({
 
   const closeConnection = useCallback(
     (conn: ConnectionSummary) => {
+      sqlExec.cancelAndClearConnection(conn.id);
       setOpenConns((prev) => ({ ...prev, [conn.id]: false }));
       setTestInfoMap((prev) => {
         const next = { ...prev };
@@ -919,8 +924,11 @@ export function DevWorkbench({
     dbName: string,
     confirmed: boolean,
     confirmPhrase?: string,
+    tabId?: string | null,
   ) => {
-    setRunningSql(true);
+    const execTabId = tabId ?? activeTabId;
+    const runToken = `run-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    sqlExec.begin(conn.id, execTabId, runToken);
     setResultViewModeByConn((prev) => ({ ...prev, [conn.id]: "results" }));
     setError(null);
     setLastFailedSql(null);
@@ -932,7 +940,7 @@ export function DevWorkbench({
         const stmt = statements[i];
         const startedAt = Date.now();
         const queryId = `sql-${startedAt}-${i}-${Math.random().toString(36).slice(2, 6)}`;
-        activeQueryIdRef.current = queryId;
+        sqlExec.setQueryId(conn.id, execTabId, runToken, queryId);
         try {
           const res = await oxiBridge.dbExecuteQuery(
             {
@@ -995,13 +1003,18 @@ export function DevWorkbench({
       }
       return collected.length > 0;
     } finally {
-      activeQueryIdRef.current = null;
-      setRunningSql(false);
+      sqlExec.end(conn.id, execTabId, runToken);
     }
   };
 
   const handleRunSql = async (overrideSql?: string, mode: "current" | "all" = "current") => {
     if (!connection) return;
+    const runTabId = activeTab?.kind === "query" ? activeTab.id : null;
+    if (runTabId && sqlExec.isRunning(connection.id, runTabId)) {
+      onNotify("当前标签正在执行 SQL，请等待完成或先点击停止");
+      return;
+    }
+    const runDatabase = activeDatabase;
     const editor = sqlEditorRef.current;
     let statements: string[] = [];
 
@@ -1058,13 +1071,13 @@ export function DevWorkbench({
         req: previewReq,
         assessment: highestAssessment,
         run: async (phrase) => {
-          await executeSqlStatementsDirect(connection, statements, activeDatabase, true, phrase);
+          await executeSqlStatementsDirect(connection, statements, runDatabase, true, phrase, runTabId);
         },
       });
       return;
     }
 
-    await executeSqlStatementsDirect(connection, statements, activeDatabase, false);
+    await executeSqlStatementsDirect(connection, statements, runDatabase, false, undefined, runTabId);
   };
 
   const executeTableQueryDirect = useCallback(
@@ -2355,6 +2368,7 @@ export function DevWorkbench({
       if (!connection) return;
       const list = tabsByConn[connection.id] ?? defaultSqlTabs(connection.kind);
       if (list.length <= 1) return;
+      sqlExec.cancelAndClearTab(connection.id, id);
       const closedIdx = list.findIndex((t) => t.id === id);
       const next = list.filter((t) => t.id !== id);
       setTabsByConn((prev) => ({ ...prev, [connection.id]: next }));
@@ -3065,6 +3079,8 @@ export function DevWorkbench({
                   openConnection={openConnection}
                   handleNewQueryTab={handleNewQueryTab}
                   handleCloseTab={handleCloseTab}
+                  runningTabIds={connection ? sqlExec.tabIdsFor(connection.id) : []}
+                  onCancelTabQuery={(tabId) => sqlExec.cancelAndClearTab(connection.id, tabId)}
                   onOpenSessionMonitor={() => setSessionMonitorOpen(true)}
                   onOpenErDiagram={() =>
                     setErDiagramTarget({ conn: connection, database: activeDatabase })

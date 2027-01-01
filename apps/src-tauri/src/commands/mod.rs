@@ -17,6 +17,7 @@ pub(crate) mod sftp;
 pub(crate) mod ssh;
 pub(crate) mod test;
 pub(crate) mod toolbox;
+pub(crate) mod transfer;
 pub(crate) mod tx;
 pub(crate) mod update;
 pub(crate) mod vault;

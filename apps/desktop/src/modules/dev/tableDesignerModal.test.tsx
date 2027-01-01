@@ -210,3 +210,95 @@ describe("M2.2 TableDesignerModal 可视化建表与改表交互", () => {
     expect(screen.getByRole("button", { name: "应用结构变更" })).toBeDisabled();
   });
 });
+
+describe("P1-4 表设计器保存前 DDL 行级 diff 高亮", () => {
+  it("alter 模式展示原始 DDL → 生成 DDL 的删除/新增高亮，可切换原文并复制完整 DDL", async () => {
+    const structure = {
+      database: "shop",
+      table: "orders",
+      columns: [
+        {
+          name: "id",
+          dataType: "bigint",
+          nullable: false,
+          isPrimaryKey: true,
+          defaultValue: null,
+          extra: "auto_increment",
+          comment: null,
+        },
+        {
+          name: "user_id",
+          dataType: "bigint",
+          nullable: false,
+          isPrimaryKey: false,
+          defaultValue: null,
+          extra: null,
+          comment: null,
+        },
+      ],
+      indexes: [],
+      foreignKeys: [
+        {
+          name: "fk_orders_user",
+          columns: ["user_id"],
+          referencedTable: "users",
+          referencedColumns: ["id"],
+          onDelete: "RESTRICT",
+          onUpdate: "NO ACTION",
+        },
+      ],
+      ddl: [
+        "CREATE TABLE `shop`.`orders` (",
+        "  `id` bigint NOT NULL,",
+        "  `user_id` bigint NOT NULL,",
+        "  CONSTRAINT `fk_orders_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE RESTRICT",
+        ");",
+      ].join("\n"),
+    };
+    const onCopyText = vi.fn().mockResolvedValue(undefined);
+    const { container } = render(
+      <TableDesignerModal
+        mode="alter"
+        conn={sampleMysql}
+        database="shop"
+        initialStructure={structure}
+        onExecuteDdl={vi.fn()}
+        onCopyText={onCopyText}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // 尚未修改结构时无待执行 DDL
+    expect(screen.getByText(/当前未检测到结构变更/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /外键/ }));
+    fireEvent.change(screen.getByLabelText("外键 1 ON DELETE"), { target: { value: "CASCADE" } });
+
+    expect(screen.getByText(/保存前 DDL 变更对比/)).toBeInTheDocument();
+    expect(screen.getByText(/\/ -\d+ 行/)).toBeInTheDocument();
+    const removed = container.querySelectorAll('[data-diff-kind="removed"]');
+    const added = container.querySelectorAll('[data-diff-kind="added"]');
+    expect(removed.length).toBe(5);
+    // 两条 ALTER 语句之间的空行分隔符同样计入新增行
+    expect(added.length).toBe(3);
+    expect(added[0].textContent).toContain("ALTER TABLE `shop`.`orders` DROP FOREIGN KEY");
+    expect(added[2].textContent).toContain("ADD CONSTRAINT `fk_orders_user` FOREIGN KEY");
+    expect(container.querySelector('[data-diff-kind="removed"]')?.textContent).toContain(
+      "CREATE TABLE `shop`.`orders`",
+    );
+    // 原始 DDL 删除行与新增行分别着色
+    expect(removed[0].className).toContain("text-red-300");
+    expect(added[0].className).toContain("text-emerald-300");
+
+    // 切换原文视图：diff 行隐藏，完整 DDL 原文可见
+    fireEvent.click(screen.getByRole("tab", { name: "原文" }));
+    expect(container.querySelectorAll('[data-diff-kind]').length).toBe(0);
+    expect(screen.getByText(/ADD CONSTRAINT `fk_orders_user` FOREIGN KEY/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /复制 DDL/ }));
+    expect(onCopyText).toHaveBeenCalledWith(
+      expect.stringContaining("ALTER TABLE `shop`.`orders` DROP FOREIGN KEY `fk_orders_user`;"),
+      "变更 DDL",
+    );
+  });
+});

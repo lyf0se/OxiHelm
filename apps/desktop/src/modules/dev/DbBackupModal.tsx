@@ -53,6 +53,7 @@ export function DbBackupModal({
   const [error, setError] = useState<string | null>(null);
 
   const [restoreFile, setRestoreFile] = useState("");
+  const [restoreTables, setRestoreTables] = useState("");
   const [restoreConnId, setRestoreConnId] = useState(initialConnId);
   const [restoreRunning, setRestoreRunning] = useState(false);
   const failedJobs = jobs.filter((j) => j.lastStatus === "error");
@@ -156,11 +157,18 @@ export function DbBackupModal({
       setError("恢复目标连接已开启只读模式，无法写入；请选择可写连接作为恢复目标");
       return;
     }
+    const tables = restoreTables
+      .split(/[\n,;]+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length > 0);
     setRestoreRunning(true);
     setError(null);
     const req: RiskAssessInput = {
       domain: "sql",
-      command: `IMPORT SQL FILE ${restoreFile.trim()}`,
+      command:
+        tables.length > 0
+          ? `IMPORT SQL FILE ${restoreFile.trim()} TABLES ${tables.join(",")}`
+          : `IMPORT SQL FILE ${restoreFile.trim()}`,
       env: targetConn.env,
       targetName: targetConn.name,
       dialect: targetConn.kind,
@@ -169,14 +177,24 @@ export function DbBackupModal({
       const assessment = await oxiBridge.assessCommandRisk(req);
       const run = async (phrase?: string) => {
         try {
-          const res = await oxiBridge.dbRestoreSqlBackup({
-            connectionId: targetConn.id,
-            database: targetConn.database ?? null,
-            filePath: restoreFile.trim(),
-            continueOnError: false,
-            confirmed: true,
-            confirmPhrase: phrase ?? null,
-          });
+          const res =
+            tables.length > 0
+              ? await oxiBridge.dbRestoreSqlBackupTables({
+                  connectionId: targetConn.id,
+                  database: targetConn.database ?? null,
+                  filePath: restoreFile.trim(),
+                  tables,
+                  confirmed: true,
+                  confirmPhrase: phrase ?? null,
+                })
+              : await oxiBridge.dbRestoreSqlBackup({
+                  connectionId: targetConn.id,
+                  database: targetConn.database ?? null,
+                  filePath: restoreFile.trim(),
+                  continueOnError: false,
+                  confirmed: true,
+                  confirmPhrase: phrase ?? null,
+                });
           onNotify(`恢复完成：${res.message}`);
         } catch (e) {
           setError(e instanceof Error ? e.message : String(e));
@@ -471,6 +489,14 @@ export function DbBackupModal({
                   </option>
                 ))}
               </select>
+              <input
+                aria-label="按表恢复表名"
+                placeholder="仅恢复指定表（逗号分隔留空整库）"
+                value={restoreTables}
+                onChange={(e) => setRestoreTables(e.target.value)}
+                title="填写表名（如 orders, users 或 schema.orders）时仅恢复这些表的 DDL 与数据；留空恢复整库。仅支持 MySQL / MariaDB / PostgreSQL / SQLite"
+                className="w-56 rounded-lg border border-slate-700 bg-elevated px-2.5 py-1.5 font-mono text-slate-100 outline-none placeholder:font-sans placeholder:text-slate-500 focus:border-accent"
+              />
               <button
                 type="button"
                 disabled={restoreRunning || !restoreFile.trim()}

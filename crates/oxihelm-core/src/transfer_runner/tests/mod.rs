@@ -1,0 +1,635 @@
+//! 跨库数据传输集成测试（SQLite → SQLite 离线全链路：风控、流式分批、自动建表、Upsert、Replace、取消）。
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use oxihelm_types::{
+    ConnectionKind, ConnectionSummary, DbQueryInput, EnvironmentTag, OxiError, SaveConnectionInput,
+};
+use serde_json::{json, Value as JsonValue};
+
+use crate::OxiHelmCore;
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "oxihelm_transfer_{tag}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn save_sqlite_conn(
+    core: &OxiHelmCore,
+    dir: &Path,
+    name: &str,
+    file_name: &str,
+    read_only: bool,
+) -> ConnectionSummary {
+    let host = dir.join(file_name).to_string_lossy().into_owned();
+    core.save_connection(SaveConnectionInput {
+        id: None,
+        name: name.to_string(),
+        kind: ConnectionKind::Sqlite,
+        env: EnvironmentTag::Dev,
+        host,
+        port: 0,
+        username: None,
+        database: None,
+        color: None,
+        notes: None,
+        ssh_tunnel_connection_id: None,
+        ssl_mode: None,
+        read_only,
+        ssl_ca_pem: None,
+        ssl_cert_pem: None,
+        ssl_key_pem: None,
+        secret_payload: None,
+    })
+    .expect("save sqlite connection")
+}
+
+async fn exec(core: &OxiHelmCore, conn_id: &str, sql: &str) {
+    core.db_execute_query(DbQueryInput {
+        connection_id: conn_id.to_string(),
+        database: None,
+        sql: sql.to_string(),
+        confirmed: true,
+        confirm_phrase: None,
+    })
+    .await
+    .unwrap_or_else(|e| panic!("执行 SQL 失败：{e}\nSQL: {sql}"));
+}
+
+async fn scalar_i64(core: &OxiHelmCore, conn_id: &str, sql: &str) -> i64 {
+    let res = core
+        .db_execute_query(DbQueryInput {
+            connection_id: conn_id.to_string(),
+            database: None,
+            sql: sql.to_string(),
+            confirmed: false,
+            confirm_phrase: None,
+        })
+        .await
+        .unwrap_or_else(|e| panic!("查询失败：{e}\nSQL: {sql}"));
+    res.rows
+        .first()
+        .and_then(|row| row.first())
+        .and_then(JsonValue::as_i64)
+        .unwrap_or_else(|| panic!("期望单行整数结果，实际：{:?}", res.rows))
+}
+
+fn setup_core(dir: &Path) -> OxiHelmCore {
+    let core = OxiHelmCore::open_at(dir).expect("open core");
+    core.vault_initialize("Transfer#2026pass")
+        .expect("init vault");
+    core
+}
+
+async fn run_transfer(
+    core: &OxiHelmCore,
+    payload: JsonValue,
+    task_id: &str,
+    events: &mut Vec<JsonValue>,
+) -> oxihelm_types::OxiResult<JsonValue> {
+    core.db_transfer_data(&payload.to_string(), task_id.to_string(), |evt| {
+        events.push(evt);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn transfer_streams_5000_rows_beyond_preview_limit_with_auto_create_and_progress() {
+    let dir = TempDir::new("big");
+    let core = setup_core(dir.path());
+    let src = save_sqlite_conn(&core, dir.path(), "源库", "src.sqlite", false);
+    let dst = save_sqlite_conn(&core, dir.path(), "目标库", "dst.sqlite", false);
+
+    exec(
+        &core,
+        &src.id,
+        "CREATE TABLE big (id INTEGER PRIMARY KEY, name TEXT, score REAL)",
+    )
+    .await;
+    exec(
+        &core,
+        &src.id,
+        "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 5000) INSERT INTO big (id, name, score) SELECT x, 'user_' || x, x * 0.5 FROM cnt",
+    )
+    .await;
+
+    // 未确认：必须被服务端风控拦截，且不产生任何建表/写入副作用
+    let payload = json!({
+        "sourceConnectionId": src.id,
+        "sourceDatabase": "main",
+        "sourceTables": ["big"],
+        "targetConnectionId": dst.id,
+        "targetDatabase": "main",
+        "targetTables": [],
+        "mode": "append",
+        "autoCreate": true,
+        "batchSize": 200,
+        "confirmed": false,
+        "confirmPhrase": null,
+    });
+    let mut rejected_events = Vec::new();
+    let err = run_transfer(
+        &core,
+        payload.clone(),
+        "task-rejected",
+        &mut rejected_events,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, OxiError::RiskBlocked(_)), "err={err}");
+    let table_count = scalar_i64(
+        &core,
+        &dst.id,
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'big'",
+    )
+    .await;
+    assert_eq!(table_count, 0, "风控拦截后不得自动建表或写入");
+
+    // 确认后执行：5000 行（>2000 预览上限）经自动建表 + 分批事务写入
+    let mut confirmed = payload;
+    confirmed["confirmed"] = json!(true);
+    let mut events = Vec::new();
+    let result = run_transfer(&core, confirmed, "task-big", &mut events)
+        .await
+        .expect("transfer 5000 rows");
+    assert_eq!(result["totalRows"], json!(5000));
+    assert_eq!(result["totalBatches"], json!(25));
+    assert_eq!(result["tables"][0]["sourceTable"], json!("big"));
+    assert_eq!(result["tables"][0]["targetTable"], json!("big"));
+    assert_eq!(result["tables"][0]["created"], json!(true));
+    assert_eq!(result["tables"][0]["rowsCopied"], json!(5000));
+    assert!(result["message"].as_str().unwrap_or("").contains("5000"));
+
+    assert_eq!(
+        scalar_i64(&core, &dst.id, "SELECT COUNT(*) FROM big").await,
+        5000
+    );
+    assert_eq!(
+        scalar_i64(&core, &dst.id, "SELECT SUM(id) FROM big").await,
+        (1..=5000).sum::<i64>()
+    );
+    let sample = core
+        .db_execute_query(DbQueryInput {
+            connection_id: dst.id.clone(),
+            database: None,
+            sql: "SELECT name, score FROM big WHERE id = 4999".into(),
+            confirmed: false,
+            confirm_phrase: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(sample.rows, vec![vec![json!("user_4999"), json!(2499.5)]]);
+
+    let phases: Vec<String> = events
+        .iter()
+        .filter_map(|e| {
+            e.get("phase")
+                .and_then(JsonValue::as_str)
+                .map(str::to_string)
+        })
+        .collect();
+    assert!(phases.iter().any(|p| p == "planning"));
+    assert!(phases.iter().any(|p| p == "create_table"));
+    assert!(phases.iter().any(|p| p == "copy"));
+    assert!(phases.iter().any(|p| p == "table_done"));
+    assert_eq!(phases.last().map(String::as_str), Some("done"));
+    let done = events.last().unwrap();
+    assert_eq!(done["taskId"], json!("task-big"));
+    assert_eq!(done["rowsCopied"], json!(5000));
+    assert_eq!(done["percent"], json!(100));
+    assert_eq!(done["tableIndex"], json!(1));
+    assert_eq!(done["tableTotal"], json!(1));
+}
+
+#[tokio::test]
+async fn transfer_multi_table_batch_same_name_mapping() {
+    let dir = TempDir::new("multi");
+    let core = setup_core(dir.path());
+    let src = save_sqlite_conn(&core, dir.path(), "源库", "src.sqlite", false);
+    let dst = save_sqlite_conn(&core, dir.path(), "目标库", "dst.sqlite", false);
+
+    exec(
+        &core,
+        &src.id,
+        "CREATE TABLE a (id INTEGER PRIMARY KEY, v TEXT)",
+    )
+    .await;
+    exec(
+        &core,
+        &src.id,
+        "INSERT INTO a (id, v) VALUES (1, 'a1'), (2, 'a2')",
+    )
+    .await;
+    exec(
+        &core,
+        &src.id,
+        "CREATE TABLE b (id INTEGER PRIMARY KEY, n INTEGER)",
+    )
+    .await;
+    exec(
+        &core,
+        &src.id,
+        "INSERT INTO b (id, n) VALUES (10, 100), (20, 200), (30, 300)",
+    )
+    .await;
+
+    let payload = json!({
+        "sourceConnectionId": src.id,
+        "sourceTables": ["a", "b"],
+        "targetConnectionId": dst.id,
+        "mode": "append",
+        "autoCreate": true,
+        "batchSize": 2,
+        "confirmed": true,
+    });
+    let mut events = Vec::new();
+    let result = run_transfer(&core, payload, "task-multi", &mut events)
+        .await
+        .expect("multi-table transfer");
+    assert_eq!(result["totalRows"], json!(5));
+    assert_eq!(result["tables"].as_array().map(Vec::len), Some(2));
+    assert_eq!(result["tables"][1]["targetTable"], json!("b"));
+    assert_eq!(
+        scalar_i64(&core, &dst.id, "SELECT COUNT(*) FROM a").await,
+        2
+    );
+    assert_eq!(
+        scalar_i64(&core, &dst.id, "SELECT COUNT(*) FROM b").await,
+        3
+    );
+    assert_eq!(
+        scalar_i64(&core, &dst.id, "SELECT SUM(n) FROM b").await,
+        600
+    );
+    let table_total_events = events
+        .iter()
+        .filter(|e| e.get("tableTotal") == Some(&json!(2)))
+        .count();
+    assert!(table_total_events > 0);
+    let saw_second_table = events.iter().any(|e| {
+        e.get("tableIndex") == Some(&json!(2)) && e.get("phase") == Some(&json!("table_done"))
+    });
+    assert!(saw_second_table);
+}
+
+#[tokio::test]
+async fn transfer_upsert_overwrites_conflicting_rows_and_rejects_missing_primary_key() {
+    let dir = TempDir::new("upsert");
+    let core = setup_core(dir.path());
+    let src = save_sqlite_conn(&core, dir.path(), "源库", "src.sqlite", false);
+    let dst = save_sqlite_conn(&core, dir.path(), "目标库", "dst.sqlite", false);
+
+    exec(
+        &core,
+        &src.id,
+        "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, qty INTEGER)",
+    )
+    .await;
+    exec(
+        &core,
+        &src.id,
+        "INSERT INTO items (id, name, qty) VALUES (1, 'a', 10), (2, 'b', 20), (3, 'c', 30)",
+    )
+    .await;
+    exec(
+        &core,
+        &dst.id,
+        "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, qty INTEGER)",
+    )
+    .await;
+    exec(
+        &core,
+        &dst.id,
+        "INSERT INTO items (id, name, qty) VALUES (1, 'old', 1), (2, 'keep', 2)",
+    )
+    .await;
+
+    let payload = json!({
+        "sourceConnectionId": src.id,
+        "sourceTables": ["items"],
+        "targetConnectionId": dst.id,
+        "targetTables": ["items"],
+        "mode": "upsert",
+        "autoCreate": false,
+        "confirmed": true,
+    });
+    let mut events = Vec::new();
+    let result = run_transfer(&core, payload, "task-upsert", &mut events)
+        .await
+        .expect("upsert transfer");
+    assert_eq!(result["totalRows"], json!(3));
+    assert_eq!(
+        scalar_i64(&core, &dst.id, "SELECT COUNT(*) FROM items").await,
+        3
+    );
+    let rows = core
+        .db_execute_query(DbQueryInput {
+            connection_id: dst.id.clone(),
+            database: None,
+            sql: "SELECT id, name, qty FROM items ORDER BY id".into(),
+            confirmed: false,
+            confirm_phrase: None,
+        })
+        .await
+        .unwrap()
+        .rows;
+    assert_eq!(
+        rows,
+        vec![
+            vec![json!(1), json!("a"), json!(10)],
+            vec![json!(2), json!("b"), json!(20)],
+            vec![json!(3), json!("c"), json!(30)],
+        ]
+    );
+
+    // 目标表无主键：Upsert 必须显式拒绝
+    exec(&core, &src.id, "CREATE TABLE nopk (id INTEGER, name TEXT)").await;
+    exec(
+        &core,
+        &src.id,
+        "INSERT INTO nopk (id, name) VALUES (1, 'x')",
+    )
+    .await;
+    exec(&core, &dst.id, "CREATE TABLE nopk (id INTEGER, name TEXT)").await;
+    let bad_payload = json!({
+        "sourceConnectionId": src.id,
+        "sourceTables": ["nopk"],
+        "targetConnectionId": dst.id,
+        "targetTables": ["nopk"],
+        "mode": "upsert",
+        "autoCreate": false,
+        "confirmed": true,
+    });
+    let mut bad_events = Vec::new();
+    let err = run_transfer(&core, bad_payload, "task-upsert-bad", &mut bad_events)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, OxiError::Validation(_)), "err={err}");
+    assert!(err.to_string().contains("主键"), "err={err}");
+}
+
+#[tokio::test]
+async fn transfer_replace_clears_existing_target_before_insert_and_requires_l2_phrase() {
+    let dir = TempDir::new("replace");
+    let core = setup_core(dir.path());
+    let src = save_sqlite_conn(&core, dir.path(), "源库", "src.sqlite", false);
+    let dst = save_sqlite_conn(&core, dir.path(), "目标库", "dst.sqlite", false);
+
+    exec(
+        &core,
+        &src.id,
+        "CREATE TABLE src (id INTEGER PRIMARY KEY, v TEXT)",
+    )
+    .await;
+    exec(
+        &core,
+        &src.id,
+        "INSERT INTO src (id, v) VALUES (1, 'x'), (2, 'y')",
+    )
+    .await;
+    exec(
+        &core,
+        &dst.id,
+        "CREATE TABLE dst (id INTEGER PRIMARY KEY, v TEXT)",
+    )
+    .await;
+    exec(
+        &core,
+        &dst.id,
+        "INSERT INTO dst (id, v) VALUES (9, 'old'), (10, 'old2')",
+    )
+    .await;
+
+    let mut payload = json!({
+        "sourceConnectionId": src.id,
+        "sourceTables": ["src"],
+        "targetConnectionId": dst.id,
+        "targetTables": ["dst"],
+        "mode": "replace",
+        "autoCreate": false,
+        "confirmed": true,
+        "confirmPhrase": null,
+    });
+    // 清空为 L2：缺少口令必须被拒绝且目标表未被清空
+    let mut events = Vec::new();
+    let err = run_transfer(&core, payload.clone(), "task-replace-denied", &mut events)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, OxiError::RiskBlocked(_)), "err={err}");
+    assert_eq!(
+        scalar_i64(&core, &dst.id, "SELECT COUNT(*) FROM dst").await,
+        2
+    );
+
+    payload["confirmPhrase"] = json!("目标库");
+    let mut events = Vec::new();
+    let result = run_transfer(&core, payload, "task-replace", &mut events)
+        .await
+        .expect("replace transfer");
+    assert_eq!(result["totalRows"], json!(2));
+    let phases: Vec<&str> = events
+        .iter()
+        .filter_map(|e| e.get("phase").and_then(JsonValue::as_str))
+        .collect();
+    assert!(phases.contains(&"truncate"), "phases={phases:?}");
+    assert_eq!(
+        scalar_i64(&core, &dst.id, "SELECT COUNT(*) FROM dst").await,
+        2
+    );
+    assert_eq!(
+        scalar_i64(&core, &dst.id, "SELECT SUM(id) FROM dst").await,
+        3
+    );
+    assert_eq!(
+        scalar_i64(&core, &dst.id, "SELECT COUNT(*) FROM dst WHERE v = 'old'").await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn transfer_rejects_readonly_target_and_invalid_inputs() {
+    let dir = TempDir::new("guard");
+    let core = setup_core(dir.path());
+    let src = save_sqlite_conn(&core, dir.path(), "源库", "src.sqlite", false);
+    let dst_ro = save_sqlite_conn(&core, dir.path(), "只读目标", "dst_ro.sqlite", true);
+
+    exec(&core, &src.id, "CREATE TABLE t (id INTEGER PRIMARY KEY)").await;
+    exec(&core, &src.id, "INSERT INTO t (id) VALUES (1)").await;
+
+    let mut events = Vec::new();
+    let err = run_transfer(
+        &core,
+        json!({
+            "sourceConnectionId": src.id,
+            "sourceTables": ["t"],
+            "targetConnectionId": dst_ro.id,
+            "mode": "append",
+            "autoCreate": true,
+            "confirmed": true,
+        }),
+        "task-ro",
+        &mut events,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, OxiError::RiskBlocked(_)), "err={err}");
+    assert!(err.to_string().contains("只读"), "err={err}");
+
+    // 目标表不存在且未开启自动建表
+    let dst = save_sqlite_conn(&core, dir.path(), "目标库", "dst.sqlite", false);
+    let err = run_transfer(
+        &core,
+        json!({
+            "sourceConnectionId": src.id,
+            "sourceTables": ["t"],
+            "targetConnectionId": dst.id,
+            "mode": "append",
+            "autoCreate": false,
+            "confirmed": true,
+        }),
+        "task-missing-target",
+        &mut events,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, OxiError::Validation(_)), "err={err}");
+
+    // 目标表映射数量不一致 / 重复映射 / 空源表 / 非法模式 / 非法 JSON
+    let base = json!({
+        "sourceConnectionId": src.id,
+        "sourceTables": ["t"],
+        "targetConnectionId": dst.id,
+        "targetTables": ["x", "y"],
+        "mode": "append",
+        "confirmed": true,
+    });
+    let mut extra_events = Vec::new();
+    assert!(matches!(
+        run_transfer(&core, base, "task-bad-map", &mut extra_events).await,
+        Err(OxiError::Validation(_))
+    ));
+    let dup = json!({
+        "sourceConnectionId": src.id,
+        "sourceTables": ["t", "t2"],
+        "targetConnectionId": dst.id,
+        "targetTables": ["x", "X"],
+        "mode": "append",
+        "confirmed": true,
+    });
+    assert!(matches!(
+        run_transfer(&core, dup, "task-dup-map", &mut extra_events).await,
+        Err(OxiError::Validation(_))
+    ));
+    let empty = json!({
+        "sourceConnectionId": src.id,
+        "sourceTables": ["  "],
+        "targetConnectionId": dst.id,
+        "mode": "append",
+        "confirmed": true,
+    });
+    assert!(matches!(
+        run_transfer(&core, empty, "task-empty", &mut extra_events).await,
+        Err(OxiError::Validation(_))
+    ));
+    let bad_mode = json!({
+        "sourceConnectionId": src.id,
+        "sourceTables": ["t"],
+        "targetConnectionId": dst.id,
+        "mode": "merge-magic",
+        "confirmed": true,
+    });
+    assert!(matches!(
+        run_transfer(&core, bad_mode, "task-mode", &mut extra_events).await,
+        Err(OxiError::Validation(_))
+    ));
+    let bad_json = core
+        .db_transfer_data("{not-json", "task-json".into(), |_| {})
+        .await;
+    assert!(matches!(bad_json, Err(OxiError::Validation(_))));
+    assert!(!core.db_cancel_transfer("not-running-task"));
+    assert!(!core.db_cancel_transfer("   "));
+}
+
+#[tokio::test]
+async fn transfer_cancel_mid_run_stops_remaining_batches() {
+    let dir = TempDir::new("cancel");
+    let core = Arc::new(setup_core(dir.path()));
+    let src = save_sqlite_conn(&core, dir.path(), "源库", "src.sqlite", false);
+    let dst = save_sqlite_conn(&core, dir.path(), "目标库", "dst.sqlite", false);
+
+    exec(
+        &core,
+        &src.id,
+        "CREATE TABLE bulk (id INTEGER PRIMARY KEY, payload TEXT)",
+    )
+    .await;
+    exec(
+        &core,
+        &src.id,
+        "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 40000) INSERT INTO bulk (id, payload) SELECT x, 'row-' || x FROM cnt",
+    )
+    .await;
+    exec(
+        &core,
+        &dst.id,
+        "CREATE TABLE bulk (id INTEGER PRIMARY KEY, payload TEXT)",
+    )
+    .await;
+
+    let payload = json!({
+        "sourceConnectionId": src.id,
+        "sourceTables": ["bulk"],
+        "targetConnectionId": dst.id,
+        "targetTables": ["bulk"],
+        "mode": "append",
+        "autoCreate": false,
+        "batchSize": 100,
+        "confirmed": true,
+    });
+    let cancel_core = Arc::clone(&core);
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(5));
+        cancel_core.db_cancel_transfer("task-cancel")
+    });
+    let mut events = Vec::new();
+    let outcome = run_transfer(&core, payload, "task-cancel", &mut events).await;
+    let cancel_returned = canceller.join().expect("join canceller thread");
+    assert!(cancel_returned, "任务运行期间取消应返回 true");
+
+    let err = outcome.expect_err("取消后应返回错误");
+    assert!(err.to_string().contains("数据传输已取消"), "err={err}");
+    // 取消是批间协作：已提交批次保留，但必须显著少于全量 40000 行
+    let written = scalar_i64(&core, &dst.id, "SELECT COUNT(*) FROM bulk").await;
+    assert!(written < 40_000, "取消后不应写完整个表，实际 {written}");
+    assert!(written >= 0);
+    let cancelled_event = events
+        .iter()
+        .any(|e| e.get("phase") == Some(&json!("cancelled")));
+    assert!(cancelled_event, "应推送 cancelled 进度事件");
+    // 取消注册项结束后必须被清理
+    assert!(!core.db_cancel_transfer("task-cancel"));
+}
