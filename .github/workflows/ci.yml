@@ -16,7 +16,7 @@ jobs:
     # 持续输出 RustSec 审计报告；传递依赖（如上游 sqlx/libsqlite3-sys）升级周期较长，不阻断主线构建
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: taiki-e/install-action@cargo-audit
       - name: 运行 cargo-audit 依赖安全检查
         run: cargo audit
@@ -25,7 +25,7 @@ jobs:
     name: Rust 检查与测试 (Ubuntu)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: 安装 Linux WebKit 系统依赖
         run: |
           sudo apt-get update
@@ -45,7 +45,7 @@ jobs:
     name: Rust 检查与测试 (Windows)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -59,9 +59,9 @@ jobs:
     name: 前端类型检查、UI 测试与分包构建
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -73,7 +73,7 @@ jobs:
         run: pnpm --filter @oxihelm/desktop test:coverage
       - name: 上传前端覆盖率摘要
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: frontend-coverage
           path: apps/desktop/coverage/coverage-summary.json
@@ -85,7 +85,7 @@ jobs:
     name: Rust 测试覆盖率 (Ubuntu)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: 安装 Linux WebKit 系统依赖
         run: |
           sudo apt-get update
@@ -99,7 +99,7 @@ jobs:
         run: cargo llvm-cov --workspace --exclude oxihelm-desktop --summary-only --lcov --output-path lcov.info
       - name: 上传 Rust 覆盖率报告
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: rust-coverage
           path: lcov.info
