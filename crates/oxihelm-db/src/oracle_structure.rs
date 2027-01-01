@@ -185,6 +185,8 @@ pub fn parse_indexes(rows: &[Row], pk_index_names: &HashSet<String>) -> Vec<DbIn
             columns: column.into_iter().collect(),
             is_unique: unique,
             index_type: idx_type,
+            include_columns: Vec::new(),
+            filter: None,
         });
     }
     out
@@ -545,6 +547,8 @@ mod tests {
             is_unique: false,
             is_primary: false,
             index_type: Some("NORMAL".into()),
+            include_columns: Vec::new(),
+            filter: None,
         }];
         let fks = vec![OracleForeignKeyDef {
             referenced_owner: Some("HR".into()),

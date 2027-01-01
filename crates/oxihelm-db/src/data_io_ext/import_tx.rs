@@ -26,7 +26,17 @@ pub(crate) fn supports_savepoint_batch(kind: ConnectionKind) -> bool {
             | ConnectionKind::Mariadb
             | ConnectionKind::Postgres
             | ConnectionKind::Sqlite
+            | ConnectionKind::Oracle
     )
+}
+
+/// 按方言生成保存点语句（Oracle / SQL Server 无独立 RELEASE，返回 `None`）。
+fn batch_savepoint_sql(
+    kind: ConnectionKind,
+    name: &str,
+    action: crate::sql_import_tx::SavepointAction,
+) -> Option<String> {
+    crate::sql_import_tx::savepoint_sql(kind, name, action)
 }
 
 /// 在单个事务会话内按顺序执行每行 SQL：单行出错仅回滚该行保存点并继续，全部结束后统一提交；
@@ -47,9 +57,13 @@ pub(crate) async fn execute_rows_with_savepoints(
             break;
         }
         let savepoint = format!("oxh_imp_row_{idx}");
-        if let Err(e) =
-            crate::multi_query::exec_in_session(&tx_id, &format!("SAVEPOINT {savepoint}")).await
-        {
+        let create_sql = batch_savepoint_sql(
+            conn_info.kind,
+            &savepoint,
+            crate::sql_import_tx::SavepointAction::Create,
+        )
+        .unwrap_or_else(|| format!("SAVEPOINT {savepoint}"));
+        if let Err(e) = crate::multi_query::exec_in_session(&tx_id, &create_sql).await {
             fatal = Some(OxiError::Execution(format!("创建行级保存点失败: {e}")));
             break;
         }
@@ -60,29 +74,35 @@ pub(crate) async fn execute_rows_with_savepoints(
                     .filter(|s| s.columns.is_empty())
                     .map(|s| s.affected_rows)
                     .sum();
-                if let Err(e) = crate::multi_query::exec_in_session(
-                    &tx_id,
-                    &format!("RELEASE SAVEPOINT {savepoint}"),
-                )
-                .await
-                {
-                    fatal = Some(OxiError::Execution(format!("释放行级保存点失败: {e}")));
-                    break;
+                if let Some(release_sql) = batch_savepoint_sql(
+                    conn_info.kind,
+                    &savepoint,
+                    crate::sql_import_tx::SavepointAction::Release,
+                ) {
+                    if let Err(e) = crate::multi_query::exec_in_session(&tx_id, &release_sql).await
+                    {
+                        fatal = Some(OxiError::Execution(format!("释放行级保存点失败: {e}")));
+                        break;
+                    }
                 }
                 outcomes.push(SavepointRowOutcome::Ok(affected));
             }
             Err(e) => {
-                // 单行失败：回滚到该行保存点并释放，随后继续处理后续行
-                let _ = crate::multi_query::exec_in_session(
-                    &tx_id,
-                    &format!("ROLLBACK TO SAVEPOINT {savepoint}"),
-                )
-                .await;
-                let _ = crate::multi_query::exec_in_session(
-                    &tx_id,
-                    &format!("RELEASE SAVEPOINT {savepoint}"),
-                )
-                .await;
+                // 单行失败：回滚到该行保存点并（方言支持时）释放，随后继续处理后续行
+                if let Some(rollback_sql) = batch_savepoint_sql(
+                    conn_info.kind,
+                    &savepoint,
+                    crate::sql_import_tx::SavepointAction::Rollback,
+                ) {
+                    let _ = crate::multi_query::exec_in_session(&tx_id, &rollback_sql).await;
+                }
+                if let Some(release_sql) = batch_savepoint_sql(
+                    conn_info.kind,
+                    &savepoint,
+                    crate::sql_import_tx::SavepointAction::Release,
+                ) {
+                    let _ = crate::multi_query::exec_in_session(&tx_id, &release_sql).await;
+                }
                 outcomes.push(SavepointRowOutcome::Failed(format!("{e}")));
             }
         }
@@ -110,6 +130,7 @@ mod tests {
             ConnectionKind::Mariadb,
             ConnectionKind::Postgres,
             ConnectionKind::Sqlite,
+            ConnectionKind::Oracle,
         ] {
             assert!(
                 supports_savepoint_batch(kind),
@@ -119,7 +140,6 @@ mod tests {
         for kind in [
             ConnectionKind::Clickhouse,
             ConnectionKind::Sqlserver,
-            ConnectionKind::Oracle,
             ConnectionKind::Redis,
             ConnectionKind::Mongodb,
         ] {

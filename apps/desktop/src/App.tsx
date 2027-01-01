@@ -415,6 +415,7 @@ export function App() {
                   onEditConnection={handleEditConnection}
                   onDeleteConnection={(conn) => void handleDeleteConnection(conn)}
                   onNotify={showToast}
+                  onRefreshConnections={refreshState}
                 />
               </div>
             )}

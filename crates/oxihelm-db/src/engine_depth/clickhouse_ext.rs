@@ -316,6 +316,8 @@ pub fn assemble_clickhouse_indexes(
             is_unique: false,
             is_primary: true,
             index_type: Some("MergeTree".to_string()),
+            include_columns: Vec::new(),
+            filter: None,
         });
     }
     if !sort_cols.is_empty() {
@@ -325,6 +327,8 @@ pub fn assemble_clickhouse_indexes(
             is_unique: false,
             is_primary: false,
             index_type: Some("SORTING".to_string()),
+            include_columns: Vec::new(),
+            filter: None,
         });
     }
     for (name, expr, idx_type) in skipping {
@@ -340,6 +344,8 @@ pub fn assemble_clickhouse_indexes(
             index_type: idx_type
                 .map(|t| t.trim().to_string())
                 .filter(|t| !t.is_empty()),
+            include_columns: Vec::new(),
+            filter: None,
         });
     }
     indexes

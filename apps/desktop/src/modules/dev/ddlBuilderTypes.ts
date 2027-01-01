@@ -27,7 +27,24 @@ export interface DesignerIndexDraft {
   name: string;
   columns: string[];
   isUnique: boolean;
+  /** 覆盖索引包含列（PostgreSQL / SQL Server INCLUDE；其余引擎配置会被阻断）。 */
+  includeColumns?: string[];
+  /** 部分/过滤索引 WHERE 谓词（PostgreSQL / SQLite / SQL Server；其余引擎配置会被阻断）。 */
+  filter?: string;
   deleted?: boolean;
+}
+
+export type DesignerPartitionStrategy = "hash" | "key" | "range" | "list";
+
+/** 新建表分区配置草稿（仅 CREATE TABLE 生效；已有表分区变更请使用 SQL 编辑器）。 */
+export interface DesignerPartitionDraft {
+  enabled: boolean;
+  strategy: DesignerPartitionStrategy;
+  column: string;
+  /** HASH / KEY 分区数量（1–64）。 */
+  count: number;
+  /** RANGE / LIST 分区定义（每行一个 `p0 VALUES LESS THAN (100)` / `p0 VALUES IN (1,2)`）。 */
+  definitions: string;
 }
 
 export interface DesignerForeignKeyDraft {
@@ -48,8 +65,16 @@ export interface DdlBuildOutput {
   warnings: string[];
 }
 
-/** 表设计器显式支持的 6 种 SQL 方言。 */
-export const DDL_DIALECTS = ["mysql", "mariadb", "postgres", "sqlite", "clickhouse", "sqlserver"] as const;
+/** 表设计器显式支持的 7 种 SQL 方言。 */
+export const DDL_DIALECTS = [
+  "mysql",
+  "mariadb",
+  "postgres",
+  "sqlite",
+  "clickhouse",
+  "sqlserver",
+  "oracle",
+] as const;
 export type DdlDialect = (typeof DDL_DIALECTS)[number];
 
 /** 连接类型 → 表设计器方言（`null` 表示不支持，必须显式阻断而非回退 MySQL）。 */
@@ -60,9 +85,9 @@ export const DDL_DIALECT_BY_KIND = {
   sqlite: "sqlite",
   clickhouse: "clickhouse",
   sqlserver: "sqlserver",
+  oracle: "oracle",
   redis: null,
   mongodb: null,
-  oracle: null,
   ssh: null,
   ssh_tunnel: null,
   rdp: null,

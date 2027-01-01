@@ -9,6 +9,10 @@ import type {
   SaveConnectionInput,
   VaultStatus,
 } from "../../types/oxihelm";
+import type {
+  ExternalImportApplyInput,
+  ExternalImportPreview,
+} from "../../types/connectionImport";
 import { getMockVaultStatus, mockAssessRisk, mockVaultState } from "./mockVault";
 import { DESKTOP_ONLY_MSG, isTauriRuntime } from "./shared";
 
@@ -132,6 +136,16 @@ export const coreBridge = {
     }
     if (!mockVaultState.unlocked) throw new Error("安全保险库当前已锁定");
     return [...mockVaultState.connections];
+  },
+
+  async previewExternalConnections(filePath: string): Promise<ExternalImportPreview> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<ExternalImportPreview>("connections_preview_external_import", { filePath });
+  },
+
+  async importExternalConnections(input: ExternalImportApplyInput): Promise<ConnectionSummary[]> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<ConnectionSummary[]>("connections_import_external", { input });
   },
 
   async saveConnection(input: SaveConnectionInput): Promise<ConnectionSummary> {

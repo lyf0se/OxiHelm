@@ -50,8 +50,7 @@ import { SchemaContextMenu } from "./dev/SchemaContextMenu";
 import { OpenObjectDefinitionContext } from "./dev/SchemaTree";
 import { DbObjectDefinitionModal } from "./dev/DbObjectDefinitionModal";
 import { buildRenameObjectSql } from "./dev/renameSchemaObject";
-import { SqlHistoryModal } from "./dev/SqlHistoryModal";
-import { SqlSnippetsModal } from "./dev/SqlSnippetsModal";
+import { SqlHistoryModal } from "./dev/SqlHistoryModal"; import { SqlSnippetsModal } from "./dev/SqlSnippetsModal";
 import { TableDesignerModal } from "./dev/TableDesignerModal";
 import { DataImportModal } from "./dev/DataImportModal";
 import { ErDiagramModal } from "./dev/ErDiagramModal";
@@ -132,6 +131,7 @@ interface DevWorkbenchProps {
   onEditConnection: (conn: ConnectionSummary) => void;
   onDeleteConnection: (conn: ConnectionSummary) => void;
   onNotify: (msg: string) => void;
+  onRefreshConnections?: () => Promise<void> | void;
 }
 
 /**
@@ -148,7 +148,7 @@ export function DevWorkbench({
   onOpenNewConnection,
   onEditConnection,
   onDeleteConnection,
-  onNotify,
+  onNotify, onRefreshConnections,
 }: DevWorkbenchProps) {
   const [connQuery, setConnQuery] = useState("");
   const [activeDevConnId, setActiveDevConnId] = useState<string | null>(() => {
@@ -2913,7 +2913,7 @@ export function DevWorkbench({
           setActiveDbByConn={setActiveDbByConn}
           sidebarWidth={sidebarWidth}
           sidebarAsideRef={sidebarAsideRef}
-          dbPrefs={dbPrefs}
+          dbPrefs={dbPrefs} onRefreshConnections={onRefreshConnections}
           redisKeysByConn={redisKeysByConn}
           redisDbByConn={redisDbByConn}
           redisKeyspaceByConn={redisKeyspaceByConn}

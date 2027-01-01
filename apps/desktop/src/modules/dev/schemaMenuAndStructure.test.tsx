@@ -211,7 +211,7 @@ describe("M2.1 表索引/外键结构视图与对象树右键菜单", () => {
     );
   });
 
-  it("Oracle 连接不开放可视化建表/设计结构与数据导入入口（MySQL 对照仍开放）", () => {
+  it("Oracle 连接同样开放可视化建表/设计结构与数据导入入口（MySQL 对照仍开放）", () => {
     const oracleConn: ConnectionSummary = {
       ...sampleMysql,
       id: "oracle-1",
@@ -244,8 +244,8 @@ describe("M2.1 表索引/外键结构视图与对象树右键菜单", () => {
         />,
       );
     const { unmount } = renderMenu(oracleConn);
-    expect(screen.queryByRole("menuitem", { name: "设计表结构（修改列/索引）" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("menuitem", { name: "导入 CSV / JSON 数据" })).not.toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "设计表结构（修改列/索引）" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "导入 CSV / JSON 数据" })).toBeInTheDocument();
     unmount();
     renderMenu(sampleMysql);
     expect(screen.getByRole("menuitem", { name: "设计表结构（修改列/索引）" })).toBeInTheDocument();

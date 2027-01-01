@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { FolderOpen, FolderPlus, Plus, RefreshCw } from "lucide-react";
+import { FolderOpen, FolderPlus, Plus, RefreshCw, Upload } from "lucide-react";
 import { Button, SearchInput } from "../../components/ui";
 import { ConnectionGroupSection } from "./ConnectionGroupSection";
 import { ConnectionSidebarCard } from "./ConnectionSidebarCard";
+import { ExternalConnectionImportModal } from "./ExternalConnectionImportModal";
 import {
   assignConnectionGroup,
   buildSidebarTree,
@@ -79,6 +80,8 @@ export interface ConnectionSidebarProps {
   onPickLocalFile?: () => Promise<void>;
   localFilesCount?: number;
   onActivateLocalFiles?: () => void;
+  /** 外部客户端配置导入成功后刷新连接列表（由 DevWorkbench 注入）。 */
+  onRefreshConnections?: () => Promise<void> | void;
 }
 
 export function ConnectionSidebar(props: ConnectionSidebarProps) {
@@ -120,8 +123,10 @@ export function ConnectionSidebar(props: ConnectionSidebarProps) {
     onPickLocalFile,
     localFilesCount = 0,
     onActivateLocalFiles,
+    onRefreshConnections,
   } = props;
 
+  const [importExternalOpen, setImportExternalOpen] = useState(false);
   const [prefs, setPrefs] = useState<ConnectionSidebarPrefs>(() => loadSidebarPrefs());
   const [addingRootGroup, setAddingRootGroup] = useState(false);
   const [rootGroupName, setRootGroupName] = useState("");
@@ -220,6 +225,15 @@ export function ConnectionSidebar(props: ConnectionSidebarProps) {
         >
           新建
         </Button>
+        <button
+          type="button"
+          title="导入外部客户端配置（Navicat / DBeaver / DataGrip）"
+          aria-label="导入外部客户端配置"
+          onClick={() => setImportExternalOpen(true)}
+          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-panel text-slate-300 transition hover:border-accent/50 hover:bg-elevated hover:text-accent"
+        >
+          <Upload className="h-3.5 w-3.5" />
+        </button>
         <button
           type="button"
           title="新建连接分组"
@@ -346,6 +360,12 @@ export function ConnectionSidebar(props: ConnectionSidebarProps) {
           </>
         )}
       </div>
+      {importExternalOpen && (
+        <ExternalConnectionImportModal
+          onClose={() => setImportExternalOpen(false)}
+          onRefreshConnections={onRefreshConnections}
+        />
+      )}
     </aside>
   );
 }

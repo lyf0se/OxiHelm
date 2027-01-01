@@ -170,7 +170,7 @@ mod tests {
         let mysql = dialect_profile(ConnectionKind::Mysql);
         assert_eq!(mysql.quote_style, QuoteStyle::Backtick);
         assert!(mysql.supports_explain && mysql.supports_backup && mysql.supports_table_restore);
-        assert!(mysql.supports_ssl_ca_pem && !mysql.supports_ssl_client_cert_pem);
+        assert!(mysql.supports_ssl_ca_pem && mysql.supports_ssl_client_cert_pem);
         assert!(mysql.supports_multi_result && mysql.supports_table_designer_alter);
 
         let pg = dialect_profile(ConnectionKind::Postgres);
@@ -188,7 +188,7 @@ mod tests {
         assert_eq!(oracle.quote_style, QuoteStyle::DoubleQuote);
         assert!(oracle.supports_backup);
         assert!(oracle.supports_explain && oracle.supports_multi_result);
-        assert!(!oracle.supports_table_designer_alter);
+        assert!(oracle.supports_table_designer_alter);
 
         let redis = dialect_profile(ConnectionKind::Redis);
         assert!(!redis.supports_explain && !redis.supports_backup && !redis.supports_multi_result);

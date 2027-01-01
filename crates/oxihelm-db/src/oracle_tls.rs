@@ -8,7 +8,7 @@
 
 use oxihelm_types::{ConnectionSummary, DbSslMode, OxiError, OxiResult};
 
-use crate::tls_pem;
+use crate::tls_policy::TlsMaterial;
 
 /// 依据连接配置与 SSL 模式构造 Oracle TCPS 配置；返回 `None` 表示保持明文连接。
 pub(crate) fn build_oracle_tls_config(
@@ -18,20 +18,19 @@ pub(crate) fn build_oracle_tls_config(
     if mode == DbSslMode::Disabled {
         return Ok(None);
     }
-    let ca = tls_pem::ca_pem(conn_info);
-    let identity = tls_pem::client_identity_pems(conn_info)?;
+    let material = TlsMaterial::load(conn_info)?;
     // Preferred 仅在显式配置自定义 PEM 时启用 TLS，否则保持既有明文行为（不得静默忽略已填 PEM）
-    if mode == DbSslMode::Preferred && ca.is_none() && identity.is_none() {
+    if mode == DbSslMode::Preferred && !material.has_custom_pem() {
         return Ok(None);
     }
     let mut tls = oracle_rs::TlsConfig::new();
-    if let Some(ca_pem) = ca {
+    if let Some(ca_pem) = material.ca {
         tls = tls.with_ca_cert_pem(ca_pem.as_bytes().to_vec());
     } else if mode == DbSslMode::Required {
         // 未配置自定义 CA 的 Required：对齐 PG/Redis/SQL Server 语义，允许自签 TCPS 证书
         tls = tls.danger_accept_invalid_certs();
     }
-    if let Some((cert_pem, key_pem)) = identity {
+    if let Some((cert_pem, key_pem)) = material.identity {
         tls = tls.with_client_cert_pem(cert_pem.as_bytes().to_vec(), key_pem.as_bytes().to_vec());
     }
     // 立即构建一次 rustls 配置，保证非法 PEM/私钥在连接前即报错

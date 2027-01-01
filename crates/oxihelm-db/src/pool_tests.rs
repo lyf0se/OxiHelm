@@ -1,9 +1,7 @@
 //! 连接池指纹与 TLS 策略矩阵回归测试。
 
-use crate::pool::{
-    compute_conn_fingerprint, effective_ssl_plan, mysql_ssl_opts, should_fallback_to_plaintext,
-    SslPlan,
-};
+use crate::pool::{compute_conn_fingerprint, mysql_ssl_opts, should_fallback_to_plaintext};
+use crate::tls_policy::{effective_ssl_plan, SslPlan};
 use chrono::Utc;
 use oxihelm_types::{ConnectionKind, ConnectionSummary, DbSslMode, EnvironmentTag};
 
@@ -101,10 +99,11 @@ fn test_effective_ssl_plan_covers_all_modes_and_ca_combinations() {
 fn test_mysql_ssl_opts_respects_plan() {
     let ca = "-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----";
 
-    // Disabled 即使配置 CA 也不得启用 TLS
+    // Disabled 即使配置 CA 也不得启用 TLS（也不挂载 mTLS 身份）
     assert!(mysql_ssl_opts(
         effective_ssl_plan(Some(DbSslMode::Disabled), true),
-        Some(ca)
+        Some(ca),
+        Some(("CERT", "KEY")),
     )
     .is_none());
 
@@ -112,15 +111,21 @@ fn test_mysql_ssl_opts_respects_plan() {
     let preferred_ca = mysql_ssl_opts(
         effective_ssl_plan(Some(DbSslMode::Preferred), true),
         Some(ca),
+        None,
     )
     .unwrap();
     assert!(!preferred_ca.accept_invalid_certs());
     assert!(!preferred_ca.skip_domain_validation());
     assert_eq!(preferred_ca.root_certs().len(), 1);
+    assert!(preferred_ca.client_identity().is_none());
 
     // Preferred 无 CA：允许自签名（保持自动兼容），且不挂载自定义根证书
-    let preferred_no_ca =
-        mysql_ssl_opts(effective_ssl_plan(Some(DbSslMode::Preferred), false), None).unwrap();
+    let preferred_no_ca = mysql_ssl_opts(
+        effective_ssl_plan(Some(DbSslMode::Preferred), false),
+        None,
+        None,
+    )
+    .unwrap();
     assert!(preferred_no_ca.accept_invalid_certs());
     assert!(preferred_no_ca.skip_domain_validation());
     assert!(preferred_no_ca.root_certs().is_empty());
@@ -129,26 +134,45 @@ fn test_mysql_ssl_opts_respects_plan() {
     let required_ca = mysql_ssl_opts(
         effective_ssl_plan(Some(DbSslMode::Required), true),
         Some(ca),
+        None,
     )
     .unwrap();
     assert!(!required_ca.accept_invalid_certs());
     assert_eq!(required_ca.root_certs().len(), 1);
-    let required_no_ca =
-        mysql_ssl_opts(effective_ssl_plan(Some(DbSslMode::Required), false), None).unwrap();
+    let required_no_ca = mysql_ssl_opts(
+        effective_ssl_plan(Some(DbSslMode::Required), false),
+        None,
+        None,
+    )
+    .unwrap();
     assert!(required_no_ca.accept_invalid_certs());
 
     // VerifyCa：始终严格校验，配置 CA 时使用自定义根证书
-    let verify_no_ca =
-        mysql_ssl_opts(effective_ssl_plan(Some(DbSslMode::VerifyCa), false), None).unwrap();
+    let verify_no_ca = mysql_ssl_opts(
+        effective_ssl_plan(Some(DbSslMode::VerifyCa), false),
+        None,
+        None,
+    )
+    .unwrap();
     assert!(!verify_no_ca.accept_invalid_certs());
     assert!(!verify_no_ca.skip_domain_validation());
     let verify_ca = mysql_ssl_opts(
         effective_ssl_plan(Some(DbSslMode::VerifyCa), true),
         Some(ca),
+        None,
     )
     .unwrap();
     assert!(!verify_ca.accept_invalid_certs());
     assert_eq!(verify_ca.root_certs().len(), 1);
+
+    // mTLS 客户端身份（rustls 直接接受 PEM）：启用 TLS 时挂载，明文模式忽略
+    let mtls = mysql_ssl_opts(
+        effective_ssl_plan(Some(DbSslMode::Required), false),
+        None,
+        Some(("CERT", "KEY")),
+    )
+    .unwrap();
+    assert!(mtls.client_identity().is_some());
 }
 
 #[test]

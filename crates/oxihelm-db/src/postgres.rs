@@ -10,8 +10,8 @@ use std::time::Instant;
 
 use oxihelm_types::{
     ConnectionKind, ConnectionSummary, DbBatchTxResult, DbColumnMeta, DbDatabaseNode,
-    DbForeignKeyMeta, DbIndexMeta, DbObjectNode, DbQueryResult, DbSchemaTree, DbTableNode,
-    DbTableStructure, DbTestResult, OxiError, OxiResult,
+    DbForeignKeyMeta, DbObjectNode, DbQueryResult, DbSchemaTree, DbTableNode, DbTableStructure,
+    DbTestResult, OxiError, OxiResult,
 };
 use serde_json::Value as JsonValue;
 use tokio_postgres::{Client, SimpleQueryMessage};
@@ -445,66 +445,7 @@ pub async fn fetch_table_structure(
         None => None,
     };
 
-    // 读取索引元数据（pg_index + pg_class + pg_am）
-    let mut indexes: Vec<DbIndexMeta> = Vec::new();
-    if let Ok(idx_rows) = client
-        .query(
-            "SELECT
-                ic.relname AS index_name,
-                ix.indisunique,
-                ix.indisprimary,
-                am.amname AS index_type,
-                COALESCE(
-                    array_to_string(
-                        ARRAY(
-                            SELECT a.attname
-                            FROM unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord)
-                            JOIN pg_catalog.pg_attribute a
-                              ON a.attrelid = tc.oid AND a.attnum = k.attnum
-                            ORDER BY k.ord
-                        ),
-                        ','
-                    ),
-                    ''
-                ) AS col_list
-             FROM pg_catalog.pg_index ix
-             JOIN pg_catalog.pg_class tc ON tc.oid = ix.indrelid
-             JOIN pg_catalog.pg_namespace n ON n.oid = tc.relnamespace
-             JOIN pg_catalog.pg_class ic ON ic.oid = ix.indexrelid
-             JOIN pg_catalog.pg_am am ON am.oid = ic.relam
-             WHERE n.nspname = $1 AND tc.relname = $2
-             ORDER BY ix.indisprimary DESC, ic.relname ASC",
-            &[&schema_name, &relname],
-        )
-        .await
-    {
-        for row in idx_rows {
-            let name: String = row.try_get(0).unwrap_or_default();
-            let is_unique: bool = row.try_get(1).unwrap_or(false);
-            let is_primary: bool = row.try_get(2).unwrap_or(false);
-            let idx_type: Option<String> = row
-                .try_get::<_, String>(3)
-                .ok()
-                .map(|s| s.to_uppercase())
-                .filter(|s| !s.is_empty());
-            let col_csv: String = row.try_get(4).unwrap_or_default();
-            let cols: Vec<String> = col_csv
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect();
-            if !name.is_empty() {
-                indexes.push(DbIndexMeta {
-                    name,
-                    columns: cols,
-                    is_unique,
-                    is_primary,
-                    index_type: idx_type,
-                });
-            }
-        }
-    }
+    let indexes = crate::postgres_meta::fetch_postgres_indexes(&client, schema_name, relname).await;
 
     // 读取外键约束元数据（pg_constraint contype = 'f'）
     let mut foreign_keys: Vec<DbForeignKeyMeta> = Vec::new();

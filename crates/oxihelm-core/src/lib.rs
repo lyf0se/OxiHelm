@@ -23,6 +23,7 @@ mod backup_scheduler;
 #[path = "tests/backup_scheduler_tests.rs"]
 mod backup_scheduler_tests;
 mod backup_table_restore;
+mod connection_import;
 mod db_analysis;
 mod db_io;
 mod db_lineage;
@@ -30,6 +31,7 @@ mod excel_admin;
 #[cfg(test)]
 mod import_scan_tests;
 mod mongo_admin;
+mod mongo_crud;
 mod multi_query;
 mod redis_admin;
 mod risk_guard;
@@ -37,24 +39,24 @@ mod risk_guard;
 mod risk_guard_tests;
 pub mod statement_timeout;
 mod transfer_runner;
+mod vault_admin;
 use oxihelm_types::{
-    ActionDomain, AiChatInput, AiChatReply, AiConfigView, AppOverview, AuditLogEntry,
-    CapturedHttpDetail, CapturedHttpSummary, ConnectionKind, ConnectionSummary,
-    DbBulkColumnsResult, DbDatabaseNode, DbExplainInput, DbExplainResult, DbKillSessionInput,
-    DbKillSessionResult, DbQueryInput, DbQueryResult, DbSchemaTree, DbSessionListResult,
-    DbTableNode, DbTableStructure, DbTestResult, DeploySiteInput, DeploySiteResult,
-    DockerContainerAction, DockerContainerActionInput, DockerContainerLogsInput,
-    DockerContainerLogsResult, DockerContainerSummary, DockerImageSummary, DockerOverview,
-    DockerRemoveImageInput, EnvironmentTag, GenerateTestCasesInput, GenerateTestCasesResult,
-    HashDigestResult, HostMetricsSnapshot, HttpRequestInput, HttpResponseResult,
-    HttpSpeedTestResult, IntranetTunnelOverview, IssueSslCertInput, IssueSslCertResult,
-    JwtDecodeResult, KillProcessInput, KillProcessResult, LoadTestInput, LoadTestResult,
-    LocalDataQueryInput, LocalDataSessionInfo, LocalRuntimeInfo, ManagedServiceConfig,
-    ManagedServiceStatus, McpClientConfigInfo, McpToolBrief, MitmCaInfo, MitmListFilter,
-    MitmProxyStatus, MitmStartInput, ModuleCapability, MongoDeleteDocInput, MongoInsertDocInput,
-    MongoMutationResult, MongoQueryInput, MongoQueryResult, MongoUpdateDocInput,
-    NetworkDiagnoseResult, NetworkEgressInfo, OxiError, OxiResult, ParsedOtpAuthUri,
-    PasswordGenOptions, PortProcessInfo, RedisCommandInput, RedisCommandResult,
+    ActionDomain, AiChatInput, AiChatReply, AiConfigView, AuditLogEntry, CapturedHttpDetail,
+    CapturedHttpSummary, ConnectionKind, ConnectionSummary, DbBulkColumnsResult, DbDatabaseNode,
+    DbExplainInput, DbExplainResult, DbKillSessionInput, DbKillSessionResult, DbQueryInput,
+    DbQueryResult, DbSchemaTree, DbSessionListResult, DbTableNode, DbTableStructure, DbTestResult,
+    DeploySiteInput, DeploySiteResult, DockerContainerAction, DockerContainerActionInput,
+    DockerContainerLogsInput, DockerContainerLogsResult, DockerContainerSummary,
+    DockerImageSummary, DockerOverview, DockerRemoveImageInput, EnvironmentTag,
+    GenerateTestCasesInput, GenerateTestCasesResult, HashDigestResult, HostMetricsSnapshot,
+    HttpRequestInput, HttpResponseResult, HttpSpeedTestResult, IntranetTunnelOverview,
+    IssueSslCertInput, IssueSslCertResult, JwtDecodeResult, KillProcessInput, KillProcessResult,
+    LoadTestInput, LoadTestResult, LocalDataQueryInput, LocalDataSessionInfo, LocalRuntimeInfo,
+    ManagedServiceConfig, ManagedServiceStatus, McpClientConfigInfo, McpToolBrief, MitmCaInfo,
+    MitmListFilter, MitmProxyStatus, MitmStartInput, ModuleCapability, MongoDeleteDocInput,
+    MongoInsertDocInput, MongoMutationResult, MongoQueryInput, MongoQueryResult,
+    MongoUpdateDocInput, NetworkDiagnoseResult, NetworkEgressInfo, OxiError, OxiResult,
+    ParsedOtpAuthUri, PasswordGenOptions, PortProcessInfo, RedisCommandInput, RedisCommandResult,
     RedisDeleteKeyInput, RedisKeyDetail, RedisKeyEntry, RedisSaveKeyInput, RedisScanInput,
     RegisterServiceConnectionInput, RemoteSitesOverview, RiskAssessInput, RiskAssessment,
     RiskLevel, RunTestSuiteInput, RuntimeDeleteServiceInput, RuntimeServiceAction,
@@ -189,58 +191,6 @@ impl OxiHelmCore {
         oxihelm_db::session_cleanup::reclaim_all_db_sessions();
         oxihelm_ops::forward::clear_all_forwards();
         oxihelm_ops::auth::clear_ssh_pool();
-    }
-
-    /// 获取全局状态概览与各阶段模块就绪情况。
-    pub fn overview(&self) -> OxiResult<AppOverview> {
-        let vault = self.vault_status()?;
-        Ok(AppOverview {
-            app_name: "OxiHelm（锈舵）".to_string(),
-            version: env!("CARGO_PKG_VERSION").to_string(),
-            vault,
-            modules: default_module_capabilities(),
-        })
-    }
-
-    /// 查询保险库当前状态。
-    pub fn vault_status(&self) -> OxiResult<VaultStatus> {
-        let guard = self
-            .vault
-            .lock()
-            .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
-        guard.status()
-    }
-
-    /// 初始化主密码。
-    pub fn vault_initialize(&self, master_password: &str) -> OxiResult<VaultStatus> {
-        let mut guard = self
-            .vault
-            .lock()
-            .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
-        guard.initialize(master_password)
-    }
-
-    /// 解锁保险库。
-    pub fn vault_unlock(&self, master_password: &str) -> OxiResult<VaultStatus> {
-        let mut guard = self
-            .vault
-            .lock()
-            .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
-        guard.unlock(master_password)
-    }
-
-    /// 锁定保险库并立即擦除内存主密钥与全部已认证连接池。
-    pub fn vault_lock(&self) -> OxiResult<VaultStatus> {
-        oxihelm_db::pool::clear_all_pools();
-        oxihelm_db::session_cleanup::reclaim_all_db_sessions();
-        oxihelm_ops::forward::clear_all_forwards();
-        oxihelm_ops::auth::clear_ssh_pool();
-        self.ssh_sessions.close_all_now();
-        let mut guard = self
-            .vault
-            .lock()
-            .map_err(|_| OxiError::Storage("保险库状态锁异常".to_string()))?;
-        guard.lock()
     }
 
     /// 使用独立备份口令导出 E2EE `.oxhvault` 加密备份信封。

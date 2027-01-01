@@ -86,7 +86,8 @@ pub(super) async fn mysql_structure(
                         vec![col_name]
                     },
                     index_type: idx_type,
-                });
+                include_columns: Vec::new(), filter: None,
+            });
             }
         }
     }

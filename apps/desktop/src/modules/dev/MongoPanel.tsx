@@ -613,7 +613,7 @@ export function MongoPanel({
               </div>
             </>
           ) : null}
-          <MongoAdminTools connection={connection} database={activeDb} collection={activeColl} onNotify={onNotify} onRequestRisk={onRequestRisk} />
+          <MongoAdminTools connection={connection} database={activeDb} collection={activeColl} onNotify={onNotify} onRequestRisk={onRequestRisk} onRefreshSchema={() => onReconnect(connection)} />
         </div>
       ) : (
         <>

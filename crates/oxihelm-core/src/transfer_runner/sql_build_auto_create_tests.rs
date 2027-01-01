@@ -24,6 +24,8 @@ fn auto_create_maps_portable_defaults_indexes_and_foreign_keys() {
                 is_unique: true,
                 is_primary: true,
                 index_type: Some("BTREE".into()),
+                include_columns: Vec::new(),
+                filter: None,
             },
             DbIndexMeta {
                 name: "idx_users_status".into(),
@@ -31,6 +33,8 @@ fn auto_create_maps_portable_defaults_indexes_and_foreign_keys() {
                 is_unique: false,
                 is_primary: false,
                 index_type: Some("BTREE".into()),
+                include_columns: Vec::new(),
+                filter: None,
             },
             DbIndexMeta {
                 name: "ux_users_status_active".into(),
@@ -38,6 +42,8 @@ fn auto_create_maps_portable_defaults_indexes_and_foreign_keys() {
                 is_unique: true,
                 is_primary: false,
                 index_type: Some("BTREE".into()),
+                include_columns: Vec::new(),
+                filter: None,
             },
             DbIndexMeta {
                 name: "sqlite_autoindex_users_1".into(),
@@ -45,6 +51,8 @@ fn auto_create_maps_portable_defaults_indexes_and_foreign_keys() {
                 is_unique: true,
                 is_primary: false,
                 index_type: Some("BTREE".into()),
+                include_columns: Vec::new(),
+                filter: None,
             },
             DbIndexMeta {
                 name: "idx_missing_col".into(),
@@ -52,6 +60,8 @@ fn auto_create_maps_portable_defaults_indexes_and_foreign_keys() {
                 is_unique: false,
                 is_primary: false,
                 index_type: None,
+                include_columns: Vec::new(),
+                filter: None,
             },
         ],
         foreign_keys: vec![
@@ -249,6 +259,97 @@ fn pg_copy_sql_and_text_payload_encode_rows_with_escapes_and_nulls() {
     assert_eq!(default_batch_size_for(ConnectionKind::Mariadb), 1000);
     assert_eq!(default_batch_size_for(ConnectionKind::Sqlite), 200);
     assert_eq!(default_batch_size_for(ConnectionKind::Sqlserver), 200);
+}
+
+#[test]
+fn oracle_auto_create_maps_types_bounded_keys_and_ddl_guard() {
+    use oxihelm_types::{DbForeignKeyMeta, DbIndexMeta};
+
+    let src = DbTableStructure {
+        database: "HR".into(),
+        table: "USERS".into(),
+        columns: vec![
+            col("ID", "INTEGER", false, true),
+            col("ORG_ID", "INTEGER", true, false),
+            col("CODE", "TEXT", false, false),
+            col("BIO", "TEXT", true, false),
+            col("RAW_DATA", "BLOB", true, false),
+            col("ACTIVE", "BOOLEAN", false, false),
+            col("CREATED_AT", "TIMESTAMP", true, false),
+            col("META", "JSON", true, false),
+        ],
+        indexes: vec![DbIndexMeta {
+            name: "UX_USERS_CODE".into(),
+            columns: vec!["CODE".into()],
+            is_unique: true,
+            is_primary: false,
+            index_type: None,
+            include_columns: Vec::new(),
+            filter: None,
+        }],
+        foreign_keys: vec![DbForeignKeyMeta {
+            name: "FK_USERS_ORG".into(),
+            columns: vec!["ORG_ID".into()],
+            referenced_table: "ORGS".into(),
+            referenced_columns: vec!["ID".into()],
+            on_update: None,
+            on_delete: Some("CASCADE".into()),
+        }],
+        ddl: None,
+    };
+    let mapped = map_structure_for_target(ConnectionKind::Oracle, &src).unwrap();
+    let by_name = |name: &str| mapped.iter().find(|c| c.name == name).unwrap();
+    assert_eq!(by_name("ID").data_type, "NUMBER(19)");
+    assert_eq!(by_name("ORG_ID").data_type, "NUMBER(19)");
+    // 索引 / 外键约束列与主键收窄为可索引有界类型
+    assert_eq!(by_name("CODE").data_type, "VARCHAR2(255)");
+    assert_eq!(by_name("BIO").data_type, "CLOB");
+    assert_eq!(by_name("RAW_DATA").data_type, "BLOB");
+    assert_eq!(by_name("ACTIVE").data_type, "NUMBER(1)");
+    assert_eq!(by_name("CREATED_AT").data_type, "TIMESTAMP");
+    assert_eq!(by_name("META").data_type, "CLOB");
+    assert_eq!(by_name("META").default_value, None);
+
+    let statements = build_auto_create_statements(
+        ConnectionKind::Oracle,
+        Some("HR"),
+        "HR.USERS",
+        &mapped,
+        &src.indexes,
+        &src.foreign_keys,
+        &|_| true,
+    )
+    .unwrap();
+    let create = &statements[0];
+    assert!(
+        create.starts_with("CREATE TABLE \"HR\".\"USERS\" ("),
+        "{create}"
+    );
+    assert!(create.ends_with(");"), "{create}");
+    assert!(
+        create.contains("CONSTRAINT \"USERS__FK_USERS_ORG\" FOREIGN KEY"),
+        "{create}"
+    );
+    assert!(
+        create.contains("REFERENCES \"ORGS\" (\"ID\") ON DELETE CASCADE"),
+        "{create}"
+    );
+    // 索引名受 Oracle 30 字节上限保护，仍按目标表作用域拼接
+    assert!(statements.iter().any(|s| s.starts_with(
+        "CREATE UNIQUE INDEX \"USERS__UX_USERS_CODE\" ON \"HR\".\"USERS\" (\"CODE\");"
+    )));
+    // 有界列类型用于主键 / 索引列；Oracle 不允许 TEXT 主键
+    let pk_only = map_structure_for_target(
+        ConnectionKind::Oracle,
+        &DbTableStructure {
+            columns: vec![col("ID", "TEXT", false, true)],
+            indexes: vec![],
+            foreign_keys: vec![],
+            ..src.clone()
+        },
+    )
+    .unwrap();
+    assert_eq!(pk_only[0].data_type, "VARCHAR2(255)");
 }
 
 #[path = "sql_build_constraint_tests.rs"]

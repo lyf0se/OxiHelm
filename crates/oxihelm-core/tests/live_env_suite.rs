@@ -1975,3 +1975,623 @@ async fn live_transfer_mysql_blob_and_byte_adaptive_batch() {
     let _ = std::fs::remove_dir_all(&dir);
     body.unwrap();
 }
+
+// ===========================================================================
+// Redis 备份 / 还原 / 跨库迁移全链路实测（迭代 G）
+// ===========================================================================
+
+#[tokio::test]
+#[ignore = "需通过环境变量注入真机 Redis 连接参数"]
+async fn live_redis_backup_restore_transfer_flow() {
+    use oxihelm_types::{RedisBackupInput, RedisRestoreInput, RedisTransferInput};
+
+    let host = env_or("OXI_LIVE_REDIS_HOST", "127.0.0.1");
+    let port: u16 = env_or("OXI_LIVE_REDIS_PORT", "6379")
+        .parse()
+        .expect("OXI_LIVE_REDIS_PORT 必须是有效端口号");
+    let pass = std::env::var("OXI_LIVE_REDIS_PASS")
+        .ok()
+        .filter(|s| !s.is_empty());
+
+    let dir = unique_temp_dir("redis_io");
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("LiveVault#RedisIO2026").unwrap();
+    let target_name = "本地真机 Redis IO";
+    let conn = core
+        .save_connection(SaveConnectionInput {
+            id: None,
+            name: target_name.into(),
+            kind: ConnectionKind::Redis,
+            env: EnvironmentTag::Dev,
+            host,
+            port,
+            username: None,
+            database: Some("0".into()),
+            color: Some("#E06C3A".into()),
+            notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
+            secret_payload: pass,
+        })
+        .unwrap();
+
+    let prefix = format!("oxihelm:liveio:{}", unique_suffix());
+    let pattern = format!("{prefix}:*");
+    let k_str = format!("{prefix}:str");
+    let k_hash = format!("{prefix}:hash");
+    let k_list = format!("{prefix}:list");
+    let k_zset = format!("{prefix}:zset");
+    let all_keys = vec![
+        k_str.clone(),
+        k_hash.clone(),
+        k_list.clone(),
+        k_zset.clone(),
+    ];
+    let seed_cmd = format!(
+        "SET {k_str} \"hello-io\" EX 600\nHSET {k_hash} f1 v1 f2 \"v 2\"\nEXPIRE {k_hash} 600\nRPUSH {k_list} a b c\nZADD {k_zset} 1.5 m1 2.5 m2\nPEXPIRE {k_zset} 600000"
+    );
+    core.redis_execute_command(RedisCommandInput {
+        connection_id: conn.id.clone(),
+        command: seed_cmd,
+        confirmed: true,
+        confirm_phrase: None,
+        db: Some(0),
+    })
+    .await
+    .expect("向 db0 写入测试键失败");
+
+    // 1) 备份 db0 → 文件
+    let backup_file = dir.join("redis_backup.oxhredis.jsonl");
+    let backup_res = core
+        .redis_backup_to_file(
+            RedisBackupInput {
+                connection_id: conn.id.clone(),
+                db: Some(0),
+                pattern: pattern.clone(),
+                output_path: backup_file.to_string_lossy().into_owned(),
+            },
+            "live-redis-backup".into(),
+            |_| {},
+        )
+        .await
+        .expect("Redis 备份失败");
+    println!(
+        "[Redis-IO] 备份结果: processed={}, skipped={}, msg={}",
+        backup_res.processed_keys, backup_res.skipped_keys, backup_res.message
+    );
+    assert_eq!(
+        backup_res.processed_keys, 4,
+        "应备份 4 个键: {:?}",
+        backup_res
+    );
+    assert!(backup_file.is_file());
+    let content = std::fs::read_to_string(&backup_file).unwrap();
+    assert!(content
+        .lines()
+        .next()
+        .unwrap()
+        .contains("oxihelm-redis-backup"));
+    assert_eq!(content.lines().count(), 5, "文件头 + 4 条记录");
+
+    // 2) 还原到 db1（先清理同前缀残留键）
+    let _ = core
+        .redis_delete_keys(oxihelm_types::RedisBatchDeleteInput {
+            connection_id: conn.id.clone(),
+            db: Some(1),
+            keys: all_keys.clone(),
+            confirmed: true,
+            confirm_phrase: None,
+        })
+        .await;
+    let restore_res = core
+        .redis_restore_from_file(
+            RedisRestoreInput {
+                connection_id: conn.id.clone(),
+                db: Some(1),
+                file_path: backup_file.to_string_lossy().into_owned(),
+                replace: true,
+                confirmed: true,
+                confirm_phrase: Some(target_name.into()),
+            },
+            "live-redis-restore".into(),
+            |_| {},
+        )
+        .await
+        .expect("Redis 还原失败");
+    println!(
+        "[Redis-IO] 还原结果: processed={}, skipped={}, msg={}",
+        restore_res.processed_keys, restore_res.skipped_keys, restore_res.message
+    );
+    assert_eq!(restore_res.processed_keys, 4);
+    let detail = core
+        .redis_key_detail_in_db(&conn.id, &k_hash, Some(1))
+        .await
+        .unwrap();
+    assert_eq!(detail.key_type, "hash");
+    assert!(detail.ttl_secs > 0, "还原后应保留 TTL: {}", detail.ttl_secs);
+    assert_eq!(detail.value.get("f2"), Some(&json!("v 2")));
+    let str_detail = core
+        .redis_key_detail_in_db(&conn.id, &k_str, Some(1))
+        .await
+        .unwrap();
+    assert_eq!(str_detail.value, json!("hello-io"));
+    let zset_detail = core
+        .redis_key_detail_in_db(&conn.id, &k_zset, Some(1))
+        .await
+        .unwrap();
+    assert_eq!(zset_detail.key_type, "zset");
+
+    // 3) 跨逻辑库迁移：db1 → db2（不覆盖已存在键：先放一个冲突键应被跳过）
+    let conflict_key = format!("{prefix}:conflict");
+    core.redis_execute_command(RedisCommandInput {
+        connection_id: conn.id.clone(),
+        command: format!("SET {conflict_key} \"target-existing\" EX 300"),
+        confirmed: true,
+        confirm_phrase: None,
+        db: Some(2),
+    })
+    .await
+    .unwrap();
+    let _ = core
+        .redis_delete_keys(oxihelm_types::RedisBatchDeleteInput {
+            connection_id: conn.id.clone(),
+            db: Some(2),
+            keys: vec![
+                k_str.clone(),
+                k_hash.clone(),
+                k_list.clone(),
+                k_zset.clone(),
+            ],
+            confirmed: true,
+            confirm_phrase: None,
+        })
+        .await;
+    let transfer_res = core
+        .redis_transfer_keys(
+            RedisTransferInput {
+                source_connection_id: conn.id.clone(),
+                source_db: Some(1),
+                pattern: format!("{prefix}:*"),
+                target_connection_id: conn.id.clone(),
+                target_db: Some(2),
+                replace: false,
+                delete_source: false,
+                confirmed: true,
+                confirm_phrase: Some(target_name.into()),
+            },
+            "live-redis-transfer".into(),
+            |_| {},
+        )
+        .await
+        .expect("Redis 跨库迁移失败");
+    println!(
+        "[Redis-IO] 迁移结果: processed={}, skipped={}, msg={}",
+        transfer_res.processed_keys, transfer_res.skipped_keys, transfer_res.message
+    );
+    assert_eq!(transfer_res.processed_keys, 4);
+    let moved = core
+        .redis_key_detail_in_db(&conn.id, &k_list, Some(2))
+        .await
+        .unwrap();
+    assert_eq!(moved.key_type, "list");
+    // 源库键仍在
+    let still_there = core
+        .redis_key_detail_in_db(&conn.id, &k_str, Some(1))
+        .await
+        .unwrap();
+    assert_eq!(still_there.value, json!("hello-io"));
+
+    // 4) 迁移并删除源键：db2 → db3（冲突键已存在时 replace=false 跳过，其余迁移后删除源键）
+    core.redis_execute_command(RedisCommandInput {
+        connection_id: conn.id.clone(),
+        command: format!("SET {conflict_key} \"target-existing\" EX 300"),
+        confirmed: true,
+        confirm_phrase: None,
+        db: Some(3),
+    })
+    .await
+    .unwrap();
+    let delete_transfer = core
+        .redis_transfer_keys(
+            RedisTransferInput {
+                source_connection_id: conn.id.clone(),
+                source_db: Some(2),
+                pattern: format!("{prefix}:*"),
+                target_connection_id: conn.id.clone(),
+                target_db: Some(3),
+                replace: false,
+                delete_source: true,
+                confirmed: true,
+                confirm_phrase: Some(target_name.into()),
+            },
+            "live-redis-transfer-del".into(),
+            |_| {},
+        )
+        .await
+        .expect("Redis 迁移并删除源键失败");
+    println!(
+        "[Redis-IO] 迁移+删除源键结果: processed={}, skipped={}, msg={}",
+        delete_transfer.processed_keys, delete_transfer.skipped_keys, delete_transfer.message
+    );
+    assert_eq!(
+        delete_transfer.skipped_keys, 1,
+        "冲突键应被跳过: {:?}",
+        delete_transfer
+    );
+    assert_eq!(delete_transfer.processed_keys, 4);
+    let leftover = core
+        .redis_scan_keys(RedisScanInput {
+            connection_id: conn.id.clone(),
+            pattern: pattern.clone(),
+            count: 100,
+            db: Some(2),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        leftover.len(),
+        1,
+        "已迁移键应从 db2 删除，仅剩跳过的冲突键: {leftover:?}"
+    );
+    let moved3 = core
+        .redis_key_detail_in_db(&conn.id, &k_zset, Some(3))
+        .await
+        .unwrap();
+    assert_eq!(moved3.key_type, "zset");
+
+    // 清理测试键
+    for db in [0i64, 1, 2, 3] {
+        let _ = core
+            .redis_delete_keys(oxihelm_types::RedisBatchDeleteInput {
+                connection_id: conn.id.clone(),
+                db: Some(db),
+                keys: vec![conflict_key.clone()],
+                confirmed: true,
+                confirm_phrase: None,
+            })
+            .await;
+    }
+    for db in [1i64, 2, 3] {
+        let _ = core
+            .redis_delete_keys(oxihelm_types::RedisBatchDeleteInput {
+                connection_id: conn.id.clone(),
+                db: Some(db),
+                keys: all_keys.clone(),
+                confirmed: true,
+                confirm_phrase: None,
+            })
+            .await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ===========================================================================
+// MongoDB 集合管理 / 批量 CRUD / 流式 BSON 恢复全链路实测（迭代 G）
+// ===========================================================================
+
+#[tokio::test]
+#[ignore = "需通过环境变量注入真机 MongoDB 连接参数"]
+async fn live_mongo_crud_and_bson_restore_flow() {
+    use oxihelm_types::{
+        MongoBulkDeleteInput, MongoBulkInsertInput, MongoBulkUpdateInput,
+        MongoCreateCollectionInput, MongoDropCollectionInput, MongoQueryInput,
+        MongoRenameCollectionInput, MongoRestoreBsonInput,
+    };
+
+    let host = env_or("OXI_LIVE_MONGO_HOST", "127.0.0.1");
+    let port: u16 = env_or("OXI_LIVE_MONGO_PORT", "27017")
+        .parse()
+        .expect("OXI_LIVE_MONGO_PORT 必须是有效端口号");
+    let dir = unique_temp_dir("mongo");
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("LiveVault#Mongo2026").unwrap();
+    let target_name = "本地真机 MongoDB";
+    let conn = core
+        .save_connection(SaveConnectionInput {
+            id: None,
+            name: target_name.into(),
+            kind: ConnectionKind::Mongodb,
+            env: EnvironmentTag::Dev,
+            host,
+            port,
+            username: None,
+            database: None,
+            color: Some("#13AA52".into()),
+            notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
+            secret_payload: None,
+        })
+        .unwrap();
+    let db = format!("oxi_live_g_{}", unique_suffix());
+    let base = |c: &str| MongoQueryInput {
+        connection_id: conn.id.clone(),
+        database: db.clone(),
+        collection: c.into(),
+        filter_json: None,
+        sort_json: None,
+        projection_json: None,
+        page: Some(1),
+        page_size: Some(50),
+    };
+
+    // 1) 新建集合
+    let created = core
+        .mongo_create_collection(MongoCreateCollectionInput {
+            connection_id: conn.id.clone(),
+            database: db.clone(),
+            collection: "items".into(),
+            confirmed: true,
+            confirm_phrase: None,
+        })
+        .await
+        .expect("新建集合失败");
+    println!("[Mongo-G] 新建集合: {}", created.message);
+
+    // 2) 批量插入 + 查询
+    let inserted = core
+        .mongo_bulk_insert(MongoBulkInsertInput {
+            connection_id: conn.id.clone(),
+            database: db.clone(),
+            collection: "items".into(),
+            documents_json: r#"[{"name":"a","status":"pending"},{"name":"b","status":"pending"},{"name":"c","status":"active"}]"#.into(),
+            ordered: true,
+            confirmed: true,
+            confirm_phrase: None,
+        })
+        .await
+        .expect("批量插入失败");
+    assert_eq!(inserted.inserted_count, 3, "{}", inserted.message);
+    let pending = core
+        .mongo_query_documents(MongoQueryInput {
+            filter_json: Some(r#"{"status":"pending"}"#.into()),
+            ..base("items")
+        })
+        .await
+        .unwrap();
+    assert_eq!(pending.total_count, 2);
+
+    // 3) 批量更新
+    let updated = core
+        .mongo_bulk_update(MongoBulkUpdateInput {
+            connection_id: conn.id.clone(),
+            database: db.clone(),
+            collection: "items".into(),
+            filter_json: r#"{"status":"pending"}"#.into(),
+            update_json: r#"{"$set":{"status":"done"}}"#.into(),
+            confirmed: true,
+            confirm_phrase: None,
+        })
+        .await
+        .expect("批量更新失败");
+    assert_eq!(updated.matched_count, 2, "{}", updated.message);
+    assert_eq!(updated.modified_count, 2);
+    let done = core
+        .mongo_query_documents(MongoQueryInput {
+            filter_json: Some(r#"{"status":"done"}"#.into()),
+            ..base("items")
+        })
+        .await
+        .unwrap();
+    assert_eq!(done.total_count, 2);
+
+    // 空筛选 / 非操作符更新必须被服务端拒绝
+    assert!(core
+        .mongo_bulk_update(MongoBulkUpdateInput {
+            connection_id: conn.id.clone(),
+            database: db.clone(),
+            collection: "items".into(),
+            filter_json: "{}".into(),
+            update_json: r#"{"$set":{"status":"x"}}"#.into(),
+            confirmed: true,
+            confirm_phrase: None,
+        })
+        .await
+        .is_err());
+    assert!(core
+        .mongo_bulk_delete(MongoBulkDeleteInput {
+            connection_id: conn.id.clone(),
+            database: db.clone(),
+            collection: "items".into(),
+            filter_json: "{}".into(),
+            confirmed: true,
+            confirm_phrase: None,
+        })
+        .await
+        .is_err());
+
+    // 4) 批量删除
+    let deleted = core
+        .mongo_bulk_delete(MongoBulkDeleteInput {
+            connection_id: conn.id.clone(),
+            database: db.clone(),
+            collection: "items".into(),
+            filter_json: r#"{"status":"done"}"#.into(),
+            confirmed: true,
+            confirm_phrase: None,
+        })
+        .await
+        .expect("批量删除失败");
+    assert_eq!(deleted.deleted_count, 2, "{}", deleted.message);
+    let left = core.mongo_query_documents(base("items")).await.unwrap();
+    assert_eq!(left.total_count, 1);
+
+    // 5) 重命名集合
+    let renamed = core
+        .mongo_rename_collection(MongoRenameCollectionInput {
+            connection_id: conn.id.clone(),
+            database: db.clone(),
+            collection: "items".into(),
+            new_name: "items_renamed".into(),
+            drop_target: false,
+            confirmed: true,
+            confirm_phrase: Some(target_name.into()),
+        })
+        .await
+        .expect("重命名集合失败");
+    println!("[Mongo-G] 重命名: {}", renamed.message);
+    let moved = core
+        .mongo_query_documents(base("items_renamed"))
+        .await
+        .unwrap();
+    assert_eq!(moved.total_count, 1);
+
+    // 6) 构造 .bson 与 .bson.gz 夹具并流式恢复
+    let docs_bson = {
+        let mut bytes = Vec::new();
+        for (name, n) in [("x", 1), ("y", 2), ("z", 3)] {
+            mongodb::bson::doc! {"name": name, "n": n}
+                .to_writer(&mut bytes)
+                .unwrap();
+        }
+        bytes
+    };
+    let bson_path = dir.join("fixture.bson");
+    std::fs::write(&bson_path, &docs_bson).unwrap();
+    let gz_docs = {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        for (name, n) in [("g1", 10), ("g2", 20)] {
+            mongodb::bson::doc! {"name": name, "n": n}
+                .to_writer(&mut encoder)
+                .unwrap();
+        }
+        encoder.finish().unwrap()
+    };
+    let gz_path = dir.join("fixture.bson.gz");
+    std::fs::write(&gz_path, &gz_docs).unwrap();
+
+    let restored = core
+        .mongo_restore_bson(
+            MongoRestoreBsonInput {
+                connection_id: conn.id.clone(),
+                database: db.clone(),
+                collection: "restored".into(),
+                file_path: bson_path.to_string_lossy().into_owned(),
+                drop_before: false,
+                batch_size: Some(2),
+                confirmed: true,
+                confirm_phrase: None,
+            },
+            "live-mongo-restore-1".into(),
+            |_| {},
+        )
+        .await
+        .expect("BSON 恢复失败");
+    assert_eq!(restored.inserted_count, 3, "{}", restored.message);
+    let restored_count = core.mongo_query_documents(base("restored")).await.unwrap();
+    assert_eq!(restored_count.total_count, 3);
+
+    // drop_before + .bson.gz：先清空再写入 2 条
+    let regz = core
+        .mongo_restore_bson(
+            MongoRestoreBsonInput {
+                connection_id: conn.id.clone(),
+                database: db.clone(),
+                collection: "restored".into(),
+                file_path: gz_path.to_string_lossy().into_owned(),
+                drop_before: true,
+                batch_size: Some(100),
+                confirmed: true,
+                confirm_phrase: Some(target_name.into()),
+            },
+            "live-mongo-restore-2".into(),
+            |_| {},
+        )
+        .await
+        .expect("GZ BSON 恢复失败");
+    assert_eq!(regz.inserted_count, 2, "{}", regz.message);
+    let after_gz = core.mongo_query_documents(base("restored")).await.unwrap();
+    assert_eq!(after_gz.total_count, 2);
+
+    // 清理：删除测试集合（L2）
+    for coll in ["items_renamed", "restored"] {
+        let res = core
+            .mongo_drop_collection(MongoDropCollectionInput {
+                connection_id: conn.id.clone(),
+                database: db.clone(),
+                collection: coll.into(),
+                confirmed: true,
+                confirm_phrase: Some(target_name.into()),
+            })
+            .await;
+        assert!(res.is_ok(), "清理集合 {coll} 失败: {res:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ===========================================================================
+// MySQL/MariaDB mTLS（rustls + PEM 客户端身份）真实握手实测（迭代 G）
+// ===========================================================================
+
+#[tokio::test]
+#[ignore = "需通过环境变量注入真机 MySQL 连接参数与客户端 PEM 路径"]
+async fn live_mysql_mtls_pem_handshake() {
+    let host = env_or("OXI_LIVE_MYSQL_HOST", "127.0.0.1");
+    let port: u16 = env_or("OXI_LIVE_MYSQL_PORT", "3306")
+        .parse()
+        .expect("OXI_LIVE_MYSQL_PORT 必须是有效端口号");
+    let user = env_or("OXI_LIVE_MYSQL_USER", "oxi_mtls");
+    let pass = env_required("OXI_LIVE_MYSQL_PASS");
+    let cert_path = env_required("OXI_LIVE_MYSQL_CERT_PATH");
+    let key_path = env_required("OXI_LIVE_MYSQL_KEY_PATH");
+    let cert_pem = std::fs::read_to_string(&cert_path).expect("读取客户端证书失败");
+    let key_pem = std::fs::read_to_string(&key_path).expect("读取客户端私钥失败");
+
+    let dir = unique_temp_dir("mysql_mtls");
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("LiveVault#MySqlMtls2026").unwrap();
+
+    let make_conn = |name: &str, mtls: bool| {
+        core.save_connection(SaveConnectionInput {
+            id: None,
+            name: name.into(),
+            kind: ConnectionKind::Mysql,
+            env: EnvironmentTag::Dev,
+            host: host.clone(),
+            port,
+            username: Some(user.clone()),
+            database: None,
+            color: None,
+            notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: Some(oxihelm_types::DbSslMode::Required),
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: mtls.then(|| cert_pem.clone()),
+            ssl_key_pem: mtls.then(|| key_pem.clone()),
+            secret_payload: Some(pass.clone()),
+        })
+        .unwrap()
+    };
+
+    // 1) 不携带客户端证书：服务端 REQUIRE X509 必须拒绝（证明认证确实走了 mTLS）
+    let no_mtls = make_conn("MySQL no-mTLS", false);
+    let denied = core.db_test_connection(&no_mtls.id).await;
+    assert!(
+        denied.is_err(),
+        "REQUIRE X509 用户未带客户端证书时不应连接成功: {denied:?}"
+    );
+
+    // 2) 携带 PEM 客户端证书/私钥：rustls 握手与 X509 认证必须通过
+    let with_mtls = make_conn("MySQL mTLS", true);
+    let ok = core
+        .db_test_connection(&with_mtls.id)
+        .await
+        .expect("MySQL mTLS（rustls + PEM 客户端身份）握手失败");
+    println!(
+        "[MySQL-mTLS] 握手成功: version={}, elapsed_ms={}, msg={}",
+        ok.server_version, ok.elapsed_ms, ok.message
+    );
+    assert!(ok.ok);
+    let _ = std::fs::remove_dir_all(&dir);
+}

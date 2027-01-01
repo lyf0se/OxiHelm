@@ -19,7 +19,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use mongodb::options::{ClientOptions, Tls, TlsOptions};
 use oxihelm_types::{ConnectionSummary, DbSslMode, OxiError, OxiResult};
 
-use crate::tls_pem;
+use crate::tls_policy::TlsMaterial;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -169,8 +169,9 @@ pub(crate) fn apply_mongo_tls(
         }
         return Ok(None);
     }
-    let ca = tls_pem::ca_pem(conn);
-    let identity = tls_pem::client_identity_pems(conn)?;
+    let material = TlsMaterial::load(conn)?;
+    let ca = material.ca;
+    let identity = material.identity;
     if ca.is_none() && identity.is_none() {
         // 未配置自定义 PEM 时保持既有语义
         match mode {

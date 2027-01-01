@@ -29,13 +29,17 @@ describe("P0-6 SSL PEM 驱动能力清单单一真相", () => {
     for (const kind of ALL_KINDS) {
       expect(SSL_PEM_CAPABILITIES[kind]).toBeDefined();
     }
-    // 仅 CA（无 mTLS）：MySQL / MariaDB 的 native-tls 客户端身份仅接受 PKCS#12
-    for (const kind of ["mysql", "mariadb"] as const) {
-      expect(getSslPemCapabilities(kind)).toEqual({ caPem: true, clientCertPem: false });
-      expect(sslPemCapabilityNotice(kind)).toContain("仅支持自定义 CA");
-    }
-    // CA + 客户端证书（PKCS#8 mTLS）：PG / ClickHouse / Redis / SQL Server / MongoDB / Oracle
-    for (const kind of ["postgres", "clickhouse", "redis", "sqlserver", "mongodb", "oracle"] as const) {
+    // CA + 客户端证书（PEM mTLS）：全部 8 种网络数据库/缓存引擎（MySQL/MariaDB 已切 rustls-ring 后端）
+    for (const kind of [
+      "mysql",
+      "mariadb",
+      "postgres",
+      "clickhouse",
+      "redis",
+      "sqlserver",
+      "mongodb",
+      "oracle",
+    ] as const) {
       expect(getSslPemCapabilities(kind)).toEqual({ caPem: true, clientCertPem: true });
       expect(sslPemCapabilityNotice(kind)).toBeNull();
     }
@@ -93,11 +97,18 @@ describe("驱动能力清单单一真相（P2-2 Manifest）", () => {
       expect(caps.supportsTransactions(kind)).toBe(false);
       expect(caps.supportsMultiResult(kind)).toBe(false);
     }
-    // 表设计器：6 种方言显式支持，Oracle 明确不支持
-    for (const kind of ["mysql", "mariadb", "postgres", "sqlite", "clickhouse", "sqlserver"] as const) {
+    // 表设计器：7 种方言显式支持（含 Oracle）
+    for (const kind of [
+      "mysql",
+      "mariadb",
+      "postgres",
+      "sqlite",
+      "clickhouse",
+      "sqlserver",
+      "oracle",
+    ] as const) {
       expect(caps.supportsTableDesignerAlter(kind)).toBe(true);
     }
-    expect(caps.supportsTableDesignerAlter("oracle")).toBe(false);
     // 按表恢复：MySQL 系列 / PG / SQLite / SQL Server
     for (const kind of ["mysql", "mariadb", "postgres", "sqlite", "sqlserver"] as const) {
       expect(caps.supportsTableRestore(kind)).toBe(true);
@@ -111,10 +122,17 @@ describe("驱动能力清单单一真相（P2-2 Manifest）", () => {
     }
     expect(caps.supportsSslMode("sqlite")).toBe(false);
     expect(caps.supportsSshTunnel("sqlite")).toBe(false);
-    // 数据导入：依赖批事务通道（6 种，Oracle 未接入）
-    for (const kind of ["mysql", "mariadb", "postgres", "sqlite", "clickhouse", "sqlserver"] as const) {
+    // 数据导入：依赖批事务通道（7 种 SQL 引擎均已接入，含 Oracle）
+    for (const kind of [
+      "mysql",
+      "mariadb",
+      "postgres",
+      "sqlite",
+      "clickhouse",
+      "sqlserver",
+      "oracle",
+    ] as const) {
       expect(caps.supportsDataImport(kind)).toBe(true);
     }
-    expect(caps.supportsDataImport("oracle")).toBe(false);
   });
 });

@@ -419,14 +419,14 @@ pub async fn fetch_table_structure(
 
     // 2. 索引列表
     let idx_sql = format!(
-        "SELECT i.name, i.is_unique, i.is_primary_key, i.type_desc, col.name AS col_name, ic.key_ordinal \
+        "SELECT i.name, i.is_unique, i.is_primary_key, i.type_desc, i.filter_definition, col.name AS col_name, ic.key_ordinal, ic.is_included_column \
          FROM sys.indexes i \
          INNER JOIN sys.index_columns ic ON i.object_id = ic.object_id AND i.index_id = ic.index_id \
          INNER JOIN sys.columns col ON ic.object_id = col.object_id AND ic.column_id = col.column_id \
          INNER JOIN sys.tables t ON i.object_id = t.object_id \
          INNER JOIN sys.schemas s ON t.schema_id = s.schema_id \
-         WHERE s.name = '{}' AND t.name = '{}' AND i.name IS NOT NULL AND ic.is_included_column = 0 \
-         ORDER BY i.is_primary_key DESC, i.name, ic.key_ordinal",
+         WHERE s.name = '{}' AND t.name = '{}' AND i.name IS NOT NULL \
+         ORDER BY i.is_primary_key DESC, i.name, ic.is_included_column, ic.key_ordinal",
         escape_mssql_str(schema_name),
         escape_mssql_str(table_name)
     );
@@ -442,8 +442,14 @@ pub async fn fetch_table_structure(
                 let is_unique = r.get::<bool, _>(1).unwrap_or(false);
                 let is_primary = r.get::<bool, _>(2).unwrap_or(false);
                 let type_desc = r.get::<&str, _>(3).map(str::to_string);
-                let col_name = r.get::<&str, _>(4).unwrap_or("").to_string();
-                if is_primary && !col_name.is_empty() && !pk_cols.contains(&col_name) {
+                let filter_definition: Option<String> = r.get::<&str, _>(4).map(str::to_string);
+                let is_included = r.get::<bool, _>(7).unwrap_or(false);
+                let col_name = r.get::<&str, _>(5).unwrap_or("").to_string();
+                if is_primary
+                    && !is_included
+                    && !col_name.is_empty()
+                    && !pk_cols.contains(&col_name)
+                {
                     pk_cols.push(col_name.clone());
                 }
                 let entry = index_map
@@ -454,9 +460,15 @@ pub async fn fetch_table_structure(
                         is_unique,
                         is_primary,
                         index_type: type_desc,
+                        include_columns: Vec::new(),
+                        filter: filter_definition.filter(|f| !f.trim().is_empty()),
                     });
                 if !col_name.is_empty() {
-                    entry.columns.push(col_name);
+                    if is_included {
+                        entry.include_columns.push(col_name);
+                    } else {
+                        entry.columns.push(col_name);
+                    }
                 }
             }
         }
@@ -853,72 +865,5 @@ pub async fn list_active_sessions(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use oxihelm_types::{ConnectionKind, DbSslMode, EnvironmentTag};
-
-    #[test]
-    fn test_split_schema_table_and_ddl_synthesis() {
-        assert_eq!(split_mssql_schema_table("users"), ("dbo", "users"));
-        assert_eq!(
-            split_mssql_schema_table("[sales].[orders]"),
-            ("sales", "orders")
-        );
-
-        let cols = vec![
-            DbColumnMeta {
-                name: "id".to_string(),
-                data_type: "bigint".to_string(),
-                nullable: false,
-                is_primary_key: true,
-                default_value: None,
-                extra: Some("IDENTITY".to_string()),
-                comment: None,
-            },
-            DbColumnMeta {
-                name: "title".to_string(),
-                data_type: "nvarchar(200)".to_string(),
-                nullable: false,
-                is_primary_key: false,
-                default_value: Some("('')".to_string()),
-                extra: None,
-                comment: None,
-            },
-        ];
-        let ddl = synthesize_mssql_ddl("dbo", "articles", &cols, &["id".to_string()]);
-        assert!(ddl.contains("CREATE TABLE [dbo].[articles]"));
-        assert!(ddl.contains("[id] bigint IDENTITY(1,1) NOT NULL"));
-        assert!(ddl.contains("PRIMARY KEY ([id])"));
-    }
-
-    #[test]
-    fn test_build_tds_config_validation() {
-        let conn = ConnectionSummary {
-            id: "ms-1".to_string(),
-            name: "local_mssql".to_string(),
-            kind: ConnectionKind::Sqlserver,
-            env: EnvironmentTag::Dev,
-            host: "127.0.0.1".to_string(),
-            port: 1433,
-            username: Some("sa".to_string()),
-            database: Some("app_db".to_string()),
-            color: None,
-            notes: None,
-            read_only: false,
-            ssl_ca_pem: None,
-            ssl_cert_pem: None,
-            ssl_key_pem: None,
-            has_secret: true,
-            ssh_tunnel_connection_id: None,
-            ssl_mode: Some(DbSslMode::Preferred),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
-        };
-        let cfg = build_tds_config(&conn, Some("Secret!123"), None).unwrap();
-        assert_eq!(cfg.get_addr(), "127.0.0.1:1433");
-
-        let mut empty_host = conn.clone();
-        empty_host.host = "   ".to_string();
-        assert!(build_tds_config(&empty_host, None, None).is_err());
-    }
-}
+#[path = "tests/sqlserver_tests.rs"]
+mod tests;

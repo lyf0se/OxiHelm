@@ -97,6 +97,7 @@ describe("P2 跨连接数据传输纯函数", () => {
     expect(buildSourceSelectSql("main.users", "sqlite", 2000)).toBe('SELECT * FROM "main"."users" LIMIT 2000');
     expect(buildSourceSelectSql("analytics.events", "clickhouse", 30)).toBe("SELECT * FROM `analytics`.`events` LIMIT 30");
     expect(buildSourceSelectSql("sales.orders", "sqlserver", 100)).toBe("SELECT TOP 100 * FROM [sales].[orders]");
+    expect(buildSourceSelectSql("HR.EMPLOYEES", "oracle", 100)).toBe('SELECT * FROM "HR"."EMPLOYEES" FETCH FIRST 100 ROWS ONLY');
     expect(buildSourceSelectSql("users; DROP TABLE secrets", "mysql", 10)).toBe("SELECT * FROM `users; DROP TABLE secrets` LIMIT 10");
     expect(buildSourceSelectSql("bad`name", "clickhouse", 10)).toBe("SELECT * FROM `bad``name` LIMIT 10");
     expect(buildSourceSelectSql("bad]name", "sqlserver", 10)).toBe("SELECT TOP 10 * FROM [bad]]name]");

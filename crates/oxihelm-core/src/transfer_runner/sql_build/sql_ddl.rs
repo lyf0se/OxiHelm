@@ -134,6 +134,16 @@ fn portable_sql_type(target: ConnectionKind, portable: PortableType) -> &'static
         (ConnectionKind::Clickhouse, PortableType::DateTime) => "DateTime",
         (ConnectionKind::Clickhouse, PortableType::Json) => "String",
 
+        (ConnectionKind::Oracle, PortableType::Integer) => "NUMBER(19)",
+        (ConnectionKind::Oracle, PortableType::Float) => "BINARY_DOUBLE",
+        (ConnectionKind::Oracle, PortableType::Decimal) => "NUMBER(38,10)",
+        (ConnectionKind::Oracle, PortableType::Bool) => "NUMBER(1)",
+        (ConnectionKind::Oracle, PortableType::Text) => "CLOB",
+        (ConnectionKind::Oracle, PortableType::Binary) => "BLOB",
+        (ConnectionKind::Oracle, PortableType::Date) => "DATE",
+        (ConnectionKind::Oracle, PortableType::DateTime) => "TIMESTAMP",
+        (ConnectionKind::Oracle, PortableType::Json) => "CLOB",
+
         (_, PortableType::Integer) => "INTEGER",
         (_, PortableType::Float) => "DOUBLE PRECISION",
         (_, PortableType::Decimal) => "DECIMAL(38,10)",
@@ -163,6 +173,8 @@ fn bounded_sql_type(kind: ConnectionKind, portable: PortableType) -> Option<&'st
         (ConnectionKind::Sqlserver, PortableType::Text) => Some("NVARCHAR(450)"),
         (ConnectionKind::Sqlserver, PortableType::Binary) => Some("VARBINARY(450)"),
         (ConnectionKind::Sqlserver, PortableType::Json) => Some("NVARCHAR(450)"),
+        (ConnectionKind::Oracle, PortableType::Text | PortableType::Json) => Some("VARCHAR2(255)"),
+        (ConnectionKind::Oracle, PortableType::Binary) => Some("RAW(255)"),
         _ => None,
     }
 }
@@ -215,7 +227,9 @@ pub(crate) fn map_structure_for_target(
             ConnectionKind::Mysql | ConnectionKind::Mariadb => {
                 col.is_primary_key || in_constraint || mapped_default.is_some()
             }
-            ConnectionKind::Sqlserver => col.is_primary_key || in_constraint,
+            ConnectionKind::Sqlserver | ConnectionKind::Oracle => {
+                col.is_primary_key || in_constraint
+            }
             _ => col.is_primary_key,
         };
         let data_type = if needs_bounded {
@@ -343,10 +357,17 @@ fn temporal_default_for_target(kind: ConnectionKind, keyword: &str) -> Option<St
             Some(format!("({keyword})"))
         }
         (
-            ConnectionKind::Sqlite | ConnectionKind::Postgres | ConnectionKind::Sqlserver,
+            ConnectionKind::Sqlite
+            | ConnectionKind::Postgres
+            | ConnectionKind::Sqlserver
+            | ConnectionKind::Oracle,
             "CURRENT_TIMESTAMP",
         ) => Some(String::from("CURRENT_TIMESTAMP")),
-        (ConnectionKind::Sqlite | ConnectionKind::Postgres, "CURRENT_DATE" | "CURRENT_TIME") => {
+        (
+            ConnectionKind::Sqlite | ConnectionKind::Postgres | ConnectionKind::Oracle,
+            "CURRENT_DATE",
+        ) => Some(String::from(keyword)),
+        (ConnectionKind::Sqlite | ConnectionKind::Postgres, "CURRENT_TIME") => {
             Some(String::from(keyword))
         }
         _ => None,
@@ -363,6 +384,10 @@ fn portable_default_for_target(
     if matches!(kind, ConnectionKind::Mysql | ConnectionKind::Mariadb)
         && portable == PortableType::Json
     {
+        return None;
+    }
+    // Oracle JSON 映射为 CLOB，不携带源端字面量默认值
+    if kind == ConnectionKind::Oracle && portable == PortableType::Json {
         return None;
     }
     let value = strip_outer_parens(raw?.trim());
@@ -427,6 +452,14 @@ fn column_sql_type(kind: ConnectionKind, col: &DbColumnMeta) -> String {
             }
             if binary_like {
                 return "VARBINARY(450)".into();
+            }
+        }
+        ConnectionKind::Oracle => {
+            if text_like {
+                return "VARCHAR2(255)".into();
+            }
+            if binary_like {
+                return "RAW(255)".into();
             }
         }
         ConnectionKind::Postgres => {
@@ -494,6 +527,10 @@ fn render_create_table_sql(
         return Ok(format!(
             "IF OBJECT_ID(N'{object_name}', N'U') IS NULL BEGIN CREATE TABLE {q_table} ({body}); END;"
         ));
+    }
+    if kind == ConnectionKind::Oracle {
+        // Oracle 19c 及更早版本不支持 CREATE TABLE IF NOT EXISTS；调用方仅在目标表缺失时规划建表
+        return Ok(format!("CREATE TABLE {q_table} ({body});"));
     }
     Ok(format!("CREATE TABLE IF NOT EXISTS {q_table} ({body});"))
 }

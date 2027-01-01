@@ -168,14 +168,10 @@ mod tests {
     #[test]
     fn ssl_pem_capabilities_match_backend_wiring() {
         use ConnectionKind::*;
-        for kind in [Mysql, Mariadb] {
-            let cap = driver_capability(kind).unwrap();
-            assert!(
-                cap.ssl_ca_pem && !cap.ssl_client_cert_pem,
-                "{kind:?} 仅支持 CA（native-tls 客户端身份仅接受 PKCS#12）"
-            );
-        }
-        for kind in [Postgres, Clickhouse, Redis, Sqlserver, Mongodb, Oracle] {
+        // 迭代 G：MySQL/MariaDB 切换 rustls(ring) 后端后直接接受 PEM 客户端身份
+        for kind in [
+            Mysql, Mariadb, Postgres, Clickhouse, Redis, Sqlserver, Mongodb, Oracle,
+        ] {
             let cap = driver_capability(kind).unwrap();
             assert!(
                 cap.ssl_ca_pem && cap.ssl_client_cert_pem,

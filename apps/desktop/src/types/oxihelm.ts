@@ -181,7 +181,7 @@ export interface DbIndexMeta {
   columns: string[];
   isUnique: boolean;
   isPrimary: boolean;
-  indexType?: string | null;
+  indexType?: string | null; includeColumns?: string[] | null; filter?: string | null;
 }
 
 export interface DbForeignKeyMeta {

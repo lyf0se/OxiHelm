@@ -24,6 +24,8 @@ fn mysql_and_sqlserver_constrained_columns_use_bounded_types_and_valid_defaults(
                 is_unique: true,
                 is_primary: false,
                 index_type: None,
+                include_columns: Vec::new(),
+                filter: None,
             },
             DbIndexMeta {
                 name: "idx_items_raw".into(),
@@ -31,6 +33,8 @@ fn mysql_and_sqlserver_constrained_columns_use_bounded_types_and_valid_defaults(
                 is_unique: false,
                 is_primary: false,
                 index_type: None,
+                include_columns: Vec::new(),
+                filter: None,
             },
         ],
         foreign_keys: vec![DbForeignKeyMeta {
@@ -135,6 +139,8 @@ fn mysql_json_columns_skip_unsupported_defaults_indexes_and_foreign_keys() {
             is_unique: false,
             is_primary: false,
             index_type: None,
+            include_columns: Vec::new(),
+            filter: None,
         }],
         foreign_keys: vec![DbForeignKeyMeta {
             name: "fk_docs_meta".into(),
@@ -385,6 +391,8 @@ fn scoped_index_names_are_truncated_within_dialect_identifier_limits() {
         is_unique: false,
         is_primary: false,
         index_type: None,
+        include_columns: Vec::new(),
+        filter: None,
     }];
     let body = DbTableStructure {
         database: "main".into(),

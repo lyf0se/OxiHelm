@@ -1,7 +1,8 @@
 //! 连接资产与风控评估 IPC 命令。
 
 use oxihelm_types::{
-    ConnectionSummary, DbTestResult, RiskAssessInput, RiskAssessment, SaveConnectionInput,
+    ConnectionSummary, DbTestResult, ExternalImportApplyInput, ExternalImportPreview,
+    RiskAssessInput, RiskAssessment, SaveConnectionInput,
 };
 use tauri::State;
 
@@ -51,4 +52,26 @@ pub(crate) fn assess_command_risk(
     input: RiskAssessInput,
 ) -> RiskAssessment {
     state.core.assess_risk(input)
+}
+
+#[tauri::command]
+pub(crate) fn connections_preview_external_import(
+    state: State<'_, AppState>,
+    file_path: String,
+) -> Result<ExternalImportPreview, String> {
+    state
+        .core
+        .preview_external_connections(&file_path)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) fn connections_import_external(
+    state: State<'_, AppState>,
+    input: ExternalImportApplyInput,
+) -> Result<Vec<ConnectionSummary>, String> {
+    state
+        .core
+        .import_external_connections(input)
+        .map_err(|e| e.to_string())
 }

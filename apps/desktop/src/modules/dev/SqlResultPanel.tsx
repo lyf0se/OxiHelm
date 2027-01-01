@@ -5,6 +5,7 @@ import { exportResultJson, formatCellValue, inferColumnType } from "./helpers";
 import { exportTableCsv, exportTableMarkdown, exportTableTsv } from "./gridExport";
 import { oxiBridge } from "../../lib/bridge";
 import { MultiResultAndTxPanel } from "./MultiResultAndTxPanel";
+import { ResultCompareLauncher } from "./ResultCompareLauncher";
 import { useMultiResultWorkspaceOpen } from "./multiResultWorkspace";
 import { multiResultToEntries, summarizeSqlText } from "./nativeMultiResults";
 import { useEffect, useRef, useState } from "react";
@@ -354,6 +355,7 @@ export function SqlResultPanel({
           })}
         </div>
       )}
+      <ResultCompareLauncher entries={mergedEntries} />
 
       {queryResult ? (
         <>

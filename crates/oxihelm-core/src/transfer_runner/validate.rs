@@ -87,6 +87,36 @@ pub(super) fn resolve_target_tables(
     Ok(targets)
 }
 
+/// Oracle 目标表按显式目标 Schema 限定为 `OWNER.TABLE`（并归一化为大写），
+/// 避免连接默认库为 Service Name 时把目标表写到当前用户 Schema 而非所选 OWNER。
+/// 其它引擎或未显式指定目标 Schema 时原样返回。
+pub(super) fn qualify_target_tables(
+    kind: ConnectionKind,
+    explicit_target_schema: Option<&str>,
+    tables: Vec<String>,
+) -> Vec<String> {
+    if kind != ConnectionKind::Oracle {
+        return tables;
+    }
+    let Some(owner) = explicit_target_schema
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return tables;
+    };
+    tables
+        .into_iter()
+        .map(|table| {
+            let trimmed = table.trim();
+            if trimmed.is_empty() || trimmed.contains('.') {
+                trimmed.to_ascii_uppercase()
+            } else {
+                format!("{owner}.{trimmed}").to_ascii_uppercase()
+            }
+        })
+        .collect()
+}
+
 /// 去掉单个标识符段的成对引号（`"x"` / `` `x` `` / `[x]`）并还原双写转义。
 fn strip_ident_quotes(segment: &str) -> String {
     let trimmed = segment.trim();
@@ -259,6 +289,30 @@ mod tests {
 
     fn tables(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn oracle_target_tables_are_qualified_only_with_explicit_schema() {
+        let tables = vec!["users".to_string(), "HR.ORDERS".to_string()];
+        let qualified = qualify_target_tables(ConnectionKind::Oracle, Some("hr"), tables.clone());
+        assert_eq!(
+            qualified,
+            vec!["HR.USERS".to_string(), "HR.ORDERS".to_string()]
+        );
+        // 未显式指定 Schema（例如 Service Name 默认值）时不得误加前缀
+        assert_eq!(
+            qualify_target_tables(ConnectionKind::Oracle, None, tables.clone()),
+            tables
+        );
+        assert_eq!(
+            qualify_target_tables(ConnectionKind::Oracle, Some("  "), tables.clone()),
+            tables
+        );
+        // 其它引擎不受影响
+        assert_eq!(
+            qualify_target_tables(ConnectionKind::Postgres, Some("public"), tables.clone()),
+            tables
+        );
     }
 
     #[test]

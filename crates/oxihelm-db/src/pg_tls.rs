@@ -10,6 +10,7 @@ use std::time::Duration;
 use oxihelm_types::{ConnectionSummary, DbSslMode, OxiError, OxiResult};
 
 use crate::tls_pem;
+use crate::tls_policy::TlsMaterial;
 use postgres_native_tls::MakeTlsConnector;
 use tokio_postgres::config::SslMode;
 use tokio_postgres::{Client, Config, NoTls};
@@ -47,12 +48,13 @@ pub(crate) fn build_tls_connector(
     ssl_mode: DbSslMode,
 ) -> OxiResult<MakeTlsConnector> {
     let mut tls_builder = native_tls::TlsConnector::builder();
-    let custom_ca = tls_pem::ca_pem(conn_info);
-    if matches!(ssl_mode, DbSslMode::Preferred | DbSslMode::Required) && custom_ca.is_none() {
+    let material = TlsMaterial::load(conn_info)?;
+    let plan = material.plan(Some(ssl_mode));
+    if !plan.verifies_server() {
         tls_builder.danger_accept_invalid_certs(true);
         tls_builder.danger_accept_invalid_hostnames(true);
     }
-    if let Some(ca_pem) = custom_ca {
+    if let Some(ca_pem) = material.ca {
         let blocks = tls_pem::split_pem_certificate_blocks(ca_pem);
         if blocks.is_empty() {
             return Err(OxiError::Execution(
@@ -66,7 +68,7 @@ pub(crate) fn build_tls_connector(
             tls_builder.add_root_certificate(cert);
         }
     }
-    if let Some((cert_pem, key_pem)) = tls_pem::client_identity_pems(conn_info)? {
+    if let Some((cert_pem, key_pem)) = material.identity {
         let identity = native_tls::Identity::from_pkcs8(cert_pem.as_bytes(), key_pem.as_bytes())
             .map_err(|e| {
                 OxiError::Execution(format!(

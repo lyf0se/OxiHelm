@@ -10,10 +10,12 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use mysql_async::{Conn, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts};
+use mysql_async::{ClientIdentity, Conn, OptsBuilder, Pool, PoolConstraints, PoolOpts, SslOpts};
 use oxihelm_types::{ConnectionSummary, DbSslMode, OxiError, OxiResult};
 use redis::aio::MultiplexedConnection;
 use sha2::{Digest, Sha256};
+
+use crate::tls_policy::{SslPlan, TlsMaterial};
 /// 最大缓存连接池/复用连接数量，防止多实例长期驻留占用过多描述符。
 const MAX_POOLS: usize = 32;
 /// 建连超时。
@@ -98,57 +100,34 @@ pub(crate) fn compute_conn_fingerprint(
     }
     hex
 }
-/// 归一化后的 TLS 决策（MySQL / Redis 共用，便于单测穷举全部模式 × 自定义 CA 组合）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SslPlan {
-    /// 明文直连（忽略自定义 CA）。
-    Plaintext,
-    /// 优先 TLS，服务端不支持或握手失败时自动降级明文。
-    Opportunistic { use_custom_ca: bool },
-    /// 强制 TLS；`verify_chain` 为 false 时允许自签名。
-    Required {
-        verify_chain: bool,
-        use_custom_ca: bool,
-    },
-}
-/// 依据 `DbSslMode` 与是否配置自定义 CA 计算 TLS 策略。
-pub(crate) fn effective_ssl_plan(mode: Option<DbSslMode>, has_custom_ca: bool) -> SslPlan {
-    match mode.unwrap_or(DbSslMode::Preferred) {
-        DbSslMode::Disabled => SslPlan::Plaintext,
-        DbSslMode::Preferred => SslPlan::Opportunistic {
-            use_custom_ca: has_custom_ca,
-        },
-        DbSslMode::Required => SslPlan::Required {
-            verify_chain: has_custom_ca,
-            use_custom_ca: has_custom_ca,
-        },
-        DbSslMode::VerifyCa => SslPlan::Required {
-            verify_chain: true,
-            use_custom_ca: has_custom_ca,
-        },
-    }
-}
 /// 将归一化策略转换为 MySQL `SslOpts`（Plaintext 返回 None）。
-pub(crate) fn mysql_ssl_opts(plan: SslPlan, custom_ca: Option<&str>) -> Option<SslOpts> {
+///
+/// `tls_policy` 统一裁决校验/自定义 CA；`identity` 为成对的客户端证书与私钥 PEM
+/// （`mysql_async` 的 `rustls-tls` 后端直接接受 PEM，无需 PKCS#12）。
+pub(crate) fn mysql_ssl_opts(
+    plan: SslPlan,
+    custom_ca: Option<&str>,
+    identity: Option<(&str, &str)>,
+) -> Option<SslOpts> {
+    if !plan.is_tls() {
+        return None;
+    }
     let mut opts = SslOpts::default();
-    let (verify_chain, use_custom_ca) = match plan {
-        SslPlan::Plaintext => return None,
-        // Preferred：配置自定义 CA 时按 CA 严格校验证书链与域名；未配置时才允许自签名
-        SslPlan::Opportunistic { use_custom_ca } => (use_custom_ca, use_custom_ca),
-        SslPlan::Required {
-            verify_chain,
-            use_custom_ca,
-        } => (verify_chain, use_custom_ca),
-    };
-    if !verify_chain {
+    if !plan.verifies_server() {
         opts = opts
             .with_danger_accept_invalid_certs(true)
             .with_danger_skip_domain_validation(true);
     }
-    if use_custom_ca {
+    if plan.uses_custom_ca() {
         if let Some(ca) = custom_ca {
             opts = opts.with_root_certs(vec![ca.as_bytes().to_vec().into()]);
         }
+    }
+    if let Some((cert_pem, key_pem)) = identity {
+        opts = opts.with_client_identity(Some(ClientIdentity::new(
+            cert_pem.as_bytes().to_vec().into(),
+            key_pem.as_bytes().to_vec().into(),
+        )));
     }
     Some(opts)
 }
@@ -158,6 +137,7 @@ fn build_mysql_pool(
     password: Option<&str>,
     effective_db: Option<&str>,
     plan: SslPlan,
+    material: &TlsMaterial<'_>,
 ) -> Pool {
     let constraints = PoolConstraints::new(0, 6).expect("有效的连接池上下限");
     let pool_opts = PoolOpts::default()
@@ -183,12 +163,7 @@ fn build_mysql_pool(
     if let Some(db) = effective_db.filter(|s| !s.trim().is_empty()) {
         builder = builder.db_name(Some(db.to_string()));
     }
-    let custom_ca = conn_info
-        .ssl_ca_pem
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    if let Some(opts) = mysql_ssl_opts(plan, custom_ca) {
+    if let Some(opts) = mysql_ssl_opts(plan, material.ca, material.identity) {
         builder = builder.ssl_opts(opts);
     }
     Pool::new(builder)
@@ -212,12 +187,8 @@ pub(crate) async fn acquire_mysql_conn(
     let db_scope = effective_db.unwrap_or("");
     let cache_key = format!("{}::{db_scope}", conn_info.id);
     let fingerprint = compute_conn_fingerprint(conn_info, password, db_scope);
-    let has_custom_ca = conn_info
-        .ssl_ca_pem
-        .as_deref()
-        .map(str::trim)
-        .is_some_and(|s| !s.is_empty());
-    let plan = effective_ssl_plan(conn_info.ssl_mode, has_custom_ca);
+    let material = TlsMaterial::load(conn_info)?;
+    let plan = material.plan(conn_info.ssl_mode);
 
     let (pool, was_cached) = {
         let mut guard = mysql_map()
@@ -237,7 +208,7 @@ pub(crate) async fn acquire_mysql_conn(
                         let _ = o.pool.disconnect().await;
                     });
                 }
-                let p = build_mysql_pool(conn_info, password, effective_db, plan);
+                let p = build_mysql_pool(conn_info, password, effective_db, plan, &material);
                 guard.insert(
                     cache_key.clone(),
                     CachedMysqlPool {
@@ -263,7 +234,7 @@ pub(crate) async fn acquire_mysql_conn(
                     }
                 }
             }
-            let p = build_mysql_pool(conn_info, password, effective_db, plan);
+            let p = build_mysql_pool(conn_info, password, effective_db, plan, &material);
             guard.insert(
                 cache_key.clone(),
                 CachedMysqlPool {
@@ -313,7 +284,7 @@ pub(crate) async fn acquire_mysql_conn(
 
     // 复用池失效（服务端重启/断连）：按同一 TLS 计划重建并重试一次
     if was_cached {
-        let fresh_pool = build_mysql_pool(conn_info, password, effective_db, plan);
+        let fresh_pool = build_mysql_pool(conn_info, password, effective_db, plan, &material);
         replace_cached_pool(fresh_pool.clone());
         match tokio::time::timeout(CONNECT_TIMEOUT, fresh_pool.get_conn()).await {
             Ok(Ok(conn)) => return Ok(conn),
@@ -326,8 +297,13 @@ pub(crate) async fn acquire_mysql_conn(
     // 证书校验失败、主机名不匹配、认证失败、超时一律不得降级明文重发密码。
     if let Some(err_text) = last_error.as_deref() {
         if should_fallback_to_plaintext(plan, err_text) {
-            let plain_pool =
-                build_mysql_pool(conn_info, password, effective_db, SslPlan::Plaintext);
+            let plain_pool = build_mysql_pool(
+                conn_info,
+                password,
+                effective_db,
+                SslPlan::Plaintext,
+                &material,
+            );
             replace_cached_pool(plain_pool.clone());
             return tokio::time::timeout(CONNECT_TIMEOUT, plain_pool.get_conn())
                 .await

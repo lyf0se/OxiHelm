@@ -10,9 +10,12 @@ description = "OxiHelm 数据库与 Redis 真实驱动引擎（SQLite / MySQL / 
 
 [dependencies]
 oxihelm-types.workspace = true
+base64.workspace = true
 tokio.workspace = true
 rusqlite.workspace = true
 mysql_async.workspace = true
+# MongoDB 流式 BSON 恢复支持 `.bson.gz`（纯 Rust flate2 后端，零 C/CMake 依赖）
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tokio-postgres.workspace = true
 postgres-native-tls.workspace = true
 rustls-pemfile.workspace = true

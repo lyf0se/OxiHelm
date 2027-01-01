@@ -31,23 +31,27 @@ pub(crate) fn supports_transactional_import(kind: ConnectionKind) -> bool {
             | ConnectionKind::Postgres
             | ConnectionKind::Sqlite
             | ConnectionKind::Sqlserver
+            | ConnectionKind::Oracle
     )
 }
 
-/// 生成保存点语句；SQL Server 没有 `RELEASE SAVEPOINT` 等价语句时返回 `None`。
+/// 生成保存点语句；SQL Server 与 Oracle 没有 `RELEASE SAVEPOINT` 等价语句时返回 `None`。
 pub(crate) fn savepoint_sql(
     kind: ConnectionKind,
     name: &str,
     action: SavepointAction,
 ) -> Option<String> {
     let mssql = kind == ConnectionKind::Sqlserver;
+    let oracle = kind == ConnectionKind::Oracle;
     match action {
         SavepointAction::Create => Some(if mssql {
             format!("SAVE TRANSACTION {name}")
         } else {
             format!("SAVEPOINT {name}")
         }),
-        SavepointAction::Release => (!mssql).then(|| format!("RELEASE SAVEPOINT {name}")),
+        SavepointAction::Release => {
+            (!mssql && !oracle).then(|| format!("RELEASE SAVEPOINT {name}"))
+        }
         SavepointAction::Rollback => Some(if mssql {
             format!("ROLLBACK TRANSACTION {name}")
         } else {
@@ -125,16 +129,37 @@ mod tests {
             ConnectionKind::Postgres,
             ConnectionKind::Sqlite,
             ConnectionKind::Sqlserver,
+            ConnectionKind::Oracle,
         ] {
             assert!(supports_transactional_import(kind), "{kind:?}");
         }
         for kind in [
             ConnectionKind::Clickhouse,
-            ConnectionKind::Oracle,
             ConnectionKind::Redis,
             ConnectionKind::Mongodb,
         ] {
             assert!(!supports_transactional_import(kind), "{kind:?}");
         }
+        assert_eq!(
+            savepoint_sql(ConnectionKind::Oracle, "oxh_imp_1", SavepointAction::Create).as_deref(),
+            Some("SAVEPOINT oxh_imp_1")
+        );
+        assert_eq!(
+            savepoint_sql(
+                ConnectionKind::Oracle,
+                "oxh_imp_1",
+                SavepointAction::Rollback
+            )
+            .as_deref(),
+            Some("ROLLBACK TO SAVEPOINT oxh_imp_1")
+        );
+        assert_eq!(
+            savepoint_sql(
+                ConnectionKind::Oracle,
+                "oxh_imp_1",
+                SavepointAction::Release
+            ),
+            None
+        );
     }
 }

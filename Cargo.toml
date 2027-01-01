@@ -55,7 +55,8 @@ sqlparser = "0.53"
 # 异步运行时与网络/数据库驱动（统一使用 native-tls，Windows 走系统 SChannel 零 OpenSSL 依赖）
 tokio = { version = "1", features = ["full"] }
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "charset", "http2", "system-proxy", "json", "gzip"] }
-mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "native-tls-tls"] }
+# 纯 Rust rustls(ring) 后端：直接接受 PEM 客户端证书/私钥实现 mTLS，不引入 OpenSSL/aws-lc-rs/cmake
+mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "rustls-tls", "ring", "tls12"] }
 tokio-postgres = { version = "0.7", features = ["runtime", "with-serde_json-1", "with-chrono-0_4", "with-uuid-1"] }
 postgres-native-tls = "0.5"
 native-tls = "0.2"

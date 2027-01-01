@@ -197,3 +197,39 @@
 6. `cargo tree -p oxihelm-core --offline -i aws-lc-rs` / `-i cmake` → 无匹配。
 7. `cargo test --workspace --exclude oxihelm-desktop --offline --no-fail-fast` → **全部测试二进制通过**（含 `oxihelm-db` 223 项、`oxihelm-cli` e2e 6 项、`oxihelm-mcp` / `oxihelm-core` / `oxihelm-types` 等；0 failed）。
 8. 本地 Docker 实库回归（`cargo test -p oxihelm-core --test live_env_suite --offline -- --ignored --test-threads=1`）：`live_mysql_full_flow`（MySQL 8.4）、`live_postgres_full_flow`（PostgreSQL 18）、`live_redis_full_flow`（Redis 8）均 **ok**。
+
+---
+
+## 七、迭代 G 修复记录（2027-01-02，3.2 剩余项清零）
+
+> 本节为迭代 F 6.2 所列 3.2 剩余项的修复回执；标注约定沿用 `(实测)` / `(未验证)`。
+
+### 7.1 已修复并实测
+
+| 报告条目 | 修复内容 | 实证 |
+| :--- | :--- | :--- |
+| 3.2-4 MySQL / MariaDB mTLS 与运行时 TLS 收敛 | `mysql_async` 切至纯 Rust `rustls-tls + ring`（`ClientIdentity` 直接接受 PEM 客户端证书/私钥）；新增 `tls_policy.rs` 统一 `SslPlan`（明文/Opportunistic/强制 TLS、`verifies_server`、`uses_custom_ca`）与 `TlsMaterial`（PEM 读取 + 成对校验），MySQL / Redis / PostgreSQL / ClickHouse / MongoDB / SQL Server / Oracle 共用；MySQL/MariaDB `sslClientCertPem` 能力置 `true` | `(实测)` 单测 `tls_policy`/`pool_tests`；本地 MySQL 8.4 真机 `live_mysql_mtls_pem_handshake`：`REQUIRE X509` 用户不带证书被拒、携带 PEM 客户端证书/私钥握手成功（8.4.13，15 ms）；`Cargo.lock` 753 包零 `aws-lc-rs`/`cmake` |
+| 3.2-4 Oracle 数据导入 / 表设计器 / 传输目标端 | `oracle_driver::execute_batch_tx`（单连接顺序执行 + 失败 `ROLLBACK`）；SQL 导入与数据导入接入 Oracle 事务会话 + 行级 `SAVEPOINT`（无独立 RELEASE）；传输目标端放开 Oracle append/replace（拒绝 Upsert），自动建表补齐 Oracle 类型/有界约束类型/内联外键索引/30 字节标识符限长，显式目标 Schema 归一化 `OWNER.TABLE`；表设计器新增 Oracle 方言（IDENTITY、`MODIFY (...)`、`ADD (...)`、`COMMENT ON COLUMN`，外键 `ON UPDATE`/`SET DEFAULT` 显式阻断）；`dataImport`/`tableDesignerAlter` 能力置 `true` | `(实测)` core 传输纯函数/自动建表 35 项单测、`ddlBuilderIterG` 5 项 Vitest、capability 单测；`(未验证)` 无 Oracle 实例，未做实库 |
+| 3.2-4 MongoDB 集合管理 / 批量文档 CRUD / 流式 BSON 恢复 | 新增 `mongo_crud`（db + core）：集合 create/drop/rename（`renameCollection` + `dropTarget`）、`insert_many`（JSON 数组、5000 上限）、`update_many`（非空筛选 + 更新操作符强制）、`delete_many`（非空筛选强制）、`.bson`/`.bson.gz` 流式恢复（逐文档读取、批写 `insert_many`、`dropBefore` 升格 L2、坏文件先校验不误删、进度/取消）；8 个 Tauri IPC + MongoDB 面板集合/批量工具区；全部经服务端风控复核 | `(实测)` 单测 `mongo_crud` 6 项 + Mongo 8.0 真机 `live_mongo_crud_and_bson_restore_flow`（新建集合、批量插入/更新/删除、空筛选与替换式更新拒绝、重命名、`.bson` 3 条与 `.bson.gz` dropBefore 2 条恢复、清理全通过）；`mongoCrudUi` 5 项 Vitest |
+| 3.2-4 Redis 跨库传输与备份还原 | 新增 `redis_backup.rs` / `redis_transfer.rs`：`SCAN` + 管道批量 `PTTL`/`DUMP` → 逐行 Base64 JSON（`.part` 原子重命名）；`RESTORE [REPLACE]` 流式还原；跨逻辑库/跨实例迁移（覆盖/跳过 `BUSYKEY`/迁移后 `DEL` 源键）；毫秒 TTL 保留；核心 L2 风控（删除源键且源端生产按源端语境）、取消与进度；Redis 面板「备份/迁移」弹窗 | `(实测)` 单测 4 项 + Redis 8.10 真机 `live_redis_backup_restore_transfer_flow`（备份 4 键 → db1 还原 4 键且 TTL/hash/zset 保留 → db1→db2 迁移 4 键 → db2→db3 迁移+删源键，冲突键跳过 4/1） |
+| 3.2-5 外部客户端（Navicat / DBeaver / DataGrip）配置导入 | 新增 `connection_import.rs` + `connection_import_parse.rs` + `connection_import_formats.rs`：解析 Navicat `.ncx`（嵌套 `<Connection>`/`<Connections>`）、DBeaver `data-sources.json`（provider/configuration/JDBC URL）、DataGrip `dataSources.xml`（driver-ref/jdbc-url/user-name）；忽略且不序列化任何密码字段；去重、重名编号、默认端口补齐；Tauri 2 IPC + 连接侧栏导入预览弹窗 | `(实测)` core 5 项单测（三格式解析、密码不泄漏断言、未知/缺失文件报错、保险库写入无密码连接与重名编号）；`(未验证)` 未用真实客户端导出的超大/异构配置实机点测（夹具覆盖常见结构） |
+| 3.2-5 多结果集对比 | 新增 `resultCompare.ts`（按行序或公共键列对齐、对象值稳定比较、列并集、逐单元格差异与汇总、maxRows 截断仅影响展示）；`ResultCompareLauncher` 挂载结果区（≥2 个结果集时出现） | `(实测)` Vitest `resultCompare.test.ts` 6 项 |
+| 3.2-5 表设计器触发器页签 / 索引 INCLUDE 与过滤条件 / 分区表 | 新增 `triggers.rs` + `db_list_triggers` IPC + `TableDesignerTriggersTab`（PG/MySQL/SQLite/SQL Server/Oracle 触发器元数据、复制定义、`DROP TRIGGER` 走风控）；`DbIndexMeta` 增加 `includeColumns`/`filter` 并由 PG/MSSQL/SQLite 真实读取填充，DDL 生成 `INCLUDE`/`WHERE` 并按方言阻断；新建表支持 HASH/KEY/RANGE/LIST 分区（MySQL/MariaDB/Oracle/PG，PG HASH 自动派生分区子表）；表设计器拆分为字段/索引/外键/分区/触发器组件 | `(实测)` Rust SQLite 真库触发器（2 个）与部分索引 `WHERE` 元数据测试；Vitest `ddlBuilderIterG` 5 项、`tableDesignerModal` 5 项；`(未验证)` PG/MySQL/SQL Server/Oracle 触发器元数据与 PG/MSSQL 索引 include/filter 实库读取未连线复测（编译 + 纯函数/单测） |
+| 3.2-6 剩余基线大文件拆解 | 内联测试外移 `src/tests/`（mysql/sqlserver/mongodb_driver/oracle_driver/mongo_crud/redis_backup）；新增 `tls_policy.rs`/`postgres_meta.rs`/`redis_transfer.rs`/`triggers.rs`/`vault_admin.rs`/`connection_import*.rs`/`db_structure.rs`/`db_triggers.rs` 与表设计器页签组件；`TableDesignerModal.tsx` 757→442、`oxihelm-types/src/db.rs` 616→565、`ErDiagramModal.tsx`(579) 移出基线，基线条目 53→50，并下调 `postgres.rs`/`sqlserver.rs`/`mysql.rs`/`mongodb_driver.rs`/`oxihelm-core/src/lib.rs` 锁定上限 | `(实测)` `pnpm verify:guard` PASS（违规 0，基线跟踪 50 项） |
+
+### 7.2 本轮未落地与未验证边界
+
+- **Oracle / SQL Server 实库**：仍无可用实例，Oracle 数据导入/表设计器/传输目标与 SQL Server 触发器/索引 include·filter 读取仅源码 + 单测 + 编译验证 `(未验证)`；
+- **触发器元数据**：仅 SQLite 做了真库验证，PostgreSQL / MySQL / SQL Server / Oracle 触发器查询为源码 + 纯函数单测 `(未验证)`；
+- **PG / SQL Server 索引 include/filter 实库读取**：SQL 已按系统目录字段编写，未在实库比对结果 `(未验证)`；
+- **mTLS 真机握手**：仅 MySQL 8.4（rustls + PEM）完成真机 `REQUIRE X509` 正反握手实测；PostgreSQL / Redis / ClickHouse / MongoDB / SQL Server / Oracle 仍为单测级 PEM 校验 `(实测/未验证)`；
+- **剩余基线大文件**：仍有 50 个基线内历史大文件（`DevWorkbench.tsx` 3412 行、`oxihelm-core/src/lib.rs` 1951 行等），后续迭代继续拆解；
+- **CLI / MCP**：MongoDB 集合/批量/BSON 恢复、Redis 备份还原迁移、外部连接导入与触发器查询本轮以桌面端 + Headless Core 方法落地，未新增 CLI/MCP 子命令或工具。
+
+### 7.3 本轮验证命令与结果（均为实测）
+
+1. `pnpm verify:guard` → **PASS**：IPC 208/208 双向对齐；上帝文件违规 0（基线 50 条）；卫生红线 0；零 `aws-lc-rs`/`cmake`；清单同步；方言单一实现。
+2. `pnpm verify:full` → **PASS**：护栏 + Biome Lint + TypeScript + Vitest + `cargo fmt --check` + `cargo clippy --workspace --all-targets -- -D warnings` + Rust workspace 测试 + `vendor/tiberius` 测试/文档示例 + `pnpm build` 全绿。
+3. 本地 Docker 实库回归（`cargo test -p oxihelm-core --test live_env_suite --offline -- --ignored --test-threads=1`）：
+   `live_redis_backup_restore_transfer_flow`（Redis 8.10）、`live_mongo_crud_and_bson_restore_flow`（MongoDB 8.0）、`live_mysql_mtls_pem_handshake`（MySQL 8.4 `REQUIRE X509`）均 **ok**。
+

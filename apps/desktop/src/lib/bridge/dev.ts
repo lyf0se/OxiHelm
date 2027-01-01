@@ -2,9 +2,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
+  RedisBackupInput,
   RedisBatchDeleteInput,
+  RedisDataIoResult,
+  RedisRestoreInput,
   RedisScanPage,
   RedisSetTtlInput,
+  RedisTransferInput,
 } from "../../types/redisAdmin";
 import type {
   DbBatchTxInput,
@@ -48,9 +52,22 @@ import type {
   RedisScanInput,
 } from "../../types/oxihelm";
 import type { DbDatabaseDocsInput, DbDatabaseDocsResult } from "../../types/dbDocs";
+import type { DbTriggerMeta } from "../../types/dbTriggers";
 import type { DbFieldLineageInput, DbFieldLineageResult } from "../../types/dbLineage";
 import type { DbExportExcelInput, DbExportExcelResult } from "../../types/excel";
-import type { MongoAggregateInput, MongoCreateIndexInput, MongoDropIndexInput } from "../../types/mongoAdmin";
+import type {
+  MongoAggregateInput,
+  MongoBulkDeleteInput,
+  MongoBulkInsertInput,
+  MongoBulkMutationResult,
+  MongoBulkUpdateInput,
+  MongoCreateCollectionInput,
+  MongoCreateIndexInput,
+  MongoDropCollectionInput,
+  MongoDropIndexInput,
+  MongoRenameCollectionInput,
+  MongoRestoreBsonInput,
+} from "../../types/mongoAdmin";
 import { DESKTOP_ONLY_MSG, isTauriRuntime } from "./shared";
 
 export const devBridge = {
@@ -146,6 +163,15 @@ export const devBridge = {
     });
   },
 
+  async dbListTriggers(
+    connectionId: string,
+    database: string | null,
+    table: string,
+  ): Promise<DbTriggerMeta[]> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<DbTriggerMeta[]>("db_list_triggers", { connectionId, database, table });
+  },
+
   async dbKillSession(input: DbKillSessionInput): Promise<DbKillSessionResult> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
     return invoke<DbKillSessionResult>("db_kill_session", { input });
@@ -189,6 +215,59 @@ export const devBridge = {
   async mongoDropIndex(input: MongoDropIndexInput): Promise<Record<string, unknown>> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
     return invoke<Record<string, unknown>>("mongo_drop_index", { input });
+  },
+
+  async mongoCreateCollection(input: MongoCreateCollectionInput): Promise<MongoBulkMutationResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<MongoBulkMutationResult>("mongo_create_collection", { input });
+  },
+
+  async mongoDropCollection(input: MongoDropCollectionInput): Promise<MongoBulkMutationResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<MongoBulkMutationResult>("mongo_drop_collection", { input });
+  },
+
+  async mongoRenameCollection(input: MongoRenameCollectionInput): Promise<MongoBulkMutationResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<MongoBulkMutationResult>("mongo_rename_collection", { input });
+  },
+
+  async mongoBulkInsert(input: MongoBulkInsertInput): Promise<MongoBulkMutationResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<MongoBulkMutationResult>("mongo_bulk_insert", { input });
+  },
+
+  async mongoBulkUpdate(input: MongoBulkUpdateInput): Promise<MongoBulkMutationResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<MongoBulkMutationResult>("mongo_bulk_update", { input });
+  },
+
+  async mongoBulkDelete(input: MongoBulkDeleteInput): Promise<MongoBulkMutationResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<MongoBulkMutationResult>("mongo_bulk_delete", { input });
+  },
+
+  async mongoRestoreBson(
+    input: MongoRestoreBsonInput,
+    taskId: string,
+    onProgress?: (p: DbSqlIoProgress) => void,
+  ): Promise<MongoBulkMutationResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    const unlisten = onProgress
+      ? await listen<DbSqlIoProgress>("mongo-restore-progress", (evt) => {
+          if (evt.payload.taskId === taskId) onProgress(evt.payload);
+        })
+      : null;
+    try {
+      return await invoke<MongoBulkMutationResult>("mongo_restore_bson", { input, taskId });
+    } finally {
+      unlisten?.();
+    }
+  },
+
+  async mongoCancelTask(taskId: string): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("mongo_cancel_task", { taskId });
   },
 
   async dbExportExcel(input: DbExportExcelInput): Promise<DbExportExcelResult> {
@@ -374,5 +453,64 @@ export const devBridge = {
   ): Promise<unknown> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
     return invoke<unknown>("redis_slowlog", { connectionId, db, count });
+  },
+
+  async redisBackupToFile(
+    input: RedisBackupInput,
+    taskId: string,
+    onProgress?: (p: DbSqlIoProgress) => void,
+  ): Promise<RedisDataIoResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    const unlisten = onProgress
+      ? await listen<DbSqlIoProgress>("redis-backup-progress", (evt) => {
+          if (evt.payload.taskId === taskId) onProgress(evt.payload);
+        })
+      : null;
+    try {
+      return await invoke<RedisDataIoResult>("redis_backup_to_file", { input, taskId });
+    } finally {
+      unlisten?.();
+    }
+  },
+
+  async redisRestoreFromFile(
+    input: RedisRestoreInput,
+    taskId: string,
+    onProgress?: (p: DbSqlIoProgress) => void,
+  ): Promise<RedisDataIoResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    const unlisten = onProgress
+      ? await listen<DbSqlIoProgress>("redis-restore-progress", (evt) => {
+          if (evt.payload.taskId === taskId) onProgress(evt.payload);
+        })
+      : null;
+    try {
+      return await invoke<RedisDataIoResult>("redis_restore_from_file", { input, taskId });
+    } finally {
+      unlisten?.();
+    }
+  },
+
+  async redisTransferKeys(
+    input: RedisTransferInput,
+    taskId: string,
+    onProgress?: (p: DbSqlIoProgress) => void,
+  ): Promise<RedisDataIoResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    const unlisten = onProgress
+      ? await listen<DbSqlIoProgress>("redis-transfer-progress", (evt) => {
+          if (evt.payload.taskId === taskId) onProgress(evt.payload);
+        })
+      : null;
+    try {
+      return await invoke<RedisDataIoResult>("redis_transfer_keys", { input, taskId });
+    } finally {
+      unlisten?.();
+    }
+  },
+
+  async redisCancelTask(taskId: string): Promise<boolean> {
+    if (!isTauriRuntime()) return false;
+    return invoke<boolean>("redis_cancel_task", { taskId });
   },
 };

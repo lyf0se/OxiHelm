@@ -124,7 +124,8 @@ pub(super) async fn mssql_structure(
                     is_unique,
                     is_primary,
                     index_type: type_desc,
-                });
+                include_columns: Vec::new(), filter: None,
+            });
             }
         }
     }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Layers, Loader2, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { oxiBridge } from "../../lib/bridge";
 import { MongoAggregateResultView } from "./MongoAggregateResultView";
+import { MongoCrudTools } from "./MongoCrudTools";
 import { buildMongoCreateIndexRiskSql } from "./mongoAggregateTable";
 import type { ConnectionSummary, RiskAssessInput, RiskAssessment } from "../../types/oxihelm";
 import { blockReadOnlyWrite, isReadOnlyConnection, READ_ONLY_TOOLTIP } from "./readOnly";
@@ -16,6 +17,8 @@ export interface MongoAdminToolsProps {
     assessment: RiskAssessment,
     run: (confirmPhrase?: string) => Promise<void>,
   ) => void;
+  /** 集合/文档结构变更后刷新对象树（由 MongoPanel 注入）。 */
+  onRefreshSchema?: () => Promise<void> | void;
 }
 
 interface MongoIndexItem {
@@ -31,6 +34,7 @@ export function MongoAdminTools({
   collection,
   onNotify,
   onRequestRisk,
+  onRefreshSchema,
 }: MongoAdminToolsProps) {
   const [pipeline, setPipeline] = useState('[{"$match": {}}, {"$limit": 20}]');
   const [aggResult, setAggResult] = useState<unknown[]>([]);
@@ -174,6 +178,14 @@ export function MongoAdminTools({
 
   return (
     <div id="mongo-admin-tools" className="space-y-4">
+      <MongoCrudTools
+        connection={connection}
+        database={database}
+        collection={collection}
+        onNotify={onNotify}
+        onRequestRisk={onRequestRisk}
+        onRefreshSchema={onRefreshSchema}
+      />
       <section className="rounded-xl border border-slate-800 bg-elevated/20 p-3.5">
         <div className="mb-2 flex items-center justify-between">
           <h4 className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">

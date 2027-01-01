@@ -180,6 +180,90 @@ mod redis_scan_cursor {
     }
 }
 
+/// Redis 跨库 / 跨实例键迁移输入（`DUMP` + `RESTORE` 原样保真，含类型与剩余 TTL）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisTransferInput {
+    /// 源连接 ID。
+    pub source_connection_id: String,
+    /// 源逻辑库索引（可选）。
+    #[serde(default)]
+    pub source_db: Option<i64>,
+    /// 匹配模式（默认 `*`）。
+    #[serde(default)]
+    pub pattern: String,
+    /// 目标连接 ID（可与源相同，但逻辑库必须不同）。
+    pub target_connection_id: String,
+    /// 目标逻辑库索引（可选）。
+    #[serde(default)]
+    pub target_db: Option<i64>,
+    /// 目标键已存在时是否覆盖（`RESTORE ... REPLACE`）。
+    #[serde(default)]
+    pub replace: bool,
+    /// 迁移成功后是否删除源键（跨库移动）。
+    #[serde(default)]
+    pub delete_source: bool,
+    /// 用户是否已完成 L2 弹窗确认。
+    #[serde(default)]
+    pub confirmed: bool,
+    /// L2 高危场景确认口令。
+    #[serde(default)]
+    pub confirm_phrase: Option<String>,
+}
+
+/// Redis 键备份到本地文件输入。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisBackupInput {
+    /// 源连接 ID。
+    pub connection_id: String,
+    /// 逻辑库索引（可选）。
+    #[serde(default)]
+    pub db: Option<i64>,
+    /// 匹配模式（默认 `*`）。
+    #[serde(default)]
+    pub pattern: String,
+    /// 备份输出文件路径（原子写入：先写 `.part` 再重命名）。
+    pub output_path: String,
+}
+
+/// Redis 从本地备份文件还原输入。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisRestoreInput {
+    /// 目标连接 ID。
+    pub connection_id: String,
+    /// 目标逻辑库索引（可选）。
+    #[serde(default)]
+    pub db: Option<i64>,
+    /// 备份文件路径。
+    pub file_path: String,
+    /// 目标键已存在时是否覆盖（`RESTORE ... REPLACE`）。
+    #[serde(default)]
+    pub replace: bool,
+    /// 用户是否已完成 L2 弹窗确认。
+    #[serde(default)]
+    pub confirmed: bool,
+    /// L2 高危场景确认口令。
+    #[serde(default)]
+    pub confirm_phrase: Option<String>,
+}
+
+/// Redis 备份 / 还原 / 跨库迁移统一结果摘要。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedisDataIoResult {
+    /// 已处理的键数量（备份=已写入文件；还原/迁移=成功 RESTORE）。
+    pub processed_keys: u64,
+    /// 跳过数量（目标已存在未开启覆盖、备份中已过期等）。
+    pub skipped_keys: u64,
+    pub elapsed_ms: u64,
+    /// 备份输出文件路径（仅备份返回）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_path: Option<String>,
+    pub message: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

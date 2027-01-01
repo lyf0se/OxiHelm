@@ -79,6 +79,8 @@ pub(super) fn sqlite_structure(
                 is_unique,
                 is_primary: origin.eq_ignore_ascii_case("pk"),
                 index_type: Some("BTREE".into()),
+                include_columns: Vec::new(),
+                filter: None,
             });
         }
     }

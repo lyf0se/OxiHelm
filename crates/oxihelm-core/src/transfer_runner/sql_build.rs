@@ -60,12 +60,8 @@ pub(crate) fn ensure_supported_target_kind(
         | ConnectionKind::Sqlite
         | ConnectionKind::Postgres
         | ConnectionKind::Sqlserver
-        | ConnectionKind::Clickhouse => {}
-        ConnectionKind::Oracle => {
-            return Err(OxiError::Validation(
-                "目标端暂不支持批量事务写入：Oracle（可改用 SQL 转储/导入）".into(),
-            ));
-        }
+        | ConnectionKind::Clickhouse
+        | ConnectionKind::Oracle => {}
         other => {
             return Err(OxiError::Validation(format!(
                 "目标连接类型 {other:?} 不支持批量事务写入"

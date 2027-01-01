@@ -33,8 +33,8 @@ use sql_build::{
 use stream::{stream_table_copy, StreamTableArgs};
 use validate::{
     cancelled_error, effective_database, endpoint_storage_key, is_table_not_found_error,
-    normalize_source_tables, resolve_target_tables, same_connection_table_overlap,
-    TransferEndpoints,
+    normalize_source_tables, qualify_target_tables, resolve_target_tables,
+    same_connection_table_overlap, TransferEndpoints,
 };
 
 /// 单批最大行数（避免构造超长 SQL 语句）。
@@ -218,6 +218,9 @@ impl OxiHelmCore {
         let target_db = effective_database(&target_conn, input.target_database.as_deref());
         let source_kind = source_conn.kind;
         let target_kind = target_conn.kind;
+        // Oracle 显式指定目标 Schema（OWNER）时把目标表限定为 OWNER.TABLE，避免写入连接默认用户 Schema
+        let target_tables =
+            qualify_target_tables(target_kind, input.target_database.as_deref(), target_tables);
         // 未显式指定时按引擎默认批大小（PostgreSQL COPY / MySQL 字节自适应批采用更大默认批次）
         let batch_size = input
             .batch_size

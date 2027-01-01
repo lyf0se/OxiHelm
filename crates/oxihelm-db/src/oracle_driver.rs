@@ -6,9 +6,9 @@ use std::time::Instant;
 
 use oracle_rs::{Config, Connection, Value};
 use oxihelm_types::{
-    ConnectionSummary, DbDatabaseNode, DbExplainResult, DbQueryResult, DbResultSetItem,
-    DbSchemaTree, DbSessionListResult, DbTableNode, DbTableStructure, DbTestResult, OxiError,
-    OxiResult,
+    ConnectionSummary, DbBatchTxResult, DbDatabaseNode, DbExplainResult, DbQueryResult,
+    DbResultSetItem, DbSchemaTree, DbSessionListResult, DbTableNode, DbTableStructure,
+    DbTestResult, OxiError, OxiResult,
 };
 use serde_json::Value as JsonValue;
 
@@ -444,6 +444,62 @@ pub async fn list_active_sessions(
     })
 }
 
+/// 在单条 Oracle 连接上顺序执行多条 DML 语句并原子提交；任一条失败立即 `ROLLBACK`。
+///
+/// 同时服务数据导入、跨库传输写入与 `db_execute_batch_tx` 三类批量事务入口。
+pub async fn execute_batch_tx(
+    conn_info: &ConnectionSummary,
+    password: Option<&str>,
+    database: Option<&str>,
+    statements: &[String],
+) -> OxiResult<DbBatchTxResult> {
+    let _ = database;
+    let start = Instant::now();
+    let conn = open_conn(conn_info, password).await?;
+    let mut executed = 0usize;
+    let mut total_affected = 0u64;
+    for (idx, stmt) in statements.iter().enumerate() {
+        let trimmed = stmt.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let clean = match normalize_oracle_sql(trimmed) {
+            Ok(clean) => clean,
+            Err(e) => {
+                let _ = conn.execute("ROLLBACK", &[]).await;
+                return Err(e);
+            }
+        };
+        match conn.execute(clean, &[]).await {
+            Ok(res) => {
+                executed += 1;
+                total_affected = total_affected.saturating_add(res.rows_affected);
+            }
+            Err(e) => {
+                let _ = conn.execute("ROLLBACK", &[]).await;
+                let _ = conn.close().await;
+                return Err(OxiError::Execution(format!(
+                    "Oracle 批量事务在第 {} 条语句失败并已回滚: {e}",
+                    idx + 1
+                )));
+            }
+        }
+    }
+    if let Err(e) = conn.execute("COMMIT", &[]).await {
+        let _ = conn.execute("ROLLBACK", &[]).await;
+        let _ = conn.close().await;
+        return Err(OxiError::Execution(format!("Oracle 提交事务失败: {e}")));
+    }
+    let _ = conn.close().await;
+    let elapsed_ms = start.elapsed().as_millis() as u64;
+    Ok(DbBatchTxResult {
+        executed_count: executed,
+        total_affected_rows: total_affected,
+        elapsed_ms,
+        message: format!("事务提交成功：共执行 {executed} 条语句，累计影响 {total_affected} 行"),
+    })
+}
+
 /// Oracle 原生多结果集：同一连接内按分号词法切分后顺序执行（不支持分开提交的 PL/SQL 块）。
 pub(crate) async fn execute_multi(
     conn_info: &ConnectionSummary,
@@ -502,44 +558,5 @@ fn bytes_to_hex(b: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_oracle_value_conversion_and_owner_sanitization() {
-        assert_eq!(oracle_value_to_json(&Value::Null), JsonValue::Null);
-        assert_eq!(
-            oracle_value_to_json(&Value::Integer(42)),
-            serde_json::json!(42)
-        );
-        assert_eq!(
-            oracle_value_to_json(&Value::Boolean(true)),
-            serde_json::json!(true)
-        );
-        assert_eq!(
-            oracle_value_to_json(&Value::String("hi".into())),
-            JsonValue::String("hi".into())
-        );
-        assert_eq!(oracle_meta::sanitize_owner("scott").unwrap(), "SCOTT");
-        assert!(oracle_meta::sanitize_owner("scott'; DROP TABLE users--").is_err());
-        assert!(oracle_meta::sanitize_owner("").is_err());
-    }
-    #[test]
-    fn oracle_kill_session_target_is_sanitized_and_sql_built() {
-        assert_eq!(
-            sanitize_oracle_kill_target(" 123,456 "),
-            Some("123,456".into())
-        );
-        assert_eq!(sanitize_oracle_kill_target("123"), None);
-        assert_eq!(
-            sanitize_oracle_kill_target("123,456'; DROP TABLE t--"),
-            None
-        );
-        assert_eq!(sanitize_oracle_kill_target("12a,45"), None);
-        assert_eq!(sanitize_oracle_kill_target(""), None);
-        assert_eq!(
-            build_kill_session_sql("123,456"),
-            "ALTER SYSTEM KILL SESSION '123,456' IMMEDIATE"
-        );
-    }
-}
+#[path = "tests/oracle_driver_tests.rs"]
+mod tests;

@@ -3661,18 +3661,18 @@ dependencies = [
  "keyed_priority_queue",
  "lru",
  "mysql_common",
- "native-tls",
- "pem",
  "percent-encoding",
  "rand 0.10.5",
+ "rustls 0.23.49",
  "serde",
  "socket2 0.6.7",
  "thiserror 2.0.21",
  "tokio",
- "tokio-native-tls",
+ "tokio-rustls 0.26.6",
  "tokio-util",
  "twox-hash",
  "url",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -4188,8 +4188,10 @@ version = "0.2.1"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
+ "flate2",
  "futures-util",
  "jiff 1.1.1",
+ "mongodb",
  "oxihelm-ai",
  "oxihelm-db",
  "oxihelm-ops",
@@ -4210,10 +4212,12 @@ dependencies = [
 name = "oxihelm-db"
 version = "0.2.1"
 dependencies = [
+ "base64 0.22.1",
  "bytes",
  "calamine",
  "chrono",
  "encoding_rs",
+ "flate2",
  "futures-util",
  "mongodb",
  "mysql_async",

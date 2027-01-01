@@ -20,7 +20,7 @@
       "dataImport": true,
       "sslMode": true,
       "sslCaPem": true,
-      "sslClientCertPem": false,
+      "sslClientCertPem": true,
       "sshTunnel": true
     },
     {
@@ -41,7 +41,7 @@
       "dataImport": true,
       "sslMode": true,
       "sslCaPem": true,
-      "sslClientCertPem": false,
+      "sslClientCertPem": true,
       "sshTunnel": true
     },
     {
@@ -182,10 +182,10 @@
       "killSession": true,
       "transactions": true,
       "multiResult": true,
-      "tableDesignerAlter": false,
+      "tableDesignerAlter": true,
       "backup": true,
       "tableRestore": false,
-      "dataImport": false,
+      "dataImport": true,
       "sslMode": true,
       "sslCaPem": true,
       "sslClientCertPem": true,

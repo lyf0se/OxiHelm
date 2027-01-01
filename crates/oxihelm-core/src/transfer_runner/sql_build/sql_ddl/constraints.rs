@@ -87,6 +87,8 @@ fn max_ident_chars(kind: ConnectionKind) -> usize {
         ConnectionKind::Postgres => 63,
         ConnectionKind::Mysql | ConnectionKind::Mariadb => 64,
         ConnectionKind::Sqlserver => 128,
+        // 兼容 Oracle 11g（30 字节标识符上限），避免 12c+ 生成的对象在旧库建表失败
+        ConnectionKind::Oracle => 30,
         _ => 128,
     }
 }
@@ -197,6 +199,7 @@ fn inline_foreign_keys(
             | ConnectionKind::Postgres
             | ConnectionKind::Sqlite
             | ConnectionKind::Sqlserver
+            | ConnectionKind::Oracle
     ) {
         return Vec::new();
     }
@@ -268,6 +271,7 @@ fn build_index_statements(
             | ConnectionKind::Postgres
             | ConnectionKind::Sqlite
             | ConnectionKind::Sqlserver
+            | ConnectionKind::Oracle
     ) {
         return Vec::new();
     }

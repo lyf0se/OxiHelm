@@ -417,14 +417,15 @@ describe("P0-9 ClickHouse / SQL Server 表设计器 DDL 显式方言分支", () 
     ddl: null,
   });
 
-  it("方言映射穷举全部连接类型，不支持引擎（Oracle 等）显式阻断而非回落 MySQL", () => {
+  it("方言映射穷举全部连接类型，不支持引擎（Redis / MongoDB 等）显式阻断而非回落 MySQL", () => {
     expect(resolveDdlDialect("clickhouse")).toBe("clickhouse");
     expect(resolveDdlDialect("sqlserver")).toBe("sqlserver");
-    for (const kind of ["oracle", "redis", "mongodb", "ssh", "http_env"] as const) {
+    expect(resolveDdlDialect("oracle")).toBe("oracle");
+    for (const kind of ["redis", "mongodb", "ssh", "http_env"] as const) {
       expect(DDL_DIALECT_BY_KIND[kind]).toBeNull();
       expect(resolveDdlDialect(kind)).toBeNull();
     }
-    const out = buildCreateTableDdl("oracle", "db", "t", [
+    const out = buildCreateTableDdl("redis", "db", "t", [
       { id: "1", name: "id", dataType: "NUMBER", nullable: false, isPrimaryKey: true, autoIncrement: false, defaultValue: "", comment: "" },
     ], []);
     expect(out.statements).toEqual([]);
@@ -433,6 +434,7 @@ describe("P0-9 ClickHouse / SQL Server 表设计器 DDL 显式方言分支", () 
     expect(hasBlockingDdlWarning(buildCreateTableDdl("mysql", "shop", "t", [], []).warnings)).toBe(false);
     expect(defaultColumnTypeFromTypes("clickhouse")).toBe("String");
     expect(defaultColumnTypeFromTypes("sqlserver")).toBe("NVARCHAR(255)");
+    expect(defaultColumnTypeFromTypes("oracle")).toBe("VARCHAR2(255)");
   });
 
   it("ClickHouse 建表生成双引号标识符、Nullable 包装、MergeTree ORDER BY，绝不出现 MySQL 语法", () => {

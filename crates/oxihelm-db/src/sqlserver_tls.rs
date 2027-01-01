@@ -7,6 +7,7 @@ use oxihelm_types::{ConnectionSummary, DbSslMode, OxiError, OxiResult};
 use tiberius::{Config, EncryptionLevel};
 
 use crate::tls_pem;
+use crate::tls_policy::TlsMaterial;
 
 fn validate_ca_pem(ca_pem: &str) -> OxiResult<()> {
     let blocks = tls_pem::split_pem_certificate_blocks(ca_pem);
@@ -25,48 +26,35 @@ fn validate_ca_pem(ca_pem: &str) -> OxiResult<()> {
 /// 依据连接配置设置 `tiberius::Config` 的加密等级、CA 校验与 mTLS 身份。
 pub(crate) fn apply_tds_tls(conn_info: &ConnectionSummary, config: &mut Config) -> OxiResult<()> {
     let ssl_mode = conn_info.ssl_mode.unwrap_or(DbSslMode::Preferred);
-    let ca = tls_pem::ca_pem(conn_info);
-    let identity = tls_pem::client_identity_pems(conn_info)?;
+    let material = TlsMaterial::load(conn_info)?;
     if ssl_mode == DbSslMode::Disabled {
         config.encryption(EncryptionLevel::NotSupported);
         return Ok(());
     }
-    if let Some(ca_pem) = ca {
+    if let Some(ca_pem) = material.ca {
         validate_ca_pem(ca_pem)?;
     }
-    if let Some((cert_pem, key_pem)) = identity {
+    if let Some((cert_pem, key_pem)) = material.identity {
         native_tls::Identity::from_pkcs8(cert_pem.as_bytes(), key_pem.as_bytes()).map_err(|e| {
             OxiError::Execution(format!(
                 "解析 SQL Server 客户端 PKCS#8 证书/私钥失败（需 PEM 格式）: {e}"
             ))
         })?;
     }
-    match ssl_mode {
+    let plan = material.plan(Some(ssl_mode));
+    let encryption = match ssl_mode {
         DbSslMode::Disabled => unreachable!("已在上面返回"),
-        DbSslMode::Preferred => {
-            config.encryption(EncryptionLevel::On);
-            if let Some(ca_pem) = ca {
-                config.trust_cert_ca_pem(ca_pem);
-            } else {
-                config.trust_cert();
-            }
-        }
-        DbSslMode::Required => {
-            config.encryption(EncryptionLevel::Required);
-            if let Some(ca_pem) = ca {
-                config.trust_cert_ca_pem(ca_pem);
-            } else {
-                config.trust_cert();
-            }
-        }
-        DbSslMode::VerifyCa => {
-            config.encryption(EncryptionLevel::Required);
-            if let Some(ca_pem) = ca {
-                config.trust_cert_ca_pem(ca_pem);
-            }
-        }
+        DbSslMode::Preferred => EncryptionLevel::On,
+        DbSslMode::Required | DbSslMode::VerifyCa => EncryptionLevel::Required,
+    };
+    config.encryption(encryption);
+    if let Some(ca_pem) = material.ca {
+        config.trust_cert_ca_pem(ca_pem);
+    } else if !plan.verifies_server() {
+        // Preferred / Required 且无自定义 CA：接受自签证书；VerifyCa 走系统信任库
+        config.trust_cert();
     }
-    if let Some((cert_pem, key_pem)) = identity {
+    if let Some((cert_pem, key_pem)) = material.identity {
         config.client_identity_pem(cert_pem.as_bytes().to_vec(), key_pem.as_bytes().to_vec());
     }
     Ok(())

@@ -25,6 +25,46 @@ export interface RedisSetTtlInput {
   confirmPhrase?: string | null;
 }
 
+/** Redis 跨库 / 跨实例键迁移输入。 */
+export interface RedisTransferInput {
+  sourceConnectionId: string;
+  sourceDb?: number | null;
+  pattern: string;
+  targetConnectionId: string;
+  targetDb?: number | null;
+  replace: boolean;
+  deleteSource: boolean;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}
+
+/** Redis 键备份到本地文件输入。 */
+export interface RedisBackupInput {
+  connectionId: string;
+  db?: number | null;
+  pattern: string;
+  outputPath: string;
+}
+
+/** Redis 从本地备份文件还原输入。 */
+export interface RedisRestoreInput {
+  connectionId: string;
+  db?: number | null;
+  filePath: string;
+  replace: boolean;
+  confirmed: boolean;
+  confirmPhrase?: string | null;
+}
+
+/** Redis 备份 / 还原 / 跨库迁移统一结果摘要。 */
+export interface RedisDataIoResult {
+  processedKeys: number;
+  skippedKeys: number;
+  elapsedMs: number;
+  outputPath?: string | null;
+  message: string;
+}
+
 /** 慢日志条目（与后端 `parse_slowlog_entries` JSON 形状一致）。 */
 export interface RedisSlowlogEntry {
   id: number;

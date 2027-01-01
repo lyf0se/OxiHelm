@@ -10,8 +10,7 @@ use oxihelm_types::{ConnectionSummary, OxiError, OxiResult};
 use redis::aio::MultiplexedConnection;
 use redis::{Client, ConnectionAddr, ConnectionInfo, IntoConnectionInfo, RedisConnectionInfo};
 
-use crate::pool::{effective_ssl_plan, SslPlan};
-use crate::tls_pem;
+use crate::tls_policy::{SslPlan, TlsMaterial};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -133,12 +132,14 @@ pub(crate) async fn connect_redis_fresh(
     }
 
     // 成对校验客户端证书/私钥（只填一半直接报错，不静默忽略）
-    let client_tls: Option<(Vec<u8>, Vec<u8>)> = tls_pem::client_identity_pems(conn_info)?
+    let material = TlsMaterial::load(conn_info)?;
+    let client_tls: Option<(Vec<u8>, Vec<u8>)> = material
+        .identity
         .map(|(cert, key)| (cert.as_bytes().to_vec(), key.as_bytes().to_vec()));
-    let custom_ca = tls_pem::ca_pem(conn_info).map(|s| s.as_bytes().to_vec());
-    let has_custom_pem = custom_ca.is_some() || client_tls.is_some();
+    let custom_ca = material.ca.map(|s| s.as_bytes().to_vec());
+    let has_custom_pem = material.has_custom_pem();
     // 仅自定义 CA 参与证书链策略判定（mTLS 客户端证书不影响是否校验服务端证书）
-    let plan = effective_ssl_plan(conn_info.ssl_mode, custom_ca.is_some());
+    let plan = material.plan(conn_info.ssl_mode);
     let (tls, insecure, ca_for_tls) = redis_ssl_transport(plan, custom_ca);
     // 明文模式忽略自定义 PEM
     let tls_identity = if tls { client_tls } else { None };
@@ -162,6 +163,7 @@ pub(crate) async fn connect_redis_fresh(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tls_policy::effective_ssl_plan;
     use chrono::Utc;
     use oxihelm_types::{ConnectionKind, DbSslMode, EnvironmentTag};
 

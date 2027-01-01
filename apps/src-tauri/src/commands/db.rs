@@ -6,10 +6,12 @@ use oxihelm_types::{
     DbExplainInput, DbExplainResult, DbFieldLineageInput, DbFieldLineageResult, DbImportDataInput,
     DbImportDataResult, DbImportSqlInput, DbImportSqlResult, DbKillSessionInput,
     DbKillSessionResult, DbQueryInput, DbQueryResult, DbSchemaTree, DbSessionListResult,
-    DbTableNode, DbTableStructure, DbTestResult, LocalDataQueryInput, LocalDataSessionInfo,
-    MongoAggregateInput, MongoCreateIndexInput, MongoDeleteDocInput, MongoDropIndexInput,
+    DbTableNode, DbTableStructure, DbTestResult, DbTriggerMeta, LocalDataQueryInput,
+    LocalDataSessionInfo, MongoAggregateInput, MongoBulkDeleteInput, MongoBulkInsertInput,
+    MongoBulkMutationResult, MongoBulkUpdateInput, MongoCreateCollectionInput,
+    MongoCreateIndexInput, MongoDeleteDocInput, MongoDropCollectionInput, MongoDropIndexInput,
     MongoInsertDocInput, MongoMutationResult, MongoQueryInput, MongoQueryResult,
-    MongoUpdateDocInput,
+    MongoRenameCollectionInput, MongoRestoreBsonInput, MongoUpdateDocInput,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -341,6 +343,113 @@ pub(crate) async fn mongo_drop_index(
     state
         .core
         .mongo_drop_index(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn mongo_create_collection(
+    state: State<'_, AppState>,
+    input: MongoCreateCollectionInput,
+) -> Result<MongoBulkMutationResult, String> {
+    state
+        .core
+        .mongo_create_collection(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn mongo_drop_collection(
+    state: State<'_, AppState>,
+    input: MongoDropCollectionInput,
+) -> Result<MongoBulkMutationResult, String> {
+    state
+        .core
+        .mongo_drop_collection(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn mongo_rename_collection(
+    state: State<'_, AppState>,
+    input: MongoRenameCollectionInput,
+) -> Result<MongoBulkMutationResult, String> {
+    state
+        .core
+        .mongo_rename_collection(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn mongo_bulk_insert(
+    state: State<'_, AppState>,
+    input: MongoBulkInsertInput,
+) -> Result<MongoBulkMutationResult, String> {
+    state
+        .core
+        .mongo_bulk_insert(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn mongo_bulk_update(
+    state: State<'_, AppState>,
+    input: MongoBulkUpdateInput,
+) -> Result<MongoBulkMutationResult, String> {
+    state
+        .core
+        .mongo_bulk_update(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn mongo_bulk_delete(
+    state: State<'_, AppState>,
+    input: MongoBulkDeleteInput,
+) -> Result<MongoBulkMutationResult, String> {
+    state
+        .core
+        .mongo_bulk_delete(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn mongo_restore_bson(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: MongoRestoreBsonInput,
+    task_id: String,
+) -> Result<MongoBulkMutationResult, String> {
+    state
+        .core
+        .mongo_restore_bson(input, task_id, move |progress| {
+            let _ = app.emit("mongo-restore-progress", progress);
+        })
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) fn mongo_cancel_task(state: State<'_, AppState>, task_id: String) -> bool {
+    state.core.mongo_cancel_task(&task_id)
+}
+
+#[tauri::command]
+pub(crate) async fn db_list_triggers(
+    state: State<'_, AppState>,
+    connection_id: String,
+    database: Option<String>,
+    table: String,
+) -> Result<Vec<DbTriggerMeta>, String> {
+    state
+        .core
+        .db_list_triggers(&connection_id, database.as_deref(), &table)
         .await
         .map_err(|e| e.to_string())
 }

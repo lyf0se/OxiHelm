@@ -1,6 +1,6 @@
 # OxiHelm 使用指南
 
-欢迎使用 **OxiHelm（锈舵）v0.2.1（含迭代 A–F）**。本指南帮助你快速完成安装、安全初始化及日常研发运测全流程操作。
+欢迎使用 **OxiHelm（锈舵）v0.2.1（含迭代 A–G）**。本指南帮助你快速完成安装、安全初始化及日常研发运测全流程操作。
 
 ---
 
@@ -38,17 +38,19 @@
 
 ### 2. 开发工作台（数据库与 Redis）
 - 支持 **15 种连接类型**：**8 种原生数据库驱动**（MySQL、MariaDB、PostgreSQL、SQLite、Redis、MongoDB、ClickHouse、SQL Server）以及实验性 **Oracle**、SSH、SSH 隧道、RDP、Telnet、串口、HTTP 环境。
-- **连接管理**：新建连接时可自定义**颜色标签**、环境标签、连接级**只读开关**、SSL/TLS 模式与自定义 CA / 客户端证书 PEM（按驱动能力清单显式校验；PostgreSQL / ClickHouse / Redis / SQL Server / MongoDB / Oracle 支持 CA + mTLS，MySQL / MariaDB 仅支持自定义 CA），关联 SSH 跳板机隧道，并在保存前直接点击 **「测试连接」** 验证连通性。
+- **连接管理**：连接侧栏支持从 Navicat `.ncx` / DBeaver `data-sources.json` / DataGrip `dataSources.xml` 导入连接（仅导入元数据，不导入密码）；新建连接时可自定义**颜色标签**、环境标签、连接级**只读开关**、SSL/TLS 模式与自定义 CA / 客户端证书 PEM（按驱动能力清单显式校验；全部 8 种网络数据库/缓存引擎含 MySQL / MariaDB 均支持 CA + mTLS），关联 SSH 跳板机隧道，并在保存前直接点击 **「测试连接」** 验证连通性。
 - **连接侧栏**：支持**置顶连接**、**嵌套分组**（新建根/子分组、通过连接卡片下拉移动分组、折叠分组、删除分组不删连接）与**拼音首字母搜索**（如 `scfx` 命中「生产分析库」），偏好自动持久化在本机。
 - **对象树**：支持库/表/视图/函数/存储过程/触发器/序列/事件分组，表下懒加载字段/索引/外键/触发器子节点；树内搜索、表名包含/排除规则、固定对象、隐藏系统库，可拖拽表/字段/库到 SQL 编辑器生成引用。
-- **SQL 编辑器**：CodeMirror 6 多方言高亮（MySQL / MariaDB / PostgreSQL / SQLite / SQL Server / Oracle / ClickHouse 专属方言）、全库列目录补全、词法级格式化、错误位置波浪线高亮、`Ctrl+Click` 跳转表结构、多标签并行执行与多结果集分标签、SQL 片段收藏与查询历史；
+- **SQL 编辑器**：CodeMirror 6 多方言高亮（MySQL / MariaDB / PostgreSQL / SQLite / SQL Server / Oracle / ClickHouse 专属方言）、全库列目录补全、词法级格式化、错误位置波浪线高亮、`Ctrl+Click` 跳转表结构、多标签并行执行与多结果集分标签（支持任选两个结果集按行序/键列对比差异）、SQL 片段收藏与查询历史；
   支持 **Vim 键位模式**（工具栏 Vim 按钮切换并持久化）、**参数化 SQL**（`SELECT * FROM t WHERE id = :id` 点击「参数执行」填值并按方言安全转义，支持 NULL）与 **CTE 未使用列淡化**。
 - **数据网格与结果面板**：虚拟滚动、3 档行密度、列宽/列序/冻结持久化、字段统计、TSV 粘贴与克隆行、行内增删改与一次风控批量提交、按需 `COUNT(*)` 分页；CSV / TSV / Markdown / XLSX 导出（CSV/TSV 公式注入防护）；Excel 导出走独立流式通道，不受 2000 行预览限制。
-- **结构管理与分析**：可视化表设计器（字段 / 外键 / 索引 / DDL Diff）、数据库文档（Markdown / HTML / DBML）、字段血缘（外键 / 视图 AST / 历史推测 / 同名推测四档）、纯 SVG ER 关系图、跨库 Schema Diff 与逆向回滚 SQL、对象浏览器批量删除/导出、本地 CSV/JSON/Parquet/Excel/SQLite 即拖即查。
+- **结构管理与分析**：可视化表设计器（字段 / 索引含 INCLUDE 与 WHERE 过滤 / 外键 / 新建表分区 / 触发器页签 / DDL Diff）、数据库文档（Markdown / HTML / DBML）、字段血缘（外键 / 视图 AST / 历史推测 / 同名推测四档）、纯 SVG ER 关系图、跨库 Schema Diff 与逆向回滚 SQL、对象浏览器批量删除/导出、本地 CSV/JSON/Parquet/Excel/SQLite 即拖即查。
 - **数据导入、传输与备份**：
   - CSV / JSON / Excel（多 Sheet）向导导入：自动编码识别（GBK/GB18030/UTF-16）、列映射、批内 SAVEPOINT 事务与行号错误定位。
   - **跨库数据传输向导**：Rust 内核流式分页读 → 批量事务写，不受 2000 行预览限制，支持多表、仅追加 / 先清空（L2 口令）/ Upsert 与自动建表；自动建表会复制列、主键、可移植默认值、非主键索引与可用外键；二进制/BLOB 列按目标方言十六进制字面量保真直传；PostgreSQL 目标走 `COPY ... FROM STDIN` 文本流批写，MySQL/MariaDB 按 1 MB 字节上限自适应拆批。
-  - **SQL 转储 / 导入**：多方言分页与快照事务、BLOB/HEX 字面量、流式导入（单事务 + SAVEPOINT + 行号定位）。
+  - **SQL 转储 / 导入**：多方言分页与快照事务、BLOB/HEX 字面量、流式导入（单事务 + SAVEPOINT + 行号定位），Oracle 已接入数据导入向导。
+  - **Redis 备份 / 还原 / 跨库迁移**：Redis 面板「备份/迁移」入口支持 `DUMP`/`RESTORE` 保真备份文件（`.oxhredis.jsonl`）、还原与跨逻辑库/跨实例迁移（保留类型与 TTL）。
+  - **MongoDB 集合管理与批量文档**：MongoDB 面板支持新建/重命名/删除集合、JSON 数组批量插入、`update_many`/`delete_many`（强制非空筛选）与 `.bson` / `.bson.gz` 流式恢复。
   - **定时备份与恢复**：按小时/天/周调度（支持 IANA 时区名如 `Asia/Shanghai` / `Europe/Berlin` 并自动处理夏令时，也兼容 `UTC+08:00` 固定偏移）、保留份数清理、备份清单加密存储、按表恢复（MySQL / MariaDB / PostgreSQL / SQLite / SQL Server）。
 - **引擎专属能力**：EXPLAIN 执行计划可视化与 AI 索引建议（MySQL / MariaDB / PostgreSQL / SQLite / ClickHouse / SQL Server `SHOWPLAN_ALL` / Oracle `EXPLAIN PLAN`）、活跃会话监控与 `KILL`（按引擎方言生成预览并经风控确认）、
   原生多结果集与手动事务工作区（MySQL / MariaDB / PostgreSQL / SQLite / SQL Server / Oracle）、Oracle 索引/外键/DDL 与例程·触发器·序列定义、Redis `db0–db15` 键空间浏览与 Java 序列化解码、MongoDB 聚合管道、索引管理、文档 CRUD 与 `$out`/`$merge` 等服务端 JS 拦截、ClickHouse 会话 Kill。

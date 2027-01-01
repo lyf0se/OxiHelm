@@ -1,4 +1,6 @@
+import { useState } from "react";
 import {
+  ArrowLeftRight,
   Clock,
   FolderTree,
   List,
@@ -12,6 +14,7 @@ import {
 import { ConnectionBrandIcon } from "../../components/SoftwareBrandIcon";
 import { REDIS_DB_INDICES, formatCompactServerVersion } from "./helpers";
 import { RedisAdminOverlays } from "./redisAdminOverlays";
+import { RedisDataIoModal } from "./RedisDataIoModal";
 import { RedisKeyDetailView } from "./redisKeyDetailView";
 import { RedisKeyListView } from "./redisKeyListView";
 import { useRedisPanelAdmin } from "./useRedisPanelAdmin";
@@ -97,6 +100,7 @@ export function RedisPanel({
   redisKeyspace,
   selectedRedisKey,
   redisCmdResult,
+  handleScanRedisForConn,
   handleSwitchRedisDb,
   openConnection,
   handleCopyText,
@@ -104,6 +108,7 @@ export function RedisPanel({
   handleSelectRedisKey,
   handleDeleteRedisKey,
 }: RedisPanelProps) {
+  const [dataIoOpen, setDataIoOpen] = useState(false);
   const readOnly = isReadOnlyConnection(connection);
   const admin = useRedisPanelAdmin({
     connection,
@@ -170,6 +175,15 @@ export function RedisPanel({
           >
             <Plus className="h-3.5 w-3.5" />
             <span>新增键</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setDataIoOpen(true)}
+            title="跨逻辑库/跨实例迁移、DUMP 备份与 RESTORE 还原"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-xs font-medium text-slate-200 hover:bg-elevated"
+          >
+            <ArrowLeftRight className="h-3.5 w-3.5" />
+            <span>备份/迁移</span>
           </button>
           <button
             type="button"
@@ -400,6 +414,16 @@ export function RedisPanel({
         </div>
       </div>
       <RedisAdminOverlays admin={admin} />
+      {dataIoOpen && (
+        <RedisDataIoModal
+          connection={connection}
+          activeDb={activeRedisDb}
+          onClose={() => setDataIoOpen(false)}
+          onDone={() =>
+            void handleScanRedisForConn(connection, activeRedisDb, { silentNotify: true })
+          }
+        />
+      )}
     </div>
   );
 }

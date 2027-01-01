@@ -117,7 +117,7 @@ describe("P0-6 SSL PEM 驱动能力清单：不支持引擎不展示静默忽略
     });
   });
 
-  it("MySQL 仅展示自定义 CA 输入框，客户端证书/私钥隐藏且有注记", async () => {
+  it("MySQL 补齐 mTLS 后展示 CA + 客户端证书/私钥全部字段并随保存提交", async () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
     render(
       <ConnectionModal
@@ -145,9 +145,10 @@ describe("P0-6 SSL PEM 驱动能力清单：不支持引擎不展示静默忽略
     );
 
     expect(screen.getByLabelText("CA 证书")).toHaveValue(CA_PEM);
-    expect(screen.queryByLabelText("客户端证书")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("客户端私钥")).not.toBeInTheDocument();
-    expect(screen.getByRole("note")).toHaveTextContent("当前引擎仅支持自定义 CA 证书");
+    expect(screen.getByLabelText("客户端证书")).toHaveValue(CERT_PEM);
+    const keyInput = screen.getByLabelText("客户端私钥");
+    fireEvent.change(keyInput, { target: { value: KEY_PEM } });
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "加密保存连接" }));
     await waitFor(() => {
@@ -155,8 +156,8 @@ describe("P0-6 SSL PEM 驱动能力清单：不支持引擎不展示静默忽略
         expect.objectContaining({
           id: "mysql-ca",
           sslCaPem: CA_PEM,
-          sslCertPem: null,
-          sslKeyPem: "",
+          sslCertPem: CERT_PEM,
+          sslKeyPem: KEY_PEM,
         }),
       );
     });
@@ -305,7 +306,7 @@ describe("P0-5 / P0-6 只读连接与自定义 SSL PEM 配置", () => {
     });
   });
 
-  it("编辑不支持 mTLS 的引擎（MySQL）时显式提交空串清除历史残留私钥", async () => {
+  it("编辑 MySQL 连接勾选清除已保存客户端私钥时显式提交空串", async () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
     render(
       <ConnectionModal
@@ -330,7 +331,9 @@ describe("P0-5 / P0-6 只读连接与自定义 SSL PEM 配置", () => {
         onSave={onSave}
       />,
     );
-    expect(screen.queryByLabelText("客户端私钥")).not.toBeInTheDocument();
+    // MySQL 现已支持 mTLS：编辑态展示客户端私钥与「清除已保存的客户端私钥」入口
+    expect(screen.getByLabelText("客户端私钥")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("清除已保存的客户端私钥"));
     fireEvent.click(screen.getByRole("button", { name: "加密保存连接" }));
     await waitFor(() => {
       expect(onSave).toHaveBeenCalledWith(

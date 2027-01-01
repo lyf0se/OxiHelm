@@ -20,6 +20,7 @@ pub(crate) mod lineage_names;
 pub mod local_file_query;
 pub(crate) mod managed_pools;
 pub mod mongo_admin;
+pub mod mongo_crud;
 pub(crate) mod mongo_tls;
 pub mod mongodb_driver;
 pub mod multi_query;
@@ -48,11 +49,14 @@ pub(crate) mod pool_redis;
 mod pool_tests;
 pub mod postgres;
 pub(crate) mod postgres_cells;
+pub(crate) mod postgres_meta;
 pub mod query_cancel;
 pub mod query_export;
 #[cfg(test)]
 mod query_export_tests;
+pub mod redis_backup;
 pub mod redis_driver;
+pub mod redis_transfer;
 pub mod session_cleanup;
 pub mod session_kill;
 pub mod sql_dump;
@@ -76,6 +80,8 @@ pub(crate) mod sqlserver_stream;
 pub(crate) mod sqlserver_tls;
 pub mod table_restore;
 pub(crate) mod tls_pem;
+pub(crate) mod tls_policy;
+pub mod triggers;
 use futures_util::stream::{self, StreamExt};
 use oxihelm_types::{
     ConnectionKind, ConnectionSummary, DbBatchTxResult, DbColumnMeta, DbDatabaseNode,
@@ -334,6 +340,9 @@ pub async fn execute_sql_batch_tx(
         }
         ConnectionKind::Sqlserver => {
             sqlserver::execute_batch_tx(conn_info, secret, database, statements).await
+        }
+        ConnectionKind::Oracle => {
+            oracle_driver::execute_batch_tx(conn_info, secret, database, statements).await
         }
         other => Err(OxiError::NotImplemented(format!(
             "{other:?} 暂不支持批量原子事务执行"

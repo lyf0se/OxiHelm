@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use oxihelm_types::{ConnectionSummary, DbSslMode, OxiError, OxiResult};
 
-use crate::tls_pem;
+use crate::tls_policy::{effective_ssl_plan, TlsMaterial};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
@@ -20,20 +20,18 @@ pub(crate) fn build_reqwest_tls_client(
     is_https: bool,
     ssl_mode: DbSslMode,
 ) -> OxiResult<reqwest::Client> {
-    let custom_ca = tls_pem::ca_pem(conn_info);
+    let material = TlsMaterial::load(conn_info)?;
+    let plan = effective_ssl_plan(Some(ssl_mode), material.ca.is_some());
     let mut builder = reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(REQUEST_TIMEOUT)
         .no_proxy();
-    let tls_active = is_https && ssl_mode != DbSslMode::Disabled;
-    if tls_active
-        && matches!(ssl_mode, DbSslMode::Required | DbSslMode::Preferred)
-        && custom_ca.is_none()
-    {
+    let tls_active = is_https && plan.is_tls();
+    if tls_active && !plan.verifies_server() {
         builder = builder.danger_accept_invalid_certs(true);
     }
     if tls_active {
-        if let Some(ca_pem) = custom_ca {
+        if let Some(ca_pem) = material.ca {
             let certs = reqwest::Certificate::from_pem_bundle(ca_pem.as_bytes())
                 .map_err(|e| OxiError::Execution(format!("解析自定义 CA 证书失败: {e}")))?;
             if certs.is_empty() {
@@ -45,7 +43,7 @@ pub(crate) fn build_reqwest_tls_client(
                 builder = builder.add_root_certificate(cert);
             }
         }
-        if let Some((cert_pem, key_pem)) = tls_pem::client_identity_pems(conn_info)? {
+        if let Some((cert_pem, key_pem)) = material.identity {
             let identity =
                 reqwest::Identity::from_pkcs8_pem(cert_pem.as_bytes(), key_pem.as_bytes())
                     .map_err(|e| {

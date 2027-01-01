@@ -137,6 +137,19 @@ pub async fn list_database_objects(path: String, _database: String) -> OxiResult
 }
 
 /// 读取 SQLite 指定表或视图的字段结构与 DDL。
+/// 从 SQLite `CREATE INDEX ... WHERE <expr>` 语句中提取部分索引过滤谓词。
+fn extract_sqlite_index_filter(sql: &str) -> Option<String> {
+    let trimmed = sql.trim().trim_end_matches(';').trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let pos = lower.rfind(" where ")?;
+    let filter = trimmed[pos + " where ".len()..].trim();
+    if filter.is_empty() {
+        None
+    } else {
+        Some(filter.to_owned())
+    }
+}
+
 pub async fn fetch_table_structure(
     path: String,
     database: Option<String>,
@@ -222,12 +235,23 @@ pub async fn fetch_table_structure(
                         Ok(mapped.filter_map(Result::ok).collect())
                     })
                     .unwrap_or_default();
+                let filter = conn
+                    .query_row(
+                        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                        [&idx_name],
+                        |r| r.get::<_, Option<String>>(0),
+                    )
+                    .ok()
+                    .flatten()
+                    .and_then(|sql| extract_sqlite_index_filter(&sql));
                 indexes.push(DbIndexMeta {
                     name: idx_name,
                     columns: cols,
                     is_unique,
                     is_primary: origin.eq_ignore_ascii_case("pk"),
                     index_type: Some("BTREE".to_string()),
+                    include_columns: Vec::new(),
+                    filter,
                 });
             }
         }

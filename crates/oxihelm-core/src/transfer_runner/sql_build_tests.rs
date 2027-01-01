@@ -208,7 +208,9 @@ fn unsupported_target_and_upsert_combinations_fail_explicitly() {
     assert!(
         ensure_supported_target_kind(ConnectionKind::Clickhouse, TransferMode::Upsert).is_err()
     );
-    assert!(ensure_supported_target_kind(ConnectionKind::Oracle, TransferMode::Append).is_err());
+    assert!(ensure_supported_target_kind(ConnectionKind::Oracle, TransferMode::Append).is_ok());
+    assert!(ensure_supported_target_kind(ConnectionKind::Oracle, TransferMode::Replace).is_ok());
+    assert!(ensure_supported_target_kind(ConnectionKind::Oracle, TransferMode::Upsert).is_err());
     assert!(ensure_supported_target_kind(ConnectionKind::Sqlserver, TransferMode::Append).is_ok());
     assert!(ensure_supported_target_kind(ConnectionKind::Sqlite, TransferMode::Upsert).is_ok());
     assert!(ensure_supported_source_kind(ConnectionKind::Redis).is_err());

@@ -119,7 +119,8 @@ pub(super) async fn pg_structure(
                 is_unique: bool_cell(r, 1),
                 is_primary: bool_cell(r, 2),
                 index_type: text_cell(r, 3).map(|s| s.to_uppercase()),
-            });
+            include_columns: Vec::new(), filter: None,
+        });
         }
     }
     Ok(DbTableStructure {

@@ -22,6 +22,7 @@ export const TRANSFER_DIALECTS = [
   "sqlite",
   "sqlserver",
   "clickhouse",
+  "oracle",
 ] as const;
 
 export type TransferDialect = (typeof TRANSFER_DIALECTS)[number];
@@ -93,6 +94,9 @@ export function buildSourceSelectSql(
   const ident = quoteTransferIdentifier(dialect, tableName);
   if (dialect === "sqlserver") {
     return `SELECT TOP ${safeLimit} * FROM ${ident}`;
+  }
+  if (dialect === "oracle") {
+    return `SELECT * FROM ${ident} FETCH FIRST ${safeLimit} ROWS ONLY`;
   }
   return `SELECT * FROM ${ident} LIMIT ${safeLimit}`;
 }

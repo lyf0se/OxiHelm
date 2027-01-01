@@ -1,5 +1,5 @@
 import type { ConnectionKind, DbTableStructure } from "../../types/oxihelm";
-import { formatSqlStringLiteral, quoteColumnIdent, quoteTableIdent } from "../devSqlMutation";
+import { formatSqlStringLiteral, quoteColumnIdent } from "../devSqlMutation";
 import {
   BLOCKING_WARNING_PREFIX,
   blockingWarning,
@@ -11,6 +11,7 @@ import type {
   DesignerColumnDraft,
   DesignerForeignKeyDraft,
   DesignerIndexDraft,
+  DesignerPartitionDraft,
 } from "./ddlBuilderTypes";
 import {
   buildModifyColumnStatements,
@@ -25,33 +26,27 @@ import {
   formatRenameColumnSql,
   usesTableLevelPrimaryKey,
 } from "./ddlBuilderDialects";
+import { buildForeignKeyDdl, formatForeignKeyClause, SQLITE_FK_WARNING } from "./ddlBuilderForeignKeys";
+import { buildPartitionTableClause } from "./ddlBuilderPartition";
 
 export type {
   DdlBuildOutput,
   DesignerColumnDraft,
   DesignerForeignKeyDraft,
   DesignerIndexDraft,
+  DesignerPartitionDraft,
 } from "./ddlBuilderTypes";
 export { defaultColumnType } from "./ddlBuilderDialects";
 export { DDL_DIALECT_BY_KIND, resolveDdlDialect } from "./ddlBuilderTypes";
+export { buildForeignKeyDdl, SQLITE_FK_WARNING } from "./ddlBuilderForeignKeys";
 
 /**
- * 可视化表结构设计器 DDL 生成引擎（MySQL / MariaDB / PostgreSQL / SQLite / ClickHouse / SQL Server）。
+ * 可视化表结构设计器 DDL 生成引擎（MySQL / MariaDB / PostgreSQL / SQLite / ClickHouse / SQL Server / Oracle）。
  *
- * 各引擎专属语法全部显式穷举在 `ddlBuilderDialects.ts`，不支持的引擎或能力一律返回
- * `【阻断】` 警告并阻断保存，绝不回退 MySQL 语法或静默丢弃变更。
+ * 各引擎专属语法全部显式穷举在 `ddlBuilderDialects.ts` / `ddlBuilderForeignKeys.ts` /
+ * `ddlBuilderPartition.ts`，不支持的引擎或能力一律返回 `【阻断】` 警告并阻断保存，
+ * 绝不回退 MySQL 语法或静默丢弃变更。
  */
-
-/** SQLite 不支持通过 ALTER TABLE 直接增删外键约束。 */
-const SQLITE_FK_WARNING = "SQLite 不支持直接修改外键，请重建表";
-const FK_ACTIONS = new Set(["NO ACTION", "RESTRICT", "CASCADE", "SET NULL", "SET DEFAULT"]);
-const FK_SUPPORTED_KINDS = new Set<ConnectionKind>([
-  "mysql",
-  "mariadb",
-  "postgres",
-  "sqlite",
-  "sqlserver",
-]);
 
 /** 是否存在阻断级 DDL 警告（出现时设计器必须禁用保存按钮）。 */
 export function hasBlockingDdlWarning(warnings: string[]): boolean {
@@ -112,6 +107,22 @@ export function commonTypesForKind(kind: ConnectionKind): string[] {
       "DATE",
       "UNIQUEIDENTIFIER",
       "VARBINARY(MAX)",
+    ];
+  }
+  if (kind === "oracle") {
+    return [
+      "NUMBER(19)",
+      "NUMBER(10)",
+      "NUMBER(1)",
+      "VARCHAR2(255)",
+      "NVARCHAR2(255)",
+      "CLOB",
+      "BLOB",
+      "RAW(16)",
+      "DATE",
+      "TIMESTAMP",
+      "BINARY_DOUBLE",
+      "NUMBER(18,2)",
     ];
   }
   return [
@@ -180,6 +191,8 @@ export function structureToDesignerDraft(structure: DbTableStructure): {
       name: i.name,
       columns: [...i.columns],
       isUnique: i.isUnique,
+      includeColumns: [...(i.includeColumns ?? [])],
+      filter: i.filter ?? "",
       deleted: false,
     }));
 
@@ -198,141 +211,6 @@ export function structureToDesignerDraft(structure: DbTableStructure): {
   return { columns, indexes, foreignKeys };
 }
 
-/** 引用目标表标识符（支持 schema.table / db.table 形式）。 */
-function quoteReferencedTableIdent(kind: ConnectionKind, refTable: string): string {
-  if (kind === "mysql" || kind === "mariadb") {
-    return refTable
-      .split(".")
-      .map((seg) => `\`${seg.replace(/`/g, "``")}\``)
-      .join(".");
-  }
-  return quoteTableIdent(kind, "", refTable);
-}
-
-/** 规范化 ON DELETE / ON UPDATE 引用动作，仅放行白名单关键字；非法动作返回 null 并阻止生成 DDL。 */
-function normalizeFkAction(
-  kind: ConnectionKind,
-  raw: string,
-  fkName: string,
-  warnings: string[],
-): string | null {
-  const action = raw.trim().toUpperCase().replace(/\s+/g, " ");
-  if (!action) return "";
-  if (!FK_ACTIONS.has(action)) {
-    warnings.push(blockingWarning(`外键「${fkName}」的引用动作「${raw.trim()}」不合法，已跳过该外键。`));
-    return null;
-  }
-  if (action === "SET DEFAULT" && (kind === "mysql" || kind === "mariadb" || kind === "sqlite")) {
-    warnings.push(
-      blockingWarning(
-        `${kind === "sqlite" ? "SQLite" : "MySQL InnoDB"} 不支持外键引用动作 SET DEFAULT，已跳过该外键。`,
-      ),
-    );
-    return null;
-  }
-  return action;
-}
-
-/** 构造表级 FOREIGN KEY 约束子句（CREATE TABLE 内与 ALTER TABLE ADD CONSTRAINT 共用）。 */
-function formatForeignKeyClause(
-  kind: ConnectionKind,
-  fk: DesignerForeignKeyDraft,
-  warnings: string[],
-): string | null {
-  const name = fk.name.trim();
-  const cols = fk.columns.map((c) => c.trim()).filter(Boolean);
-  const refTable = fk.referencedTable.trim();
-  const refCols = fk.referencedColumns.map((c) => c.trim()).filter(Boolean);
-
-  if (!FK_SUPPORTED_KINDS.has(kind)) {
-    warnings.push(
-      blockingWarning(`当前数据库方言暂不支持在表设计器中生成外键约束（${name || "未命名"}）。`),
-    );
-    return null;
-  }
-  if (!name || cols.length === 0 || !refTable) {
-    warnings.push(blockingWarning("外键缺少约束名、本表列或目标表，已跳过。"));
-    return null;
-  }
-  if (refCols.length > 0 && refCols.length !== cols.length) {
-    warnings.push(blockingWarning(`外键「${name}」本表列与目标列数量不一致，已跳过。`));
-    return null;
-  }
-
-  const onDelete = normalizeFkAction(kind, fk.onDelete, name, warnings);
-  const onUpdate = normalizeFkAction(kind, fk.onUpdate, name, warnings);
-  if (onDelete === null || onUpdate === null) return null;
-  const colList = cols.map((c) => quoteColumnIdent(kind, c)).join(", ");
-  const refColList = refCols.length
-    ? ` (${refCols.map((c) => quoteColumnIdent(kind, c)).join(", ")})`
-    : "";
-  const parts = [
-    `CONSTRAINT ${quoteColumnIdent(kind, name)}`,
-    `FOREIGN KEY (${colList})`,
-    `REFERENCES ${quoteReferencedTableIdent(kind, refTable)}${refColList}`,
-  ];
-  if (onDelete) parts.push(`ON DELETE ${onDelete}`);
-  if (onUpdate) parts.push(`ON UPDATE ${onUpdate}`);
-  return parts.join(" ");
-}
-
-/** 生成删除既有外键约束的 DROP 语句（MySQL 使用 DROP FOREIGN KEY，其余方言使用 DROP CONSTRAINT）。 */
-function formatDropForeignKeySql(
-  kind: ConnectionKind,
-  database: string,
-  tableName: string,
-  fkName: string,
-): string {
-  const qTable = quoteTableIdent(kind, database, tableName.trim());
-  const qFk = quoteColumnIdent(kind, fkName);
-  if (kind === "mysql" || kind === "mariadb") {
-    return `ALTER TABLE ${qTable} DROP FOREIGN KEY ${qFk};`;
-  }
-  return `ALTER TABLE ${qTable} DROP CONSTRAINT ${qFk};`;
-}
-
-/**
- * 生成单条外键约束变更 DDL：
- * - 新建外键输出 ADD CONSTRAINT；
- * - 修改已有外键输出先 DROP 再 ADD；
- * - 删除已有外键仅输出 DROP；
- * - SQLite 因不支持 ALTER DROP/ADD FK，明确提示并禁止生成写语句。
- */
-export function buildForeignKeyDdl(
-  kind: ConnectionKind,
-  database: string,
-  tableName: string,
-  fk: DesignerForeignKeyDraft,
-): DdlBuildOutput {
-  const warnings: string[] = [];
-  if (kind === "sqlite") {
-    return { statements: [], warnings: [SQLITE_FK_WARNING] };
-  }
-  if (!FK_SUPPORTED_KINDS.has(kind)) {
-    warnings.push(
-      blockingWarning(`当前数据库方言暂不支持在表设计器中生成外键约束（${fk.name || "未命名"}）。`),
-    );
-    return { statements: [], warnings };
-  }
-
-  const qTable = quoteTableIdent(kind, database, tableName.trim());
-  const statements: string[] = [];
-  if (fk.deleted) {
-    if (fk.originalName) {
-      statements.push(formatDropForeignKeySql(kind, database, tableName, fk.originalName));
-    }
-    return { statements, warnings };
-  }
-
-  const clause = formatForeignKeyClause(kind, fk, warnings);
-  if (!clause) return { statements, warnings };
-  if (fk.originalName) {
-    statements.push(formatDropForeignKeySql(kind, database, tableName, fk.originalName));
-  }
-  statements.push(`ALTER TABLE ${qTable} ADD ${clause};`);
-  return { statements, warnings };
-}
-
 /** 生成新建表完整 DDL 语句（含主键、PG 列注释、附加索引与表级外键约束）。 */
 export function buildCreateTableDdl(
   kind: ConnectionKind,
@@ -341,6 +219,7 @@ export function buildCreateTableDdl(
   columns: DesignerColumnDraft[],
   indexes: DesignerIndexDraft[],
   foreignKeys: DesignerForeignKeyDraft[] = [],
+  partition: DesignerPartitionDraft | null = null,
 ): DdlBuildOutput {
   const warnings: string[] = [];
   const dialect = resolveDdlDialect(kind);
@@ -376,10 +255,20 @@ export function buildCreateTableDdl(
   }
 
   const qTable = ddlTableIdent(dialect, database, cleanTable);
-  const suffix = createTableTail(dialect, pkIdents);
+  const partitionResult = buildPartitionTableClause(
+    dialect,
+    database,
+    cleanTable,
+    activeCols.map((c) => c.name.trim()),
+    partition,
+    warnings,
+  );
+  const suffix = partitionResult.clause
+    ? createTableTail(dialect, pkIdents).replace(/;\s*$/, `${partitionResult.clause};`)
+    : createTableTail(dialect, pkIdents);
   const statements: string[] = [`CREATE TABLE ${qTable} (\n${colDefs.join(",\n")}\n)${suffix}`];
 
-  if (dialect === "postgres") {
+  if (dialect === "postgres" || dialect === "oracle") {
     for (const c of activeCols) {
       if (c.comment.trim()) {
         statements.push(
@@ -394,6 +283,7 @@ export function buildCreateTableDdl(
     const stmt = formatCreateIndexSql(dialect, database, cleanTable, idx, warnings);
     if (stmt) statements.push(stmt);
   }
+  statements.push(...partitionResult.extraStatements);
 
   return { statements, warnings };
 }
@@ -477,7 +367,7 @@ export function buildAlterTableDdl(
     if (col.deleted || col.originalName || !col.name.trim()) continue;
     const stmt = formatAddColumnSql(dialect, database, tableName.trim(), col, warnings);
     if (stmt) statements.push(stmt);
-    if (dialect === "postgres" && col.comment.trim()) {
+    if ((dialect === "postgres" || dialect === "oracle") && col.comment.trim()) {
       statements.push(
         `COMMENT ON COLUMN ${qTable}.${quoteColumnIdent(kind, col.name.trim())} IS ${formatSqlStringLiteral(kind, col.comment.trim())};`,
       );
@@ -518,7 +408,10 @@ export function buildAlterTableDdl(
         !orig ||
         orig.name !== idx.name.trim() ||
         orig.isUnique !== idx.isUnique ||
-        orig.columns.join(",") !== idx.columns.join(",");
+        orig.columns.join(",") !== idx.columns.join(",") ||
+        (orig.includeColumns ?? []).join(",") !==
+          (idx.includeColumns ?? []).map((c) => c.trim()).filter(Boolean).join(",") ||
+        (orig.filter ?? "").trim() !== (idx.filter ?? "").trim();
       if (changed) {
         const dropStmt = formatDropIndexSql(
           dialect,

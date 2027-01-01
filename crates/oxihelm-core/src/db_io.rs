@@ -11,7 +11,7 @@ use std::sync::Arc;
 use oxihelm_types::{
     ActionDomain, DbBatchTxInput, DbBatchTxResult, DbDataImportConflictMode, DbDataPreviewInput,
     DbDataPreviewResult, DbDumpSqlInput, DbDumpSqlResult, DbImportDataInput, DbImportDataResult,
-    DbImportSqlInput, DbImportSqlResult, DbSqlIoProgress, OxiError, OxiResult,
+    DbImportSqlInput, DbImportSqlResult, DbSqlIoProgress, DbTriggerMeta, OxiError, OxiResult,
 };
 
 use crate::{ActiveBatchTxGuard, OxiHelmCore};
@@ -182,6 +182,17 @@ impl OxiHelmCore {
             guard.remove(&task_id);
         }
         res
+    }
+
+    /// 读取指定表的触发器列表（表设计器「触发器」页签）。
+    pub async fn db_list_triggers(
+        &self,
+        connection_id: &str,
+        database: Option<&str>,
+        table: &str,
+    ) -> OxiResult<Vec<DbTriggerMeta>> {
+        let (conn, secret) = self.load_db_conn_with_secret(connection_id).await?;
+        oxihelm_db::triggers::list_table_triggers(&conn, secret.as_deref(), database, table).await
     }
 
     /// 取消正在进行的 SQL 导入或转储任务。
