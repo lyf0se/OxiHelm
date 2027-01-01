@@ -2,14 +2,14 @@
 //!
 //! - `MssqlResultCollector` 以每次 `QueryItem::Metadata` 为新结果集边界重置列名/行缓冲，
 //!   避免多语句返回多个结果集时把后续结果集的行混进首结果集表头；
-//! - `MssqlResultTracker` 消费同一次 TDS token 流（Metadata / Row / RowsAffected），与
-//!   `statement_kinds` 词法解析出的语句序列按序对齐：
-//!   - `Write`（INSERT/UPDATE/DELETE/MERGE/DDL）：Done 行数计为受影响行数；
-//!   - `OutputDml`（DML + 客户端 `OUTPUT` 子句）：同时返回行，Done 行数也计为受影响行数；
-//!   - `RowQuery`（SELECT/VALUES/EXEC/DBCC/裸过程调用/`SELECT @x=1` 赋值）：Done 行数不计入；
-//!   - `NoCount`（SET/DECLARE/PRINT/事务控制等）：Done 行数不计入；
-//!   - `OUTPUT ... INTO @表变量` 不向客户端返回行，按普通 `Write` 处理；
-//!   - `TRY/CATCH` 中 `CATCH` 分支语句不进入静态队列（成功路径下不执行），避免错位。
+//! - `MssqlResultTracker` 消费同一次 TDS token 流（Metadata / Row / RowsAffected），仅对极小 exact 面
+//!   （分号分隔的简单 INSERT/UPDATE/DELETE，不含 OUTPUT，可选末尾唯一纯 SELECT）按序累计：
+//!   - `Write`：无结果集的简单写入，Done 行数计为受影响行数；
+//!   - `RowQuery`：仅允许单条或末尾唯一纯 SELECT，Done 行数不计入；
+//!   - 含 OUTPUT、DDL、权限、控制流、EXEC/过程、SET、WAITFOR、无分号多语句、MERGE、CTE 等一律
+//!     `dynamic = true`，直接放弃精确 affected_rows（返回 0），结果集完整保留；
+//!   - 静态队列与事件形态失配、Done 事件多余或队列未耗尽（finish）时统一 fail-closed：置 dynamic、
+//!     清空队列并把已累计 affected_rows 归零。
 
 use std::collections::VecDeque;
 

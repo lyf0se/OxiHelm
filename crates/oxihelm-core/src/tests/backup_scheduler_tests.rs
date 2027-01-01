@@ -724,6 +724,7 @@ async fn delete_backup_job_is_blocked_while_job_inflight_and_no_guard_pollution(
         "已删除任务不得写退避栅栏"
     );
     core.vault_lock().unwrap();
+    drop(core);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -750,8 +751,6 @@ async fn concurrent_backup_store_updates_do_not_lose_jobs_across_instances() {
             })
             .unwrap();
         jobs.push(job);
-        // 避免同一毫秒内新建任务生成相同时间戳 ID
-        std::thread::sleep(std::time::Duration::from_millis(2));
     }
     let core2 = OxiHelmCore::open_at(&dir).unwrap();
     core2.vault_unlock("StoreRmw#2026").unwrap();
@@ -782,5 +781,189 @@ async fn concurrent_backup_store_updates_do_not_lose_jobs_across_instances() {
     }
     drop(core2);
     drop(core);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn locked_vault_storage_failure_preserves_guard_and_blocks_reschedule() {
+    let dir = std::env::temp_dir().join(format!("oxihelm_locked_storage_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let (core, job) = setup_sqlite_backup_core(&dir, "LockedStorage#2026").await;
+    let job_dir = std::path::PathBuf::from(&job.output_dir).join(backup_job_dir_name(&job.id));
+    let count_sql = || {
+        fs::read_dir(&job_dir)
+            .map(|it| {
+                it.filter_map(|e| e.ok())
+                    .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("sql"))
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    core.arm_backup_guard(&job.id).unwrap();
+    core.vault_lock().unwrap();
+    // 保险库锁定且清理失败返回 Storage：不得被误判为任务已删除而清除栅栏
+    let err = core.handle_backup_job_failure(
+        &job.id,
+        oxihelm_types::OxiError::Storage("清理未登记备份文件失败".into()),
+    );
+    assert!(matches!(err, oxihelm_types::OxiError::Storage(_)));
+    let guard_text = fs::read_to_string(dir.join("backup_retry_guard.json")).unwrap();
+    let guard_json: serde_json::Value = serde_json::from_str(&guard_text).unwrap();
+    let entry = guard_json["guards"]
+        .get(&job.id)
+        .expect("锁库+Storage 失败必须保留/写入该任务的退避栅栏");
+    assert!(entry["failures"].as_u64().unwrap() >= 1);
+    core.vault_unlock("LockedStorage#2026").unwrap();
+    // 解锁后调度器应被退避栅栏跳过，不产生重复备份
+    assert_eq!(core.run_due_backup_jobs().await.unwrap(), 0);
+    assert_eq!(count_sql(), 0);
+    drop(core);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn locked_vault_cleanup_failure_full_chain_preserves_guard_no_duplicate_after_unlock() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = std::env::temp_dir().join(format!("oxihelm_cleanup_lock_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let (core, job) = setup_sqlite_backup_core(&dir, "CleanupLock#2026").await;
+    let job_dir = std::path::PathBuf::from(&job.output_dir).join(backup_job_dir_name(&job.id));
+    fs::create_dir_all(&job_dir).unwrap();
+    let orphan = job_dir.join("unregistered_new.sql");
+    fs::write(&orphan, "-- dump").unwrap();
+    // 独占句柄阻止清理删除新备份文件
+    let hold = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&orphan)
+        .unwrap();
+    core.arm_backup_guard(&job.id).unwrap();
+    core.vault_lock().unwrap();
+    let err = core
+        .record_success_with_cleanup(&job.id, &orphan, "ok".into(), 1)
+        .unwrap_err();
+    assert!(
+        matches!(&err, oxihelm_types::OxiError::Storage(msg) if msg.contains("清理未登记备份文件失败")),
+        "锁库且清理失败应返回 Storage 清理错误: {err}"
+    );
+    let reported = core.handle_backup_job_failure(&job.id, err);
+    assert!(matches!(reported, oxihelm_types::OxiError::Storage(_)));
+    let guard_text = fs::read_to_string(dir.join("backup_retry_guard.json")).unwrap();
+    let guard_json: serde_json::Value = serde_json::from_str(&guard_text).unwrap();
+    assert!(
+        guard_json["guards"].get(&job.id).is_some(),
+        "首次返回 Storage 清理错误后必须保留退避栅栏: {guard_text}"
+    );
+    assert!(orphan.exists(), "清理失败时未登记文件仍在");
+    drop(hold);
+    core.vault_unlock("CleanupLock#2026").unwrap();
+    // 解锁后再次调度被栅栏跳过，不产生第 2 份文件
+    assert_eq!(core.run_due_backup_jobs().await.unwrap(), 0);
+    let sql_count = fs::read_dir(&job_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("sql"))
+        .count();
+    assert_eq!(sql_count, 1, "解锁后不得重复生成第 2 份备份文件");
+    drop(core);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn legacy_backup_migration_is_serialized_with_concurrent_save_across_instances() {
+    use oxihelm_types::{
+        ConnectionKind, EnvironmentTag, SaveConnectionInput, SaveDbBackupJobInput,
+    };
+    let dir = std::env::temp_dir().join(format!("oxihelm_migrate_lock_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let core1 = OxiHelmCore::open_at(&dir).unwrap();
+    core1.vault_initialize("MigrateLock#2026").unwrap();
+    let conn = core1
+        .save_connection(SaveConnectionInput {
+            id: None,
+            name: "迁移锁源".to_string(),
+            kind: ConnectionKind::Sqlite,
+            env: EnvironmentTag::Dev,
+            host: dir.join("src.sqlite").to_string_lossy().into_owned(),
+            port: 0,
+            username: None,
+            database: None,
+            color: None,
+            notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
+            secret_payload: None,
+        })
+        .unwrap();
+    let out_dir = dir.join("out").display().to_string().to_string();
+    fs::create_dir_all(&out_dir).unwrap();
+    let legacy = serde_json::json!({
+        "jobs": [{
+            "id": "job_legacy_only",
+            "name": "旧版迁移任务",
+            "connectionId": conn.id,
+            "database": "main",
+            "intervalHours": 24,
+            "outputDir": out_dir,
+            "retentionCount": 3,
+            "enabled": true,
+            "lastRunAt": null,
+            "nextRunAt": "2099-01-01T00:00:00Z",
+            "lastStatus": "never",
+            "recentRuns": []
+        }]
+    });
+    let legacy_path = dir.join("db_backup_jobs.json");
+    fs::write(&legacy_path, serde_json::to_string(&legacy).unwrap()).unwrap();
+
+    let core2 = OxiHelmCore::open_at(&dir).unwrap();
+    core2.vault_unlock("MigrateLock#2026").unwrap();
+    std::thread::scope(|scope| {
+        let c1 = &core1;
+        scope.spawn(move || {
+            // 触发旧版清单迁移（读旧文件 → 写 sealed_configs 的 RMW）
+            let migrated = c1.list_backup_jobs().unwrap();
+            assert_eq!(migrated.len(), 1);
+            assert_eq!(migrated[0].id, "job_legacy_only");
+        });
+        let c2 = &core2;
+        let conn_id = conn.id.clone();
+        let out_dir = dir.join("out").display().to_string().to_string();
+        scope.spawn(move || {
+            c2.save_backup_job(SaveDbBackupJobInput {
+                id: None,
+                name: "并发新任务".to_string(),
+                connection_id: conn_id,
+                database: "main".to_string(),
+                interval_hours: 24,
+                output_dir: out_dir,
+                retention_count: 3,
+                enabled: true,
+            })
+            .unwrap();
+        });
+    });
+    let jobs = core1.list_backup_jobs().unwrap();
+    let ids: Vec<&str> = jobs.iter().map(|j| j.id.as_str()).collect();
+    assert_eq!(jobs.len(), 2, "迁移与并发保存都必须保留: {ids:?}");
+    assert!(
+        ids.contains(&"job_legacy_only"),
+        "迁移的旧任务被覆盖: {ids:?}"
+    );
+    assert!(
+        jobs.iter().any(|j| j.name == "并发新任务"),
+        "并发新任务丢失: {ids:?}"
+    );
+    assert!(!legacy_path.exists(), "迁移后旧版清单文件应被清理");
+    drop(core2);
+    drop(core1);
     let _ = fs::remove_dir_all(&dir);
 }

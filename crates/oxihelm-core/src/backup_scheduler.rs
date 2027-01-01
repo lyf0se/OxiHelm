@@ -158,6 +158,12 @@ impl OxiHelmCore {
     /// `db_backup_jobs.json`（旧密封格式或历史明文），迁移成功后删除旧文件。
     /// 数据库中已有清单时绝不读取/覆盖旧文件，仅安全清理残留旧文件。
     pub(crate) fn read_backup_store(&self) -> OxiResult<BackupStoreFile> {
+        let _store_lock = self.acquire_backup_store_lock()?;
+        self.read_backup_store_under_lock()
+    }
+
+    /// 已持有 `backup_jobs_store.lock` 时使用的无锁内部读取（避免同进程重入文件锁死锁）。
+    fn read_backup_store_under_lock(&self) -> OxiResult<BackupStoreFile> {
         let existing = {
             let guard = self
                 .vault
@@ -170,13 +176,15 @@ impl OxiHelmCore {
             return serde_json::from_slice(&plain)
                 .map_err(|e| OxiError::Storage(format!("解析备份任务失败: {e}")));
         }
-        self.migrate_legacy_backup_store()
+        self.migrate_legacy_backup_store_under_lock()
     }
 
     /// 轮换前处理旧版独立清单文件：
     /// - `sealed_configs` 尚无记录：迁移进保险库（随后随本次轮换事务一起重加密）；
     /// - 已有数据库记录：绝不覆盖，仅清理/隔离旧文件并传播清理错误。
     pub(crate) fn migrate_legacy_backup_file(&self) -> OxiResult<()> {
+        // 迁移是「读旧文件 → 写 sealed_configs」的 RMW，必须与 save/record/delete 共用同一把清单锁
+        let _store_lock = self.acquire_backup_store_lock()?;
         let legacy_path = PathBuf::from(self.vault_status()?.data_dir).join("db_backup_jobs.json");
         if !legacy_path.is_file() {
             return Ok(());
@@ -184,15 +192,16 @@ impl OxiHelmCore {
         if self.has_sealed_backup_store()? {
             return self.cleanup_legacy_backup_file();
         }
-        let _ = self.migrate_legacy_backup_store()?;
+        let _ = self.migrate_legacy_backup_store_under_lock()?;
         Ok(())
     }
 
-    fn migrate_legacy_backup_store(&self) -> OxiResult<BackupStoreFile> {
+    /// 已持有清单锁时的旧版清单迁移：若期间已有新任务写入 sealed_configs 则绝不覆盖。
+    fn migrate_legacy_backup_store_under_lock(&self) -> OxiResult<BackupStoreFile> {
         if self.has_sealed_backup_store()? {
             // 并发/重入保护：已有保险库记录时绝不覆盖，仅清理旧文件并返回现有清单
             self.cleanup_legacy_backup_file()?;
-            return self.read_backup_store();
+            return self.read_backup_store_under_lock();
         }
         let legacy_path = PathBuf::from(self.vault_status()?.data_dir).join("db_backup_jobs.json");
         if !legacy_path.is_file() {
@@ -239,7 +248,7 @@ impl OxiHelmCore {
         elapsed_ms: u64,
     ) -> OxiResult<()> {
         let _store_lock = self.acquire_backup_store_lock()?;
-        let mut fresh = self.read_backup_store()?;
+        let mut fresh = self.read_backup_store_under_lock()?;
         let Some(slot) = fresh.jobs.iter_mut().find(|j| j.id == job_id) else {
             return Err(OxiError::Validation("备份任务已不存在".into()));
         };
@@ -303,16 +312,23 @@ impl OxiHelmCore {
         let interval = input.interval_hours.clamp(1, 24 * 30);
         let retention = input.retention_count.clamp(1, 200);
         let _store_lock = self.acquire_backup_store_lock()?;
-        let mut store = self.read_backup_store()?;
+        let mut store = self.read_backup_store_under_lock()?;
         let next_run = (Utc::now() + Duration::hours(interval as i64)).to_rfc3339();
         let existing = input
             .id
             .as_deref()
             .and_then(|id| store.jobs.iter().find(|j| j.id == id).cloned());
+        static JOB_ID_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let next_id = existing
             .as_ref()
             .map(|j| j.id.clone())
-            .unwrap_or_else(|| format!("job_{}", Utc::now().timestamp_millis()));
+            .unwrap_or_else(|| loop {
+                let seq = JOB_ID_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let candidate = format!("job_{}_{}", Utc::now().timestamp_millis(), seq);
+                if !store.jobs.iter().any(|j| j.id == candidate) {
+                    break candidate;
+                }
+            });
         let job = DbBackupJob {
             id: next_id,
             name: input.name.trim().to_string(),
@@ -346,7 +362,7 @@ impl OxiHelmCore {
         // 与执行链共享任务级 in-flight 锁：任务正在转储时禁止删除（避免留下未登记备份/退避污染）
         let _inflight = self.try_begin_backup_inflight(id)?;
         let _store_lock = self.acquire_backup_store_lock()?;
-        let mut store = self.read_backup_store()?;
+        let mut store = self.read_backup_store_under_lock()?;
         let before = store.jobs.len();
         store.jobs.retain(|j| j.id != id);
         let removed = store.jobs.len() != before;
@@ -497,16 +513,7 @@ impl OxiHelmCore {
                 let clear_err = self.clear_backup_failure(job_id).err();
                 Err(clear_err.unwrap_or(err))
             }
-            Err(err) => {
-                // 任务已不存在（如被外部清理）时不得为已删除任务写退避条目
-                if self.load_backup_job(job_id).is_ok() {
-                    let mark_err = self.mark_backup_failure(job_id).err();
-                    Err(mark_err.unwrap_or(err))
-                } else {
-                    let _ = self.clear_backup_failure(job_id);
-                    Err(err)
-                }
-            }
+            Err(err) => Err(self.handle_backup_job_failure(job_id, err)),
         }
     }
 

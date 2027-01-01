@@ -254,8 +254,8 @@ impl OxiHelmCore {
         ) {
             Ok(()) => Ok(()),
             Err(err) => {
-                let job_missing =
-                    matches!(&err, OxiError::Validation(msg) if msg.contains("不存在"));
+                // record_backup_run 仅在任务已删除时返回 Validation（结构化区分于 VaultLocked/Storage）
+                let job_missing = matches!(&err, OxiError::Validation(_));
                 let lock_or_missing =
                     matches!(err, OxiError::VaultLocked | OxiError::VaultNotInitialized)
                         || job_missing;
@@ -356,6 +356,20 @@ impl OxiHelmCore {
                 set.remove(job_id);
                 Err(err)
             }
+        }
+    }
+
+    /// 区分结构化「任务不存在」与其他失败：
+    /// - 明确 Validation（任务不存在）：清除预写栅栏并返回原错误；
+    /// - 任务存在，或 VaultLocked/Storage 等无法确认任务状态（如锁库+清理失败返回 Storage）：
+    ///   保守保留/写入退避栅栏，绝不因把锁库误判成删除而清栅栏导致解锁后重复备份。
+    pub(crate) fn handle_backup_job_failure(&self, job_id: &str, err: OxiError) -> OxiError {
+        match self.load_backup_job(job_id) {
+            Err(OxiError::Validation(_)) => {
+                let _ = self.clear_backup_failure(job_id);
+                err
+            }
+            _ => self.mark_backup_failure(job_id).err().unwrap_or(err),
         }
     }
 }
