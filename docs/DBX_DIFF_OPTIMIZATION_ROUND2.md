@@ -1,0 +1,107 @@
+# OxiHelm（迭代 A–D 后 `1f10aee`）vs 开源 DBX（`v0.6.86`）第二轮对比评估报告
+
+> **评估基线**：OxiHelm `main`（[`1f10aee`](../Cargo.toml)）vs [`t8y2/dbx`](https://github.com/t8y2/dbx) `v0.6.86`（联网复核截至目前 `v0.6.86` 仍为 DBX 最新稳定版，`v0.6.87+` / `v0.7` 尚未发布 `(实测)`）。  
+> **演进跨度**：相对第一轮基线 `v0.2.1`（`99a0306`），历经迭代 A–D 共 **32 次提交**，`512 files changed, +112,939 / -13,574` `(实测)`。  
+> **标注约定**：`(实测)` = 命令实跑或直接读取源码确认；`(推断)` = 基于代码机制推导（未连真实目标库复测）；`(未验证)` = 受限于当前环境无目标库实例尚未实库验收。
+
+---
+
+## 一、总评结论
+
+经过迭代 A（安全/失真止血）→ B（正确性/可用性）→ C（体验追平）→ D（架构收敛与三端同源），**OxiHelm 已彻底解决第一轮最致命的“有功能但假通/静默丢数据/风控可绕过”问题，在 8 种核心引擎的日常研发与 DBA 主路径上已基本追平 DBX `v0.6.86`，同时进一步放大了纯 Rust 轻量体量、零知识加密与三端同核风控的架构护城河** `(实测)`。
+
+从代际对比来看，两轮评估后的格局变化如下：
+
+| 评估维度 | 第一轮（`v0.2.1` vs DBX `v0.6.86`） | 第二轮（`1f10aee` vs DBX `v0.6.86`） | 结论 |
+| :--- | :--- | :--- | :--- |
+| **安全与风控闭环** | SQL/Redis/伪命令多处可绕过、事务面板硬编码 `dev` 绕开风控、锁库泄漏会话 | 补齐方言风控/绕过单测、只读拦截、锁库回收、MCP `--scope` + SQL AST 跨库守卫 + `--confirm-policy` `(实测)` | **反超 DBX**（零知识保险库 + 无 861 路由 Web 暴露面 + SQL AST 作用域守卫） |
+| **数据保真与可靠度** | Excel 截断 2000 行、PG `NULL→""`、转储 BLOB 变 `NULL`、Oracle SQL 注入、MSSQL 混列 | P0-1 ~ P0-12 全部源码闭环，流式导出/BLOB 十六进制转储/MSSQL token 流修复均落地 `(实测)` | **消除系统性失真**（仅跨库传输遇 BLOB 为 fail-closed 拒写，见第三节） |
+| **工程架构与纯 Rust 链** | 8+ 处重复转义、能力声明与实现错位、意外拉入 `aws-lc-rs`/`cmake`、大文件膨胀 | `driver-capabilities.json` 单一真相、`dialect.rs` 单一实现、零 `aws-lc-rs`/`cmake`/`openssl-sys`、大文件基线 60→54、IPC 183→193 全对齐 `(实测)` | **架构护栏达到高成熟度**（代价是新增 2 个本地 vendor 补丁） |
+| **日常交互深度（树/网格/SQL）** | 表下无节点、固定行高、缺列冻结/统计/TSV、编辑器多结果割裂 | 补齐表下节点/树搜索过滤/拖拽引用、行密度/列宽/冻结/字段统计/TSV/公式防护/按需 `COUNT(*)`、Ctrl+Click/错误区间高亮/DDL Diff `(实测)` | **高频体验追平至 ~85%**，剩余细节项属长尾打磨 |
+| **大数据量传输 / 导入 / 备份** | 全前端中转 2000 行、连弹 10 次风控、备份目录畸形无快照 | 下沉 Rust `transfer_runner`（流式读+批事务写+多表+自动建表+Upsert）、编码识别+SAVEPOINT、跨库快照+按表恢复 `(实测)` | **可用性追平，但极限吞吐仍落后**（缺 PG `COPY` / MSSQL Bulk，无后台常驻 worker） |
+| **CLI / MCP 三端同源** | `oxh` 仅 3 引擎、`oxihelm-mcp` 14 工具且无作用域限权 | `oxh` 放开 7 引擎+安全连接参数+3 分析命令；`oxihelm-mcp` 扩至 19 工具（DB 7 个）+ `--scope` + `--confirm-policy` `(实测)` | **核心同源成型**，工具数仍少于 DBX `dbx-mcp`（54 个） |
+
+---
+
+## 二、第一轮 P0 / P1 / P2 逐项源码验收结果
+
+### 2.1 迭代 A & B（P0-1 ~ P0-12 止血与正确性）：**12/12 源码闭环** `(实测)`
+- **P0-1 Oracle 注入与元数据**：[oracle_meta.rs](../crates/oxihelm-db/src/oracle_meta.rs) 已统一标识符白名单与绑定参数，区分 `TABLE`/`VIEW`，[oracle_driver.rs](../crates/oxihelm-db/src/oracle_driver.rs#L322-L343) 补齐主键查询与 `V$SESSION` 取消钩子 `(实测)`。
+- **P0-2 ~ P0-3 风控与事务安全**：[multi_query.rs](../crates/oxihelm-core/src/multi_query.rs#L20-L80) 补齐 `ensure_connection_writable` 与 `enforce_risk_guard`；[lib.rs](../crates/oxihelm-core/src/lib.rs#L188-L240) 在 `shutdown_all` 与 `vault_lock` 均调用 `clear_all_pools()` + `reclaim_all_db_sessions()` `(实测)`。
+- **P0-4 Excel 导出**：[excel_admin.rs](../crates/oxihelm-core/src/excel_admin.rs#L3-L195) 改走 `stream_query_export` 独立通道（不受 `MAX_PREVIEW_ROWS=2000` 截断）并保留 MSSQL `[dbo].[...]`；[SqlResultPanel.tsx](../apps/desktop/src/modules/dev/SqlResultPanel.tsx#L375-L433) 与 [gridToolbar.tsx](../apps/desktop/src/modules/dev/gridToolbar.tsx#L290-L335) 均常驻导出按钮并显式展示错误/提示 `(实测)`。
+- **P0-5 SQL 转储**：[sql_dump.rs](../crates/oxihelm-db/src/sql_dump.rs#L48-L307) 引入 `DumpCell::Bytes` 十六进制字面量、方言分页（MSSQL/Oracle `OFFSET … FETCH`）及 MySQL/PG/SQL Server 快照事务 `(实测)`。
+- **P0-6 SSL/TLS 与 PG 取消**：[pool.rs](../crates/oxihelm-db/src/pool.rs#L117-L119) 修复 `Preferred` 与 `Disabled` 语义；[pg_tls.rs](../crates/oxihelm-db/src/pg_tls.rs) 统一建连与 `CancelToken`；[http_tls.rs](../crates/oxihelm-db/src/http_tls.rs) 接线 ClickHouse CA/mTLS；UI 能力完全受 [driver-capabilities.json](../crates/oxihelm-types/src/driver-capabilities.json) 门控 `(实测)`。
+- **P0-7 ~ P0-12**：数据传输下沉 Rust 一次性风控（[transfer_runner.rs](../crates/oxihelm-core/src/transfer_runner.rs)）、备份清单加密存储且支持清理旧明文（[backup_scheduler.rs](../crates/oxihelm-core/src/backup_scheduler.rs#L52-L63)）、SQL Server 通过 [vendor/tiberius/PATCHES.md](../vendor/tiberius/PATCHES.md) 同流返回结果集与 `RowsAffected`、只读禁写与弹窗防误关落地 `(实测)`。
+
+### 2.2 迭代 C & D（P1-1 ~ P1-7 & P2-1 ~ P2-4）：**主干全部落地，但核出若干深度差异** `(实测)`
+- **连接池与超时**：[managed_pools.rs](../crates/oxihelm-db/src/managed_pools.rs) 实现 PG 独占 `LeasePool`（`DISCARD ALL` 重置）、ClickHouse/Mongo 客户端缓存、MSSQL/Oracle 元数据租借池；[statement_timeout.rs](../crates/oxihelm-core/src/statement_timeout.rs) 实现 `Cancel / Detach / Unlimited` 语义 `(实测)`。
+- **对象树/网格/编辑器**：[SchemaTreeToolbar.tsx](../apps/desktop/src/modules/dev/SchemaTreeToolbar.tsx)（树搜索、隐藏系统库、包含/排除过滤）、[SchemaTableChildren.tsx](../apps/desktop/src/modules/dev/SchemaTableChildren.tsx)（表下子节点与拖拽）、[gridLayout.ts](../apps/desktop/src/modules/dev/gridLayout.ts) + [gridHeader.tsx](../apps/desktop/src/modules/dev/gridHeader.tsx)（3 档行密度、列宽/列序/冻结持久化、字段统计）、[TablePaginationBar.tsx](../apps/desktop/src/modules/dev/TablePaginationBar.tsx)（精确分页文案与按需 `COUNT(*)`）、[gridExport.ts](../apps/desktop/src/modules/dev/gridExport.ts)（CSV/TSV 公式注入防护 + Markdown）、[SqlCodeMirror.tsx](../apps/desktop/src/modules/dev/SqlCodeMirror.tsx)（MSSQL/PLSQL 方言、Ctrl+Click 跳定义、错误区间波浪线高亮）均已落地 `(实测)`。
+- **三端同源与左移护栏**：[tools_db.rs](../crates/oxihelm-mcp/src/tools_db.rs) + [tools_defs.rs](../crates/oxihelm-mcp/src/tools_defs.rs) 共 19 个 MCP 工具；`pnpm verify:guard` 新增 TLS 依赖锁、Manifest 同步、方言单一实现 3 道硬守卫 `(实测)`。
+
+---
+
+## 三、本轮独立审计新发现的残余差距与隐性问题
+
+以下为直接审计源码后确认的**真实未完项 / 偏差**（非自述文档已覆盖项）：
+
+### 3.1 高优先级（功能缺口 / 运维隐忧）
+1. **超时策略无用户配置入口（硬编码默认）** `(实测)`：
+   - [statement_timeout.rs](../crates/oxihelm-core/src/statement_timeout.rs#L94) 的 `set_policy` 仅在 `crates/oxihelm-core/tests/statement_timeout_test.rs` 中被调用，未接入 Tauri IPC、设置页或 CLI 参数。用户当前无法修改默认 `60s 读取消 / 0 写不限时`，无法真正启用 `Detach` 写超时策略。
+2. **跨库传输与导入的吞吐机制 & BLOB 限制** `(实测 / 推断)`：
+   - [transfer_runner.rs](../crates/oxihelm-core/src/transfer_runner.rs#L4-L45) 与 [data_import.rs](../crates/oxihelm-db/src/data_import.rs) 仍通过多行 `INSERT` 事务批写（默认 200 行/批），未采用 PG `COPY` / MSSQL Bulk Insert / MySQL 字节自适应批，大表吞吐预计落后 DBX `v0.6.86`（PG COPY 40k/s、MSSQL Bulk 24k/s）一个数量级 `(推断：基于源码写路径，未连实库压测)`。
+   - [value_literal.rs](../crates/oxihelm-db/src/data_io_ext/value_literal.rs#L165) 在流式传输中遇到驱动占位文本（`<BINARY N bytes>` / `0x...`）会安全中止（fail-closed），这意味着**含二进制/BLOB 列的表仍无法经数据传输向导直传**（只能绕走 SQL 转储/导入）`(实测)`；且 `autoCreate` 仅复制列与主键，不复制索引/外键/默认值 `(实测)`。
+3. **文档口径滞后（第一轮第九节遗留 + 迭代 A–D 未同步）** `(实测)`：
+   - [docs/USER_GUIDE.md](USER_GUIDE.md#L3-L45) 仍停留在 **`v0.1.0`** 与“14 种连接类型”（漏 ClickHouse 及 v0.2.x / 迭代 A–D 全部新能力）；
+   - [docs/DBX_GAP_ANALYSIS.md](DBX_GAP_ANALYSIS.md#L179-L183) 仍写 IPC `172/172`（实测 `193/193`），仍把 Excel/定时备份/多结果/Oracle 列为“后续候选”；
+   - [CHANGELOG.md](../CHANGELOG.md#L5-L120) `[Unreleased]` 仅记录了迭代 D，**缺失迭代 A / B / C 变更条目**，且 `[0.2.1]` 历史段夸大口径未加勘误；
+   - [docs/DBX_DIFF_OPTIMIZATION.md](DBX_DIFF_OPTIMIZATION.md#L214-L315) 第十三、十四节日期混用 `2026-01-01` 与 `2027-01-01`。
+
+### 3.2 中优先级（相对 DBX `v0.6.86` 的能力代差）
+4. **8 引擎真实能力仍不均衡** `(实测，见 [driver-capabilities.json](../crates/oxihelm-types/src/driver-capabilities.json))`：
+   - **Oracle（实验性）**：`indexes`/`foreign_keys` 恒空、`ddl: None`、`list_database_objects` 缺定义与 `parent_table` 且静默吞错（[oracle_driver.rs](../crates/oxihelm-db/src/oracle_driver.rs#L266-L343)），`explain`/`sessions`/`transactions`/`multiResult`/`tableDesignerAlter`/`dataImport` 全为 `false`，且不支持作为传输目标端；
+   - **SQL Server**：手动事务会话与原生多结果集（[multi_query.rs](../crates/oxihelm-db/src/multi_query.rs#L185-L315)）、`explain`、`tableRestore` 与自定义 PEM 均为 `false`；用户 SQL 仍每次新开连接（仅元数据走池）；
+   - **自定义 PEM**：MongoDB / SQL Server / Oracle 不支持 `sslCaPem`，MySQL / MariaDB / Redis 不支持 `sslClientCertPem`（mTLS）；运行时 TLS 构建仍分散在 `pg_tls.rs` / `http_tls.rs` / `pool.rs` 三处；
+   - **NoSQL**：MongoDB 仍无集合管理、批量文档 CRUD 与流式 BSON 恢复；Redis 无跨库传输与备份还原。
+5. **桌面高频体验与 DBX `v0.6.86` 剩余差距** `(实测)`：
+   - **连接管理**（[ConnectionSidebar.tsx](../apps/desktop/src/modules/dev/ConnectionSidebar.tsx)）：无嵌套分组、置顶连接、拼音首字母搜索、外部客户端（Navicat/DBeaver/DataGrip）配置导入；
+   - **SQL 编辑器**（[SqlCodeMirror.tsx](../apps/desktop/src/modules/dev/SqlCodeMirror.tsx#L70-L89)）：ClickHouse 回退 `StandardSQL`；缺 Vim 模式、参数化 SQL、CTE 未使用列淡化与多结果集对比；
+   - **表设计器**（[TableDesignerModal.tsx](../apps/desktop/src/modules/dev/TableDesignerModal.tsx)）：缺触发器页签、索引包含列/过滤条件、分区表；
+   - **后台定时备份**：[backup_schedule.rs](../crates/oxihelm-core/src/backup_schedule.rs#L4-L30) 仅固定时区偏移（无 IANA 夏令时），且因零知识边界约束暂未提供关应用后运行的独立 worker。
+6. **维护债务关注点** `(实测)`：
+   - [Cargo.toml](../Cargo.toml#L112-L114) 引入了 2 个 `[patch.crates-io]` 本地副本（[vendor/tiberius](../vendor/tiberius/PATCHES.md) 与 [vendor/oracle-rs](../vendor/oracle-rs/PATCHES.md)），其中 `oracle-rs` 编译仍有 1 条上游 `deprecated` 警告；长期升级需跟进上游合并以减负。
+   - 非测试大文件基线仍剩 54 个（如 `oxihelm-core/src/lib.rs` 2,001 行、`diagnostics.rs` 1,081 行），虽已止血且大幅瘦身，后续迭代仍需继续拆出。
+
+### 3.3 继续坚持不跟进的 DBX 方向（维持战略定力）
+- 不引入 Java/JDBC Agent（避免 690–704 MB 离线包与杀软误报）、不堆砌 100+ 别名驱动、不自托管 861 路由 Web 服务、不弱化零知识保险库边界。
+
+---
+
+## 四、实证核查清单、未覆盖范围与后续建议
+
+### 4.1 评估基线与验证范围
+- **代码基线**：`main` 分支 `1f10aee`（本轮对比评估未修改任何业务代码）。
+- **已核查命令与结果**：
+  1. `pnpm verify:guard` → **PASS (0.31s)**：IPC `193/193` 双向对齐；扫描 `455` 源码文件，600 行门禁违规 `0`（基线 `54`）；代码卫生红线 `0`；`Cargo.lock` 753 包零 `aws-lc-rs`/`aws-lc-sys`/`cmake`；驱动能力清单 JSON↔TS 同步；`dialect.rs` 转义单一实现全绿。
+  2. `node scripts/verify.mjs --doctor` → **PASS (0.37s)**：`node v24.22.0`、`pnpm 12.30.1`、`cargo 1.100.1`、`rustc 1.100.1`，关键路径 `11/11` 齐全。
+  3. `cargo tree --workspace --exclude oxihelm-desktop -e normal,build -i aws-lc-rs` / `-i cmake` / `-i openssl-sys` → `aws-lc-rs` 与 `cmake` 均无匹配（exit 101: did not match any packages），Windows 目标下 `openssl-sys` 无输出（nothing to print）。
+  4. `pnpm verify:fast` → **PASS (96.29s)**（护栏 + Biome Lint + TypeScript + Vitest 全绿）。
+  5. `cargo test --workspace --exclude oxihelm-desktop --no-run` → **PASS (48.21s)**（仅 `oracle-rs` 产生 1 条上游编译警告）。
+  6. `cargo test --workspace --exclude oxihelm-desktop` → **PASS (47.27s)** 全量通过。
+  7. `git log --oneline 99a0306..HEAD` & `git diff --shortstat 99a0306..HEAD` → 实测 32 次提交、`512 files changed, 112939 insertions(+), 13574 deletions(-)`。
+  8. 联网核查 `t8y2/dbx` GitHub Releases → 实测最新稳定版仍为 `v0.6.86`（无 `v0.6.87+` / `v0.7`）。
+  9. 源码级抽审：通读或定向检视了 `driver-capabilities.json`、`managed_pools.rs`、`statement_timeout.rs`、`transfer_runner.rs` + `sql_build.rs`、`data_import.rs`、`sql_dump.rs`、`oracle_driver.rs` + `oracle_meta.rs`、`multi_query.rs`、`pool.rs`、`pg_tls.rs`、`http_tls.rs`、`engine_depth/*`、`mongo_admin.rs`、`local_file_query*.rs`、`oxihelm-mcp/src/tools_*.rs`、`vendor/*/PATCHES.md`、前端 `SchemaTree*` / `TableDataGrid` / `gridLayout` / `gridHeader` / `gridToolbar` / `TablePaginationBar` / `SqlCodeMirror` / `SqlResultPanel` / `TableDesignerModal` / `ConnectionSidebar` 及 `docs/{DBX_DIFF_OPTIMIZATION,DBX_GAP_ANALYSIS,DB_UPGRADE_PLAN,USER_GUIDE}.md`、`CHANGELOG.md`。
+
+### 4.2 未覆盖范围与原因
+1. **真实外部数据库实库回归与性能基准**：评估环境无运行中的 MySQL / MariaDB / PostgreSQL / Redis / MongoDB / ClickHouse / SQL Server / Oracle 服务，未做实库连接、大表传输吞吐、Oracle/SQL Server 线上元数据及真库取消实测（已在结论中显式标注 `(推断)` / `(未验证)`）。
+2. **`cargo test -p oxihelm-desktop`、`cargo fmt --check`、`cargo clippy`、`pnpm build` 与桌面真机 UI 点测**：本轮聚焦对比评估而非发版终检，核心护栏与前后端主测试集已由 `verify:guard` + `verify:fast` + `cargo test --workspace --exclude oxihelm-desktop` 实证覆盖。
+3. **DBX 源码逐行二次克隆对比**：已通过联网确认 DBX 最新稳定版仍停留在第一轮对标的 `v0.6.86`，直接复用第一轮已核实的 DBX `v0.6.86` 源码基准。
+
+### 4.3 后续建议与开放项
+- **发版前必做（低成本高收益）**：
+  1. 同步清理 4 处文档口径滞后（`CHANGELOG.md` 补全迭代 A–C 并勘误 `v0.2.1`；`docs/USER_GUIDE.md` 从 `v0.1.0` 升级至当前版本；`docs/DBX_GAP_ANALYSIS.md` 与 `docs/DBX_DIFF_OPTIMIZATION.md` 日期/数据对齐）；
+  2. 为 `StatementTimeoutPolicy` 补齐设置页/IPC 读写超时配置入口，让已实现的 `Cancel / Detach` 策略对用户可配；
+  3. 在发版前针对 Docker/测试环境补跑一轮 7 引擎（尤其 ClickHouse / SQL Server / Oracle）实库冒烟，消除 `(未验证)` 盲区。
+- **下一阶段可选立项（迭代 E 候选）**：
+  - 大数据吞吐升级（PG `COPY` / MSSQL Bulk Insert + 跨库传输原生字节流支持 BLOB）；
+  - 连接侧栏嵌套分组/置顶/外部客户端导入；
+  - 补齐 SQL Server 手动事务与 `EXPLAIN`、Oracle 索引/外键/DDL 元数据及 MongoDB 集合管理。
