@@ -1014,3 +1014,37 @@ fn mcp_confirm_policies_off_and_full_and_oracle_gate() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn mcp_timeout_args_accept_valid_values_and_reject_out_of_range() {
+    let dir = make_temp_dir("timeout_flags");
+
+    // 越界超时启动即失败（退出码 2），不进入 stdio 服务循环
+    let out = Command::new(MCP_BIN)
+        .arg("--data-dir")
+        .arg(&dir)
+        .args(["--read-timeout-ms", "86400001"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "越界读超时应返回退出码 2");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("读超时"),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 合法超时参数正常启动并响应握手
+    let mut sess = McpSession::spawn_with(
+        &dir,
+        None,
+        false,
+        &["--read-timeout-ms", "1500", "--write-timeout-ms", "2500"],
+    );
+    init_session(&mut sess);
+    let ping = sess.call(&json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }));
+    assert!(ping["result"].is_object(), "合法超时参数下 MCP 应正常工作");
+    sess.close();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

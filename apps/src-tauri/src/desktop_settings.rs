@@ -2,7 +2,18 @@
 
 use std::path::{Path, PathBuf};
 
+use oxihelm_core::statement_timeout::{
+    StatementTimeoutPolicy, DEFAULT_READ_TIMEOUT_MS, DEFAULT_WRITE_TIMEOUT_MS,
+};
 use serde::{Deserialize, Serialize};
+
+fn default_read_timeout_ms() -> u64 {
+    DEFAULT_READ_TIMEOUT_MS
+}
+
+fn default_write_timeout_ms() -> u64 {
+    DEFAULT_WRITE_TIMEOUT_MS
+}
 
 /// 桌面常规与系统托盘配置（与前端 `DesktopSettings` 1:1 对齐）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -20,6 +31,12 @@ pub struct DesktopSettings {
     /// 是否在应用启动后静默检查更新（24 小时节流，默认关闭）。
     #[serde(default)]
     pub auto_check_update: bool,
+    /// 只读语句超时（毫秒；默认 60s，超时向服务端发送取消请求；0 表示不设限）。
+    #[serde(default = "default_read_timeout_ms")]
+    pub read_timeout_ms: u64,
+    /// 写语句超时（毫秒；默认 0 不设限；设限时超时仅停止等待、不取消服务端执行）。
+    #[serde(default = "default_write_timeout_ms")]
+    pub write_timeout_ms: u64,
 }
 
 impl Default for DesktopSettings {
@@ -30,7 +47,36 @@ impl Default for DesktopSettings {
             auto_start: false,
             update_source_url: None,
             auto_check_update: false,
+            read_timeout_ms: DEFAULT_READ_TIMEOUT_MS,
+            write_timeout_ms: DEFAULT_WRITE_TIMEOUT_MS,
         }
+    }
+}
+
+impl DesktopSettings {
+    /// 当前设置对应的语句超时策略。
+    pub fn statement_timeout_policy(&self) -> StatementTimeoutPolicy {
+        StatementTimeoutPolicy {
+            read_timeout_ms: self.read_timeout_ms,
+            write_timeout_ms: self.write_timeout_ms,
+        }
+    }
+
+    /// 校验读写超时范围；越界时返回可展示给用户的错误。
+    pub fn validated(self) -> Result<Self, String> {
+        self.statement_timeout_policy()
+            .validated()
+            .map(|_| self)
+            .map_err(|e| e.to_string())
+    }
+
+    /// 把当前设置中的超时策略应用到全局内核（非法值回退为默认策略，避免启动被坏配置阻断）。
+    pub fn apply_statement_timeout(&self) {
+        let policy = self
+            .statement_timeout_policy()
+            .validated()
+            .unwrap_or_default();
+        oxihelm_core::statement_timeout::set_policy(policy);
     }
 }
 
@@ -45,7 +91,12 @@ pub fn load_desktop_settings(data_dir: &Path) -> DesktopSettings {
     let Ok(raw) = std::fs::read_to_string(&path) else {
         return DesktopSettings::default();
     };
-    serde_json::from_str::<DesktopSettings>(&raw).unwrap_or_default()
+    let mut settings = serde_json::from_str::<DesktopSettings>(&raw).unwrap_or_default();
+    if settings.statement_timeout_policy().validated().is_err() {
+        settings.read_timeout_ms = DEFAULT_READ_TIMEOUT_MS;
+        settings.write_timeout_ms = DEFAULT_WRITE_TIMEOUT_MS;
+    }
+    settings
 }
 
 /// 将桌面设置原子化写入本地 JSON 文件。
@@ -234,13 +285,55 @@ mod tests {
         assert!(def.close_to_tray);
         assert!(!def.auto_start);
 
+        assert_eq!(def.read_timeout_ms, DEFAULT_READ_TIMEOUT_MS);
+        assert_eq!(def.write_timeout_ms, DEFAULT_WRITE_TIMEOUT_MS);
+
         let json = serde_json::to_string(&def).expect("序列化失败");
         assert!(json.contains("trayEnabled"));
         assert!(json.contains("closeToTray"));
         assert!(json.contains("autoStart"));
+        assert!(json.contains("readTimeoutMs"));
+        assert!(json.contains("writeTimeoutMs"));
 
         let parsed: DesktopSettings = serde_json::from_str(&json).expect("反序列化失败");
         assert_eq!(parsed, def);
+
+        // 旧版配置文件缺少超时字段时回落到默认策略
+        let legacy: DesktopSettings =
+            serde_json::from_str(r#"{"trayEnabled":false,"closeToTray":true,"autoStart":true}"#)
+                .expect("旧版配置应可反序列化");
+        assert_eq!(legacy.read_timeout_ms, DEFAULT_READ_TIMEOUT_MS);
+        assert_eq!(legacy.write_timeout_ms, DEFAULT_WRITE_TIMEOUT_MS);
+        assert!(!legacy.tray_enabled);
+    }
+
+    #[test]
+    fn test_desktop_settings_timeout_validation_and_fallback() {
+        let defaults = DesktopSettings::default();
+        assert!(defaults.clone().validated().is_ok());
+
+        let ok = DesktopSettings {
+            read_timeout_ms: 0,
+            write_timeout_ms: oxihelm_core::statement_timeout::MAX_TIMEOUT_MS,
+            ..defaults.clone()
+        };
+        assert_eq!(ok.clone().validated().unwrap(), ok);
+
+        let bad = DesktopSettings {
+            read_timeout_ms: oxihelm_core::statement_timeout::MAX_TIMEOUT_MS + 1,
+            write_timeout_ms: 0,
+            ..defaults.clone()
+        };
+        let err = bad.clone().validated().unwrap_err();
+        assert!(err.contains("读超时"), "{err}");
+
+        // 损坏的超时值落盘后读取会回退默认值，不让坏配置阻断启动
+        let dir = std::env::temp_dir().join(format!("oxihelm_desk_cfg_{}", uuid::Uuid::new_v4()));
+        save_desktop_settings_file(&dir, &bad).expect("写入失败");
+        let loaded = load_desktop_settings(&dir);
+        assert_eq!(loaded.read_timeout_ms, DEFAULT_READ_TIMEOUT_MS);
+        assert_eq!(loaded.write_timeout_ms, DEFAULT_WRITE_TIMEOUT_MS);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -255,6 +348,8 @@ mod tests {
             auto_start: true,
             update_source_url: Some("https://mirror.example.com/oxihelm/latest.json".to_string()),
             auto_check_update: true,
+            read_timeout_ms: 1_500,
+            write_timeout_ms: 2_000,
         };
         save_desktop_settings_file(&dir, &custom).expect("写入失败");
         let loaded = load_desktop_settings(&dir);

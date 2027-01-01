@@ -37,6 +37,8 @@ pub fn run() {
     let mut initial_settings = load_desktop_settings(&data_dir);
     initial_settings.auto_start = is_autostart_enabled();
     let initial_tray_visible = initial_settings.tray_enabled;
+    // 启动时把持久化的语句超时策略应用到内核（非法旧值已在加载阶段回退默认策略）
+    initial_settings.apply_statement_timeout();
 
     tauri::Builder::default()
         .manage(AppState {

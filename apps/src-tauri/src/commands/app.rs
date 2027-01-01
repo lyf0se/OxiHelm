@@ -29,6 +29,7 @@ pub(crate) fn save_desktop_settings(
     state: State<'_, AppState>,
     input: DesktopSettings,
 ) -> Result<DesktopSettings, String> {
+    let input = input.validated()?;
     let prev_autostart = state
         .desktop_settings
         .lock()
@@ -44,6 +45,8 @@ pub(crate) fn save_desktop_settings(
     }
 
     save_desktop_settings_file(&state.data_dir, &input)?;
+    oxihelm_core::statement_timeout::try_set_policy(input.statement_timeout_policy())
+        .map_err(|e| e.to_string())?;
     let mut guard = state
         .desktop_settings
         .lock()

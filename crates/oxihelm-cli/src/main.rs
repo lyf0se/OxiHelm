@@ -6,6 +6,7 @@
 mod format;
 mod handlers;
 mod handlers_ops;
+mod support;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -15,13 +16,13 @@ use format::{
     format_json_cell, format_risk_level_cn, parse_header_kv, print_json, print_table,
     resolve_connection,
 };
-use oxihelm_core::OxiHelmCore;
 use oxihelm_types::{
-    ActionDomain, ConnectionKind, DbDatabaseDocsInput, DbExplainInput, DbExplainNode,
-    DbFieldLineageInput, DbQueryInput, DbSslMode, EnvironmentTag, GenerateTestCasesInput,
-    HttpHeader, HttpRequestInput, LoadTestInput, LoadTestMode, OxiError, RedisCommandInput,
-    RedisScanInput, RiskAssessInput, RiskLevel, RunTestSuiteInput, SshExecInput, VaultImportMode,
+    ActionDomain, ConnectionKind, DbDatabaseDocsInput, DbExplainInput, DbFieldLineageInput,
+    DbQueryInput, DbSslMode, EnvironmentTag, GenerateTestCasesInput, HttpHeader, HttpRequestInput,
+    LoadTestInput, LoadTestMode, RedisCommandInput, RedisScanInput, RiskAssessInput, RiskLevel,
+    RunTestSuiteInput, SshExecInput, VaultImportMode,
 };
+use support::{map_err, open_core, print_explain_nodes, unlock_if_needed};
 
 /// OxiHelm（锈舵）统一命令行工具。
 #[derive(Debug, Parser)]
@@ -56,6 +57,9 @@ struct Cli {
     /// L2 高危操作确认口令（如连接名、容器名、服务名或 PID:<pid>）。
     #[arg(long, global = true)]
     confirm_phrase: Option<String>,
+
+    #[command(flatten)]
+    timeout: support::TimeoutArgs,
 
     #[command(subcommand)]
     command: Commands,
@@ -671,69 +675,6 @@ impl From<CliRiskDomain> for ActionDomain {
     }
 }
 
-/// 将领域错误映射为 `(退出码, 中文错误消息)`，风控拦截固定返回退出码 `2`。
-fn map_err(err: OxiError) -> (i32, String) {
-    match err {
-        OxiError::RiskBlocked(_) => (2, err.to_string()),
-        other => (1, other.to_string()),
-    }
-}
-
-/// 按全局 `--data-dir` 打开共享内核实例。
-fn open_core(data_dir: Option<&PathBuf>) -> Result<OxiHelmCore, (i32, String)> {
-    match data_dir {
-        Some(dir) => OxiHelmCore::open_at(dir).map_err(map_err),
-        None => OxiHelmCore::open_default().map_err(map_err),
-    }
-}
-
-/// 确保保险库已初始化且已解锁（仅访问加密凭证的命令调用）。
-fn unlock_if_needed(core: &OxiHelmCore, password: Option<&str>) -> Result<(), (i32, String)> {
-    let status = core.vault_status().map_err(map_err)?;
-    if !status.initialized {
-        return Err((
-            1,
-            "安全保险库尚未初始化，请先通过 `oxh vault init`（配合 --password 或 OXIHELM_VAULT_PASSWORD）初始化"
-                .to_string(),
-        ));
-    }
-    if status.unlocked {
-        return Ok(());
-    }
-    let Some(pw) = password.filter(|s| !s.is_empty()) else {
-        return Err((
-            1,
-            "安全保险库当前已锁定，请通过 --password 或环境变量 OXIHELM_VAULT_PASSWORD 提供主密码"
-                .to_string(),
-        ));
-    };
-    core.vault_unlock(pw).map_err(map_err)?;
-    Ok(())
-}
-
-/// 递归打印 EXPLAIN 计划树（CLI 可读文本输出）。
-fn print_explain_nodes(nodes: &[DbExplainNode], depth: usize) {
-    for node in nodes {
-        let indent = "  ".repeat(depth);
-        let rows = node
-            .estimated_rows
-            .map(|r| format!(" rows={r}"))
-            .unwrap_or_default();
-        let cost = node
-            .estimated_cost
-            .map(|c| format!(" cost={c:.2}"))
-            .unwrap_or_default();
-        println!(
-            "{indent}- {} [{}{}{}]",
-            node.title, node.operation, rows, cost
-        );
-        for warning in &node.warnings {
-            println!("{indent}  ⚠ {warning}");
-        }
-        print_explain_nodes(&node.children, depth + 1);
-    }
-}
-
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -747,6 +688,11 @@ async fn main() -> ExitCode {
 }
 
 async fn run(cli: Cli) -> Result<u8, (i32, String)> {
+    oxihelm_core::statement_timeout::apply_overrides(
+        cli.timeout.read_timeout_ms,
+        cli.timeout.write_timeout_ms,
+    )
+    .map_err(|e| (2, e.to_string()))?;
     let core = open_core(cli.data_dir.as_ref())?;
     let json_mode = cli.json;
 

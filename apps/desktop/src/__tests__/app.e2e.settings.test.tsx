@@ -154,6 +154,45 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
     await waitFor(() => expect(mocks.auditListLogs.mock.calls.length).toBeGreaterThanOrEqual(2));
   });
 
+  it("13b. 设置工作台：数据库语句超时（读取消 / 写停止等待）可配置并持久化保存", async () => {
+    mocks.getDesktopSettings.mockResolvedValueOnce({
+      trayEnabled: true,
+      closeToTray: true,
+      autoStart: false,
+      readTimeoutMs: 60_000,
+      writeTimeoutMs: 0,
+    });
+    const user = userEvent.setup();
+    await unlockFreshApp(user);
+    await clickTopNav(user, "设置");
+    await user.click(await screen.findByRole("button", { name: "数据库" }));
+
+    const readInput = await screen.findByLabelText("只读查询超时（秒）");
+    const writeInput = screen.getByLabelText("写操作超时（秒）");
+    expect(readInput).toHaveValue("60");
+    expect(writeInput).toHaveValue("0");
+
+    // 越界输入被前端拦截并提示，不发起保存
+    await user.clear(readInput);
+    await user.type(readInput, "90000");
+    await user.click(screen.getByRole("button", { name: "保存超时设置" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("不能超过 86400 秒");
+    expect(mocks.saveDesktopSettings).not.toHaveBeenCalled();
+
+    // 合法输入：只读 15 秒、写 30 秒 -> 以毫秒持久化
+    await user.clear(readInput);
+    await user.type(readInput, "15");
+    await user.clear(writeInput);
+    await user.type(writeInput, "30");
+    await user.click(screen.getByRole("button", { name: "保存超时设置" }));
+    await waitFor(() =>
+      expect(mocks.saveDesktopSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ readTimeoutMs: 15_000, writeTimeoutMs: 30_000 }),
+      ),
+    );
+    expect(await screen.findByText("查询超时策略已保存并生效")).toBeInTheDocument();
+  });
+
   it("14. 多主题配色系统：默认冷瓷浅色与靛海蓝强调色、默认深曜石侧边导航、模式切换与布局切换", async () => {
     const user = userEvent.setup();
     await unlockFreshApp(user);

@@ -1008,3 +1008,77 @@ fn cli_explain_lineage_docs_subcommands_on_sqlite() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_read_write_timeout_flags_apply_and_reject_out_of_range() {
+    let dir = make_temp_dir("timeout");
+    let db_path = dir.join("timeout.sqlite");
+    let pw = "TimeoutFlag#2027";
+
+    let out = oxh_cmd(&dir)
+        .env("OXIHELM_VAULT_PASSWORD", pw)
+        .args(["vault", "init", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let out = oxh_cmd(&dir)
+        .env("OXIHELM_VAULT_PASSWORD", pw)
+        .args([
+            "conn",
+            "add",
+            "--name",
+            "超时库",
+            "--kind",
+            "sqlite",
+            "--host",
+            &db_path.to_string_lossy(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 越界超时在命令执行前被拒绝（退出码 2），且给出字段级原因
+    let out = oxh_cmd(&dir)
+        .args(["overview", "--read-timeout-ms", "86400001", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "越界读超时应返回退出码 2");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("读超时"),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 合法参数：60ms 读超时让慢查询超时取消，错误信息包含「只读查询超过」
+    let slow_sql = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 1000000000) SELECT sum(x) FROM c";
+    let out = oxh_cmd(&dir)
+        .env("OXIHELM_VAULT_PASSWORD", pw)
+        .args([
+            "sql",
+            "超时库",
+            slow_sql,
+            "--read-timeout-ms",
+            "60",
+            "--write-timeout-ms",
+            "0",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "超时查询应失败退出");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("只读查询超过"), "stderr={stderr}");
+    assert!(stderr.contains("60 毫秒"), "stderr={stderr}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

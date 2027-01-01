@@ -6,7 +6,7 @@ use oxihelm_types::{
     ConnectionKind, DbSslMode, SaveConnectionInput, VaultChangePasswordInput, VaultImportInput,
 };
 
-use crate::{map_err, unlock_if_needed};
+use crate::support::{map_err, unlock_if_needed};
 use crate::{ConnAction, RuntimeAction, VaultAction};
 
 /// 读取 PEM 参数：支持内联 PEM 文本（含 `-----BEGIN`）或本地文件路径，拒绝无效内容。

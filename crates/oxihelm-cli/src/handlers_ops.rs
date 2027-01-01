@@ -4,7 +4,7 @@ use oxihelm_core::OxiHelmCore;
 use oxihelm_types::{DockerContainerLogsInput, PasswordGenOptions};
 
 use crate::format::{format_bytes, print_json, print_table};
-use crate::{map_err, unlock_if_needed};
+use crate::support::{map_err, unlock_if_needed};
 use crate::{DockerAction, ToolboxAction};
 
 pub(crate) async fn handle_toolbox(

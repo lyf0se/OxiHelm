@@ -55,6 +55,14 @@ struct Args {
     /// 未指定时允许全部连接。
     #[arg(long = "scope", value_name = "SPEC")]
     scope: Vec<String>,
+
+    /// 只读查询超时（毫秒；0 表示不设限，默认 60000；超时后向服务端发送取消请求）。
+    #[arg(long = "read-timeout-ms", env = "OXIHELM_READ_TIMEOUT_MS")]
+    read_timeout_ms: Option<u64>,
+
+    /// 写操作超时（毫秒；0 表示不设限，默认 0；设限时超时仅停止等待、不取消服务端执行）。
+    #[arg(long = "write-timeout-ms", env = "OXIHELM_WRITE_TIMEOUT_MS")]
+    write_timeout_ms: Option<u64>,
 }
 
 /// 写入单行紧凑 JSON-RPC 2.0 响应并立即刷新。
@@ -87,6 +95,14 @@ fn rpc_err(id: Value, code: i32, message: impl Into<String>) -> Value {
 #[tokio::main]
 async fn main() -> ExitCode {
     let args = Args::parse();
+
+    if let Err(e) = oxihelm_core::statement_timeout::apply_overrides(
+        args.read_timeout_ms,
+        args.write_timeout_ms,
+    ) {
+        eprintln!("OxiHelm MCP 启动失败：{e}");
+        return ExitCode::from(2);
+    }
 
     let core = match args.data_dir.as_ref() {
         Some(dir) => OxiHelmCore::open_at(dir),

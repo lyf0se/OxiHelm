@@ -26,12 +26,20 @@ export const desktopBridge = {
             trayEnabled: parsed.trayEnabled ?? true,
             closeToTray: parsed.closeToTray ?? true,
             autoStart: parsed.autoStart ?? false,
+            readTimeoutMs: parsed.readTimeoutMs ?? 60000,
+            writeTimeoutMs: parsed.writeTimeoutMs ?? 0,
           };
         }
       } catch {
         // 忽略受限存储环境
       }
-      return { trayEnabled: true, closeToTray: true, autoStart: false };
+      return {
+        trayEnabled: true,
+        closeToTray: true,
+        autoStart: false,
+        readTimeoutMs: 60000,
+        writeTimeoutMs: 0,
+      };
     }
     return invoke<DesktopSettings>("get_desktop_settings");
   },

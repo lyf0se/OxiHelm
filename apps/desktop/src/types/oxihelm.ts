@@ -110,16 +110,7 @@ export interface AppOverview {
   modules: ModuleCapability[];
 }
 
-/** 桌面外壳常规与系统托盘设置（与 Rust `DesktopSettings` 对齐）。 */
-export interface DesktopSettings {
-  trayEnabled: boolean;
-  closeToTray: boolean;
-  autoStart: boolean;
-  /** 自定义更新源清单 URL（国内镜像，留空/为空则使用官方 GitHub Releases）。 */
-  updateSourceUrl?: string | null;
-  /** 是否在启动后静默检查更新（24 小时节流，默认关闭）。 */
-  autoCheckUpdate?: boolean;
-}
+export type { DesktopSettings } from "./desktopSettings";
 
 export interface RiskAssessInput {
   domain: ActionDomain;

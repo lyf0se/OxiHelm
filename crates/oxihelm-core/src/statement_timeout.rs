@@ -17,6 +17,8 @@ use oxihelm_types::{OxiError, OxiResult};
 pub const DEFAULT_READ_TIMEOUT_MS: u64 = 60_000;
 /// 写操作默认超时（毫秒）：0 表示不设限。
 pub const DEFAULT_WRITE_TIMEOUT_MS: u64 = 0;
+/// 可配置超时上限（毫秒）：24 小时，防止误填超大数值导致超时保护形同虚设。
+pub const MAX_TIMEOUT_MS: u64 = 24 * 60 * 60 * 1000;
 /// 取消请求发出后等待驱动收尾（回滚本地状态/归还连接）的宽限时间。
 const CANCEL_GRACE_PERIOD: Duration = Duration::from_millis(750);
 
@@ -56,6 +58,23 @@ impl Default for StatementTimeoutPolicy {
 }
 
 impl StatementTimeoutPolicy {
+    /// 校验读写超时范围（0–`MAX_TIMEOUT_MS` 毫秒；0 表示不设限）。
+    pub fn validated(self) -> OxiResult<Self> {
+        if self.read_timeout_ms > MAX_TIMEOUT_MS {
+            return Err(OxiError::Validation(format!(
+                "读超时必须在 0–{MAX_TIMEOUT_MS} 毫秒之间（当前 {} 毫秒；0 表示不设限）",
+                self.read_timeout_ms
+            )));
+        }
+        if self.write_timeout_ms > MAX_TIMEOUT_MS {
+            return Err(OxiError::Validation(format!(
+                "写超时必须在 0–{MAX_TIMEOUT_MS} 毫秒之间（当前 {} 毫秒；0 表示不设限）",
+                self.write_timeout_ms
+            )));
+        }
+        Ok(self)
+    }
+
     /// 按语句范围解析实际超时语义：读 → Cancel，写 → Detach（设限时），DDL → Unlimited。
     pub fn resolve(&self, scope: StatementScope) -> StatementTimeout {
         match scope {
@@ -95,6 +114,34 @@ pub fn set_policy(policy: StatementTimeoutPolicy) {
     if let Ok(mut guard) = policy_cell().lock() {
         *guard = policy;
     }
+}
+
+/// 校验后更新全局超时策略（设置页 / IPC / CLI / MCP 统一入口；非法范围返回校验错误且不修改当前策略）。
+pub fn try_set_policy(policy: StatementTimeoutPolicy) -> OxiResult<()> {
+    let policy = policy.validated()?;
+    let mut guard = policy_cell()
+        .lock()
+        .map_err(|_| OxiError::Execution("超时策略状态锁异常".into()))?;
+    *guard = policy;
+    Ok(())
+}
+
+/// 按可选覆盖值应用全局超时策略（CLI `--read-timeout-ms` / `--write-timeout-ms` 与 MCP 同名参数共用）：
+/// 未提供任何覆盖值时保持当前策略；超出范围返回校验错误且不修改当前策略。
+pub fn apply_overrides(
+    read_timeout_ms: Option<u64>,
+    write_timeout_ms: Option<u64>,
+) -> OxiResult<Option<StatementTimeoutPolicy>> {
+    if read_timeout_ms.is_none() && write_timeout_ms.is_none() {
+        return Ok(None);
+    }
+    let current = current_policy();
+    let policy = StatementTimeoutPolicy {
+        read_timeout_ms: read_timeout_ms.unwrap_or(current.read_timeout_ms),
+        write_timeout_ms: write_timeout_ms.unwrap_or(current.write_timeout_ms),
+    };
+    try_set_policy(policy)?;
+    Ok(Some(policy))
 }
 
 /// 为未显式传入 `query_id` 的读查询生成内部取消注册 ID。
@@ -385,5 +432,62 @@ mod tests {
         // 取消后连接注册表应已清空，不会残留内部 query_id
         assert!(!oxihelm_db::query_cancel::cancel_query(&internal_id));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validated_bounds_and_try_set_policy_reject_out_of_range_without_mutation() {
+        let ok = StatementTimeoutPolicy {
+            read_timeout_ms: MAX_TIMEOUT_MS,
+            write_timeout_ms: 0,
+        };
+        assert_eq!(ok.validated().unwrap(), ok);
+
+        let bad_read = StatementTimeoutPolicy {
+            read_timeout_ms: MAX_TIMEOUT_MS + 1,
+            write_timeout_ms: 0,
+        };
+        assert!(bad_read
+            .validated()
+            .unwrap_err()
+            .to_string()
+            .contains("读超时"));
+        let bad_write = StatementTimeoutPolicy {
+            read_timeout_ms: 0,
+            write_timeout_ms: MAX_TIMEOUT_MS + 1,
+        };
+        assert!(bad_write
+            .validated()
+            .unwrap_err()
+            .to_string()
+            .contains("写超时"));
+
+        let before = current_policy();
+        assert!(try_set_policy(bad_read).is_err());
+        assert_eq!(current_policy(), before, "非法策略不得修改当前生效策略");
+
+        let custom = StatementTimeoutPolicy {
+            read_timeout_ms: 1_500,
+            write_timeout_ms: 3_000,
+        };
+        try_set_policy(custom).unwrap();
+        assert_eq!(current_policy(), custom);
+
+        // apply_overrides：缺省不修改；单侧覆盖只改对应项；越界拒绝且保持当前策略
+        assert_eq!(apply_overrides(None, None).unwrap(), None);
+        assert_eq!(current_policy(), custom);
+        let applied = apply_overrides(Some(2_500), None).unwrap().unwrap();
+        assert_eq!(applied.read_timeout_ms, 2_500);
+        assert_eq!(applied.write_timeout_ms, 3_000);
+        assert!(apply_overrides(None, Some(MAX_TIMEOUT_MS + 1)).is_err());
+        assert_eq!(
+            current_policy(),
+            StatementTimeoutPolicy {
+                read_timeout_ms: 2_500,
+                write_timeout_ms: 3_000
+            }
+        );
+
+        try_set_policy(StatementTimeoutPolicy::default()).unwrap();
+        assert_eq!(current_policy(), StatementTimeoutPolicy::default());
     }
 }
