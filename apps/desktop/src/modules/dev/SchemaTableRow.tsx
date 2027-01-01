@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, Eye, Table2 } from "lucide-react";
-import { findTableTriggers } from "./helpers";
+import { filterTableTriggers } from "./schemaTriggerMatch";
 import { SchemaTableChildren } from "./SchemaTableChildren";
 import { setSchemaDragData } from "./schemaDrag";
 import type { DbPreferences } from "../../lib/theme";
@@ -51,16 +51,14 @@ export function SchemaTableRow({
 }: SchemaTableRowProps) {
   const Icon = isView ? Eye : Table2;
   const iconClass = isView ? "text-purple-400" : "text-accent";
-  const triggers = findTableTriggers(
-    { [conn.id]: { databases: [{ name: database, objects: dbObjects }] } },
-    conn.id,
-    database,
-    tbl.name,
-  );
+  const triggers = filterTableTriggers(database, tbl.name, dbObjects);
+  const isMongo = conn.kind === "mongodb";
 
   const openTableContextMenu = (e: MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
+    // MongoDB 集合节点不适用 SQL 表右键菜单（重命名/清空/删表等均为 SQL 语义），集合操作由 MongoPanel 提供
+    if (isMongo) return;
     setSchemaContextMenu({
       x: Math.min(e.clientX, Math.max(12, window.innerWidth - 220)),
       y: Math.min(e.clientY, Math.max(12, window.innerHeight - 320)),

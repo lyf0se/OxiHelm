@@ -358,3 +358,15 @@ describe("P1-2 对象/表右键菜单补齐", () => {
     expect(loadSchemaTreePrefs(CONN.id).pinned).toContain("shop");
   });
 });
+
+describe("P1-2 搜索模式下分组可折叠", () => {
+  it("搜索命中自动展开的分组仍可手动折叠与重新展开", () => {
+    render(<TreeHarness expandedDb={false} />);
+    fireEvent.change(screen.getByLabelText("搜索对象树"), { target: { value: "orders" } });
+    expect(screen.getByRole("button", { name: "orders" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "表 1" }));
+    expect(screen.queryByRole("button", { name: "orders" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "表 1" }));
+    expect(screen.getByRole("button", { name: "orders" })).toBeInTheDocument();
+  });
+});

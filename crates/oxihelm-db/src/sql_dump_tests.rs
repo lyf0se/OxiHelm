@@ -2,7 +2,7 @@
 
 use crate::sql_dump::{
     build_order_by, build_page_select, dump_sql_file, format_dump_value, quote_ident, quote_table,
-    snapshot_begin_sql, snapshot_end_sql, table_uses_identity_insert, DumpCell,
+    snapshot_begin_sql, snapshot_end_sql, snapshot_supported, table_uses_identity_insert, DumpCell,
 };
 use chrono::Utc;
 use oxihelm_types::{
@@ -94,31 +94,40 @@ fn test_dialect_pagination_and_snapshot_sql() {
             "{kind:?} -> {sql}"
         );
     }
+    // 快照事务能力矩阵：除 ClickHouse（无事务）外全部引擎开启一致性快照，单一真相 snapshot_supported
     assert!(snapshot_begin_sql(ConnectionKind::Mysql)
+        .unwrap()
+        .contains("WITH CONSISTENT SNAPSHOT"));
+    assert!(snapshot_begin_sql(ConnectionKind::Mariadb)
         .unwrap()
         .contains("WITH CONSISTENT SNAPSHOT"));
     assert!(snapshot_begin_sql(ConnectionKind::Postgres)
         .unwrap()
         .contains("REPEATABLE READ READ ONLY"));
-    assert!(snapshot_begin_sql(ConnectionKind::Sqlserver).is_none());
-    assert_eq!(snapshot_end_sql(ConnectionKind::Postgres), "COMMIT");
-    // 快照事务能力矩阵：仅 MySQL/MariaDB/PostgreSQL 开启只读一致性快照，其余不破坏现有行为
-    assert!(snapshot_begin_sql(ConnectionKind::Mariadb)
+    assert_eq!(
+        snapshot_begin_sql(ConnectionKind::Sqlite),
+        Some("BEGIN DEFERRED")
+    );
+    assert!(snapshot_begin_sql(ConnectionKind::Sqlserver)
         .unwrap()
-        .contains("WITH CONSISTENT SNAPSHOT"));
-    assert_eq!(snapshot_end_sql(ConnectionKind::Mysql), "COMMIT");
+        .contains("REPEATABLE READ"));
+    assert!(snapshot_begin_sql(ConnectionKind::Oracle)
+        .unwrap()
+        .contains("READ ONLY"));
+    assert_eq!(snapshot_begin_sql(ConnectionKind::Clickhouse), None);
     for kind in [
+        ConnectionKind::Mysql,
+        ConnectionKind::Mariadb,
+        ConnectionKind::Postgres,
         ConnectionKind::Sqlite,
-        ConnectionKind::Clickhouse,
-        ConnectionKind::Oracle,
         ConnectionKind::Sqlserver,
+        ConnectionKind::Oracle,
     ] {
-        assert!(
-            snapshot_begin_sql(kind).is_none(),
-            "{kind:?} 不应开启快照事务"
-        );
-        assert_eq!(snapshot_end_sql(kind), "ROLLBACK");
+        assert!(snapshot_supported(kind), "{kind:?} 应支持快照");
+        assert_eq!(snapshot_end_sql(kind), "COMMIT");
     }
+    assert!(!snapshot_supported(ConnectionKind::Clickhouse));
+    assert_eq!(snapshot_end_sql(ConnectionKind::Clickhouse), "ROLLBACK");
 }
 
 #[test]

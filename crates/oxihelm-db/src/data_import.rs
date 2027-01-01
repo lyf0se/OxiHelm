@@ -26,7 +26,7 @@ use serde_json::{Map as JsonMap, Value as JsonValue};
 use crate::data_io_ext::import_tx::{
     execute_rows_with_savepoints, supports_savepoint_batch, SavepointRowOutcome,
 };
-use crate::data_io_ext::preview::{build_preview_columns, looks_like_number, objects_to_table};
+use crate::data_io_ext::preview::{build_preview_columns, objects_to_table};
 use crate::{execute_sql_batch_tx, fetch_table_structure};
 
 const DEFAULT_PREVIEW_ROWS: usize = 20;
@@ -564,68 +564,15 @@ fn build_batch_insert_sql(
 }
 
 /// 按目标字段类型与数据库方言将 JSON 单元格值格式化为安全 SQL 字面量。
+///
+/// 复用 `data_io_ext::value_literal` 共享实现（与 `transfer_runner` 同一套方言转义/布尔/数值规则）；
+/// 向导导入把单元格视为用户真实数据，不启用驱动占位文本拒绝策略。
 fn format_cell_literal(
     kind: ConnectionKind,
     val: &JsonValue,
     col_meta: Option<&DbColumnMeta>,
 ) -> String {
-    let type_lower = col_meta
-        .map(|m| m.data_type.to_ascii_lowercase())
-        .unwrap_or_default();
-    let target_is_numeric = is_numeric_sql_type(&type_lower);
-    let target_is_bool = is_bool_sql_type(&type_lower);
-
-    match val {
-        JsonValue::Null => "NULL".to_string(),
-        JsonValue::Bool(b) => {
-            if kind == ConnectionKind::Sqlite {
-                if *b { "1" } else { "0" }.to_string()
-            } else if *b {
-                "TRUE".to_string()
-            } else {
-                "FALSE".to_string()
-            }
-        }
-        JsonValue::Number(n) => n.to_string(),
-        JsonValue::String(s) => {
-            let trimmed = s.trim();
-            if target_is_numeric && looks_like_number(trimmed) {
-                return trimmed.to_string();
-            }
-            if target_is_bool {
-                if trimmed.eq_ignore_ascii_case("true") || trimmed == "1" {
-                    return if kind == ConnectionKind::Sqlite {
-                        "1".to_string()
-                    } else {
-                        "TRUE".to_string()
-                    };
-                }
-                if trimmed.eq_ignore_ascii_case("false") || trimmed == "0" {
-                    return if kind == ConnectionKind::Sqlite {
-                        "0".to_string()
-                    } else {
-                        "FALSE".to_string()
-                    };
-                }
-            }
-            quote_string_literal(kind, s)
-        }
-        other => quote_string_literal(kind, &other.to_string()),
-    }
-}
-
-fn quote_string_literal(kind: ConnectionKind, s: &str) -> String {
-    if matches!(kind, ConnectionKind::Mysql | ConnectionKind::Mariadb) {
-        let escaped = s
-            .replace('\\', "\\\\")
-            .replace('\0', "\\0")
-            .replace('\r', "\\r")
-            .replace('\n', "\\n")
-            .replace('\'', "''");
-        format!("'{escaped}'")
-    } else {
-        format!("'{}'", s.replace('\'', "''"))
-    }
+    crate::data_io_ext::value_literal::format_value_literal_allow_placeholder(kind, val, col_meta)
 }
 
 fn quote_ident(kind: ConnectionKind, ident: &str) -> String {
@@ -653,20 +600,6 @@ fn quote_table(kind: ConnectionKind, database: Option<&str>, table: &str) -> Str
             .join("."),
         _ => quote_ident(kind, table),
     }
-}
-
-fn is_numeric_sql_type(lower: &str) -> bool {
-    lower.contains("int")
-        || lower.contains("decimal")
-        || lower.contains("numeric")
-        || lower.contains("float")
-        || lower.contains("double")
-        || lower.contains("real")
-        || lower.contains("serial")
-}
-
-fn is_bool_sql_type(lower: &str) -> bool {
-    lower == "bool" || lower == "boolean"
 }
 
 // ===========================================================================

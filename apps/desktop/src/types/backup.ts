@@ -58,4 +58,6 @@ export interface DbTableRestoreInput {
   tables: string[];
   confirmed: boolean;
   confirmPhrase?: string | null;
+  /** 可选任务 ID（供 `db_cancel_sql_io` 取消筛选阶段；留空由核心生成）。 */
+  taskId?: string | null;
 }

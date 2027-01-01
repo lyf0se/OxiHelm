@@ -107,3 +107,64 @@ describe("P0-4 SqlResultPanel Excel 导出入口与显式报错", () => {
     );
   });
 });
+
+describe("P1-4 修复：原生多结果/事务结果不重跑 SQL 导出 Excel", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("原生多结果条目的导出 Excel 按钮禁用并给出说明，不触发导出调用", () => {
+    const nativeEntry: SqlResultEntry = {
+      ...entry,
+      id: "native-multi-1-0",
+      source: "multi",
+      sql: "SELECT 1; SELECT 2;",
+    };
+    render(
+      <SqlResultPanel
+        dbPrefs={DEFAULT_DB_PREFS}
+        results={[nativeEntry]}
+        activeResultIndex={0}
+        onSelectResultIndex={vi.fn()}
+        connectionId="conn-1"
+        database="main"
+        connectionEnv="dev"
+        connectionName="dev_sqlite"
+        connectionKind="sqlite"
+        onNotify={vi.fn()}
+      />,
+    );
+    const exportBtn = screen.getByRole("button", { name: "导出 Excel" });
+    expect(exportBtn).toBeDisabled();
+    expect(exportBtn.getAttribute("title")).toContain("暂不支持 Excel 导出");
+    fireEvent.click(exportBtn);
+    expect(oxiBridge.pickSaveFile).not.toHaveBeenCalled();
+    expect(oxiBridge.dbExportExcel).not.toHaveBeenCalled();
+  });
+
+  it("事务内结果条目同样禁用 Excel 导出，但 CSV 等基于当前结果集的导出仍可用", () => {
+    const txEntry: SqlResultEntry = {
+      ...entry,
+      id: "native-tx-2-0",
+      source: "tx",
+      sql: "INSERT INTO t VALUES (1)",
+    };
+    render(
+      <SqlResultPanel
+        dbPrefs={DEFAULT_DB_PREFS}
+        results={[txEntry]}
+        activeResultIndex={0}
+        onSelectResultIndex={vi.fn()}
+        connectionId="conn-1"
+        database="main"
+        connectionEnv="dev"
+        connectionName="dev_sqlite"
+        connectionKind="sqlite"
+        onNotify={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "导出 Excel" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "CSV" })).not.toBeDisabled();
+    expect(screen.getByRole("button", { name: "JSON" })).not.toBeDisabled();
+  });
+});

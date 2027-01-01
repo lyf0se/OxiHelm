@@ -14,14 +14,14 @@ impl OxiHelmCore {
     ) -> OxiResult<serde_json::Value> {
         let (raw_conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
         let conn = self.resolve_tunneled_db_conn(raw_conn).await?;
-        oxihelm_db::mongo_admin::mongo_aggregate(
+        crate::statement_timeout::run_read_with_policy(oxihelm_db::mongo_admin::mongo_aggregate(
             &conn,
             secret.as_deref(),
             &input.database,
             &input.collection,
             &input.pipeline_json,
             input.limit,
-        )
+        ))
         .await
     }
 
@@ -34,8 +34,13 @@ impl OxiHelmCore {
     ) -> OxiResult<serde_json::Value> {
         let (raw_conn, secret) = self.load_conn_with_secret(connection_id)?;
         let conn = self.resolve_tunneled_db_conn(raw_conn).await?;
-        oxihelm_db::mongo_admin::mongo_list_indexes(&conn, secret.as_deref(), database, collection)
-            .await
+        crate::statement_timeout::run_read_with_policy(oxihelm_db::mongo_admin::mongo_list_indexes(
+            &conn,
+            secret.as_deref(),
+            database,
+            collection,
+        ))
+        .await
     }
 
     /// 创建 MongoDB 索引（强制经服务端 L1/L2 风控确认）。

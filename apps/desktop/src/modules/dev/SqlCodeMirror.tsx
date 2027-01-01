@@ -39,6 +39,8 @@ import { locateSqlErrorOffset } from "./sqlErrorLocation";
 /** SQL 编辑器对外暴露的控制句柄（兼容 CodeMirror 6 与 jsdom 兜底模式）。 */
 export interface SqlEditorHandle {
   getSelectedText: () => string;
+  /** 当前选区在编辑器全文中的起止偏移（无选区时为 null），用于把语句内错误位置映射回全文。 */
+  getSelectionRange: () => { from: number; to: number } | null;
   getCursorOffset: () => number;
   insertAtCursor: (text: string) => void;
   focus: () => void;
@@ -58,6 +60,8 @@ export interface SqlCodeMirrorProps {
   onOpenTableRef?: (database: string | null, table: string) => void;
   /** 当前 SQL 执行错误文本；可解析出位置时在编辑器内高亮并滚动定位。 */
   errorMessage?: string | null;
+  /** 已换算到编辑器全文坐标的错误高亮范围（优先于从整篇 value 解析 errorMessage）。 */
+  errorRange?: { from: number; to: number } | null;
   /** 仅在 jsdom 测试环境或无 layout 引擎时退回原生 textarea。 */
   forceFallback?: boolean;
 }
@@ -150,6 +154,7 @@ export const SqlCodeMirror = forwardRef<SqlEditorHandle, SqlCodeMirrorProps>(
       onRunAll,
       onOpenTableRef,
       errorMessage = null,
+      errorRange = null,
       forceFallback = false,
     },
     ref,
@@ -185,6 +190,17 @@ export const SqlCodeMirror = forwardRef<SqlEditorHandle, SqlCodeMirrorProps>(
           if (!view) return "";
           const { from, to } = view.state.selection.main;
           return from === to ? "" : view.state.sliceDoc(from, to);
+        },
+        getSelectionRange: () => {
+          if (useFallback) {
+            const el = textareaRef.current;
+            if (!el || el.selectionStart === el.selectionEnd) return null;
+            return { from: el.selectionStart, to: el.selectionEnd };
+          }
+          const view = viewRef.current;
+          if (!view) return null;
+          const { from, to } = view.state.selection.main;
+          return from === to ? null : { from, to };
         },
         getCursorOffset: () => {
           if (useFallback) {
@@ -428,12 +444,14 @@ export const SqlCodeMirror = forwardRef<SqlEditorHandle, SqlCodeMirrorProps>(
       }
     }, [useFallback, value]);
 
-    // 执行错误定位：从驱动/解析器错误文本解析位置，高亮并滚动到出错记号
+    // 执行错误定位：优先使用已换算到全文坐标的 errorRange，否则从整篇 SQL + 错误文本解析位置
     useEffect(() => {
       if (useFallback) return;
       const view = viewRef.current;
       if (!view) return;
-      const loc = locateSqlErrorOffset(value, errorMessage);
+      const loc = errorRange
+        ? { from: errorRange.from, to: errorRange.to }
+        : locateSqlErrorOffset(value, errorMessage);
       if (loc) {
         view.dispatch({
           effects: [
@@ -444,7 +462,7 @@ export const SqlCodeMirror = forwardRef<SqlEditorHandle, SqlCodeMirrorProps>(
       } else {
         view.dispatch({ effects: setSqlErrorRange.of(null) });
       }
-    }, [useFallback, errorMessage, value]);
+    }, [useFallback, errorMessage, errorRange, value]);
 
     // 动态更新方言与 Schema 补全表
     useEffect(() => {
@@ -467,8 +485,10 @@ export const SqlCodeMirror = forwardRef<SqlEditorHandle, SqlCodeMirrorProps>(
         <textarea
           ref={textareaRef}
           value={value}
-          aria-invalid={Boolean(errorMessage)}
+          aria-invalid={Boolean(errorMessage) || Boolean(errorRange)}
           data-sql-error={errorMessage ? "1" : undefined}
+          data-sql-error-from={errorRange ? errorRange.from : undefined}
+          data-sql-error-to={errorRange ? errorRange.to : undefined}
           onChange={(e) => onChange(e.target.value)}
           onClick={(e) => {
             if (!(e.ctrlKey || e.metaKey)) return;

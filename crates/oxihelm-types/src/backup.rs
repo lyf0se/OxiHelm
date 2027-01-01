@@ -114,4 +114,7 @@ pub struct DbTableRestoreInput {
     /// L2 高危场景确认口令。
     #[serde(default)]
     pub confirm_phrase: Option<String>,
+    /// 可选任务 ID（用于 `db_cancel_sql_io` 取消按表恢复筛选）；缺省由核心生成。
+    #[serde(default)]
+    pub task_id: Option<String>,
 }

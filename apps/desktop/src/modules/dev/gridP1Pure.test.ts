@@ -496,3 +496,53 @@ describe("P1-3 字段统计边界（布尔/数值字符串/大整数/混合类�
     expect(stats.max).toBe('{"b":2}');
   });
 });
+
+describe("P1-3 审查回归：公式防护表头与精确十进制统计", () => {
+  it("CSV/TSV 表头同样应用公式防护，普通与纯数字表头不受影响", () => {
+    expect(buildProtectedCsvContent(["=SUM(A1)", "id", "a,b", "-12.5"], [[1, 2, 3, 4]])).toBe(
+      '\'=SUM(A1),id,"a,b",-12.5\n1,2,3,4',
+    );
+    expect(buildProtectedTsvContent(["+cmd", "note"], [[1, "=1"]])).toBe(
+      "'+cmd\tnote\n1\t'=1",
+    );
+    expect(buildProtectedCsvContent(["@rate", "\tlead"], [[1, 2]])).toBe(
+      "'@rate,'\tlead\n1,2",
+    );
+  });
+
+  it("大精度小数按精确十进制比较（不经 Number 舍入）", () => {
+    const stats = computeColumnStats(
+      [["90071992547409.93"], ["90071992547409.94"], ["9007199254740993.01"], ["9007199254740993.02"]],
+      0,
+    );
+    expect(stats.min).toBe("90071992547409.93");
+    expect(stats.max).toBe("9007199254740993.02");
+    // 双精度下 9007199254740993.01 / .02 会坍缩为同一浮点值，精确比较必须区分
+    const near = computeColumnStats([["9007199254740993.02"], ["9007199254740993.01"]], 0);
+    expect(near.min).toBe("9007199254740993.01");
+    expect(near.max).toBe("9007199254740993.02");
+  });
+
+  it("科学计数法、负值与混合类型精确比较并保留原始展示文本", () => {
+    const exponent = computeColumnStats([["1e-3"], ["0.0009"], ["1.0000000000000001e-3"]], 0);
+    expect(exponent.min).toBe("0.0009");
+    expect(exponent.max).toBe("1.0000000000000001e-3");
+
+    const negative = computeColumnStats([["-1.5"], ["-10.25"], ["-1.5000000000000001"], ["0"]], 0);
+    expect(negative.min).toBe("-10.25");
+    expect(negative.max).toBe("0");
+
+    const mixed = computeColumnStats([[2], ["10.5"], ["3"], [0.0000000000000001]], 0);
+    expect(mixed.min).toBe("1e-16");
+    expect(mixed.max).toBe("10.5");
+
+    const bigExponent = computeColumnStats([["1.5e3"], ["1499.999"], ["-2E2"]], 0);
+    expect(bigExponent.min).toBe("-2E2");
+    expect(bigExponent.max).toBe("1.5e3");
+
+    // 非数值文本仍被忽略，且非法指数不参与数值极值
+    const invalid = computeColumnStats([["1e"], ["abc"], ["42"]], 0);
+    expect(invalid.min).toBe("42");
+    expect(invalid.max).toBe("42");
+  });
+});

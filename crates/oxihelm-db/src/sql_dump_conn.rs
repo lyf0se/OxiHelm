@@ -54,11 +54,14 @@ impl DumpConn {
         match conn_info.kind {
             ConnectionKind::Sqlite => {
                 let path = conn_info.host.trim().to_string();
+                let snapshot_sql = crate::sql_dump::snapshot_begin_sql(ConnectionKind::Sqlite)
+                    .ok_or_else(|| OxiError::Execution("缺少 SQLite 导出快照语句".into()))?
+                    .to_string();
                 let conn = tokio::task::spawn_blocking(move || {
                     let c = rusqlite::Connection::open(&path).map_err(|e| {
                         OxiError::Execution(format!("打开 SQLite 失败 ({path}): {e}"))
                     })?;
-                    c.execute_batch("BEGIN DEFERRED;").map_err(|e| {
+                    c.execute_batch(&format!("{snapshot_sql};")).map_err(|e| {
                         OxiError::Execution(format!("开启 SQLite 导出快照失败: {e}"))
                     })?;
                     Ok::<_, OxiError>(c)
@@ -86,9 +89,25 @@ impl DumpConn {
                 })?;
                 Ok(Self::Pg(client))
             }
-            ConnectionKind::Sqlserver => Ok(Self::Mssql(Box::new(
-                crate::sqlserver::open_client(conn_info, password, db_opt).await?,
-            ))),
+            ConnectionKind::Sqlserver => {
+                use futures_util::TryStreamExt;
+                let mut client = crate::sqlserver::open_client(conn_info, password, db_opt).await?;
+                let snapshot_sql = crate::sql_dump::snapshot_begin_sql(ConnectionKind::Sqlserver)
+                    .ok_or_else(|| {
+                    OxiError::Execution("缺少 SQL Server 导出快照语句".into())
+                })?;
+                let mut stream = client.simple_query(snapshot_sql).await.map_err(|e| {
+                    OxiError::Execution(format!("开启 SQL Server 导出快照失败: {e}"))
+                })?;
+                while stream
+                    .try_next()
+                    .await
+                    .map_err(|e| OxiError::Execution(format!("开启 SQL Server 导出快照失败: {e}")))?
+                    .is_some()
+                {}
+                drop(stream);
+                Ok(Self::Mssql(Box::new(client)))
+            }
             ConnectionKind::Clickhouse => {
                 let (client, base_url) =
                     crate::managed_pools::clickhouse_client_and_url(conn_info)?;
@@ -99,9 +118,15 @@ impl DumpConn {
                     headers,
                 })
             }
-            ConnectionKind::Oracle => Ok(Self::Oracle(Box::new(
-                crate::oracle_driver::open_conn(conn_info, password).await?,
-            ))),
+            ConnectionKind::Oracle => {
+                let conn = crate::oracle_driver::open_conn(conn_info, password).await?;
+                let snapshot_sql = crate::sql_dump::snapshot_begin_sql(ConnectionKind::Oracle)
+                    .ok_or_else(|| OxiError::Execution("缺少 Oracle 导出快照语句".into()))?;
+                conn.execute(snapshot_sql, &[])
+                    .await
+                    .map_err(|e| OxiError::Execution(format!("开启 Oracle 导出快照失败: {e}")))?;
+                Ok(Self::Oracle(Box::new(conn)))
+            }
             other => Err(OxiError::NotImplemented(format!(
                 "{other:?} 暂不支持 SQL 转储导出"
             ))),
@@ -353,18 +378,31 @@ impl DumpConn {
     }
 
     pub(crate) async fn finish(self) {
+        let end_sql = crate::sql_dump::snapshot_end_sql;
         match self {
             Self::Mysql(mut conn) => {
-                let _ = conn.query_drop("COMMIT").await;
+                let _ = conn.query_drop(end_sql(ConnectionKind::Mysql)).await;
                 let _ = conn.disconnect().await;
             }
             Self::Pg(client) => {
-                let _ = client.batch_execute("COMMIT").await;
+                let _ = client
+                    .batch_execute(end_sql(ConnectionKind::Postgres))
+                    .await;
             }
             Self::Sqlite(conn) => {
-                let _ = conn.execute_batch("COMMIT;");
+                let _ = conn.execute_batch(&format!("{};", end_sql(ConnectionKind::Sqlite)));
+            }
+            Self::Mssql(mut client) => {
+                use futures_util::TryStreamExt;
+                if let Ok(mut stream) = client
+                    .simple_query(end_sql(ConnectionKind::Sqlserver))
+                    .await
+                {
+                    while let Ok(Some(_)) = stream.try_next().await {}
+                }
             }
             Self::Oracle(conn) => {
+                let _ = conn.execute(end_sql(ConnectionKind::Oracle), &[]).await;
                 let _ = conn.close().await;
             }
             _ => {}

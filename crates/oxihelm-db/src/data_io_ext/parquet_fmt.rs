@@ -72,6 +72,32 @@ fn render_decimal(digits: &str, negative: bool, scale: usize) -> String {
     }
 }
 
+/// 将 Parquet 列 schema 映射为 SQLite 内存表的声明类型。
+///
+/// Parquet `DECIMAL` 逻辑类型（物理 INT32 / INT64 / FLBA / BYTE_ARRAY）统一声明为 `TEXT`：
+/// 若声明成 `INTEGER`/`REAL`/`NUMERIC` 等带数值亲和力的类型，SQLite 会把精确十进制文本在绑定时
+/// 强制转换为浮点/整数（如 `90071992547409.93` 变成 `90071992547409.938`），造成静默精度损坏。
+pub(crate) fn parquet_column_sqlite_type(field: &parquet::schema::types::Type) -> &'static str {
+    if !field.is_primitive() {
+        return "TEXT";
+    }
+    let basic = field.get_basic_info();
+    let is_decimal = matches!(
+        basic.logical_type_ref(),
+        Some(parquet::basic::LogicalType::Decimal(_))
+    ) || basic.converted_type() == parquet::basic::ConvertedType::DECIMAL;
+    if is_decimal {
+        return "TEXT";
+    }
+    match field.get_physical_type() {
+        parquet::basic::Type::BOOLEAN
+        | parquet::basic::Type::INT32
+        | parquet::basic::Type::INT64 => "INTEGER",
+        parquet::basic::Type::FLOAT | parquet::basic::Type::DOUBLE => "REAL",
+        _ => "TEXT",
+    }
+}
+
 /// 将 Parquet 行记录字段映射为 SQLite 内存表值（Decimal 走精确字符串路径）。
 pub(crate) fn parquet_field_to_sqlite(field: &ParquetField) -> SqliteValue {
     match field {

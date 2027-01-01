@@ -1,6 +1,6 @@
 import type { Completion } from "@codemirror/autocomplete";
 import type { SQLNamespace } from "@codemirror/lang-sql";
-import type { DbColumnMeta, DbSchemaTree } from "../../types/oxihelm";
+import type { ConnectionKind, DbColumnMeta, DbSchemaTree } from "../../types/oxihelm";
 import type { DevTab } from "./helpers";
 
 /** 构造 CodeMirror SQL 字段补全项：detail 保留原生类型，info 补充主键/非空/默认值与注释。 */
@@ -21,19 +21,28 @@ function columnCompletion(col: DbColumnMeta): Completion {
   };
 }
 
-/** 合并已打开表结构与全库批量列目录，保证任意表输入表名加点后都可补全字段。 */
+/**
+ * 合并已打开表结构与全库批量列目录，保证任意表输入表名加点后都可补全字段。
+ *
+ * 口径与 `sqlIdentifierAt.resolveTableRefFromSchema` 一致：
+ * - `schema.table` / `db.table` 限定键精确到所属库/schema，不合并其它库的同名表列；
+ * - 顶层无限定键只提升当前活跃库（`activeDatabase` 为空时提升全部）的表，同名表不会互相覆盖；
+ * - 已打开标签页的表结构优先于批量列目录，并合并批量目录中新增的字段。
+ */
 export function buildCmSchema(
   schema: DbSchemaTree | null,
   tabs: DevTab[],
   activeDatabase: string,
   bulkColumnsByDb: Record<string, Record<string, DbColumnMeta[]>>,
+  kind?: ConnectionKind,
 ): SQLNamespace {
   const openedColumns = new Map<string, Completion[]>();
   for (const tab of tabs) {
     if (tab.kind === "table" && tab.structure?.columns.length) {
-      const cols = tab.structure.columns.map(columnCompletion);
-      openedColumns.set(`${tab.database}.${tab.tableName}`, cols);
-      openedColumns.set(tab.tableName, cols);
+      openedColumns.set(
+        `${tab.database}.${tab.tableName}`,
+        tab.structure.columns.map(columnCompletion),
+      );
     }
   }
 
@@ -41,9 +50,7 @@ export function buildCmSchema(
   for (const [dbName, columnsByTable] of Object.entries(bulkColumnsByDb)) {
     for (const [tableName, columns] of Object.entries(columnsByTable ?? {})) {
       if (!columns?.length) continue;
-      const cols = columns.map(columnCompletion);
-      bulkColumns.set(`${dbName}.${tableName}`, cols);
-      bulkColumns.set(tableName, cols);
+      bulkColumns.set(`${dbName}.${tableName}`, columns.map(columnCompletion));
     }
   }
 
@@ -60,11 +67,26 @@ export function buildCmSchema(
       for (const tbl of db.tables) {
         const qualified = `${db.name}.${tbl.name}`;
         const cols = mergeColumns(
-          openedColumns.get(qualified) ?? openedColumns.get(tbl.name) ?? [],
-          bulkColumns.get(qualified) ?? bulkColumns.get(tbl.name) ?? [],
+          openedColumns.get(qualified) ?? [],
+          bulkColumns.get(qualified) ?? [],
         );
         dbTables[tbl.name] = cols;
-        // 同时把当前活跃库的表提升到顶层，便于未写库前缀时直接补全表与字段
+        // PostgreSQL 的表节点可能以 `schema.table` 命名（public 为裸表名）：同时写入 schema 命名空间，
+        // 使 `sales.orders.` / `public.orders.` 限定补全与 Ctrl+Click 解析口径一致。
+        if (kind === "postgres") {
+          const dot = tbl.name.indexOf(".");
+          const schemaName = dot > 0 ? tbl.name.slice(0, dot) : "public";
+          const tableName = dot > 0 ? tbl.name.slice(dot + 1) : tbl.name;
+          if (schemaName && tableName) {
+            const existing = ns[schemaName];
+            const schemaNs: Record<string, SQLNamespace> = existing && !Array.isArray(existing)
+              ? { ...(existing as Record<string, SQLNamespace>) }
+              : {};
+            schemaNs[tableName] = cols;
+            ns[schemaName] = schemaNs;
+          }
+        }
+        // 仅把当前活跃库/schema 的表提升到顶层，便于未写前缀时补全；避免跨库同名表互相覆盖
         if (!activeDatabase || db.name === activeDatabase) {
           ns[tbl.name] = cols;
         }

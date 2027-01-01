@@ -299,6 +299,40 @@ where
         ),
     })
 }
+/// 使用与导入完全一致的解码器（UTF-8/BOM/UTF-16/GB18030 自动识别）与语句切分器
+/// 逐条遍历 `.sql` 文件中的语句（供风控预扫描复用，确保预扫描与真实导入语义一致）。
+pub fn visit_sql_file_statements<F>(
+    file_path: &str,
+    kind: ConnectionKind,
+    mut on_statement: F,
+) -> OxiResult<usize>
+where
+    F: FnMut(&str),
+{
+    let path = Path::new(file_path.trim());
+    if !path.is_file() {
+        return Err(OxiError::Validation(format!(
+            "SQL 文件不存在：{}",
+            path.display()
+        )));
+    }
+    let (mut reader, _encoding) = crate::data_io_ext::encoding::EncodedLines::open_path(path)?;
+    // 与导入路径一致：按连接引擎构造切分器（MariaDB 保留 /*M! 可执行注释，MySQL 视作普通注释）
+    let mut splitter = SqlStreamSplitter::for_kind(kind);
+    let mut scanned = 0usize;
+    while let Some(line) = reader.next_line()? {
+        for stmt in splitter.push_line(&line) {
+            on_statement(&stmt);
+            scanned += 1;
+        }
+    }
+    if let Some(last) = splitter.finish() {
+        on_statement(&last);
+        scanned += 1;
+    }
+    Ok(scanned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

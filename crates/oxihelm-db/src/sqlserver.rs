@@ -290,8 +290,8 @@ pub async fn fetch_schema_tree(
     conn_info: &ConnectionSummary,
     password: Option<&str>,
 ) -> OxiResult<DbSchemaTree> {
-    let client_handle = crate::managed_pools::sqlserver_client(conn_info, password, None).await?;
-    let mut client = client_handle.lock().await;
+    let mut client =
+        crate::managed_pools::sqlserver_metadata_client(conn_info, password, None).await?;
     let rows = client
         .simple_query("SELECT name FROM sys.databases WHERE state = 0 ORDER BY name")
         .await
@@ -352,9 +352,9 @@ pub async fn list_database_tables(
     password: Option<&str>,
     database: &str,
 ) -> OxiResult<Vec<DbTableNode>> {
-    let client_handle =
-        crate::managed_pools::sqlserver_client(conn_info, password, Some(database)).await?;
-    let mut client = client_handle.lock().await;
+    let mut client =
+        crate::managed_pools::sqlserver_metadata_client(conn_info, password, Some(database))
+            .await?;
     let sql = "SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE \
                FROM INFORMATION_SCHEMA.TABLES \
                ORDER BY TABLE_SCHEMA, TABLE_NAME";
@@ -414,9 +414,8 @@ pub async fn fetch_table_structure(
         })
         .unwrap_or("master");
     let (schema_name, table_name) = split_mssql_schema_table(table);
-    let client_handle =
-        crate::managed_pools::sqlserver_client(conn_info, password, Some(db_name)).await?;
-    let mut client = client_handle.lock().await;
+    let mut client =
+        crate::managed_pools::sqlserver_metadata_client(conn_info, password, Some(db_name)).await?;
 
     // 1. 字段列表
     let cols_sql = format!(
@@ -667,9 +666,8 @@ pub async fn execute_query_cancellable(
     }
 
     let start = Instant::now();
-    let client_handle =
-        crate::managed_pools::sqlserver_client(conn_info, password, database).await?;
-    let mut client = client_handle.lock().await;
+    // 用户 SQL 执行走独立新连接：不跨标签复用会话，避免事务/SET/临时表状态泄漏
+    let mut client = open_client(conn_info, password, database).await?;
 
     // 记录 SPID 以便取消令牌通过 `KILL <spid>` 中断慢查询
     let spid: Option<i16> = if query_id.is_some() {

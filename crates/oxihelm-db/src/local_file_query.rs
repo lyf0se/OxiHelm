@@ -400,22 +400,9 @@ fn load_parquet_into_memory(path: &Path, file_name: &str) -> OxiResult<LoadedTab
     let columns: Vec<LocalDataFileColumn> = root_fields
         .iter()
         .zip(col_names.iter())
-        .map(|(f, name)| {
-            let sql_type = if f.is_primitive() {
-                match f.get_physical_type() {
-                    parquet::basic::Type::BOOLEAN
-                    | parquet::basic::Type::INT32
-                    | parquet::basic::Type::INT64 => "INTEGER",
-                    parquet::basic::Type::FLOAT | parquet::basic::Type::DOUBLE => "REAL",
-                    _ => "TEXT",
-                }
-            } else {
-                "TEXT"
-            };
-            LocalDataFileColumn {
-                name: name.clone(),
-                sql_type: sql_type.to_string(),
-            }
+        .map(|(f, name)| LocalDataFileColumn {
+            name: name.clone(),
+            sql_type: crate::data_io_ext::parquet_fmt::parquet_column_sqlite_type(f).to_string(),
         })
         .collect();
 

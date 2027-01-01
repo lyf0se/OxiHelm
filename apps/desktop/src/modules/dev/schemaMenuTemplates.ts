@@ -11,11 +11,20 @@ export function buildDeleteTemplate(kind: ConnectionKind, database: string, tabl
   return `DELETE FROM ${quoteTableIdent(kind, database, tableName)}\nWHERE 1 = 0; -- 请替换为实际条件`;
 }
 
+/** 从触发器定义文本提取 `ON [schema.]table` 的表引用（驱动未返回 parentTable 时的兜底）。 */
+function extractTriggerParentFromDefinition(definition?: string | null): string | null {
+  if (!definition) return null;
+  const ident = '(?:"[^"]+"|`[^`]+`|\\[[^\\]]+\\]|[A-Za-z_][\\w$]*)';
+  const re = new RegExp(`\\bON\\s+((?:${ident}\\s*\\.\\s*)*${ident})`, "i");
+  const match = re.exec(definition);
+  return match ? match[1].trim() : null;
+}
+
 /** 按对象类型与引擎生成调用/管理模板。 */
 export function buildObjectTemplate(
   kind: ConnectionKind,
   database: string,
-  obj: Pick<DbObjectNode, "name" | "objectType">,
+  obj: Pick<DbObjectNode, "name" | "objectType" | "parentTable" | "definition">,
 ): string {
   const name = obj.name;
   const qualified =
@@ -32,8 +41,20 @@ export function buildObjectTemplate(
       if (kind === "sqlserver") return `SELECT NEXT VALUE FOR ${qualified};`;
       if (kind === "postgres") return `SELECT nextval('${name}');`;
       return `SELECT NEXTVAL(${name});`;
-    case "TRIGGER":
+    case "TRIGGER": {
+      if (kind === "postgres") {
+        // PostgreSQL 的 DROP TRIGGER 必须带 ON 表：优先使用驱动返回的 schema.table，其次从定义解析
+        const parent =
+          (obj.parentTable ?? "").trim() || extractTriggerParentFromDefinition(obj.definition);
+        const triggerRef = quoteTableIdent(kind, database, name);
+        if (parent) {
+          const tableRef = quoteTableIdent(kind, database, parent);
+          return `DROP TRIGGER ${triggerRef} ON ${tableRef};`;
+        }
+        return `DROP TRIGGER ${triggerRef};`;
+      }
       return `DROP TRIGGER ${qualified};`;
+    }
     case "EVENT":
       return `ALTER EVENT ${qualified} DISABLE;`;
     default:

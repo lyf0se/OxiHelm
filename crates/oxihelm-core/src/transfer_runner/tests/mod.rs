@@ -633,3 +633,402 @@ async fn transfer_cancel_mid_run_stops_remaining_batches() {
     // 取消注册项结束后必须被清理
     assert!(!core.db_cancel_transfer("task-cancel"));
 }
+
+#[tokio::test]
+async fn transfer_rejects_same_storage_source_target_overlap_before_any_write() {
+    let dir = TempDir::new("overlap");
+    let core = setup_core(dir.path());
+    let same = save_sqlite_conn(&core, dir.path(), "同库连接", "same.sqlite", false);
+    exec(
+        &core,
+        &same.id,
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY, v TEXT)",
+    )
+    .await;
+    exec(
+        &core,
+        &same.id,
+        "INSERT INTO orders (id, v) VALUES (1, 'a'), (2, 'b')",
+    )
+    .await;
+    exec(
+        &core,
+        &same.id,
+        "CREATE TABLE a (id INTEGER PRIMARY KEY, v TEXT)",
+    )
+    .await;
+    exec(&core, &same.id, "INSERT INTO a (id, v) VALUES (1, 'a1')").await;
+    exec(
+        &core,
+        &same.id,
+        "CREATE TABLE b (id INTEGER PRIMARY KEY, v TEXT)",
+    )
+    .await;
+    exec(
+        &core,
+        &same.id,
+        "INSERT INTO b (id, v) VALUES (10, 'b1'), (20, 'b2')",
+    )
+    .await;
+    exec(
+        &core,
+        &same.id,
+        "CREATE TABLE c (id INTEGER PRIMARY KEY, v TEXT)",
+    )
+    .await;
+    exec(&core, &same.id, "INSERT INTO c (id, v) VALUES (100, 'c1')").await;
+
+    // 1) 同连接同表 replace：必须在任何清空/写入之前失败，源表 2 行保持不变，且不产生进度事件
+    let mut events = Vec::new();
+    let err = run_transfer(
+        &core,
+        json!({
+            "sourceConnectionId": same.id,
+            "sourceTables": ["orders"],
+            "targetConnectionId": same.id,
+            "targetTables": ["orders"],
+            "mode": "replace",
+            "autoCreate": false,
+            "confirmed": true,
+            "confirmPhrase": "同库连接",
+        }),
+        "task-overlap-replace",
+        &mut events,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, OxiError::Validation(_)), "err={err}");
+    assert!(err.to_string().contains("交集"), "err={err}");
+    assert!(
+        events.is_empty(),
+        "规划阶段拒绝不应产生任何进度事件：{events:?}"
+    );
+    assert_eq!(
+        scalar_i64(&core, &same.id, "SELECT COUNT(*) FROM orders").await,
+        2
+    );
+
+    // 2) a→b, b→c 批量 replace：交集 b 必须提前拒绝，b/c 数据均保持不变
+    let mut events = Vec::new();
+    let err = run_transfer(
+        &core,
+        json!({
+            "sourceConnectionId": same.id,
+            "sourceTables": ["a", "b"],
+            "targetConnectionId": same.id,
+            "targetTables": ["b", "c"],
+            "mode": "replace",
+            "autoCreate": false,
+            "confirmed": true,
+            "confirmPhrase": "同库连接",
+        }),
+        "task-overlap-chain",
+        &mut events,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, OxiError::Validation(_)), "err={err}");
+    assert!(err.to_string().contains("交集"), "err={err}");
+    assert!(events.is_empty());
+    assert_eq!(
+        scalar_i64(&core, &same.id, "SELECT COUNT(*) FROM b").await,
+        2
+    );
+    assert_eq!(
+        scalar_i64(&core, &same.id, "SELECT COUNT(*) FROM c").await,
+        1
+    );
+    assert_eq!(
+        scalar_i64(&core, &same.id, "SELECT SUM(id) FROM b").await,
+        30
+    );
+
+    // 3) 多表映射部分交集（大小写不敏感）
+    let err = run_transfer(
+        &core,
+        json!({
+            "sourceConnectionId": same.id,
+            "sourceTables": ["a", "b"],
+            "targetConnectionId": same.id,
+            "targetTables": ["x", "B"],
+            "mode": "replace",
+            "confirmed": true,
+            "confirmPhrase": "同库连接",
+        }),
+        "task-overlap-partial",
+        &mut events,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, OxiError::Validation(_)), "err={err}");
+
+    // 4) append 同连接同表同样拒绝（流式读写在同名表上仍会互相污染）
+    let err = run_transfer(
+        &core,
+        json!({
+            "sourceConnectionId": same.id,
+            "sourceTables": ["ORDERS"],
+            "targetConnectionId": same.id,
+            "targetTables": ["orders"],
+            "mode": "append",
+            "autoCreate": false,
+            "confirmed": true,
+        }),
+        "task-overlap-append",
+        &mut events,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, OxiError::Validation(_)), "err={err}");
+    assert_eq!(
+        scalar_i64(&core, &same.id, "SELECT COUNT(*) FROM orders").await,
+        2
+    );
+
+    // 5) 同连接不同表（无交集）的 replace 允许执行
+    let mut events = Vec::new();
+    let res = run_transfer(
+        &core,
+        json!({
+            "sourceConnectionId": same.id,
+            "sourceTables": ["a"],
+            "targetConnectionId": same.id,
+            "targetTables": ["b"],
+            "mode": "replace",
+            "autoCreate": false,
+            "confirmed": true,
+            "confirmPhrase": "同库连接",
+        }),
+        "task-same-conn-disjoint",
+        &mut events,
+    )
+    .await
+    .expect("同连接不同表 replace 应允许");
+    assert_eq!(res["totalRows"], json!(1));
+    assert_eq!(
+        scalar_i64(&core, &same.id, "SELECT COUNT(*) FROM b").await,
+        1
+    );
+    assert_eq!(
+        scalar_i64(&core, &same.id, "SELECT SUM(id) FROM b").await,
+        1
+    );
+
+    // 6) 同一 SQLite 文件的另一个连接条目也视为同一存储，replace 同样拒绝
+    let same_alias = save_sqlite_conn(&core, dir.path(), "同文件别名", "same.sqlite", false);
+    let mut events = Vec::new();
+    let err = run_transfer(
+        &core,
+        json!({
+            "sourceConnectionId": same.id,
+            "sourceTables": ["b"],
+            "targetConnectionId": same_alias.id,
+            "targetTables": ["b"],
+            "mode": "replace",
+            "autoCreate": false,
+            "confirmed": true,
+            "confirmPhrase": "同文件别名",
+        }),
+        "task-overlap-same-file",
+        &mut events,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, OxiError::Validation(_)), "err={err}");
+    assert!(err.to_string().contains("交集"), "err={err}");
+    assert!(events.is_empty());
+    assert_eq!(
+        scalar_i64(&core, &same.id, "SELECT COUNT(*) FROM b").await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn transfer_replace_with_case_insensitive_column_names_succeeds_and_mismatch_fails_before_clear(
+) {
+    let dir = TempDir::new("case-map");
+    let core = setup_core(dir.path());
+    let src = save_sqlite_conn(&core, dir.path(), "源库", "src.sqlite", false);
+    let dst = save_sqlite_conn(&core, dir.path(), "目标库", "dst.sqlite", false);
+
+    exec(
+        &core,
+        &src.id,
+        "CREATE TABLE mixed (ID INTEGER PRIMARY KEY, Name TEXT)",
+    )
+    .await;
+    exec(
+        &core,
+        &src.id,
+        "INSERT INTO mixed (ID, Name) VALUES (1, 'x'), (2, 'y')",
+    )
+    .await;
+    exec(
+        &core,
+        &dst.id,
+        "CREATE TABLE mixed (id INTEGER PRIMARY KEY, name TEXT)",
+    )
+    .await;
+    exec(
+        &core,
+        &dst.id,
+        "INSERT INTO mixed (id, name) VALUES (9, 'old')",
+    )
+    .await;
+
+    // 源列 ID/Name 与目标列 id/name 大小写不同：规划阶段忽略大小写解析映射，replace 不得在清空后失败
+    let mut events = Vec::new();
+    let res = run_transfer(
+        &core,
+        json!({
+            "sourceConnectionId": src.id,
+            "sourceTables": ["mixed"],
+            "targetConnectionId": dst.id,
+            "targetTables": ["mixed"],
+            "mode": "replace",
+            "autoCreate": false,
+            "confirmed": true,
+            "confirmPhrase": "目标库",
+        }),
+        "task-case-map",
+        &mut events,
+    )
+    .await
+    .expect("大小写不同列名的 replace 应成功");
+    assert_eq!(res["totalRows"], json!(2));
+    let phases: Vec<&str> = events
+        .iter()
+        .filter_map(|e| e.get("phase").and_then(JsonValue::as_str))
+        .collect();
+    assert!(phases.contains(&"truncate"), "phases={phases:?}");
+    assert_eq!(
+        scalar_i64(
+            &core,
+            &dst.id,
+            "SELECT COUNT(*) FROM mixed WHERE name = 'old'"
+        )
+        .await,
+        0
+    );
+    let rows = core
+        .db_execute_query(DbQueryInput {
+            connection_id: dst.id.clone(),
+            database: None,
+            sql: "SELECT id, name FROM mixed ORDER BY id".into(),
+            confirmed: false,
+            confirm_phrase: None,
+        })
+        .await
+        .unwrap()
+        .rows;
+    assert_eq!(
+        rows,
+        vec![vec![json!(1), json!("x")], vec![json!(2), json!("y")],]
+    );
+
+    // 列不匹配（源表多一列）：必须在清空目标表之前失败，目标原有数据保留
+    exec(
+        &core,
+        &src.id,
+        "CREATE TABLE mismatch (id INTEGER PRIMARY KEY, name TEXT, extra TEXT)",
+    )
+    .await;
+    exec(
+        &core,
+        &src.id,
+        "INSERT INTO mismatch (id, name, extra) VALUES (5, 'n', 'e')",
+    )
+    .await;
+    exec(
+        &core,
+        &dst.id,
+        "CREATE TABLE mismatch (id INTEGER PRIMARY KEY, name TEXT)",
+    )
+    .await;
+    exec(
+        &core,
+        &dst.id,
+        "INSERT INTO mismatch (id, name) VALUES (7, 'keep')",
+    )
+    .await;
+    let mut mismatch_events = Vec::new();
+    let err = run_transfer(
+        &core,
+        json!({
+            "sourceConnectionId": src.id,
+            "sourceTables": ["mismatch"],
+            "targetConnectionId": dst.id,
+            "targetTables": ["mismatch"],
+            "mode": "replace",
+            "autoCreate": false,
+            "confirmed": true,
+            "confirmPhrase": "目标库",
+        }),
+        "task-mismatch",
+        &mut mismatch_events,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, OxiError::Validation(_)), "err={err}");
+    assert!(err.to_string().contains("extra"), "err={err}");
+    assert_eq!(
+        scalar_i64(&core, &dst.id, "SELECT COUNT(*) FROM mismatch").await,
+        1
+    );
+    assert_eq!(
+        scalar_i64(&core, &dst.id, "SELECT SUM(id) FROM mismatch").await,
+        7
+    );
+    assert!(
+        !mismatch_events
+            .iter()
+            .any(|e| e.get("phase") == Some(&json!("truncate"))),
+        "列映射失败必须发生在清空目标表之前：{mismatch_events:?}"
+    );
+}
+
+#[tokio::test]
+async fn transfer_propagates_non_not_found_target_structure_errors_without_auto_create() {
+    let dir = TempDir::new("corrupt-target");
+    let core = setup_core(dir.path());
+    let src = save_sqlite_conn(&core, dir.path(), "源库", "src.sqlite", false);
+    exec(&core, &src.id, "CREATE TABLE t (id INTEGER PRIMARY KEY)").await;
+    exec(&core, &src.id, "INSERT INTO t (id) VALUES (1)").await;
+
+    // 目标文件不是合法 SQLite 数据库：读取表结构会报「file is not a database」类错误，
+    // 不得当作「表不存在」而触发自动建表或其它写入。
+    let corrupt_path = dir.path().join("corrupt.sqlite");
+    std::fs::write(
+        &corrupt_path,
+        b"this is definitely not a sqlite database file",
+    )
+    .unwrap();
+    let corrupt = save_sqlite_conn(&core, dir.path(), "损坏目标", "corrupt.sqlite", false);
+    let mut events = Vec::new();
+    let err = run_transfer(
+        &core,
+        json!({
+            "sourceConnectionId": src.id,
+            "sourceTables": ["t"],
+            "targetConnectionId": corrupt.id,
+            "targetTables": ["t"],
+            "mode": "append",
+            "autoCreate": true,
+            "confirmed": true,
+        }),
+        "task-corrupt-target",
+        &mut events,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, OxiError::Execution(_)), "err={err}");
+    let msg = err.to_string();
+    assert!(msg.contains("读取目标表 t 结构失败"), "err={msg}");
+    assert!(
+        !events.iter().any(|e| matches!(
+            e.get("phase").and_then(JsonValue::as_str),
+            Some("create_table" | "truncate" | "copy")
+        )),
+        "非缺表错误不应继续建表或写入：{events:?}"
+    );
+}

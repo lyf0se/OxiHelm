@@ -32,6 +32,8 @@ export interface SqlResultEntry {
   result: DbQueryResult;
   /** 多结果标签上的简短摘要（缺省时按 SQL 压缩截取）。 */
   summary?: string;
+  /** 原生多结果/事务内结果来源标记（此类条目不可重跑 SQL 导出 Excel）。 */
+  source?: "multi" | "tx";
 }
 
 /**
@@ -58,6 +60,8 @@ export interface SqlResultPanelProps {
   connectionKind?: ConnectionKind;
   /** 连接是否只读（透传给多结果/事务面板禁用开启事务）。 */
   connectionReadOnly?: boolean;
+  /** 结果区作用域键（连接 + 查询标签）：原生多结果按标签隔离，避免跨标签串结果。 */
+  resultScopeKey?: string;
   onNotify?: (message: string) => void;
 }
 
@@ -80,16 +84,24 @@ export function SqlResultPanel({
   connectionName,
   connectionKind,
   connectionReadOnly = false,
+  resultScopeKey,
   onNotify,
 }: SqlResultPanelProps) {
   const [exportingExcel, setExportingExcel] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
-  // 原生多结果 / 事务执行返回的结果集，与 split-statement 多结果统一进入同一组多结果标签页
-  const [nativeEntries, setNativeEntries] = useState<SqlResultEntry[]>([]);
-  const [nativeActiveId, setNativeActiveId] = useState<string | null>(null);
+  // 原生多结果 / 事务内结果按结果区作用域（连接+标签）隔离存储，与 split 多结果统一进入同一组标签页
+  const [nativeByScope, setNativeByScope] = useState<
+    Record<string, { entries: SqlResultEntry[]; activeId: string | null; resultsSig: string }>
+  >({});
   const nativeSeqRef = useRef(1);
   const multiWorkspaceOpen = useMultiResultWorkspaceOpen();
+  const scopeKey = resultScopeKey ?? connectionId ?? "default";
+  const resultsSig = results.map((entry) => entry.id).join("|");
+  const scopeNative = nativeByScope[scopeKey];
+  const nativeEntries =
+    scopeNative && scopeNative.resultsSig === resultsSig ? scopeNative.entries : [];
+  const nativeActiveId = nativeEntries.length > 0 ? (scopeNative?.activeId ?? null) : null;
   const mergedEntries = nativeEntries.length > 0 ? [...results, ...nativeEntries] : results;
   const nativeActiveIdx = nativeActiveId
     ? mergedEntries.findIndex((entry) => entry.id === nativeActiveId)
@@ -151,44 +163,44 @@ export function SqlResultPanel({
     }
   }, [totalRows, scrollTop]);
 
-  // 新的常规查询结果到达（结果 ID 签名变化）时清空旧的原生多结果，避免标签混杂
-  const resultsSignatureRef = useRef(results.map((entry) => entry.id).join("|"));
+  // 当前作用域收到新的常规查询结果（结果 ID 签名变化）时清空该作用域旧的原生多结果，避免标签混杂
   useEffect(() => {
-    const signature = results.map((entry) => entry.id).join("|");
-    if (signature !== resultsSignatureRef.current) {
-      resultsSignatureRef.current = signature;
-      setNativeEntries((prev) => (prev.length > 0 ? [] : prev));
-      setNativeActiveId(null);
-    }
-  }, [results]);
+    setNativeByScope((prev) => {
+      const cur = prev[scopeKey];
+      if (!cur || cur.resultsSig === resultsSig) return prev;
+      const next = { ...prev };
+      delete next[scopeKey];
+      return next;
+    });
+  }, [scopeKey, resultsSig]);
 
-  // 切换连接时清空原生多结果标签，避免跨连接串结果
-  useEffect(() => {
-    setNativeEntries((prev) => (prev.length > 0 ? [] : prev));
-    setNativeActiveId(null);
-  }, [connectionId]);
-
-  /** 接收原生多结果 / 事务内执行结果，并转换为统一多结果标签条目。 */
+  /** 接收原生多结果 / 事务内执行结果，并转换为统一多结果标签条目（归属当前标签作用域）。 */
   const handleNativeMultiResult = (
     res: DbMultiQueryResult,
     meta: { source: "multi" | "tx"; sql: string },
   ) => {
     const entries = multiResultToEntries(res, { ...meta, seq: nativeSeqRef.current++ });
-    setNativeEntries(entries);
-    setNativeActiveId(entries[0]?.id ?? null);
+    setNativeByScope((prev) => ({
+      ...prev,
+      [scopeKey]: { entries, activeId: entries[0]?.id ?? null, resultsSig },
+    }));
   };
 
   const selectMergedResult = (idx: number, entry: SqlResultEntry) => {
     if (idx < results.length) {
-      setNativeActiveId(null);
+      setNativeByScope((prev) =>
+        prev[scopeKey] ? { ...prev, [scopeKey]: { ...prev[scopeKey], activeId: null } } : prev,
+      );
       onSelectResultIndex(idx);
     } else {
-      setNativeActiveId(entry.id);
+      setNativeByScope((prev) =>
+        prev[scopeKey] ? { ...prev, [scopeKey]: { ...prev[scopeKey], activeId: entry.id } } : prev,
+      );
     }
   };
 
   const handleExportExcel = async () => {
-    if (!connectionId || !queryResult || !activeEntry?.sql) return;
+    if (!connectionId || !queryResult || !activeEntry?.sql || activeEntry.source) return;
     setExportError(null);
     setExportNotice(null);
     setExportingExcel(true);
@@ -395,8 +407,12 @@ export function SqlResultPanel({
                 {connectionId && activeEntry?.sql && (
                   <button
                     type="button"
-                    disabled={exportingExcel}
-                    title="导出当前结果集到 Excel (.xlsx，独立通道不受预览 2000 行截断)"
+                    disabled={exportingExcel || Boolean(activeEntry.source)}
+                    title={
+                      activeEntry.source
+                        ? "原生多结果/事务结果暂不支持 Excel 导出（会重跑整段多语句 SQL 且丢失事务快照），请使用 CSV / TSV / Markdown"
+                        : "导出当前结果集到 Excel (.xlsx，独立通道不受预览 2000 行截断)"
+                    }
                     onClick={() => void handleExportExcel()}
                     className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs font-medium text-slate-300 hover:bg-elevated disabled:opacity-50"
                   >

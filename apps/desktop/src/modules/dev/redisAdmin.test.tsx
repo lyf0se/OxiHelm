@@ -97,27 +97,27 @@ describe("P1-7 Redis 游标分页扫描", () => {
           { key: "a", keyType: "string", ttlSecs: -1 },
           { key: "b", keyType: "string", ttlSecs: -1 },
         ],
-        nextCursor: 42,
+        nextCursor: "42",
       })
       .mockResolvedValueOnce({
         entries: [
           { key: "b", keyType: "string", ttlSecs: -1 },
           { key: "c", keyType: "list", ttlSecs: 10 },
         ],
-        nextCursor: 0,
+        nextCursor: "0",
       });
     render(<RedisPanel {...makeProps({ redisKeys: [], redisScanned: false })} />);
     fireEvent.click(screen.getByRole("button", { name: "扫描" }));
     await waitFor(() => {
       expect(oxiBridge.redisScanKeysPage).toHaveBeenCalledWith(
         expect.objectContaining({ connectionId: "redis-1", pattern: "*", db: 0, count: 200 }),
-        0,
+        "0",
       );
     });
     await waitFor(() => expect(screen.getByText(/共 2 个键/)).toBeInTheDocument());
     fireEvent.click(screen.getByRole("button", { name: "加载更多" }));
     await waitFor(() => {
-      expect(oxiBridge.redisScanKeysPage).toHaveBeenLastCalledWith(expect.anything(), 42);
+      expect(oxiBridge.redisScanKeysPage).toHaveBeenLastCalledWith(expect.anything(), "42");
     });
     await waitFor(() => expect(screen.getByText(/共 3 个键/)).toBeInTheDocument());
     expect(screen.getAllByTitle("b")).toHaveLength(1);
@@ -128,7 +128,7 @@ describe("P1-7 Redis 游标分页扫描", () => {
   it("切换 SCAN 模式后游标清零，再次扫描从新模式的 cursor 0 开始", async () => {
     vi.mocked(oxiBridge.redisScanKeysPage).mockResolvedValue({
       entries: [{ key: "a", keyType: "string", ttlSecs: -1 }],
-      nextCursor: 7,
+      nextCursor: "7",
     });
     const props = makeProps({ redisKeys: [], redisScanned: false });
     const { rerender } = render(<RedisPanel {...props} />);
@@ -144,7 +144,7 @@ describe("P1-7 Redis 游标分页扫描", () => {
     await waitFor(() => {
       expect(oxiBridge.redisScanKeysPage).toHaveBeenLastCalledWith(
         expect.objectContaining({ pattern: "user:*" }),
-        0,
+        "0",
       );
     });
   });
@@ -156,7 +156,7 @@ describe("P1-7 Redis 多选批量删键", () => {
     vi.mocked(oxiBridge.redisDeleteKeys).mockResolvedValue(2);
     vi.mocked(oxiBridge.redisScanKeysPage).mockResolvedValue({
       entries: [{ key: "k3", keyType: "string", ttlSecs: -1 }],
-      nextCursor: 0,
+      nextCursor: "0",
     });
     render(<RedisPanel {...makeProps()} />);
 
@@ -212,7 +212,7 @@ describe("P1-7 Redis 直接修改 TTL", () => {
   it("修改为 120 秒：风控确认为 EXPIRE 并刷新键详情", async () => {
     vi.mocked(oxiBridge.assessCommandRisk).mockResolvedValue(L1_CONFIRM);
     vi.mocked(oxiBridge.redisSetKeyTtl).mockResolvedValue(true);
-    vi.mocked(oxiBridge.redisScanKeysPage).mockResolvedValue({ entries: [], nextCursor: 0 });
+    vi.mocked(oxiBridge.redisScanKeysPage).mockResolvedValue({ entries: [], nextCursor: "0" });
     const props = makeProps({ selectedRedisKey: detail });
     render(<RedisPanel {...props} />);
 
@@ -244,7 +244,7 @@ describe("P1-7 Redis 直接修改 TTL", () => {
   it("勾选永久：发送 PERSIST；非法秒数在前端拦截并展示可见错误", async () => {
     vi.mocked(oxiBridge.assessCommandRisk).mockResolvedValue(L1_CONFIRM);
     vi.mocked(oxiBridge.redisSetKeyTtl).mockResolvedValue(true);
-    vi.mocked(oxiBridge.redisScanKeysPage).mockResolvedValue({ entries: [], nextCursor: 0 });
+    vi.mocked(oxiBridge.redisScanKeysPage).mockResolvedValue({ entries: [], nextCursor: "0" });
     render(<RedisPanel {...makeProps({ selectedRedisKey: detail })} />);
 
     fireEvent.click(screen.getByRole("button", { name: "改 TTL" }));
@@ -350,5 +350,92 @@ describe("P1-7 Redis stream / ReJSON 详情展示", () => {
     expect(screen.getByText("JSON")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "JSON 格式化" })).toBeInTheDocument();
     expect(screen.getByText(/"a": 1/)).toBeInTheDocument();
+  });
+});
+
+describe("P1-7 Redis 游标分页边界（空页 + 非零游标 / 大游标字符串）", () => {
+  it("首屏为空页但 nextCursor 非零时仍展示「加载更多」，点击后携游标继续扫描并展示第二批键", async () => {
+    vi.mocked(oxiBridge.redisScanKeysPage)
+      .mockResolvedValueOnce({ entries: [], nextCursor: "18446744073709551615" })
+      .mockResolvedValueOnce({
+        entries: [{ key: "late:found", keyType: "string", ttlSecs: -1 }],
+        nextCursor: "0",
+      });
+    render(<RedisPanel {...makeProps({ redisKeys: [], redisScanned: false })} />);
+    fireEvent.click(screen.getByRole("button", { name: "扫描" }));
+    const loadMore = await screen.findByRole("button", { name: "加载更多" });
+    expect(screen.getByText(/仍可继续扫描下一页/)).toBeInTheDocument();
+    fireEvent.click(loadMore);
+    await waitFor(() => {
+      // 超出 JS 安全整数范围的 u64 游标按字符串原样透传，不丢精度
+      expect(oxiBridge.redisScanKeysPage).toHaveBeenLastCalledWith(
+        expect.anything(),
+        "18446744073709551615",
+      );
+    });
+    await waitFor(() => expect(screen.getByTitle("late:found")).toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "加载更多" })).toBeNull());
+  });
+
+  it("加载更多返回空页 + 非零游标时保留已收集键并继续推进游标", async () => {
+    vi.mocked(oxiBridge.redisScanKeysPage)
+      .mockResolvedValueOnce({
+        entries: [{ key: "a", keyType: "string", ttlSecs: -1 }],
+        nextCursor: "11",
+      })
+      .mockResolvedValueOnce({ entries: [], nextCursor: "22" })
+      .mockResolvedValueOnce({
+        entries: [{ key: "b", keyType: "hash", ttlSecs: -1 }],
+        nextCursor: "0",
+      });
+    render(<RedisPanel {...makeProps({ redisKeys: [], redisScanned: false })} />);
+    fireEvent.click(screen.getByRole("button", { name: "扫描" }));
+    await waitFor(() => expect(screen.getByTitle("a")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "加载更多" }));
+    await waitFor(() => expect(oxiBridge.redisScanKeysPage).toHaveBeenLastCalledWith(expect.anything(), "11"));
+    // 空页不重置已有列表，仍可继续加载
+    expect(screen.getByTitle("a")).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "加载更多" }));
+    await waitFor(() => expect(oxiBridge.redisScanKeysPage).toHaveBeenLastCalledWith(expect.anything(), "22"));
+    await waitFor(() => expect(screen.getByTitle("b")).toBeInTheDocument());
+    expect(screen.getByTitle("a")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "加载更多" })).toBeNull();
+  });
+});
+
+describe("P1-7 批量删除后键列表与选中详情同步清理", () => {
+  it("删除当前选中键后立即从列表与详情面板移除，不残留过期详情", async () => {
+    const detail: RedisKeyDetail = {
+      key: "k1",
+      keyType: "string",
+      ttlSecs: 60,
+      value: "stale-selected-value",
+    };
+    vi.mocked(oxiBridge.assessCommandRisk).mockResolvedValue(L1_CONFIRM);
+    vi.mocked(oxiBridge.redisDeleteKeys).mockResolvedValue(1);
+    vi.mocked(oxiBridge.redisScanKeysPage).mockResolvedValue({
+      entries: [{ key: "k2", keyType: "hash", ttlSecs: -1 }],
+      nextCursor: "0",
+    });
+    const props = makeProps({ selectedRedisKey: detail });
+    render(<RedisPanel {...props} />);
+    expect(screen.getByText("stale-selected-value")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText("选择键 k1"));
+    fireEvent.click(screen.getByRole("button", { name: "删除所选 (1)" }));
+    fireEvent.click(await screen.findByRole("button", { name: "确认执行变更" }));
+    await waitFor(() => {
+      expect(oxiBridge.redisDeleteKeys).toHaveBeenCalledWith(
+        expect.objectContaining({ keys: ["k1"], confirmed: true }),
+      );
+    });
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("已删除 1 个键"));
+    await waitFor(() => {
+      expect(screen.queryByLabelText("选择键 k1")).toBeNull();
+      expect(screen.queryByText("stale-selected-value")).toBeNull();
+    });
+    expect(screen.getByText(/在左侧选择一个键查看详情/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "改 TTL" })).toBeNull();
   });
 });

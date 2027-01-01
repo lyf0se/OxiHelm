@@ -136,7 +136,76 @@ pub struct RedisScanPage {
     /// 本页键列表项。
     pub entries: Vec<RedisKeyEntry>,
     /// 下一页游标；`0` 表示扫描结束。
+    ///
+    /// 以十进制字符串序列化：Redis SCAN 游标是 64 位无符号整数，超过 JS `Number.MAX_SAFE_INTEGER`
+    /// 的游标若按 JSON number 传输会在前端解析时丢精度，导致翻页错位/循环；反序列化同时兼容字符串与数字。
+    #[serde(with = "redis_scan_cursor")]
     pub next_cursor: u64,
+}
+
+/// 将 64 位 SCAN 游标序列化为十进制字符串（反序列化兼容字符串与整数）。
+mod redis_scan_cursor {
+    use serde::de::{self, Visitor};
+    use serde::{Deserializer, Serializer};
+    use std::fmt;
+
+    pub fn serialize<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&format!("{value}"))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+        struct CursorVisitor;
+
+        impl Visitor<'_> for CursorVisitor {
+            type Value = u64;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("Redis 扫描游标（十进制字符串或整数）")
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<u64, E> {
+                value.trim().parse::<u64>().map_err(E::custom)
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<u64, E> {
+                Ok(value)
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<u64, E> {
+                u64::try_from(value).map_err(|_| E::custom("Redis 扫描游标不能为负数"))
+            }
+        }
+
+        deserializer.deserialize_any(CursorVisitor)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_page_cursor_serializes_as_string_without_precision_loss() {
+        let page = RedisScanPage {
+            entries: Vec::new(),
+            next_cursor: u64::MAX,
+        };
+        let json = serde_json::to_value(&page).unwrap();
+        assert_eq!(
+            json["nextCursor"],
+            serde_json::json!("18446744073709551615")
+        );
+
+        // 字符串与数字两种输入都能反序列化（兼容旧载荷与手写测试夹具）
+        let back: RedisScanPage = serde_json::from_value(json).unwrap();
+        assert_eq!(back.next_cursor, u64::MAX);
+        let from_string: RedisScanPage =
+            serde_json::from_value(serde_json::json!({"entries": [], "nextCursor": "42"})).unwrap();
+        assert_eq!(from_string.next_cursor, 42);
+        let from_number: RedisScanPage =
+            serde_json::from_value(serde_json::json!({"entries": [], "nextCursor": 7})).unwrap();
+        assert_eq!(from_number.next_cursor, 7);
+    }
 }
 
 /// Redis 批量删除键输入参数（自动经服务端风控复核）。

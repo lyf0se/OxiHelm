@@ -1,525 +1,360 @@
-//! 按表恢复 SQL 备份的语句筛选（迭代 C P1-6）。
+//! 按表恢复 SQL 备份的语句筛选与暂存表改写（迭代 C P1-6 + 审查修复 #5/#6/#8）。
 //!
-//! 流式读取（自动编码识别）并切分 SQL 备份文件，仅保留属于所选表的语句
-//! （DROP/CREATE/ALTER TABLE、CREATE INDEX、INSERT/REPLACE、TRUNCATE/DELETE、
-//! SET IDENTITY_INSERT、COMMENT ON）以及会话/事务控制语句，其余表的语句跳过。
+//! - 流式读取（自动编码识别）并切分备份文件，逐条判定后**直接写出**到目标 Writer（不累积整份 SQL）；
+//! - 所选表保留 `(qualifier?, table)`：限定选择 `schema.表` 精确匹配同 qualifier 的目标（大小写不敏感）
+//!   以及未限定（默认 schema）目标，不会命中其它 schema 的同名表；未限定选择按表名匹配任意 schema；
+//! - 可执行注释 `/*! ... */` / `/*M! ... */` 解析内部语句再判定（会话类保留、表级按选择过滤、其余跳过）；
+//!   多目标 `DROP TABLE a, b` / `TRUNCATE a, b` 裁剪为仅含选中目标；
+//! - 输出临时文件按原文件行号补空行对齐（未改写语句行号与备份文件一致），重写导致行数变化时
+//!   记录 [`LineRemap`] 供导入错误行号还原；
+//! - 支持取消与进度回调；可选把所选表改写到暂存表（MySQL/MariaDB 原子换表恢复使用）。
 
+mod classify;
+mod parse;
+
+use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use oxihelm_types::{ConnectionKind, OxiError, OxiResult};
 
-/// 按表恢复提取结果。
+pub use parse::{
+    parse_selected_tables, plan_mysql_staging_tables, SelectedTable, StagingTable,
+    STAGING_SUFFIX_PREFIX,
+};
+
+use classify::{Action, MatchCtx};
+
+/// 临时过滤文件中的行号与原备份文件行号的映射（仅当某条改写语句改变了行数时记录）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineRemap {
+    pub temp_line: usize,
+    pub original_line: usize,
+}
+
+/// 按表恢复提取结果（内存版，供小文件与测试使用）。
 #[derive(Debug, Clone)]
 pub struct TableRestoreExtract {
-    /// 过滤后的 SQL 文本（仅包含命中表的语句与会话控制语句）。
     pub sql: String,
-    /// 保留的语句数。
     pub statement_count: usize,
-    /// 被跳过的语句数（属于其它表或无法识别的对象语句）。
     pub skipped_statements: usize,
-    /// 在备份文件中实际找到的所选表（按用户输入顺序）。
     pub found_tables: Vec<String>,
+    pub line_map: Vec<LineRemap>,
 }
 
-enum StatementTarget {
-    Table(String),
-    Session,
-    Ignore,
+/// 流式筛选进度。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TableRestoreProgress {
+    pub bytes_read: u64,
+    pub total_bytes: u64,
+    pub line_no: usize,
+    pub statements_kept: usize,
+    pub skipped_statements: usize,
 }
 
-fn skip_ws(mut s: &str) -> &str {
-    loop {
-        let trimmed = s.trim_start();
-        if let Some(rest) = trimmed.strip_prefix("--") {
-            if let Some(idx) = rest.find('\n') {
-                s = &rest[idx + 1..];
-                continue;
-            }
-            return "";
+/// 流式筛选摘要。
+#[derive(Debug, Clone)]
+pub struct TableRestoreSummary {
+    pub statement_count: usize,
+    pub skipped_statements: usize,
+    pub found_tables: Vec<String>,
+    pub total_lines: usize,
+    pub rewritten_statements: usize,
+    pub line_map: Vec<LineRemap>,
+}
+
+/// 流式筛选选项。
+pub struct TableRestoreOptions<'a> {
+    pub kind: ConnectionKind,
+    pub tables: &'a [String],
+    /// 与 `parse_selected_tables(tables)` 一一对应的暂存表改名计划（None 表示原样输出）。
+    pub renames: Option<&'a [StagingTable]>,
+    pub cancel: &'a AtomicBool,
+}
+
+struct OutState<W: Write> {
+    writer: W,
+    next_out_line: usize,
+    line_delta: usize,
+    line_map: Vec<LineRemap>,
+}
+
+impl<W: Write> OutState<W> {
+    #[allow(clippy::too_many_arguments)]
+    fn write_kept(
+        &mut self,
+        text: &str,
+        orig_start: usize,
+        orig_span: usize,
+        rewritten: bool,
+        summary_rewritten: &mut usize,
+    ) -> OxiResult<()> {
+        let body = text.trim_end().trim_end_matches(';').trim_end();
+        if body.is_empty() {
+            return Ok(());
         }
-        // MySQL/MariaDB 可执行注释（/*! ... */、/*M! ... */）保留为会话语句，不作为普通注释跳过
-        if trimmed.starts_with("/*") && !trimmed.starts_with("/*!") && !trimmed.starts_with("/*M!")
-        {
-            if let Some(idx) = trimmed[2..].find("*/") {
-                s = &trimmed[2 + idx + 2..];
-                continue;
-            }
-            return "";
+        let chunk = format!("{body};\n");
+        let desired_start = orig_start + self.line_delta;
+        if self.next_out_line < desired_start {
+            let pad = "\n".repeat(desired_start - self.next_out_line);
+            self.writer
+                .write_all(pad.as_bytes())
+                .map_err(|e| OxiError::Execution(format!("写入按表恢复临时文件失败: {e}")))?;
+            self.next_out_line = desired_start;
         }
-        return trimmed;
+        let out_start = self.next_out_line;
+        if out_start != orig_start {
+            self.line_map.push(LineRemap {
+                temp_line: out_start,
+                original_line: orig_start,
+            });
+            self.line_delta = out_start - orig_start;
+        }
+        self.writer
+            .write_all(chunk.as_bytes())
+            .map_err(|e| OxiError::Execution(format!("写入按表恢复临时文件失败: {e}")))?;
+        let lines_in_chunk = chunk.matches('\n').count().max(1);
+        self.next_out_line += lines_in_chunk;
+        if rewritten {
+            *summary_rewritten += 1;
+        }
+        if lines_in_chunk < orig_span {
+            let pad = "\n".repeat(orig_span - lines_in_chunk);
+            self.writer
+                .write_all(pad.as_bytes())
+                .map_err(|e| OxiError::Execution(format!("写入按表恢复临时文件失败: {e}")))?;
+            self.next_out_line += orig_span - lines_in_chunk;
+        } else if lines_in_chunk > orig_span {
+            self.line_delta += lines_in_chunk - orig_span;
+        }
+        Ok(())
     }
 }
 
-fn take_word(s: &str) -> Option<(String, &str)> {
-    let s = skip_ws(s);
-    let end = s
-        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .unwrap_or(s.len());
-    if end == 0 {
-        return None;
+struct StreamTally {
+    found: Vec<bool>,
+    statement_count: usize,
+    skipped_statements: usize,
+    rewritten_statements: usize,
+    line_no: usize,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_statement<W: Write>(
+    state: &mut OutState<W>,
+    ctx: &MatchCtx<'_>,
+    tally: &mut StreamTally,
+    cancel: &AtomicBool,
+    stmt: &str,
+    start_line: usize,
+    emit_line: usize,
+) -> OxiResult<()> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err(cancel_error(tally.line_no, tally.statement_count));
     }
-    Some((s[..end].to_ascii_uppercase(), &s[end..]))
-}
-
-fn take_ident_segment(s: &str) -> Option<(String, &str)> {
-    let s = skip_ws(s);
-    let first = s.chars().next()?;
-    match first {
-        '"' | '`' => {
-            let quote = first;
-            let mut out = String::new();
-            let mut i = quote.len_utf8();
-            while i < s.len() {
-                let ch = s[i..].chars().next()?;
-                if ch == quote {
-                    let next = i + ch.len_utf8();
-                    if s[next..].starts_with(quote) {
-                        out.push(quote);
-                        i = next + quote.len_utf8();
-                        continue;
-                    }
-                    return Some((out, &s[next..]));
-                }
-                out.push(ch);
-                i += ch.len_utf8();
-            }
-            None
-        }
-        '[' => {
-            let mut out = String::new();
-            let mut i = 1;
-            while i < s.len() {
-                let ch = s[i..].chars().next()?;
-                if ch == ']' {
-                    return Some((out, &s[i + 1..]));
-                }
-                out.push(ch);
-                i += ch.len_utf8();
-            }
-            None
-        }
-        _ => {
-            let end = s
-                .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
-                .unwrap_or(s.len());
-            if end == 0 {
-                return None;
-            }
-            Some((s[..end].to_string(), &s[end..]))
-        }
-    }
-}
-
-fn take_qualified_ident(s: &str) -> Option<(Vec<String>, &str)> {
-    let (first, mut rest) = take_ident_segment(s)?;
-    let mut parts = vec![first];
-    loop {
-        let trimmed = skip_ws(rest);
-        if let Some(after_dot) = trimmed.strip_prefix('.') {
-            let (next, next_rest) = take_ident_segment(after_dot)?;
-            parts.push(next);
-            rest = next_rest;
-        } else {
-            rest = trimmed;
-            break;
-        }
-    }
-    Some((parts, rest))
-}
-
-fn strip_optional_word<'a>(s: &'a str, expected: &str) -> &'a str {
-    match take_word(s) {
-        Some((word, rest)) if word == expected => rest,
-        _ => s,
-    }
-}
-
-fn strip_if_exists(s: &str) -> &str {
-    if let Some((word, rest)) = take_word(s) {
-        if word == "IF" {
-            if let Some((word2, rest2)) = take_word(rest) {
-                if word2 == "EXISTS" {
-                    return rest2;
-                }
-            }
-        }
-    }
-    s
-}
-
-fn strip_if_not_exists(s: &str) -> &str {
-    if let Some((word, rest)) = take_word(s) {
-        if word == "IF" {
-            if let Some((word2, rest2)) = take_word(rest) {
-                if word2 == "NOT" {
-                    if let Some((word3, rest3)) = take_word(rest2) {
-                        if word3 == "EXISTS" {
-                            return rest3;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    s
-}
-
-fn last_ident(s: &str) -> Option<(String, &str)> {
-    let (parts, rest) = take_qualified_ident(s)?;
-    parts.last().cloned().map(|name| (name, rest))
-}
-
-fn classify_statement(stmt: &str) -> StatementTarget {
-    let trimmed = skip_ws(stmt);
+    let trimmed = stmt.trim();
     if trimmed.is_empty() {
-        return StatementTarget::Ignore;
+        return Ok(());
     }
-    if trimmed.starts_with("/*!") || trimmed.starts_with("/*M!") {
-        return StatementTarget::Session;
+    let classified = classify::classify_statement(trimmed, ctx);
+    let orig_span = emit_line.saturating_sub(start_line) + 1;
+    match classified.action {
+        Action::Skip => tally.skipped_statements += 1,
+        Action::Keep | Action::Rewrite => {
+            for idx in &classified.matched {
+                if let Some(slot) = tally.found.get_mut(*idx) {
+                    *slot = true;
+                }
+            }
+            let rewritten = classified.action == Action::Rewrite;
+            state.write_kept(
+                &classified.text,
+                start_line,
+                orig_span,
+                rewritten,
+                &mut tally.rewritten_statements,
+            )?;
+            tally.statement_count += 1;
+        }
     }
-    let Some((kw, rest)) = take_word(trimmed) else {
-        return StatementTarget::Ignore;
+    Ok(())
+}
+
+/// 流式筛选备份文件中属于所选表的语句并逐条写入 `writer`（不累积整份 SQL）。
+pub fn stream_table_restore_sql<W: Write, F: FnMut(TableRestoreProgress)>(
+    file_path: &str,
+    options: &TableRestoreOptions<'_>,
+    writer: &mut W,
+    on_progress: &mut F,
+) -> OxiResult<TableRestoreSummary> {
+    let selected = parse_selected_tables(options.tables)?;
+    if let Some(renames) = options.renames {
+        if renames.len() != selected.len() {
+            return Err(OxiError::Validation(
+                "暂存表改名计划与所选表数量不一致".into(),
+            ));
+        }
+    }
+    let total_bytes = std::fs::metadata(Path::new(file_path))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let (mut reader, _encoding) =
+        crate::data_io_ext::encoding::EncodedLines::open_path(Path::new(file_path))?;
+    let is_mysql = matches!(
+        options.kind,
+        ConnectionKind::Mysql | ConnectionKind::Mariadb
+    );
+    let mut splitter = crate::sql_stream_splitter::SqlStreamSplitter::new(is_mysql);
+    let ctx = MatchCtx {
+        selected: &selected,
+        renames: options.renames,
     };
-    match kw.as_str() {
-        "DROP" => match take_word(rest) {
-            Some((w, r)) if w == "TABLE" => last_ident(strip_if_exists(r))
-                .map(|(name, _)| StatementTarget::Table(name))
-                .unwrap_or(StatementTarget::Ignore),
-            _ => StatementTarget::Ignore,
-        },
-        "CREATE" => {
-            let Some((next, r)) = take_word(rest) else {
-                return StatementTarget::Ignore;
-            };
-            if next == "TABLE" {
-                return last_ident(strip_if_not_exists(r))
-                    .map(|(name, _)| StatementTarget::Table(name))
-                    .unwrap_or(StatementTarget::Ignore);
-            }
-            let index_rest = if next == "INDEX" {
-                r
-            } else if next == "UNIQUE" {
-                match take_word(r) {
-                    Some((w, r2)) if w == "INDEX" => r2,
-                    _ => return StatementTarget::Ignore,
-                }
-            } else {
-                return StatementTarget::Ignore;
-            };
-            let index_rest = strip_optional_word(index_rest, "CONCURRENTLY");
-            let index_rest = strip_if_not_exists(index_rest);
-            let Some((_, after_index_name)) = take_qualified_ident(index_rest) else {
-                return StatementTarget::Ignore;
-            };
-            match take_word(after_index_name) {
-                Some((w, after_on)) if w == "ON" => {
-                    let after_on = strip_optional_word(after_on, "ONLY");
-                    last_ident(after_on)
-                        .map(|(name, _)| StatementTarget::Table(name))
-                        .unwrap_or(StatementTarget::Ignore)
-                }
-                _ => StatementTarget::Ignore,
-            }
+    let mut state = OutState {
+        writer,
+        next_out_line: 1,
+        line_delta: 0,
+        line_map: Vec::new(),
+    };
+    let mut tally = StreamTally {
+        found: vec![false; selected.len()],
+        statement_count: 0,
+        skipped_statements: 0,
+        rewritten_statements: 0,
+        line_no: 0,
+    };
+
+    while let Some(line) = reader.next_line()? {
+        tally.line_no += 1;
+        if options.cancel.load(Ordering::SeqCst) {
+            return Err(cancel_error(tally.line_no, tally.statement_count));
         }
-        "ALTER" => match take_word(rest) {
-            Some((w, r)) if w == "TABLE" => {
-                let r = strip_optional_word(r, "ONLY");
-                let r = strip_if_exists(r);
-                last_ident(r)
-                    .map(|(name, _)| StatementTarget::Table(name))
-                    .unwrap_or(StatementTarget::Ignore)
-            }
-            _ => StatementTarget::Ignore,
-        },
-        "INSERT" | "REPLACE" => {
-            let mut r = rest;
-            if kw == "INSERT" {
-                for _ in 0..2 {
-                    match take_word(r) {
-                        Some((w, r2))
-                            if matches!(
-                                w.as_str(),
-                                "LOW_PRIORITY" | "DELAYED" | "HIGH_PRIORITY" | "IGNORE"
-                            ) =>
-                        {
-                            r = r2;
-                        }
-                        Some((w, r2)) if w == "OR" => {
-                            // INSERT OR REPLACE / IGNORE / ABORT / FAIL / ROLLBACK
-                            let Some((_, r3)) = take_word(r2) else {
-                                return StatementTarget::Ignore;
-                            };
-                            r = r3;
-                        }
-                        _ => break,
-                    }
-                }
-            }
-            let r = strip_optional_word(r, "INTO");
-            last_ident(r)
-                .map(|(name, _)| StatementTarget::Table(name))
-                .unwrap_or(StatementTarget::Ignore)
+        let line_no = tally.line_no;
+        for (stmt_line, stmt) in splitter.push_line_numbered(&line, line_no) {
+            handle_statement(
+                &mut state,
+                &ctx,
+                &mut tally,
+                options.cancel,
+                &stmt,
+                stmt_line,
+                line_no,
+            )?;
         }
-        "TRUNCATE" => {
-            let r = strip_optional_word(rest, "TABLE");
-            let r = strip_optional_word(r, "ONLY");
-            last_ident(r)
-                .map(|(name, _)| StatementTarget::Table(name))
-                .unwrap_or(StatementTarget::Ignore)
-        }
-        "DELETE" => match take_word(rest) {
-            Some((w, r)) if w == "FROM" => {
-                let r = strip_optional_word(r, "ONLY");
-                last_ident(r)
-                    .map(|(name, _)| StatementTarget::Table(name))
-                    .unwrap_or(StatementTarget::Ignore)
-            }
-            _ => StatementTarget::Ignore,
-        },
-        "SET" => match take_word(rest) {
-            Some((w, r)) if w == "IDENTITY_INSERT" => last_ident(r)
-                .map(|(name, _)| StatementTarget::Table(name))
-                .unwrap_or(StatementTarget::Ignore),
-            _ => StatementTarget::Session,
-        },
-        "COMMENT" => match take_word(rest) {
-            Some((on, r)) if on == "ON" => match take_word(r) {
-                Some((obj, r2)) if obj == "TABLE" => last_ident(r2)
-                    .map(|(name, _)| StatementTarget::Table(name))
-                    .unwrap_or(StatementTarget::Ignore),
-                Some((obj, r2)) if obj == "COLUMN" => take_qualified_ident(r2)
-                    .and_then(|(parts, _)| {
-                        if parts.len() >= 2 {
-                            parts.get(parts.len() - 2).cloned()
-                        } else {
-                            None
-                        }
-                    })
-                    .map(StatementTarget::Table)
-                    .unwrap_or(StatementTarget::Ignore),
-                _ => StatementTarget::Ignore,
-            },
-            _ => StatementTarget::Ignore,
-        },
-        "BEGIN" | "START" | "COMMIT" | "ROLLBACK" | "USE" | "PRAGMA" | "LOCK" | "UNLOCK" => {
-            StatementTarget::Session
-        }
-        _ => StatementTarget::Ignore,
+        on_progress(TableRestoreProgress {
+            bytes_read: reader.bytes_read(),
+            total_bytes,
+            line_no,
+            statements_kept: tally.statement_count,
+            skipped_statements: tally.skipped_statements,
+        });
     }
+    if let Some((stmt_line, last_stmt)) = splitter.finish_numbered() {
+        let emit_line = tally.line_no.max(stmt_line);
+        handle_statement(
+            &mut state,
+            &ctx,
+            &mut tally,
+            options.cancel,
+            &last_stmt,
+            stmt_line,
+            emit_line,
+        )?;
+    }
+    state
+        .writer
+        .flush()
+        .map_err(|e| OxiError::Execution(format!("刷新按表恢复临时文件失败: {e}")))?;
+
+    let found_tables: Vec<String> = selected
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| tally.found.get(*idx).copied().unwrap_or(false))
+        .map(|(_, sel)| sel.display.clone())
+        .collect();
+    Ok(TableRestoreSummary {
+        statement_count: tally.statement_count,
+        skipped_statements: tally.skipped_statements,
+        found_tables,
+        total_lines: tally.line_no,
+        rewritten_statements: tally.rewritten_statements,
+        line_map: state.line_map,
+    })
 }
 
-fn normalize_table_ref(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let (parts, rest) = take_qualified_ident(trimmed)?;
-    if !rest.trim().is_empty() {
-        return None;
-    }
-    let last = parts.last()?.trim().to_ascii_lowercase();
-    if last.is_empty() {
-        None
-    } else {
-        Some(last)
-    }
+fn cancel_error(line_no: usize, kept: usize) -> OxiError {
+    OxiError::Execution(format!(
+        "已取消按表恢复筛选（已处理 {line_no} 行 / 保留 {kept} 条语句），未执行任何写入"
+    ))
 }
 
-/// 从 SQL 备份文件中提取属于 `tables` 的语句（供按表恢复使用）。
+/// 从 SQL 备份文件中提取属于 `tables` 的语句（内存版便捷封装，内部复用流式筛选）。
 pub fn extract_table_restore_sql(
     file_path: &str,
     kind: ConnectionKind,
     tables: &[String],
 ) -> OxiResult<TableRestoreExtract> {
-    let display_tables: Vec<String> = tables
-        .iter()
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .collect();
-    if display_tables.is_empty() {
-        return Err(OxiError::Validation("请至少选择一张待恢复的表".into()));
-    }
-    let mut selected: Vec<(String, String)> = Vec::new();
-    for display in &display_tables {
-        let Some(normalized) = normalize_table_ref(display) else {
-            return Err(OxiError::Validation(format!(
-                "表名不合法：{display}（请使用 表名 或 schema.表名）"
-            )));
-        };
-        if !selected.iter().any(|(_, n)| n == &normalized) {
-            selected.push((display.clone(), normalized));
-        }
-    }
-
-    let is_mysql = matches!(kind, ConnectionKind::Mysql | ConnectionKind::Mariadb);
-    let (mut reader, _encoding) =
-        crate::data_io_ext::encoding::EncodedLines::open_path(Path::new(file_path))?;
-    let mut splitter = crate::sql_stream_splitter::SqlStreamSplitter::new(is_mysql);
-
-    let mut sql = String::new();
-    let mut statement_count = 0usize;
-    let mut skipped_statements = 0usize;
-
-    let mut found_norm: Vec<String> = Vec::new();
-    let process = |stmt: String,
-                   sql: &mut String,
-                   statement_count: &mut usize,
-                   skipped_statements: &mut usize,
-                   found_norm: &mut Vec<String>| {
-        let trimmed = stmt.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        match classify_statement(trimmed) {
-            StatementTarget::Table(name) => {
-                let lowered = name.to_ascii_lowercase();
-                if selected.iter().any(|(_, n)| n == &lowered) {
-                    let body = trimmed.trim_end().trim_end_matches(';').trim_end();
-                    sql.push_str(body);
-                    sql.push_str(";\n");
-                    *statement_count += 1;
-                    if !found_norm.iter().any(|n| n == &lowered) {
-                        found_norm.push(lowered);
-                    }
-                } else {
-                    *skipped_statements += 1;
-                }
-            }
-            StatementTarget::Session => {
-                let body = trimmed.trim_end().trim_end_matches(';').trim_end();
-                if !body.is_empty() {
-                    sql.push_str(body);
-                    sql.push_str(";\n");
-                    *statement_count += 1;
-                }
-            }
-            StatementTarget::Ignore => *skipped_statements += 1,
-        }
-    };
-
-    while let Some(line) = reader.next_line()? {
-        for stmt in splitter.push_line(&line) {
-            process(
-                stmt,
-                &mut sql,
-                &mut statement_count,
-                &mut skipped_statements,
-                &mut found_norm,
-            );
-        }
-    }
-    if let Some(last) = splitter.finish() {
-        process(
-            last,
-            &mut sql,
-            &mut statement_count,
-            &mut skipped_statements,
-            &mut found_norm,
-        );
-    }
-
-    let found_tables: Vec<String> = selected
-        .iter()
-        .filter(|(_, normalized)| found_norm.iter().any(|n| n == normalized))
-        .map(|(display, _)| display.clone())
-        .collect();
-
+    let cancel = AtomicBool::new(false);
+    let mut buf: Vec<u8> = Vec::new();
+    let summary = stream_table_restore_sql(
+        file_path,
+        &TableRestoreOptions {
+            kind,
+            tables,
+            renames: None,
+            cancel: &cancel,
+        },
+        &mut buf,
+        &mut |_| {},
+    )?;
+    let sql = String::from_utf8(buf)
+        .map_err(|e| OxiError::Execution(format!("按表恢复筛选结果不是合法 UTF-8: {e}")))?;
     Ok(TableRestoreExtract {
         sql,
-        statement_count,
-        skipped_statements,
-        found_tables,
+        statement_count: summary.statement_count,
+        skipped_statements: summary.skipped_statements,
+        found_tables: summary.found_tables,
+        line_map: summary.line_map,
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-
-    fn temp_dump(name: &str, content: &str) -> String {
-        let dir = std::env::temp_dir().join(format!(
-            "oxi_table_restore_{}_{}_{}",
-            std::process::id(),
-            name,
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or_default()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("dump.sql");
-        fs::write(&path, content).unwrap();
-        path.to_string_lossy().to_string()
+/// 将导入错误信息中的「第 N 行」按 [`LineRemap`] 还原为原始备份文件行号。
+pub fn remap_import_error_lines(message: &str, line_map: &[LineRemap]) -> String {
+    if line_map.is_empty() {
+        return message.to_string();
     }
-
-    const MYSQL_DUMP: &str = "-- MySQL dump\nSET NAMES utf8mb4;\nDROP TABLE IF EXISTS `shop`.`orders`;\nCREATE TABLE `shop`.`orders` (\n  `id` bigint NOT NULL,\n  `note` varchar(64) DEFAULT 'DROP TABLE x;',\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB;\nINSERT INTO `shop`.`orders` (`id`, `note`) VALUES\n  (1, 'a;b'),\n  (2, 'c');\nCREATE INDEX `idx_note` ON `shop`.`orders` (`note`);\nDROP TABLE IF EXISTS `shop`.`users`;\nCREATE TABLE `shop`.`users` (`id` int);\nINSERT INTO `shop`.`users` VALUES (9);\n";
-
-    #[test]
-    fn extracts_only_selected_table_statements_for_mysql() {
-        let path = temp_dump("mysql", MYSQL_DUMP);
-        let out =
-            extract_table_restore_sql(&path, ConnectionKind::Mysql, &["orders".into()]).unwrap();
-        assert!(out.sql.contains("DROP TABLE IF EXISTS `shop`.`orders`"));
-        assert!(out.sql.contains("INSERT INTO `shop`.`orders`"));
-        assert!(out
-            .sql
-            .contains("CREATE INDEX `idx_note` ON `shop`.`orders`"));
-        assert!(out.sql.contains("SET NAMES utf8mb4"));
-        assert!(!out.sql.contains("`users`"));
-        // 字符串字面量内的分号与关键字不破坏切分，原样保留
-        assert!(out.sql.contains("DEFAULT 'DROP TABLE x;'"));
-        assert_eq!(out.found_tables, vec!["orders".to_string()]);
-        assert_eq!(out.statement_count, 5);
-        assert_eq!(out.skipped_statements, 3);
+    let mut out = String::with_capacity(message.len());
+    let mut rest = message;
+    while let Some(pos) = rest.find("第 ") {
+        out.push_str(&rest[..pos + "第 ".len()]);
+        rest = &rest[pos + "第 ".len()..];
+        let digits_end = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        let digits = &rest[..digits_end];
+        if let Ok(temp_line) = digits.parse::<usize>() {
+            let mapped = map_line(temp_line, line_map);
+            if mapped != temp_line {
+                out.push_str(&mapped.to_string());
+            } else {
+                out.push_str(digits);
+            }
+        } else {
+            out.push_str(digits);
+        }
+        rest = &rest[digits_end..];
     }
+    out.push_str(rest);
+    out
+}
 
-    #[test]
-    fn supports_schema_qualified_quoted_and_bracket_identifiers_and_identity_insert() {
-        let dump = "DROP TABLE IF EXISTS [dbo].[Orders];\nCREATE TABLE [dbo].[Orders] ([id] int);\nSET IDENTITY_INSERT [dbo].[Orders] ON;\nINSERT INTO [dbo].[Orders] ([id]) VALUES (1);\nSET IDENTITY_INSERT [dbo].[Orders] OFF;\nINSERT INTO [dbo].[Other] VALUES (2);\n";
-        let path = temp_dump("mssql", dump);
-        // 方括号/SQL Server 风格标识符按解析结果匹配（引擎范围由 core 限制，这里验证筛选逻辑）
-        let out =
-            extract_table_restore_sql(&path, ConnectionKind::Postgres, &["dbo.Orders".into()])
-                .unwrap();
-        assert!(out.sql.contains("SET IDENTITY_INSERT [dbo].[Orders] ON"));
-        assert!(out.sql.contains("SET IDENTITY_INSERT [dbo].[Orders] OFF"));
-        assert!(!out.sql.contains("[Other]"));
-        assert_eq!(out.found_tables, vec!["dbo.Orders".to_string()]);
-    }
-
-    #[test]
-    fn postgres_quotes_dollar_strings_and_missing_tables() {
-        let dump = "CREATE TABLE public.\"Orders\" (id int, body text);\nINSERT INTO public.\"Orders\" (id, body) VALUES (1, $$ SELECT 1; DROP TABLE public.other; $$);\nINSERT INTO public.other (id) VALUES (2);\nCOMMENT ON TABLE public.\"Orders\" IS 'x';\n";
-        let path = temp_dump("pg", dump);
-        let out =
-            extract_table_restore_sql(&path, ConnectionKind::Postgres, &["orders".into()]).unwrap();
-        assert!(out.sql.contains("$$ SELECT 1; DROP TABLE public.other; $$"));
-        assert!(out.sql.contains("COMMENT ON TABLE public.\"Orders\""));
-        assert!(!out.sql.contains("INSERT INTO public.other"));
-        assert_eq!(out.found_tables, vec!["orders".to_string()]);
-        assert_eq!(out.statement_count, 3);
-
-        let missing =
-            extract_table_restore_sql(&path, ConnectionKind::Postgres, &["ghost".into()]).unwrap();
-        assert!(missing.found_tables.is_empty());
-        assert_eq!(missing.statement_count, 0);
-        assert_eq!(missing.sql, "");
-    }
-
-    #[test]
-    fn rejects_empty_or_invalid_table_input() {
-        let path = temp_dump("invalid", MYSQL_DUMP);
-        assert!(extract_table_restore_sql(&path, ConnectionKind::Mysql, &[]).is_err());
-        assert!(extract_table_restore_sql(&path, ConnectionKind::Mysql, &["  ".into()]).is_err());
-        assert!(extract_table_restore_sql(&path, ConnectionKind::Mysql, &["a b".into()]).is_err());
-        // 去重：同一张表重复传入只记录一次
-        let out = extract_table_restore_sql(
-            &path,
-            ConnectionKind::Mysql,
-            &["orders".into(), "shop.orders".into()],
-        )
-        .unwrap();
-        assert_eq!(out.found_tables, vec!["orders".to_string()]);
+fn map_line(temp_line: usize, line_map: &[LineRemap]) -> usize {
+    let mut sorted: Vec<&LineRemap> = line_map.iter().collect();
+    sorted.sort_by_key(|m| m.temp_line);
+    match sorted.iter().rev().find(|m| m.temp_line <= temp_line) {
+        Some(entry) => entry.original_line + (temp_line - entry.temp_line),
+        None => temp_line,
     }
 }
+
+#[cfg(test)]
+mod tests;

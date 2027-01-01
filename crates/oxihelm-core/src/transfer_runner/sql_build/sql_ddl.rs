@@ -171,7 +171,51 @@ pub(crate) fn map_structure_for_target(
     Ok(mapped)
 }
 
-/// 生成 `CREATE TABLE IF NOT EXISTS` 语句（只含列与主键约束；不复制索引、外键、默认值与注释）。
+/// 自动建表列类型：主键列必须使用目标方言可索引的有界类型（超长文本/二进制主键会导致建表失败）。
+fn column_sql_type(kind: ConnectionKind, col: &DbColumnMeta) -> String {
+    if !col.is_primary_key {
+        return col.data_type.clone();
+    }
+    let lower = col.data_type.trim().to_ascii_lowercase();
+    let text_like = lower.contains("text")
+        || lower.contains("clob")
+        || lower.contains("char")
+        || lower.contains("string")
+        || lower.contains("json");
+    let binary_like = lower.contains("blob") || lower.contains("binary") || lower.contains("bytea");
+    match kind {
+        ConnectionKind::Mysql | ConnectionKind::Mariadb => {
+            if text_like {
+                return "VARCHAR(255)".into();
+            }
+            if binary_like {
+                return "VARBINARY(255)".into();
+            }
+        }
+        ConnectionKind::Sqlserver => {
+            if text_like {
+                return "NVARCHAR(450)".into();
+            }
+            if binary_like {
+                return "VARBINARY(450)".into();
+            }
+        }
+        ConnectionKind::Postgres => {
+            // PostgreSQL btree 索引没有 json/jsonb 默认操作符类，主键列降级为 TEXT
+            if lower.contains("json") {
+                return "TEXT".into();
+            }
+        }
+        _ => {}
+    }
+    col.data_type.clone()
+}
+
+/// 生成自动建表语句（只含列与主键约束；不复制索引、外键、默认值与注释）。
+///
+/// - SQLite / PostgreSQL / MySQL / MariaDB / ClickHouse 使用 `CREATE TABLE IF NOT EXISTS`；
+/// - SQL Server 不支持 `CREATE TABLE IF NOT EXISTS`，改为 `IF OBJECT_ID(N'...', N'U') IS NULL BEGIN ... END`；
+/// - 文本/二进制主键（如 MySQL `LONGTEXT`、SQL Server `NVARCHAR(MAX)`）改用可索引有界类型。
 pub(crate) fn build_create_table_sql(
     kind: ConnectionKind,
     database: Option<&str>,
@@ -188,7 +232,7 @@ pub(crate) fn build_create_table_sql(
         defs.push(format!(
             "{} {}{}",
             quote_ident(kind, &col.name),
-            col.data_type,
+            column_sql_type(kind, col),
             null_sql
         ));
     }
@@ -197,20 +241,22 @@ pub(crate) fn build_create_table_sql(
         .filter(|c| c.is_primary_key)
         .map(|c| quote_ident(kind, &c.name))
         .collect();
-    let sql = if kind == ConnectionKind::Clickhouse {
-        // ClickHouse 不支持传统 PRIMARY KEY 约束语句，使用 MergeTree 默认排序键
-        format!(
+    if kind == ConnectionKind::Clickhouse {
+        // ClickHouse 不支持传统 PRIMARY KEY 约束语句，使用 MergeTree 默认排序键（列类型均为非 Nullable）
+        return Ok(format!(
             "CREATE TABLE IF NOT EXISTS {q_table} ({}) ENGINE = MergeTree ORDER BY tuple();",
             defs.join(", ")
-        )
-    } else {
-        if !pk_cols.is_empty() {
-            defs.push(format!("PRIMARY KEY ({})", pk_cols.join(", ")));
-        }
-        format!(
-            "CREATE TABLE IF NOT EXISTS {q_table} ({});",
-            defs.join(", ")
-        )
-    };
-    Ok(sql)
+        ));
+    }
+    if !pk_cols.is_empty() {
+        defs.push(format!("PRIMARY KEY ({})", pk_cols.join(", ")));
+    }
+    let body = defs.join(", ");
+    if kind == ConnectionKind::Sqlserver {
+        let object_name = q_table.replace('\'', "''");
+        return Ok(format!(
+            "IF OBJECT_ID(N'{object_name}', N'U') IS NULL BEGIN CREATE TABLE {q_table} ({body}); END;"
+        ));
+    }
+    Ok(format!("CREATE TABLE IF NOT EXISTS {q_table} ({body});"))
 }

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { describeBackupSchedule, validateBackupScheduleInput } from "./backupScheduleUi";
+import {
+  backupTimezoneError,
+  describeBackupSchedule,
+  parseBackupTimezoneOffsetMinutes,
+  validateBackupScheduleInput,
+} from "./backupScheduleUi";
 
 describe("定时备份调度展示与校验", () => {
   it("按调度类型展示可读文案并兼容旧任务的 interval 缺省", () => {
@@ -30,5 +35,39 @@ describe("定时备份调度展示与校验", () => {
     expect(validateBackupScheduleInput({ scheduleKind: "daily", timeOfDay: "25:00" })).toContain("HH:MM");
     expect(validateBackupScheduleInput({ scheduleKind: "weekly", timeOfDay: "02:00", weekday: 9 })).toContain("周几");
     expect(validateBackupScheduleInput({ scheduleKind: "hourly", timezone: "Asia/Shanghai" })).toContain("UTC");
+  });
+});
+
+describe("时区偏移解析前后端同口径（对照 backup_schedule.rs 单测）", () => {
+  it("接受 UTC/GMT/Z、±HH、±HHMM、±HH:MM 与裸偏移", () => {
+    expect(parseBackupTimezoneOffsetMinutes(undefined)).toBe(0);
+    expect(parseBackupTimezoneOffsetMinutes("")).toBe(0);
+    expect(parseBackupTimezoneOffsetMinutes("UTC")).toBe(0);
+    expect(parseBackupTimezoneOffsetMinutes("GMT")).toBe(0);
+    expect(parseBackupTimezoneOffsetMinutes("Z")).toBe(0);
+    expect(parseBackupTimezoneOffsetMinutes("utc+8")).toBe(480);
+    expect(parseBackupTimezoneOffsetMinutes("UTC+08:00")).toBe(480);
+    expect(parseBackupTimezoneOffsetMinutes("+08:00")).toBe(480);
+    expect(parseBackupTimezoneOffsetMinutes("UTC-05:30")).toBe(-330);
+    expect(parseBackupTimezoneOffsetMinutes("UTC+0530")).toBe(330);
+    expect(parseBackupTimezoneOffsetMinutes("GMT-12:00")).toBe(-720);
+    expect(parseBackupTimezoneOffsetMinutes("UTC+14:00")).toBe(840);
+    expect(backupTimezoneError("UTC+14:00")).toBeNull();
+  });
+
+  it("拒绝越界偏移、非法格式与 IANA 时区名，并给出与后端一致类别的错误", () => {
+    for (const bad of ["UTC+15:00", "UTC+14:01", "UTC-13:00", "UTC+08:60", "UTC+ab", "UTC+"]) {
+      expect(parseBackupTimezoneOffsetMinutes(bad)).toBeNull();
+      const err = backupTimezoneError(bad);
+      expect(err).not.toBeNull();
+      expect(err).toContain(bad);
+    }
+    expect(backupTimezoneError("UTC+15:00")).toContain("超出合法范围（-12:00 ~ +14:00）");
+    expect(backupTimezoneError("UTC+ab")).toContain("格式非法");
+    expect(backupTimezoneError("Asia/Shanghai")).toContain("暂不支持 IANA 时区名");
+    expect(validateBackupScheduleInput({ scheduleKind: "hourly", timezone: "UTC-13:00" })).toContain(
+      "超出合法范围",
+    );
+    expect(validateBackupScheduleInput({ scheduleKind: "hourly", timezone: "GMT+08:00" })).toBeNull();
   });
 });

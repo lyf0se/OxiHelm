@@ -84,6 +84,7 @@ describe("P1-4 原生多结果统一标签页渲染", () => {
     });
     expect(entries).toHaveLength(2);
     expect(entries[0].id).toBe("native-tx-3-0");
+    expect(entries[0].source).toBe("tx");
     expect(entries[0].summary).toContain("事务内结果 1");
     expect(entries[0].result.rows).toHaveLength(60);
     expect(entries[0].result.message).toContain("结果集 1");
@@ -257,5 +258,41 @@ describe("P1-4 原生多结果统一标签页渲染", () => {
       expect(within(screen.getByRole("tablist", { name: "多结果集切换" })).getAllByRole("tab")).toHaveLength(2);
     });
     expect(screen.queryAllByRole("tab").some((tab) => tab.textContent?.includes("原生多结果"))).toBe(false);
+  });
+
+  it("原生多结果按 resultScopeKey 隔离：切换标签不串入其它标签的原生结果，切回仍保留自己的标签", async () => {
+    vi.mocked(oxiBridge.assessCommandRisk).mockResolvedValue(L0);
+    vi.mocked(oxiBridge.dbExecuteMultiResult).mockResolvedValue(multiResult(2));
+    setMultiResultWorkspaceOpen(true);
+    const baseProps = {
+      dbPrefs: DEFAULT_DB_PREFS,
+      activeResultIndex: 0,
+      onSelectResultIndex: vi.fn(),
+      connectionId: "pg-native",
+      database: "app" as const,
+      connectionEnv: "dev" as const,
+      connectionName: "dev_pg",
+      connectionKind: "postgres" as const,
+      onNotify: vi.fn(),
+    };
+    const view = render(<SqlResultPanel {...baseProps} results={[]} resultScopeKey="pg-native::q-1" />);
+    const workspace = document.querySelector("[data-multi-workspace]") as HTMLElement;
+    fireEvent.change(within(workspace).getByLabelText("多结果或事务 SQL"), {
+      target: { value: "SELECT name FROM users; SELECT 2 AS total;" },
+    });
+    fireEvent.click(within(workspace).getByRole("button", { name: "原生多结果执行" }));
+    expect(await screen.findByRole("tablist", { name: "多结果集切换" })).toBeInTheDocument();
+
+    // 切到标签 q-2（尚无结果）：不得显示标签 q-1 的原生多结果
+    view.rerender(<SqlResultPanel {...baseProps} results={[]} resultScopeKey="pg-native::q-2" />);
+    await waitFor(() => {
+      expect(screen.queryByRole("tablist", { name: "多结果集切换" })).not.toBeInTheDocument();
+    });
+    expect(screen.queryAllByRole("tab").some((tab) => tab.textContent?.includes("原生多结果"))).toBe(false);
+
+    // 切回标签 q-1 且其结果签名未变：仍保留自己的原生多结果标签
+    view.rerender(<SqlResultPanel {...baseProps} results={[]} resultScopeKey="pg-native::q-1" />);
+    expect(await screen.findByRole("tablist", { name: "多结果集切换" })).toBeInTheDocument();
+    expect(screen.getAllByRole("tab").some((tab) => tab.textContent?.includes("原生多结果"))).toBe(true);
   });
 });

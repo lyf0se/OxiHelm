@@ -100,13 +100,74 @@ pub async fn execute_query(
     password: Option<&str>,
     sql: &str,
 ) -> OxiResult<DbQueryResult> {
-    let start = Instant::now();
+    let clean_sql = normalize_oracle_sql(sql)?;
+    // 用户 SQL 执行走独立新连接：不跨标签复用会话，避免 ALTER SESSION 等状态泄漏
+    let conn = open_conn(conn_info, password).await?;
+    run_query_on_conn(&conn, clean_sql).await
+}
+
+/// 执行支持取消令牌的 Oracle 查询：超时取消时尽力通过独立管理连接执行
+/// `ALTER SYSTEM KILL SESSION '<sid>,<serial>' IMMEDIATE`（需要当前用户具备相应权限；
+/// 无法从 `V$SESSION` 读取会话标识时退化为不注册取消钩子，由上层提示停止等待）。
+pub async fn exec_abort(
+    conn_info: &ConnectionSummary,
+    password: Option<&str>,
+    sql: &str,
+    query_id: Option<&str>,
+) -> OxiResult<DbQueryResult> {
+    let clean_sql = normalize_oracle_sql(sql)?;
+    let conn = open_conn(conn_info, password).await?;
+    let _cancel_guard = if query_id.is_some() {
+        let target = match conn
+            .query(
+                "SELECT SID || ',' || SERIAL# FROM V$SESSION WHERE SID = SYS_CONTEXT('USERENV','SID')",
+                &[],
+            )
+            .await
+        {
+            Ok(res) => res
+                .rows
+                .first()
+                .and_then(|row| row.get(0))
+                .and_then(|value| value.as_str())
+                .and_then(sanitize_oracle_kill_target),
+            Err(_) => None,
+        };
+        if let Some(target) = target {
+            let info_clone = conn_info.clone();
+            let pass_clone = password.map(str::to_owned);
+            crate::query_cancel::QueryCancelGuard::register(
+                query_id,
+                Box::new(move || {
+                    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                        rt.spawn(async move {
+                            if let Ok(admin) = open_conn(&info_clone, pass_clone.as_deref()).await {
+                                let kill_sql = build_kill_session_sql(&target);
+                                let _ = admin.execute(&kill_sql, &[]).await;
+                            }
+                        });
+                    }
+                }),
+            )
+        } else {
+            crate::query_cancel::QueryCancelGuard::none()
+        }
+    } else {
+        crate::query_cancel::QueryCancelGuard::none()
+    };
+    run_query_on_conn(&conn, clean_sql).await
+}
+
+fn normalize_oracle_sql(sql: &str) -> OxiResult<&str> {
     let clean_sql = sql.trim().trim_end_matches(';').trim();
     if clean_sql.is_empty() {
         return Err(OxiError::Validation("SQL 语句不能为空".into()));
     }
-    let conn_handle = crate::managed_pools::oracle_connection(conn_info, password).await?;
-    let conn = conn_handle.lock().await;
+    Ok(clean_sql)
+}
+
+async fn run_query_on_conn(conn: &Connection, clean_sql: &str) -> OxiResult<DbQueryResult> {
+    let start = Instant::now();
     let first_kw = clean_sql
         .split_whitespace()
         .next()
@@ -162,14 +223,31 @@ pub async fn execute_query(
     }
 }
 
+/// 校验并规范化 Oracle `SID,SERIAL#` 会话标识（仅允许数字与单个逗号，防注入）。
+fn sanitize_oracle_kill_target(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let (sid, serial) = trimmed.split_once(',')?;
+    if sid.is_empty()
+        || serial.is_empty()
+        || !sid.chars().all(|c| c.is_ascii_digit())
+        || !serial.chars().all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    Some(format!("{sid},{serial}"))
+}
+
+fn build_kill_session_sql(target: &str) -> String {
+    format!("ALTER SYSTEM KILL SESSION '{target}' IMMEDIATE")
+}
+
 pub async fn list_database_tables(
     conn_info: &ConnectionSummary,
     password: Option<&str>,
     database: &str,
 ) -> OxiResult<Vec<DbTableNode>> {
     let (sql, params) = oracle_meta::build_list_tables_query(database)?;
-    let conn_handle = crate::managed_pools::oracle_connection(conn_info, password).await?;
-    let conn = conn_handle.lock().await;
+    let conn = crate::managed_pools::oracle_metadata_connection(conn_info, password).await?;
     let res = conn
         .query(sql, &params)
         .await
@@ -186,8 +264,7 @@ pub async fn list_database_objects(
     let (sql, params) = oracle_meta::build_list_objects_query(database)?;
     let tables = list_database_tables(conn_info, password, database).await?;
     let mut objects = Vec::new();
-    if let Ok(conn_handle) = crate::managed_pools::oracle_connection(conn_info, password).await {
-        let conn = conn_handle.lock().await;
+    if let Ok(conn) = crate::managed_pools::oracle_metadata_connection(conn_info, password).await {
         if let Ok(res) = conn.query(sql, &params).await {
             for row in &res.rows {
                 if let (Some(name), Some(kind)) = (
@@ -216,8 +293,7 @@ pub async fn fetch_schema_tree(
     conn_info: &ConnectionSummary,
     password: Option<&str>,
 ) -> OxiResult<DbSchemaTree> {
-    let conn_handle = crate::managed_pools::oracle_connection(conn_info, password).await?;
-    let conn = conn_handle.lock().await;
+    let conn = crate::managed_pools::oracle_metadata_connection(conn_info, password).await?;
     let sql = "SELECT OWNER FROM ALL_TABLES WHERE OWNER NOT IN ('SYS','SYSTEM','OUTLN','DBSNMP','APPQOSSYS','DBSFWUSER','GSMADMIN_INTERNAL','LBACSYS','ORACLE_OCM','REMOTE_SCHEDULER_AGENT','SYS$UMF','SYSBACKUP','SYSDG','SYSKM','SYSRAC','XS$NULL') GROUP BY OWNER ORDER BY OWNER";
     let res = conn
         .query(sql, &[])
@@ -229,7 +305,6 @@ pub async fn fetch_schema_tree(
         .filter_map(|r| r.get(0).and_then(|v| v.as_str()).map(str::to_string))
         .collect();
     drop(conn);
-    drop(conn_handle);
     let mut databases = Vec::with_capacity(owners.len());
     for owner in owners.into_iter().take(20) {
         let tables = list_database_tables(conn_info, password, &owner)
@@ -252,8 +327,7 @@ pub async fn fetch_table_structure(
 ) -> OxiResult<DbTableStructure> {
     // 两个分支统一做标识符白名单校验并以绑定变量下发，杜绝 SQL 注入。
     let plan = oracle_meta::resolve_table_structure(database, table)?;
-    let conn_handle = crate::managed_pools::oracle_connection(conn_info, password).await?;
-    let conn = conn_handle.lock().await;
+    let conn = crate::managed_pools::oracle_metadata_connection(conn_info, password).await?;
     let res = conn
         .query(plan.columns_sql, &plan.columns_params)
         .await
@@ -300,5 +374,23 @@ mod tests {
         assert_eq!(oracle_meta::sanitize_owner("scott").unwrap(), "SCOTT");
         assert!(oracle_meta::sanitize_owner("scott'; DROP TABLE users--").is_err());
         assert!(oracle_meta::sanitize_owner("").is_err());
+    }
+    #[test]
+    fn oracle_kill_session_target_is_sanitized_and_sql_built() {
+        assert_eq!(
+            sanitize_oracle_kill_target(" 123,456 "),
+            Some("123,456".into())
+        );
+        assert_eq!(sanitize_oracle_kill_target("123"), None);
+        assert_eq!(
+            sanitize_oracle_kill_target("123,456'; DROP TABLE t--"),
+            None
+        );
+        assert_eq!(sanitize_oracle_kill_target("12a,45"), None);
+        assert_eq!(sanitize_oracle_kill_target(""), None);
+        assert_eq!(
+            build_kill_session_sql("123,456"),
+            "ALTER SYSTEM KILL SESSION '123,456' IMMEDIATE"
+        );
     }
 }

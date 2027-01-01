@@ -5,7 +5,7 @@ import { isTauriRuntime, oxiBridge } from "../lib/bridge";
 import { createImeGate } from "../lib/ime";
 import { appendSqlHistory, loadSqlHistory } from "../lib/sqlHistory";
 import { loadSqlSnippets } from "../lib/sqlSnippets";
-import { extractStatementAtCursor, splitSqlStatements } from "../lib/sqlSplit";
+import { extractStatementAtCursor } from "../lib/sqlSplit";
 import {
   buildBatchRowInsertStatements,
   buildBatchRowUpdateStatements,
@@ -56,10 +56,14 @@ import { DataImportModal } from "./dev/DataImportModal";
 import { ErDiagramModal } from "./dev/ErDiagramModal";
 import { SchemaDiffModal } from "./dev/SchemaDiffModal";
 import { buildCmSchema } from "./dev/cmSchema";
+import { resolveSqlTableTarget } from "./dev/resolveSqlTableTarget";
 import { blockReadOnlyWrite } from "./dev/readOnly";
 import { useBulkColumns } from "./dev/useBulkColumns";
 import { useTableDraftRowInsertion } from "./dev/useTableDraftRowInsertion";
 import { executionKey, useParallelSqlExecution } from "./dev/useParallelSqlExecution";
+import { resultScopeKey, useTabResultStore } from "./dev/tabResultStore";
+import { mapErrorRange, planRunStatements } from "./dev/sqlErrorRange";
+import type { SqlExecutedRange } from "./dev/sqlErrorRange";
 import {
   EditorResizeHandle,
   SidebarResizeHandle,
@@ -70,7 +74,6 @@ import {
   buildExplainAiPrompt,
   extractSqlSuggestionsFromAiReply,
 } from "./dev/ExplainPlanPanel";
-import type { ExplainPanelState } from "./dev/ExplainPlanPanel";
 import { SessionMonitorDrawer } from "./dev/SessionMonitorDrawer";
 import { WorkbenchModals } from "./dev/WorkbenchModals";
 import { WorkbenchErrorBanner } from "./dev/WorkbenchErrorBanner";
@@ -165,16 +168,7 @@ export function DevWorkbench({
   // 按连接隔离保存的多标签页与多结果集状态
   const [tabsByConn, setTabsByConn] = useState<Record<string, DevTab[]>>({});
   const [activeTabByConn, setActiveTabByConn] = useState<Record<string, string>>({});
-  const [queryResultsByConn, setQueryResultsByConn] = useState<Record<string, SqlResultEntry[]>>(
-    {},
-  );
-  const [activeResultIdxByConn, setActiveResultIdxByConn] = useState<Record<string, number>>({});
-  const [resultViewModeByConn, setResultViewModeByConn] = useState<
-    Record<string, "results" | "explain">
-  >({});
-  const [explainStateByConn, setExplainStateByConn] = useState<
-    Record<string, ExplainPanelState>
-  >({});
+  const resultStore = useTabResultStore();
   const [mongoTargetByConn, setMongoTargetByConn] = useState<
     Record<string, { database: string; collection: string }>
   >({});
@@ -204,7 +198,9 @@ export function DevWorkbench({
   const [aiDiagnosing, setAiDiagnosing] = useState(false);
   const [lastFailedSql, setLastFailedSql] = useState<{
     connId: string;
+    tabId: string;
     sql: string;
+    executedRange: SqlExecutedRange | null;
     error: string;
   } | null>(null);
   const [jumpPageInput, setJumpPageInput] = useState<Record<string, string>>({});
@@ -524,13 +520,19 @@ export function DevWorkbench({
     nextTempId: () => `new-${Date.now()}-${insertRowSeqRef.current++}`,
   });
 
-  const queryResults = connection ? queryResultsByConn[connection.id] ?? [] : [];
-  const activeResultIdx = connection ? activeResultIdxByConn[connection.id] ?? 0 : 0;
-  const activeResultViewMode = connection
-    ? resultViewModeByConn[connection.id] ?? "results"
-    : "results";
-  const currentExplainState = connection ? explainStateByConn[connection.id] ?? null : null;
+  const activeResultScope = connection ? resultScopeKey(connection.id, activeTabId) : "";
+  const queryResults = resultStore.resultsFor(activeResultScope);
+  const activeResultIdx = resultStore.activeIdxFor(activeResultScope);
+  const activeResultViewMode = resultStore.viewModeFor(activeResultScope);
+  const currentExplainState = resultStore.explainFor(activeResultScope);
   const sqlText = activeTab && activeTab.kind === "query" ? activeTab.sql : "";
+  const activeErrorRange = useMemo(
+    () =>
+      lastFailedSql && connection && lastFailedSql.tabId === activeTabId
+        ? mapErrorRange(sqlText, lastFailedSql.executedRange, lastFailedSql.error)
+        : null,
+    [lastFailedSql, connection, activeTabId, sqlText],
+  );
   const testInfo = connection ? testInfoMap[connection.id] ?? null : null;
   const testing = connection ? Boolean(connectingConns[connection.id]) : false;
   const activeRedisDb =
@@ -925,11 +927,17 @@ export function DevWorkbench({
     confirmed: boolean,
     confirmPhrase?: string,
     tabId?: string | null,
+    statementRanges?: Array<SqlExecutedRange | null>,
   ) => {
-    const execTabId = tabId ?? activeTabId;
+    const execTabId =
+      tabId ??
+      (activeTab?.kind === "query"
+        ? activeTab.id
+        : ((tabsByConn[conn.id] ?? []).find((t) => t.kind === "query")?.id ?? activeTabId));
+    const scopeKey = resultScopeKey(conn.id, execTabId);
     const runToken = `run-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     sqlExec.begin(conn.id, execTabId, runToken);
-    setResultViewModeByConn((prev) => ({ ...prev, [conn.id]: "results" }));
+    resultStore.setViewMode(scopeKey, "results");
     setError(null);
     setLastFailedSql(null);
     const collected: SqlResultEntry[] = [];
@@ -970,7 +978,13 @@ export function DevWorkbench({
           const errMsg = err instanceof Error ? err.message : String(err);
           const prefix = statements.length > 1 ? `第 ${i + 1} 条语句失败：` : "";
           setError(`${prefix}${errMsg}`);
-          setLastFailedSql({ connId: conn.id, sql: stmt, error: errMsg });
+          setLastFailedSql({
+            connId: conn.id,
+            tabId: execTabId,
+            sql: stmt,
+            executedRange: statementRanges?.[i] ?? null,
+            error: errMsg,
+          });
           const nextHistory = appendSqlHistory({
             connectionId: conn.id,
             database: dbName.trim() || conn.database || "",
@@ -989,8 +1003,8 @@ export function DevWorkbench({
       }
 
       if (collected.length > 0) {
-        setQueryResultsByConn((prev) => ({ ...prev, [conn.id]: collected }));
-        setActiveResultIdxByConn((prev) => ({ ...prev, [conn.id]: collected.length - 1 }));
+        resultStore.setResults(scopeKey, collected);
+        resultStore.setActiveIdx(scopeKey, collected.length - 1);
         if (collected.length === 1) {
           const first = collected[0].result;
           onNotify(`${first.message}（${first.elapsedMs} ms）`);
@@ -1016,23 +1030,15 @@ export function DevWorkbench({
     }
     const runDatabase = activeDatabase;
     const editor = sqlEditorRef.current;
-    let statements: string[] = [];
-
-    if (overrideSql !== undefined) {
-      const trimmed = overrideSql.trim();
-      if (trimmed) statements = [trimmed];
-    } else if (mode === "all") {
-      statements = splitSqlStatements(sqlText).map((s) => s.sql);
-    } else {
-      const selected = editor?.getSelectedText().trim() ?? "";
-      if (selected) {
-        statements = splitSqlStatements(selected).map((s) => s.sql);
-      } else {
-        const cursorOffset = editor?.getCursorOffset() ?? sqlText.length;
-        const single = extractStatementAtCursor(sqlText, cursorOffset).trim();
-        if (single) statements = [single];
-      }
-    }
+    const plan = planRunStatements({
+      sqlText,
+      mode,
+      overrideSql,
+      selectedText: editor?.getSelectedText() ?? "",
+      selectionFrom: editor?.getSelectionRange()?.from ?? null,
+      cursorOffset: editor?.getCursorOffset() ?? sqlText.length,
+    });
+    const statements = plan.statements;
 
     if (statements.length === 0) {
       setError("请输入要执行的 SQL 语句");
@@ -1071,13 +1077,13 @@ export function DevWorkbench({
         req: previewReq,
         assessment: highestAssessment,
         run: async (phrase) => {
-          await executeSqlStatementsDirect(connection, statements, runDatabase, true, phrase, runTabId);
+          await executeSqlStatementsDirect(connection, statements, runDatabase, true, phrase, runTabId, plan.ranges);
         },
       });
       return;
     }
 
-    await executeSqlStatementsDirect(connection, statements, runDatabase, false, undefined, runTabId);
+    await executeSqlStatementsDirect(connection, statements, runDatabase, false, undefined, runTabId, plan.ranges);
   };
 
   const executeTableQueryDirect = useCallback(
@@ -2134,6 +2140,7 @@ export function DevWorkbench({
         };
       });
       setActiveTabByConn((prev) => ({ ...prev, [connection.id]: id }));
+      return id;
     },
     [connection, ensureConnTabs],
   );
@@ -2369,6 +2376,7 @@ export function DevWorkbench({
       const list = tabsByConn[connection.id] ?? defaultSqlTabs(connection.kind);
       if (list.length <= 1) return;
       sqlExec.cancelAndClearTab(connection.id, id);
+      resultStore.clearScope(resultScopeKey(connection.id, id));
       const closedIdx = list.findIndex((t) => t.id === id);
       const next = list.filter((t) => t.id !== id);
       setTabsByConn((prev) => ({ ...prev, [connection.id]: next }));
@@ -2480,7 +2488,7 @@ export function DevWorkbench({
   };
 
   /** 对选中文本或光标所在单条查询运行 EXPLAIN 执行计划可视化。 */
-  const handleExplainSql = async (overrideSql?: string) => {
+  const handleExplainSql = async (overrideSql?: string, tabIdOverride?: string) => {
     if (!connection) return;
     const editor = sqlEditorRef.current;
     let targetSql = "";
@@ -2502,22 +2510,22 @@ export function DevWorkbench({
     }
 
     const connId = connection.id;
+    const explainTabId =
+      tabIdOverride ?? (activeTab?.kind === "query" ? activeTab.id : activeTabId);
+    const explainScope = resultScopeKey(connId, explainTabId);
     setError(null);
-    setResultViewModeByConn((prev) => ({ ...prev, [connId]: "explain" }));
-    setExplainStateByConn((prev) => ({
-      ...prev,
-      [connId]: {
-        loading: true,
-        sourceSql: targetSql,
-        result: null,
-        error: null,
-        aiLoading: false,
-        aiReply: null,
-        aiSuggestions: [],
-        aiError: null,
-        inspectedTables: [],
-      },
-    }));
+    resultStore.setViewMode(explainScope, "explain");
+    resultStore.setExplain(explainScope, {
+      loading: true,
+      sourceSql: targetSql,
+      result: null,
+      error: null,
+      aiLoading: false,
+      aiReply: null,
+      aiSuggestions: [],
+      aiError: null,
+      inspectedTables: [],
+    });
 
     try {
       const res = await oxiBridge.dbExplainQuery({
@@ -2525,20 +2533,17 @@ export function DevWorkbench({
         database: activeDatabase.trim() || null,
         sql: targetSql,
       });
-      setExplainStateByConn((prev) => ({
-        ...prev,
-        [connId]: {
-          loading: false,
-          sourceSql: targetSql,
-          result: res,
-          error: null,
-          aiLoading: false,
-          aiReply: null,
-          aiSuggestions: [],
-          aiError: null,
-          inspectedTables: [],
-        },
-      }));
+      resultStore.setExplain(explainScope, {
+        loading: false,
+        sourceSql: targetSql,
+        result: res,
+        error: null,
+        aiLoading: false,
+        aiReply: null,
+        aiSuggestions: [],
+        aiError: null,
+        inspectedTables: [],
+      });
       onNotify(
         res.hasFullTableScan
           ? `执行计划已生成（耗时 ${res.elapsedMs}ms），检测到全表扫描风险`
@@ -2546,20 +2551,17 @@ export function DevWorkbench({
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setExplainStateByConn((prev) => ({
-        ...prev,
-        [connId]: {
-          loading: false,
-          sourceSql: targetSql,
-          result: null,
-          error: msg,
-          aiLoading: false,
-          aiReply: null,
-          aiSuggestions: [],
-          aiError: null,
-          inspectedTables: [],
-        },
-      }));
+      resultStore.setExplain(explainScope, {
+        loading: false,
+        sourceSql: targetSql,
+        result: null,
+        error: msg,
+        aiLoading: false,
+        aiReply: null,
+        aiSuggestions: [],
+        aiError: null,
+        inspectedTables: [],
+      });
     }
   };
 
@@ -2567,16 +2569,13 @@ export function DevWorkbench({
   const handleAiOptimizeExplain = async () => {
     if (!connection) return;
     const connId = connection.id;
-    const cur = explainStateByConn[connId];
+    const cur = resultStore.explainFor(activeResultScope);
     if (!cur?.result) return;
 
-    setExplainStateByConn((prev) => ({
-      ...prev,
-      [connId]: {
-        ...prev[connId],
-        aiLoading: true,
-        aiError: null,
-      },
+    resultStore.updateExplain(activeResultScope, (state) => ({
+      ...state,
+      aiLoading: true,
+      aiError: null,
     }));
 
     try {
@@ -2606,16 +2605,13 @@ export function DevWorkbench({
       });
       const suggestions = extractSqlSuggestionsFromAiReply(reply.reply, reply.actions);
 
-      setExplainStateByConn((prev) => ({
-        ...prev,
-        [connId]: {
-          ...prev[connId],
-          aiLoading: false,
-          aiReply: reply.reply,
-          aiSuggestions: suggestions,
-          aiError: null,
-          inspectedTables: structures.map((s) => s.table),
-        },
+      resultStore.updateExplain(activeResultScope, (state) => ({
+        ...state,
+        aiLoading: false,
+        aiReply: reply.reply,
+        aiSuggestions: suggestions,
+        aiError: null,
+        inspectedTables: structures.map((s) => s.table),
       }));
       onNotify(
         suggestions.length > 0
@@ -2624,13 +2620,10 @@ export function DevWorkbench({
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setExplainStateByConn((prev) => ({
-        ...prev,
-        [connId]: {
-          ...prev[connId],
-          aiLoading: false,
-          aiError: msg,
-        },
+      resultStore.updateExplain(activeResultScope, (state) => ({
+        ...state,
+        aiLoading: false,
+        aiError: msg,
       }));
     }
   };
@@ -2882,7 +2875,7 @@ export function DevWorkbench({
         }
       }
     }
-    return buildCmSchema(currentSchema, currentTabs, activeDatabase, bulkColumnsForConn);
+    return buildCmSchema(currentSchema, currentTabs, activeDatabase, bulkColumnsForConn, connection?.kind);
   }, [connection, currentSchema, currentTabs, activeDatabase, bulkColumnsByDb]);
 
   const firstDbConn = dbConnections[0] ?? null;
@@ -3065,7 +3058,7 @@ export function DevWorkbench({
             /* ===================== SQL 查询与表查看器多标签工作台 ===================== */
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               {/* 第 1 层：多标签页栏（查询 / 表查看器） + 连接上下文与只读工具入口 */}
-              <div className="flex shrink-0 items-stretch border-b border-slate-800 bg-elevated/40 [&>div]:flex-1 [&>div]:border-b-0">
+              <div className="flex shrink-0 items-stretch border-b border-slate-800 bg-elevated/40 [&>div:first-child]:min-w-0 [&>div:first-child]:flex-1 [&>div]:border-b-0">
                 <SqlTabBar
                   setActiveDbByConn={setActiveDbByConn}
                   setActiveTabByConn={setActiveTabByConn}
@@ -3171,9 +3164,22 @@ export function DevWorkbench({
                     handleExplainSql={handleExplainSql}
                     handleAiConvertSql={handleAiConvertSql}
                     errorMessage={error}
-                    onOpenTable={(db, table) =>
-                      openTableViewer(connection, db ?? activeDatabase, table, "TABLE", "structure")
-                    }
+                    errorRange={activeErrorRange}
+                    onOpenTable={(db, table) => {
+                      const target = resolveSqlTableTarget(
+                        currentSchema,
+                        activeDatabase,
+                        db,
+                        table,
+                      );
+                      openTableViewer(
+                        connection,
+                        target.database,
+                        target.tableName,
+                        target.tableType,
+                        "structure",
+                      );
+                    }}
                   />
 
                   {/* 编辑器与结果区上下拖拽分割条 */}
@@ -3195,14 +3201,11 @@ export function DevWorkbench({
                     dbPrefs={dbPrefs}
                     results={queryResults}
                     activeResultIndex={activeResultIdx}
-                    onSelectResultIndex={(idx) =>
-                      setActiveResultIdxByConn((prev) => ({ ...prev, [connection.id]: idx }))
-                    }
+                    onSelectResultIndex={(idx) => resultStore.setActiveIdx(activeResultScope, idx)}
                     activeView={activeResultViewMode}
-                    onChangeView={(view) =>
-                      setResultViewModeByConn((prev) => ({ ...prev, [connection.id]: view }))
-                    }
+                    onChangeView={(view) => resultStore.setViewMode(activeResultScope, view)}
                     explainState={currentExplainState}
+                    resultScopeKey={activeResultScope}
                     onRequestAiOptimizeExplain={handleAiOptimizeExplain}
                     onCopyText={handleCopyText}
                     onApplyExplainSql={(suggestedSql) => {
@@ -3214,15 +3217,8 @@ export function DevWorkbench({
                       onNotify("已在新查询标签打开优化 SQL");
                     }}
                     onCloseExplain={() => {
-                      setResultViewModeByConn((prev) => ({
-                        ...prev,
-                        [connection.id]: "results",
-                      }));
-                      setExplainStateByConn((prev) => {
-                        const next = { ...prev };
-                        delete next[connection.id];
-                        return next;
-                      });
+                      resultStore.setViewMode(activeResultScope, "results");
+                      resultStore.clearExplain(activeResultScope);
                     }}
                   />
                 </>
@@ -3301,8 +3297,8 @@ export function DevWorkbench({
           onCopyText={handleCopyText}
           onRequestRisk={(req, assessment, run) => setPendingRisk({ req, assessment, run })}
           onExplainSessionQuery={(sessionSql) => {
-            handleNewQueryTab(sessionSql);
-            void handleExplainSql(sessionSql);
+            const newTabId = handleNewQueryTab(sessionSql);
+            void handleExplainSql(sessionSql, newTabId);
           }}
         />
       )}

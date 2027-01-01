@@ -4,7 +4,7 @@ use oxihelm_types::{
     DbBackupJob, DbBackupRunResult, DbImportSqlInput, DbImportSqlResult, DbTableRestoreInput,
     SaveDbBackupJobInput,
 };
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
 use crate::state::AppState;
 
@@ -52,12 +52,15 @@ pub(crate) async fn db_restore_sql_backup(
 
 #[tauri::command]
 pub(crate) async fn db_restore_sql_backup_tables(
+    app: AppHandle,
     state: State<'_, AppState>,
     input: DbTableRestoreInput,
 ) -> Result<DbImportSqlResult, String> {
     state
         .core
-        .restore_sql_backup_tables(input)
+        .restore_sql_backup_tables_with_progress(input, None, move |progress| {
+            let _ = app.emit("db-sql-io-progress", progress);
+        })
         .await
         .map_err(|e| e.to_string())
 }

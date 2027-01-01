@@ -21,6 +21,7 @@ export function multiResultToEntries(
   return res.results.map((set, idx) => ({
     id: `${baseId}-${idx}`,
     sql: meta.sql,
+    source: meta.source,
     summary: `${sourceLabel} ${idx + 1} · ${res.message}`,
     result: {
       columns: set.columns,

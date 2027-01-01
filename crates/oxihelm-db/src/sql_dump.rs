@@ -20,7 +20,6 @@ use oxihelm_types::{
 };
 
 use crate::sql_dump_conn::DumpConn;
-use crate::{fetch_table_structure, list_database_tables};
 
 /// 转储分页查询每页行数。
 const DUMP_PAGE_SIZE: usize = 500;
@@ -292,7 +291,14 @@ pub fn table_uses_identity_insert(
             .any(|c| c.extra.as_deref() == Some("IDENTITY"))
 }
 
-/// 导出快照事务开启语句（MySQL / PostgreSQL 启用只读一致性快照，其余返回 None）。
+/// 导出快照事务开启语句（单一能力矩阵）：除 ClickHouse 外均开启只读/一致性快照会话。
+///
+/// - MySQL / MariaDB：`START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY`
+/// - PostgreSQL：`BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`
+/// - SQLite：`BEGIN DEFERRED`（读事务快照，WAL 模式下提供一致读视图）
+/// - SQL Server：`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; BEGIN TRANSACTION`
+/// - Oracle：`SET TRANSACTION READ ONLY`
+/// - ClickHouse：无事务能力，返回 `None`（导出文件头会显式标注「最终一致语义」）
 pub fn snapshot_begin_sql(kind: ConnectionKind) -> Option<&'static str> {
     match kind {
         ConnectionKind::Mysql | ConnectionKind::Mariadb => {
@@ -301,16 +307,31 @@ pub fn snapshot_begin_sql(kind: ConnectionKind) -> Option<&'static str> {
         ConnectionKind::Postgres => {
             Some("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         }
+        ConnectionKind::Sqlite => Some("BEGIN DEFERRED"),
+        ConnectionKind::Sqlserver => {
+            Some("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; BEGIN TRANSACTION")
+        }
+        ConnectionKind::Oracle => Some("SET TRANSACTION READ ONLY"),
         _ => None,
     }
 }
 
-/// 导出快照结束语句。
+/// 导出快照结束语句（与 `snapshot_begin_sql` 能力矩阵一致；无快照引擎返回 `ROLLBACK`）。
 pub fn snapshot_end_sql(kind: ConnectionKind) -> &'static str {
     match kind {
-        ConnectionKind::Mysql | ConnectionKind::Mariadb | ConnectionKind::Postgres => "COMMIT",
+        ConnectionKind::Mysql
+        | ConnectionKind::Mariadb
+        | ConnectionKind::Postgres
+        | ConnectionKind::Sqlite
+        | ConnectionKind::Sqlserver
+        | ConnectionKind::Oracle => "COMMIT",
         _ => "ROLLBACK",
     }
+}
+
+/// 当前引擎是否支持跨语句事务快照（`snapshot_begin_sql` 非 None 即支持，单一真相）。
+pub fn snapshot_supported(kind: ConnectionKind) -> bool {
+    snapshot_begin_sql(kind).is_some()
 }
 
 /// 原子流式转储单表或整库为 `.sql` 文件（先写 `.part`，成功后再原子重命名）。
@@ -349,19 +370,25 @@ where
                 .filter(|s| !s.is_empty())
         });
 
+    // 先开启受管转储会话（支持快照的引擎在此开启只读快照事务）；表清单、表结构与分页数据
+    // 全部在同一快照会话内读取，schema-only 导出同样受快照保护
+    let mut dump_conn = DumpConn::open(conn_info, secret, db_opt).await?;
     let target_tables: Vec<String> = if !input.tables.is_empty() {
         input.tables.clone()
     } else {
-        let db_name = db_opt.unwrap_or("main");
-        list_database_tables(conn_info, secret, db_name)
-            .await?
-            .into_iter()
-            .filter(|t| t.table_type.eq_ignore_ascii_case("TABLE"))
-            .map(|t| t.name)
-            .collect()
+        match crate::data_io_ext::dump_meta::list_tables(&mut dump_conn, conn_info, secret, db_opt)
+            .await
+        {
+            Ok(tables) => tables,
+            Err(err) => {
+                dump_conn.finish().await;
+                return Err(err);
+            }
+        }
     };
 
     if target_tables.is_empty() {
+        dump_conn.finish().await;
         return Err(OxiError::Validation(
             "当前数据库下没有可导出的数据表".to_string(),
         ));
@@ -392,18 +419,17 @@ where
         if let Some(snapshot_sql) = snapshot_begin_sql(conn_info.kind) {
             writeln!(writer, "-- Snapshot: {snapshot_sql}")
                 .map_err(|e| OxiError::Execution(format!("写入快照注释失败: {e}")))?;
+        } else {
+            writeln!(
+                writer,
+                "-- Snapshot: unsupported-by-engine（该引擎不支持跨语句事务快照，导出为最终一致语义）"
+            )
+            .map_err(|e| OxiError::Execution(format!("写入快照注释失败: {e}")))?;
         }
         writeln!(writer).map_err(|e| OxiError::Execution(format!("写入换行失败: {e}")))?;
 
         let total_tables = target_tables.len() as u64;
         let mut total_rows = 0u64;
-
-        // 仅当需要导出数据时开启单连接（MySQL/PG 同时开启只读一致性快照事务）
-        let mut dump_conn = if input.include_data {
-            Some(DumpConn::open(conn_info, secret, db_opt).await?)
-        } else {
-            None
-        };
 
         for (idx, tbl) in target_tables.iter().enumerate() {
             if cancel_flag.load(Ordering::SeqCst) {
@@ -430,8 +456,15 @@ where
                     .map_err(|e| OxiError::Execution(format!("写入 DROP 语句失败: {e}")))?;
             }
 
-            // 结构信息同时用于 DDL、稳定排序键与 SQL Server IDENTITY_INSERT 判定
-            let structure = fetch_table_structure(conn_info, secret, db_opt, tbl).await?;
+            // 结构信息在同一快照会话内读取（同时用于 DDL、稳定排序键与 IDENTITY_INSERT 判定）
+            let structure = crate::data_io_ext::dump_meta::fetch_table_structure(
+                &mut dump_conn,
+                conn_info,
+                secret,
+                db_opt,
+                tbl,
+            )
+            .await?;
             if input.include_schema {
                 if let Some(ddl) = structure
                     .ddl
@@ -450,7 +483,7 @@ where
             let order_by = build_order_by(conn_info.kind, &structure.columns);
             let identity_insert = table_uses_identity_insert(conn_info.kind, &structure.columns);
 
-            if let Some(conn) = dump_conn.as_mut() {
+            if input.include_data {
                 if identity_insert {
                     writeln!(writer, "SET IDENTITY_INSERT {q_tbl} ON;").map_err(|e| {
                         OxiError::Execution(format!("写入 IDENTITY_INSERT 失败: {e}"))
@@ -468,7 +501,7 @@ where
                         offset,
                         DUMP_PAGE_SIZE,
                     );
-                    let page = conn.fetch_page(&page_sql).await?;
+                    let page = dump_conn.fetch_page(&page_sql).await?;
                     if page.rows.is_empty() || page.columns.is_empty() {
                         break;
                     }
@@ -512,16 +545,13 @@ where
             }
         }
 
-        if let Some(conn) = dump_conn {
-            conn.finish().await;
-        }
-
         writer
             .flush()
             .map_err(|e| OxiError::Execution(format!("刷新导出文件缓冲失败: {e}")))?;
         Ok((target_tables.len(), total_rows))
     }
     .await;
+    dump_conn.finish().await;
 
     drop(writer);
     match write_res {

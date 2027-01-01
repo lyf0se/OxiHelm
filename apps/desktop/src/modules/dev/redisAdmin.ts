@@ -115,7 +115,17 @@ export interface RedisStreamEntryRow {
   fields: Array<[string, string]>;
 }
 
-/** 解析 stream 详情值 `[{ id, fields: { k: v } }]` 为可渲染行（畸形项忽略）。 */
+function streamFieldValueText(value: unknown): string {
+  return typeof value === "string" ? value : JSON.stringify(value ?? "");
+}
+
+/**
+ * 解析 stream 详情值 `[{ id, fields }]` 为可渲染行（畸形项忽略）。
+ *
+ * `fields` 同时兼容两种形态：
+ * - 新契约：有序 `[name, value]` 对数组（保留重复字段名的全部条目，后端二进制值转为 `<binary N bytes: hex>`）；
+ * - 旧契约：`{ name: value }` 对象（历史数据/测试夹具）。
+ */
 export function parseStreamEntries(value: unknown): RedisStreamEntryRow[] {
   if (!Array.isArray(value)) return [];
   const rows: RedisStreamEntryRow[] = [];
@@ -123,14 +133,17 @@ export function parseStreamEntries(value: unknown): RedisStreamEntryRow[] {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const obj = item as Record<string, unknown>;
     const id = typeof obj.id === "string" ? obj.id : String(obj.id ?? "");
-    const fieldsObj =
-      obj.fields && typeof obj.fields === "object" && !Array.isArray(obj.fields)
-        ? (obj.fields as Record<string, unknown>)
-        : {};
-    const fields: Array<[string, string]> = Object.entries(fieldsObj).map(([k, v]) => [
-      k,
-      typeof v === "string" ? v : JSON.stringify(v),
-    ]);
+    let fields: Array<[string, string]> = [];
+    if (Array.isArray(obj.fields)) {
+      fields = obj.fields
+        .filter((pair): pair is unknown[] => Array.isArray(pair) && pair.length >= 2)
+        .map((pair) => [String(pair[0] ?? ""), streamFieldValueText(pair[1])]);
+    } else if (obj.fields && typeof obj.fields === "object") {
+      fields = Object.entries(obj.fields as Record<string, unknown>).map(([k, v]) => [
+        k,
+        streamFieldValueText(v),
+      ]);
+    }
     if (id) rows.push({ id, fields });
   }
   return rows;

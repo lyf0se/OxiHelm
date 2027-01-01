@@ -3,6 +3,7 @@ import { MSSQL, PLSQL, StandardSQL } from "@codemirror/lang-sql";
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_DB_PREFS } from "../../lib/theme";
 import { resolveCodeMirrorDialect, SqlCodeMirror } from "./SqlCodeMirror";
+import type { SqlEditorHandle } from "./SqlCodeMirror";
 import { buildCmSchema } from "./cmSchema";
 import { identifierChainAt, resolveTableRefFromSchema } from "./sqlIdentifierAt";
 import type { DbColumnMeta, DbSchemaTree } from "../../types/oxihelm";
@@ -121,5 +122,53 @@ describe("P1-4 SQL 编辑器增强", () => {
     box.setSelectionRange(jumpSql.indexOf("orders") + 2, jumpSql.indexOf("orders") + 2);
     fireEvent.click(box, { ctrlKey: true });
     expect(onOpenTableRef).toHaveBeenCalledWith(null, "orders");
+  });
+});
+
+describe("P1-4 修复：errorRange 全文坐标优先与选区范围句柄", () => {
+  it("传入 errorRange 时优先使用全文坐标而非在 value 中重新定位；未传时保持旧行为", () => {
+    const ns = buildCmSchema({ databases: schemaTree.databases }, [], "shop", {});
+    render(
+      <SqlCodeMirror
+        value={"SELECT 1 AS a;\nSELECT * FORM broken;"}
+        kind="mysql"
+        schema={ns}
+        dbPrefs={DEFAULT_DB_PREFS}
+        onChange={vi.fn()}
+        onRunSelectionOrCurrent={vi.fn()}
+        onRunAll={vi.fn()}
+        errorMessage={"Incorrect syntax near 'FORM'."}
+        errorRange={{ from: 24, to: 28 }}
+      />,
+    );
+    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+    expect(textarea.getAttribute("data-sql-error-from")).toBe("24");
+    expect(textarea.getAttribute("data-sql-error-to")).toBe("28");
+  });
+
+  it("兜底编辑器句柄暴露 getSelectionRange：无选区返回 null，有选区返回起止偏移", () => {
+    const ns = buildCmSchema({ databases: schemaTree.databases }, [], "shop", {});
+    const holder: { current: SqlEditorHandle | null } = { current: null };
+    render(
+      <SqlCodeMirror
+        ref={(instance) => {
+          holder.current = instance;
+        }}
+        value="SELECT 1; SELECT 2;"
+        kind="mysql"
+        schema={ns}
+        dbPrefs={DEFAULT_DB_PREFS}
+        onChange={vi.fn()}
+        onRunSelectionOrCurrent={vi.fn()}
+        onRunAll={vi.fn()}
+      />,
+    );
+    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+    textarea.setSelectionRange(3, 3);
+    const handle = holder.current as SqlEditorHandle | null;
+    expect(handle?.getSelectionRange()).toBeNull();
+    textarea.setSelectionRange(10, 18);
+    expect(handle?.getSelectionRange()).toEqual({ from: 10, to: 18 });
+    expect(handle?.getSelectedText()).toBe("SELECT 2");
   });
 });

@@ -43,6 +43,7 @@ const sqliteConn = makeConn({ id: "sqlite-1", name: "SQLite 本地库", kind: "s
 const redisConn = makeConn({ id: "redis-1", name: "Redis 缓存", kind: "redis", port: 6379 });
 const mongoConn = makeConn({ id: "mongo-1", name: "Mongo 文档库", kind: "mongodb", port: 27017 });
 const readOnlyConn = makeConn({ id: "ro-1", name: "只读分析库", kind: "postgres", port: 5432, readOnly: true });
+const sqlserverConn = makeConn({ id: "mssql-1", name: "SQL Server 业务库", kind: "sqlserver", port: 1433 });
 
 function makeJob(overrides: Partial<DbBackupJob> = {}): DbBackupJob {
   return {
@@ -174,7 +175,7 @@ describe("P1-6 定时备份调度方式（hourly / daily / weekly + 时区）", 
     fireEvent.change(screen.getByLabelText("时区"), { target: { value: "Asia/Shanghai" } });
     fireEvent.click(screen.getByRole("button", { name: "添加定时任务" }));
     await waitFor(() => {
-      expect(screen.getByRole("alert")).toHaveTextContent("UTC±HH:MM");
+      expect(screen.getByRole("alert")).toHaveTextContent("暂不支持 IANA 时区名");
     });
     expect(oxiBridge.dbSaveBackupJob).not.toHaveBeenCalled();
 
@@ -277,10 +278,90 @@ describe("P1-6 按表恢复 SQL 备份", () => {
     });
     expect(oxiBridge.dbRestoreSqlBackup).not.toHaveBeenCalled();
     expect(onNotify).toHaveBeenCalledWith("恢复完成：已按表恢复 2 张表");
+    // 风控预览命令与整库恢复一致（不得追加 TABLES 后缀，避免后端把后缀当路径误判等级）
+    expect(oxiBridge.assessCommandRisk).toHaveBeenCalledWith(
+      expect.objectContaining({
+        domain: "sql",
+        command: "IMPORT SQL FILE D:\\backups\\dump.sql",
+        dialect: "mysql",
+      }),
+    );
 
     fireEvent.change(screen.getByLabelText("按表恢复表名"), { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: "恢复备份" }));
     await waitFor(() => expect(oxiBridge.dbRestoreSqlBackup).toHaveBeenCalled());
     expect(oxiBridge.dbRestoreSqlBackupTables).toHaveBeenCalledTimes(1);
+  });
+
+  it("L2 口令确认后透传给按表恢复接口，且不支持引擎禁用表名输入并回退整库恢复", async () => {
+    vi.mocked(oxiBridge.assessCommandRisk).mockResolvedValue({
+      level: "l2_destructive",
+      summary: "包含高危 DROP 语句",
+      reasons: ["DROP TABLE"],
+      requiresConfirmation: true,
+      requiredConfirmPhrase: "MySQL 业务库",
+      detectedActions: ["DROP"],
+    });
+    vi.mocked(oxiBridge.dbRestoreSqlBackupTables).mockResolvedValue({
+      executedCount: 3,
+      failedCount: 0,
+      totalAffectedRows: 2,
+      elapsedMs: 5,
+      errors: [],
+      message: "已按表恢复 1 张表",
+    });
+    vi.mocked(oxiBridge.dbRestoreSqlBackup).mockResolvedValue({
+      executedCount: 1,
+      failedCount: 0,
+      totalAffectedRows: 1,
+      elapsedMs: 5,
+      errors: [],
+      message: "整库恢复完成",
+    });
+    const onRequestRisk = vi.fn(
+      (
+        _req: unknown,
+        _assessment: unknown,
+        run: (phrase?: string) => Promise<void>,
+      ): void => {
+        void run("MySQL 业务库");
+      },
+    );
+    render(
+      <DbBackupModal
+        connections={[mysqlConn, sqlserverConn]}
+        onClose={vi.fn()}
+        onNotify={vi.fn()}
+        onRequestRisk={onRequestRisk}
+      />,
+    );
+    await waitFor(() => expect(oxiBridge.dbListBackupJobs).toHaveBeenCalled());
+
+    fireEvent.change(screen.getByLabelText("备份 SQL 文件路径"), {
+      target: { value: "/tmp/backup.sql" },
+    });
+    fireEvent.change(screen.getByLabelText("按表恢复表名"), {
+      target: { value: "orders" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "恢复备份" }));
+    await waitFor(() => {
+      expect(oxiBridge.dbRestoreSqlBackupTables).toHaveBeenCalledWith(
+        expect.objectContaining({ tables: ["orders"], confirmPhrase: "MySQL 业务库" }),
+      );
+    });
+    expect(onRequestRisk).toHaveBeenCalledTimes(1);
+    expect(oxiBridge.assessCommandRisk).toHaveBeenCalledWith(
+      expect.objectContaining({ command: "IMPORT SQL FILE /tmp/backup.sql" }),
+    );
+
+    // 切换到不支持按表恢复的 SQL Server：表名输入禁用，且即使残留表名也只做整库恢复
+    fireEvent.change(screen.getByLabelText("恢复目标连接"), { target: { value: "mssql-1" } });
+    expect(screen.getByLabelText("按表恢复表名")).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "恢复备份" }));
+    await waitFor(() => expect(oxiBridge.dbRestoreSqlBackup).toHaveBeenCalled());
+    expect(oxiBridge.dbRestoreSqlBackupTables).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(oxiBridge.dbRestoreSqlBackup).mock.calls[0][0]).toMatchObject({
+      connectionId: "mssql-1",
+    });
   });
 });

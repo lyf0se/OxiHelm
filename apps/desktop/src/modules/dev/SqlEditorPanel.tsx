@@ -50,6 +50,8 @@ export interface SqlEditorPanelProps {
   handleAiConvertSql: () => Promise<void>;
   /** 最近一次执行错误文本（用于编辑器内错误位置高亮定位）。 */
   errorMessage?: string | null;
+  /** 已换算到编辑器全文坐标的错误高亮范围（多语句执行时基于被执行语句的偏移映射）。 */
+  errorRange?: { from: number; to: number } | null;
   /** Ctrl/Cmd+Click 命中表名时跳转表结构。 */
   onOpenTable?: (database: string | null, table: string) => void;
 }
@@ -79,6 +81,7 @@ export function SqlEditorPanel({
   handleExplainSql,
   handleAiConvertSql,
   errorMessage = null,
+  errorRange = null,
   onOpenTable,
 }: SqlEditorPanelProps) {
   const statementCount = useMemo(() => splitSqlStatements(sqlText).length, [sqlText]);
@@ -285,6 +288,7 @@ export function SqlEditorPanel({
           defaultSchema={activeDatabase}
           dbPrefs={dbPrefs}
           errorMessage={errorMessage}
+          errorRange={errorRange}
           onChange={updateActiveSql}
           onRunSelectionOrCurrent={() => void handleRunSql(undefined, "current")}
           onRunAll={() => void handleRunSql(undefined, "all")}

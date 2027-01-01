@@ -172,7 +172,7 @@ async fn query_current_db_objects(client: &Client) -> Vec<DbObjectNode> {
             "SELECT t.tgname,
                     n.nspname,
                     pg_catalog.pg_get_triggerdef(t.oid) AS definition,
-                    c.relname AS parent_table
+                    n.nspname || '.' || c.relname AS parent_table
              FROM pg_catalog.pg_trigger t
              JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace

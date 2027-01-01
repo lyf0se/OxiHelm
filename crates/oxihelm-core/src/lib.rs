@@ -853,12 +853,12 @@ impl OxiHelmCore {
     /// 分析单条只读查询的 EXPLAIN 执行计划（MySQL / PostgreSQL / SQLite）。
     pub async fn db_explain_query(&self, input: DbExplainInput) -> OxiResult<DbExplainResult> {
         let (conn, secret) = self.load_db_conn_with_secret(&input.connection_id).await?;
-        oxihelm_db::explain_sql(
+        statement_timeout::run_read_with_policy(oxihelm_db::explain_sql(
             &conn,
             secret.as_deref(),
             input.database.as_deref(),
             &input.sql,
-        )
+        ))
         .await
     }
 
@@ -908,7 +908,12 @@ impl OxiHelmCore {
         input: MongoQueryInput,
     ) -> OxiResult<MongoQueryResult> {
         let (conn, secret) = self.load_db_conn_with_secret(&input.connection_id).await?;
-        oxihelm_db::mongo_query_documents(&conn, secret.as_deref(), &input).await
+        statement_timeout::run_read_with_policy(oxihelm_db::mongo_query_documents(
+            &conn,
+            secret.as_deref(),
+            &input,
+        ))
+        .await
     }
 
     /// 插入单条 MongoDB 文档（强制经服务端 L1/L2 风控复核）。

@@ -101,5 +101,26 @@ describe("redisAdmin 纯函数", () => {
       { id: "2-0", fields: [] },
     ]);
     expect(parseStreamEntries({ id: "1-0" })).toEqual([]);
+    // 新后端契约：fields 为有序 [name, value] 对数组，保留重复字段名与二进制占位值
+    const pairRows = parseStreamEntries([
+      {
+        id: "3-0",
+        fields: [
+          ["tag", "first"],
+          ["tag", "second"],
+          ["blob", "<binary 3 bytes: 00ff10>"],
+        ],
+      },
+    ]);
+    expect(pairRows).toEqual([
+      {
+        id: "3-0",
+        fields: [
+          ["tag", "first"],
+          ["tag", "second"],
+          ["blob", "<binary 3 bytes: 00ff10>"],
+        ],
+      },
+    ]);
   });
 });

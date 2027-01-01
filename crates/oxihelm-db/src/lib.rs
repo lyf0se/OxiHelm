@@ -3,7 +3,7 @@ pub mod ch_export_stream;
 pub mod clickhouse;
 pub(crate) mod clickhouse_types;
 pub mod data_import;
-pub(crate) mod data_io_ext;
+pub mod data_io_ext;
 pub mod diagnostics;
 pub mod engine_depth;
 pub mod excel_io;
@@ -284,7 +284,7 @@ pub async fn execute_sql_cancellable(
         ConnectionKind::Sqlserver => {
             sqlserver::execute_query_cancellable(conn_info, secret, database, sql, query_id).await
         }
-        ConnectionKind::Oracle => oracle_driver::execute_query(conn_info, secret, sql).await,
+        ConnectionKind::Oracle => oracle_driver::exec_abort(conn_info, secret, sql, query_id).await,
         other => Err(OxiError::NotImplemented(format!(
             "{other:?} 不支持 SQL 执行接口"
         ))),

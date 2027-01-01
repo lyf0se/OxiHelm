@@ -3,7 +3,7 @@ import { Code2, Copy } from "lucide-react";
 import { diffSqlLines, summarizeSqlDiff } from "./sqlLineDiff";
 
 /**
- * 保存前 SQL 差异预览面板：
+ * 表结构 DDL 保存前差异预览面板（仅表结构 DDL；视图/函数/存储过程等对象源码 diff 不在本面板范围）：
  * - 新建表（`mode === "create"`）或缺少原始 DDL 时以原文方式展示生成语句；
  * - 修改表且存在原始 DDL 时默认展示「原始 DDL → 生成 DDL」行级差异（新增绿色、删除红色），可切换原文/复制完整 DDL。
  */
@@ -38,8 +38,8 @@ export function SqlDiffPanel({
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-3 py-1.5 text-2xs text-slate-400">
         <span className="inline-flex items-center gap-1.5 font-semibold text-slate-300">
           <Code2 className="h-3.5 w-3.5 text-accent" />
-          <span>
-            {hasOriginal ? "保存前 DDL 变更对比" : "实时 DDL 预览"}（{statementCount} 条语句）
+          <span title="仅对比表结构 DDL 的原始与生成差异；视图/函数/存储过程等对象源码 diff 不在本面板范围">
+            {hasOriginal ? "保存前 DDL 变更对比（表结构）" : "实时 DDL 预览"}（{statementCount} 条语句）
           </span>
           {hasOriginal && previewSql && (
             <span className="font-mono font-normal text-slate-500">

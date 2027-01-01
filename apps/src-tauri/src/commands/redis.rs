@@ -75,11 +75,15 @@ pub(crate) async fn redis_delete_key(
 pub(crate) async fn redis_scan_keys_page(
     state: State<'_, AppState>,
     input: RedisScanInput,
-    cursor: u64,
+    cursor: String,
 ) -> Result<RedisScanPage, String> {
+    let parsed_cursor = cursor
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| "Redis 扫描游标格式无效（应为十进制无符号整数）".to_string())?;
     state
         .core
-        .redis_scan_keys_page(input, cursor)
+        .redis_scan_keys_page(input, parsed_cursor)
         .await
         .map_err(|e| e.to_string())
 }

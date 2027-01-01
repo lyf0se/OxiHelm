@@ -8,6 +8,7 @@ export type SqlFormatTokenKind =
   | "quotedIdent"
   | "word"
   | "number"
+  | "param"
   | "punct"
   | "operator";
 
@@ -18,7 +19,7 @@ export interface SqlFormatToken {
 
 const WORD_START_RE = /[A-Za-z_\u0080-\uFFFF]/;
 const WORD_PART_RE = /[A-Za-z0-9_$\u0080-\uFFFF]/;
-const THREE_CHAR_OPERATORS = new Set(["->>", "#>>", "#>"]);
+const THREE_CHAR_OPERATORS = new Set(["->>", "#>>", "<=>", "!~*"]);
 const TWO_CHAR_OPERATORS = new Set([
   "::",
   "<>",
@@ -32,6 +33,15 @@ const TWO_CHAR_OPERATORS = new Set([
   ">>",
   ":=",
   "=>",
+  "@>",
+  "<@",
+  "#>",
+  "#-",
+  "?|",
+  "?&",
+  "~*",
+  "!~",
+  "^@",
 ]);
 
 /** 常见 SQL 关键字（仅用于统一大小写，字符串/注释/引号标识符不会被改写）。 */
@@ -215,6 +225,44 @@ export function tokenizeSqlForFormat(sql: string): SqlFormatToken[] {
         i = end;
         continue;
       }
+      // PostgreSQL 位置参数 `$1` / 命名占位 `$name`：整体保留为单一 token
+      if (/[0-9]/.test(sql[i + 1] ?? "")) {
+        let j = i + 1;
+        while (j < n && /[0-9]/.test(sql[j])) j += 1;
+        push("param", i, j);
+        i = j;
+        continue;
+      }
+      if (WORD_START_RE.test(sql[i + 1] ?? "")) {
+        let j = i + 1;
+        while (j < n && WORD_PART_RE.test(sql[j])) j += 1;
+        push("param", i, j);
+        i = j;
+        continue;
+      }
+    }
+
+    // MySQL 用户变量 `@x` / 系统变量 `@@version`：整体保留，避免被拆成 `@ x`
+    if (ch === "@") {
+      let j = i + 1;
+      if (sql[j] === "@") j += 1;
+      if (WORD_START_RE.test(sql[j] ?? "") || /[0-9]/.test(sql[j] ?? "")) {
+        j += 1;
+        while (j < n && WORD_PART_RE.test(sql[j])) j += 1;
+        push("param", i, j);
+        i = j;
+        continue;
+      }
+      // 退化为单字符 `@` 操作符（如 PG 绝对取值 / 范围运算）
+    }
+
+    // 命名参数 `:name`（排除 `::` 类型转换与 `:=` 赋值）：整体保留，避免被拆成 `: name`
+    if (ch === ":" && sql[i + 1] !== ":" && sql[i + 1] !== "=" && WORD_START_RE.test(sql[i + 1] ?? "")) {
+      let j = i + 2;
+      while (j < n && WORD_PART_RE.test(sql[j])) j += 1;
+      push("param", i, j);
+      i = j;
+      continue;
     }
 
     if (ch === '"' || ch === "`") {
@@ -237,17 +285,46 @@ export function tokenizeSqlForFormat(sql: string): SqlFormatToken[] {
     }
 
     if (ch === "[") {
+      // SQL Server 方括号标识符支持 `]]` 双写转义（如 [a]]b] 表示 a]b）
       let j = i + 1;
-      while (j < n && sql[j] !== "]") j += 1;
-      j = Math.min(n, j + 1);
-      push("quotedIdent", i, j);
-      i = j;
+      while (j < n) {
+        if (sql[j] === "]") {
+          if (sql[j + 1] === "]") {
+            j += 2;
+            continue;
+          }
+          j += 1;
+          break;
+        }
+        j += 1;
+      }
+      push("quotedIdent", i, Math.min(j, n));
+      i = Math.min(j, n);
       continue;
     }
 
     if (/[0-9]/.test(ch) || (ch === "." && /[0-9]/.test(sql[i + 1] ?? ""))) {
-      let j = i + 1;
-      while (j < n && /[0-9A-Za-z_.]/.test(sql[j])) j += 1;
+      let j = i;
+      if (ch === "0" && (sql[i + 1] === "x" || sql[i + 1] === "X")) {
+        // 十六进制字面量 0xFF 原样保留
+        j = i + 2;
+        while (j < n && /[0-9A-Fa-f_]/.test(sql[j])) j += 1;
+      } else {
+        while (j < n && /[0-9_]/.test(sql[j])) j += 1;
+        if (sql[j] === "." && (/[0-9]/.test(sql[j + 1] ?? "") || j > i)) {
+          j += 1;
+          while (j < n && /[0-9_]/.test(sql[j])) j += 1;
+        }
+        // 科学计数法 1e-3 / 1E+10：指数符号整体属于数字 token
+        if (sql[j] === "e" || sql[j] === "E") {
+          let k = j + 1;
+          if (sql[k] === "+" || sql[k] === "-") k += 1;
+          if (/[0-9]/.test(sql[k] ?? "")) {
+            j = k + 1;
+            while (j < n && /[0-9_]/.test(sql[j])) j += 1;
+          }
+        }
+      }
       push("number", i, j);
       i = j;
       continue;

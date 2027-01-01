@@ -136,14 +136,20 @@ describe("P1-4 多标签并行执行 SQL", () => {
     });
     expect(screen.getByRole("button", { name: "停止标签 查询 1 的查询" })).toBeInTheDocument();
 
-    // 标签 1 随后完成：清理其运行指示，结果按既有逻辑写回连接结果区
+    // 标签 1 随后完成：清理其运行指示，但结果只写回标签 1 自己的作用域，不覆盖当前活动的标签 2
     await act(async () => {
       resolveTab1(makeResult("tab1"));
     });
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "停止标签 查询 1 的查询" })).not.toBeInTheDocument();
-      expect(screen.getByText("tab1")).toBeInTheDocument();
     });
+    expect(screen.getByText("tab2")).toBeInTheDocument();
+    expect(screen.queryByText("tab1")).not.toBeInTheDocument();
+
+    // 切回标签 1：看到标签 1 自己的结果
+    fireEvent.click(screen.getByText("查询 1"));
+    expect(await screen.findByText("tab1")).toBeInTheDocument();
+    expect(screen.queryByText("tab2")).not.toBeInTheDocument();
     expect(onNotify).toHaveBeenCalledWith(expect.stringContaining("查询成功，返回 1 行"));
   });
 
@@ -232,5 +238,103 @@ describe("P1-4 多标签并行执行 SQL", () => {
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "停止标签 查询 2 的查询" })).not.toBeInTheDocument();
     });
+  });
+});
+
+describe("P1-4 修复：并行标签结果分仓与多语句错误位置映射", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("各标签结果与活动结果索引独立：先完成的旧标签晚到不覆盖新标签，切换标签各看各的结果", async () => {
+    vi.spyOn(oxiBridge, "dbExecuteQuery").mockImplementation((input) => {
+      if (input.sql.includes("t1a")) return Promise.resolve(makeResult("r-t1a"));
+      if (input.sql.includes("t1b")) return Promise.resolve(makeResult("r-t1b"));
+      if (input.sql.includes("t2")) return Promise.resolve(makeResult("r-t2"));
+      return Promise.resolve(makeResult("other"));
+    });
+    setupWorkbench();
+    const editor = await findEditor();
+    await waitFor(() => expect(oxiBridge.dbTestConnection).toHaveBeenCalled());
+
+    // 标签 1 执行两条语句：多结果标签显示结果 1 / 结果 2，并切到最后一个结果
+    fireEvent.change(editor, {
+      target: { value: "SELECT 't1a' AS a; SELECT 't1b' AS b;" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /执行全部 \(2\)/ }));
+    expect(await screen.findByText("r-t1b")).toBeInTheDocument();
+    expect(screen.getByRole("tablist", { name: "多结果集切换" })).toBeInTheDocument();
+
+    // 标签 2 执行单条查询：只展示标签 2 自己的结果
+    createSecondQueryTab();
+    const editor2 = await findEditor();
+    fireEvent.change(editor2, { target: { value: "SELECT 't2' AS v" } });
+    fireEvent.click(screen.getByRole("button", { name: "执行 SQL" }));
+    expect(await screen.findByText("r-t2")).toBeInTheDocument();
+    expect(screen.queryByText("r-t1b")).not.toBeInTheDocument();
+    expect(screen.queryByRole("tablist", { name: "多结果集切换" })).not.toBeInTheDocument();
+
+    // 切回标签 1：仍保留自己的多结果与先前选中的活动结果索引（结果 2 → r-t1b）
+    fireEvent.click(screen.getByText("查询 1"));
+    expect(await screen.findByText("r-t1b")).toBeInTheDocument();
+    expect(screen.queryByText("r-t2")).not.toBeInTheDocument();
+    expect(screen.getByRole("tablist", { name: "多结果集切换" })).toBeInTheDocument();
+
+    // 再切回标签 2：仍是标签 2 自己的结果
+    fireEvent.click(screen.getByText("查询 2"));
+    expect(await screen.findByText("r-t2")).toBeInTheDocument();
+    expect(screen.queryByText("r-t1b")).not.toBeInTheDocument();
+  });
+
+  it("执行全部时第 2 条语句报错：错误高亮偏移按被执行语句基址映射到编辑器全文，切到其它标签不串用", async () => {
+    vi.spyOn(oxiBridge, "dbExecuteQuery").mockImplementation((input) => {
+      if (input.sql.includes("FORM")) {
+        return Promise.reject(new Error("Incorrect syntax near 'FORM'."));
+      }
+      return Promise.resolve(makeResult("ok"));
+    });
+    setupWorkbench();
+    const editor = await findEditor();
+    await waitFor(() => expect(oxiBridge.dbTestConnection).toHaveBeenCalled());
+
+    const fullSql = "SELECT 1 AS a;\nSELECT * FORM broken;";
+    fireEvent.change(editor, { target: { value: fullSql } });
+    fireEvent.click(screen.getByRole("button", { name: /执行全部 \(2\)/ }));
+    expect(await screen.findByText(/第 2 条语句失败/)).toBeInTheDocument();
+
+    const formIndex = fullSql.indexOf("FORM");
+    const activeEditor = await findEditor();
+    expect(activeEditor.getAttribute("data-sql-error-from")).toBe(String(formIndex));
+    expect(activeEditor.getAttribute("data-sql-error-to")).toBe(String(formIndex + 4));
+
+    // 切到新标签：旧标签的错误高亮范围不串到新标签编辑器
+    createSecondQueryTab();
+    const secondEditor = await findEditor();
+    expect(secondEditor.getAttribute("data-sql-error-from")).toBeNull();
+  });
+
+  it("选中第 2 条语句单独执行报错：按选区起点映射错误偏移", async () => {
+    vi.spyOn(oxiBridge, "dbExecuteQuery").mockRejectedValue(
+      new Error("Incorrect syntax near 'FORM'."),
+    );
+    setupWorkbench();
+    const editor = await findEditor();
+    await waitFor(() => expect(oxiBridge.dbTestConnection).toHaveBeenCalled());
+
+    const fullSql = "SELECT 1 AS a;\nSELECT * FORM broken;";
+    const selStart = fullSql.indexOf("SELECT * FORM");
+    const selEnd = fullSql.indexOf(";", selStart);
+    fireEvent.change(editor, { target: { value: fullSql } });
+    editor.setSelectionRange(selStart, selEnd);
+    fireEvent.click(screen.getByRole("button", { name: "执行 SQL" }));
+    expect(await screen.findByText(/Incorrect syntax near 'FORM'/)).toBeInTheDocument();
+    expect(vi.mocked(oxiBridge.dbExecuteQuery).mock.calls[0][0].sql).toBe("SELECT * FORM broken");
+    const formIndex = fullSql.indexOf("FORM");
+    expect(editor.getAttribute("data-sql-error-from")).toBe(String(formIndex));
+    expect(editor.getAttribute("data-sql-error-to")).toBe(String(formIndex + 4));
   });
 });

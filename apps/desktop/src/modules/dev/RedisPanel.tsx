@@ -114,6 +114,7 @@ export function RedisPanel({
     readOnly,
     onRefreshKeyDetail: handleSelectRedisKey,
   });
+  const selectedDetail = admin.visibleSelectedKey;
   const scanning = scanningRedis || admin.cursorScanning;
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -288,7 +289,7 @@ export function RedisPanel({
             displayMode={redisDisplayMode}
             expandedFolders={expandedRedisFolders}
             setExpandedFolders={setExpandedRedisFolders}
-            selectedKeyName={selectedRedisKey?.key ?? null}
+            selectedKeyName={selectedDetail?.key ?? null}
             onSelectKey={(key) => void handleSelectRedisKey(key)}
             keyspace={redisKeyspace}
             onSwitchDb={(db) => void handleSwitchRedisDb(connection, db)}
@@ -307,9 +308,9 @@ export function RedisPanel({
 
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-canvas/50">
           <div className="flex-1 overflow-auto p-4">
-            {selectedRedisKey ? (
+            {selectedDetail ? (
               <RedisKeyDetailView
-                detail={selectedRedisKey}
+                detail={selectedDetail}
                 viewMode={redisViewMode}
                 setViewMode={setRedisViewMode}
                 readOnly={readOnly}
@@ -320,11 +321,11 @@ export function RedisPanel({
                     mode: "edit",
                     conn: connection,
                     dbIndex: activeRedisDb,
-                    detail: selectedRedisKey,
+                    detail: selectedDetail,
                   });
                 }}
                 onDelete={() =>
-                  void handleDeleteRedisKey(connection, activeRedisDb, selectedRedisKey.key)
+                  void handleDeleteRedisKey(connection, activeRedisDb, selectedDetail.key)
                 }
                 ttlEditing={admin.ttlEditing}
                 ttlInput={admin.ttlInput}

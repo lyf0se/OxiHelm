@@ -11,7 +11,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use oxihelm_ai::sql_scope::StatementScope;
-use oxihelm_types::OxiResult;
+use oxihelm_types::{OxiError, OxiResult};
 
 /// 读查询默认超时（毫秒）：60 秒后主动取消服务端执行。
 pub const DEFAULT_READ_TIMEOUT_MS: u64 = 60_000;
@@ -161,6 +161,31 @@ where
             Ok(res) => StatementRunOutcome::Completed(res),
             Err(_) => StatementRunOutcome::Detached { after: dur },
         },
+    }
+}
+
+/// 对未注册服务端取消钩子的只读操作（EXPLAIN、MongoDB 查询/聚合等）套用读超时策略：
+/// 超时后停止等待并返回明确错误（不谎称已取消服务端）。
+pub async fn run_read_with_policy<T, Fut>(fut: Fut) -> OxiResult<T>
+where
+    Fut: Future<Output = OxiResult<T>>,
+{
+    let timeout = current_policy().resolve(StatementScope::Read);
+    match run_with_statement_timeout(timeout, fut, || false).await {
+        StatementRunOutcome::Completed(result) => result,
+        StatementRunOutcome::Canceled { after, cancel_sent } => Err(OxiError::Execution(format!(
+            "只读操作超过 {}，已{}：请缩小查询范围或补充过滤条件后重试",
+            format_timeout(after),
+            if cancel_sent {
+                "向服务端发送取消请求"
+            } else {
+                "停止等待（当前操作未注册服务端取消钩子）"
+            }
+        ))),
+        StatementRunOutcome::Detached { after } => Err(OxiError::Execution(format!(
+            "只读操作等待超过 {} 已停止等待",
+            format_timeout(after)
+        ))),
     }
 }
 

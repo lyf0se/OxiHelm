@@ -22,6 +22,14 @@ export interface DbBackupModalProps {
   onRequestRisk?: (req: RiskAssessInput, assessment: RiskAssessment, run: (phrase?: string) => Promise<void>) => void;
 }
 
+/** 按表恢复支持的引擎（与后端 `restore_sql_backup_tables` 支持范围单一真相）。 */
+const TABLE_RESTORE_SUPPORTED_KINDS = new Set<ConnectionSummary["kind"]>([
+  "mysql",
+  "mariadb",
+  "postgres",
+  "sqlite",
+]);
+
 /** 数据库定时备份任务与恢复管理弹窗（备份只读导出，恢复走 L1/L2 风控）。 */
 export function DbBackupModal({
   connections,
@@ -57,6 +65,10 @@ export function DbBackupModal({
   const [restoreConnId, setRestoreConnId] = useState(initialConnId);
   const [restoreRunning, setRestoreRunning] = useState(false);
   const failedJobs = jobs.filter((j) => j.lastStatus === "error");
+  const restoreTargetConn = dbConns.find((c) => c.id === restoreConnId);
+  const tableRestoreSupported = Boolean(
+    restoreTargetConn && TABLE_RESTORE_SUPPORTED_KINDS.has(restoreTargetConn.kind),
+  );
 
   const load = useCallback(async () => {
     try {
@@ -157,18 +169,18 @@ export function DbBackupModal({
       setError("恢复目标连接已开启只读模式，无法写入；请选择可写连接作为恢复目标");
       return;
     }
-    const tables = restoreTables
-      .split(/[\n,;]+/)
-      .map((t) => t.trim())
-      .filter((t) => t.length > 0);
+    const tables = tableRestoreSupported
+      ? restoreTables
+          .split(/[\n,;]+/)
+          .map((t) => t.trim())
+          .filter((t) => t.length > 0)
+      : [];
     setRestoreRunning(true);
     setError(null);
+    // 风控预览命令与整库恢复保持同一格式：预评估扫描原始备份文件，与后端扫描过滤后文件同一口径
     const req: RiskAssessInput = {
       domain: "sql",
-      command:
-        tables.length > 0
-          ? `IMPORT SQL FILE ${restoreFile.trim()} TABLES ${tables.join(",")}`
-          : `IMPORT SQL FILE ${restoreFile.trim()}`,
+      command: `IMPORT SQL FILE ${restoreFile.trim()}`,
       env: targetConn.env,
       targetName: targetConn.name,
       dialect: targetConn.kind,
@@ -491,11 +503,20 @@ export function DbBackupModal({
               </select>
               <input
                 aria-label="按表恢复表名"
-                placeholder="仅恢复指定表（逗号分隔留空整库）"
+                disabled={!tableRestoreSupported}
+                placeholder={
+                  tableRestoreSupported
+                    ? "仅恢复指定表（逗号分隔留空整库）"
+                    : "按表恢复仅支持 MySQL / MariaDB / PostgreSQL / SQLite"
+                }
                 value={restoreTables}
                 onChange={(e) => setRestoreTables(e.target.value)}
-                title="填写表名（如 orders, users 或 schema.orders）时仅恢复这些表的 DDL 与数据；留空恢复整库。仅支持 MySQL / MariaDB / PostgreSQL / SQLite"
-                className="w-56 rounded-lg border border-slate-700 bg-elevated px-2.5 py-1.5 font-mono text-slate-100 outline-none placeholder:font-sans placeholder:text-slate-500 focus:border-accent"
+                title={
+                  tableRestoreSupported
+                    ? "填写表名（如 orders, users 或 schema.orders）时仅恢复这些表的 DDL 与数据；留空恢复整库"
+                    : `当前恢复目标（${restoreTargetConn?.kind ?? "未知引擎"}）不支持按表恢复，仅可整库恢复`
+                }
+                className="w-56 rounded-lg border border-slate-700 bg-elevated px-2.5 py-1.5 font-mono text-slate-100 outline-none placeholder:font-sans placeholder:text-slate-500 focus:border-accent disabled:cursor-not-allowed disabled:opacity-50"
               />
               <button
                 type="button"

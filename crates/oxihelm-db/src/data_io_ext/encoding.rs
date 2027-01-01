@@ -16,7 +16,7 @@ const DETECT_HEAD_BYTES: usize = 64 * 1024;
 
 /// 支持的文本编码。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TextEncoding {
+pub enum TextEncoding {
     Utf8,
     Utf8Bom,
     Utf16Le,
@@ -26,7 +26,7 @@ pub(crate) enum TextEncoding {
 
 impl TextEncoding {
     /// 面向 UI / 预览结果展示的编码名称（兼容既有 "UTF-8 (BOM)" 文案）。
-    pub(crate) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Utf8 => "UTF-8",
             Self::Utf8Bom => "UTF-8 (BOM)",
@@ -193,7 +193,7 @@ pub(crate) fn decode_head_sample(head: &[u8]) -> String {
 }
 
 /// 按行流式解码器：保留行尾 `\n`（与 `BufRead::read_until` 语义一致），自动剥离首行 BOM。
-pub(crate) struct EncodedLines {
+pub struct EncodedLines {
     reader: Box<dyn BufRead + Send>,
     encoding: TextEncoding,
     consumed: u64,
@@ -203,7 +203,7 @@ pub(crate) struct EncodedLines {
 
 impl EncodedLines {
     /// 打开磁盘文本文件并探测编码。
-    pub(crate) fn open_path(path: &Path) -> OxiResult<(Self, TextEncoding)> {
+    pub fn open_path(path: &Path) -> OxiResult<(Self, TextEncoding)> {
         let file = File::open(path).map_err(|e| {
             OxiError::Execution(format!("打开文本文件失败（{}）: {e}", path.display()))
         })?;
@@ -211,9 +211,7 @@ impl EncodedLines {
     }
 
     /// 使用任意可读对象构造（先读头部样本探测编码，再链式还原全部字节）。
-    pub(crate) fn from_reader<R: Read + Send + 'static>(
-        mut reader: R,
-    ) -> OxiResult<(Self, TextEncoding)> {
+    pub fn from_reader<R: Read + Send + 'static>(mut reader: R) -> OxiResult<(Self, TextEncoding)> {
         let mut head = vec![0u8; DETECT_HEAD_BYTES];
         let mut filled = 0usize;
         while filled < head.len() {
@@ -262,12 +260,12 @@ impl EncodedLines {
     }
 
     /// 已读取的原始字节数（用于导入进度统计）。
-    pub(crate) fn bytes_read(&self) -> u64 {
+    pub fn bytes_read(&self) -> u64 {
         self.consumed
     }
 
     /// 读取下一行（含行尾换行符）；文件结束返回 `None`。
-    pub(crate) fn next_line(&mut self) -> OxiResult<Option<String>> {
+    pub fn next_line(&mut self) -> OxiResult<Option<String>> {
         if self.eof {
             return Ok(None);
         }

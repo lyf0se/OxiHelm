@@ -7,7 +7,6 @@ import {
   FunctionSquare,
   Hash,
   RefreshCw,
-  Star,
   Table2,
   Workflow,
   Zap,
@@ -15,6 +14,8 @@ import {
 import { createContext, useContext, useEffect, useState } from "react";
 import { isSystemDb } from "./helpers";
 import { SchemaTableRow } from "./SchemaTableRow";
+import { SchemaTreePinnedSection } from "./schemaTreePinned";
+import type { PinnedEntry } from "./schemaTreePinned";
 import { SchemaTreeToolbar } from "./SchemaTreeToolbar";
 import { setSchemaDragData } from "./schemaDrag";
 import {
@@ -114,16 +115,6 @@ interface DbView {
   objectGroups: ObjectGroupView[];
 }
 
-interface PinnedEntry {
-  key: string;
-  label: string;
-  kind: "database" | "table" | "object";
-  database: string;
-  tableName?: string;
-  tableType?: string;
-  object?: DbObjectNode;
-}
-
 export function SchemaTree({
   conn,
   onSelectConnection,
@@ -148,17 +139,31 @@ export function SchemaTree({
   const [prefs, setPrefs] = useState<SchemaTreePrefs>(() => loadSchemaTreePrefs(conn.id));
   const [query, setQuery] = useState("");
   const [expandedTables, setExpandedTables] = useState<Record<string, boolean>>({});
+  // 搜索模式下默认展开命中分组，但允许用户临时折叠单个分组
+  const [searchCollapsedGroups, setSearchCollapsedGroups] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     setPrefs(loadSchemaTreePrefs(conn.id));
     setQuery("");
     setExpandedTables({});
+    setSearchCollapsedGroups({});
   }, [conn.id]);
 
   useEffect(() => subscribeSchemaTreePrefs(() => setPrefs(loadSchemaTreePrefs(conn.id))), [conn.id]);
 
   const updatePrefs = (patch: Partial<SchemaTreePrefs>) => {
     setPrefs(saveSchemaTreePrefs(conn.id, patch));
+  };
+
+  const toggleSearchGroup = (groupKey: string) => {
+    setSearchCollapsedGroups((prev) => ({ ...prev, [groupKey]: !prev[groupKey] }));
+  };
+  const clickGroupHeader = (groupKey: string) => {
+    if (queryActive) {
+      toggleSearchGroup(groupKey);
+    } else {
+      toggleGroup(groupKey);
+    }
   };
 
   const tree = schemasByConn[conn.id];
@@ -207,8 +212,12 @@ export function SchemaTree({
       dbKey,
       dbNameMatches,
       forceOpen: queryActive,
-      tablesOpen: queryActive ? true : (expandedGroups[`${dbKey}::tables`] ?? true),
-      viewsOpen: queryActive ? true : Boolean(expandedGroups[`${dbKey}::views`]),
+      tablesOpen: queryActive
+        ? !searchCollapsedGroups[`${dbKey}::tables`]
+        : (expandedGroups[`${dbKey}::tables`] ?? true),
+      viewsOpen: queryActive
+        ? !searchCollapsedGroups[`${dbKey}::views`]
+        : Boolean(expandedGroups[`${dbKey}::views`]),
       baseTables,
       views,
       objectGroups,
@@ -267,65 +276,16 @@ export function SchemaTree({
       <SchemaTreeToolbar query={query} onQueryChange={setQuery} prefs={prefs} onUpdatePrefs={updatePrefs} />
 
       {pinnedEntries.length > 0 && (
-        <div className="mb-1 space-y-0.5 px-1">
-          <div className="flex items-center gap-1 text-2xs font-medium text-slate-400">
-            <Star className="h-3 w-3 text-amber-400" />
-            <span>固定</span>
-            <span className="font-mono text-slate-600">{pinnedEntries.length}</span>
-          </div>
-          {pinnedEntries.map((entry) => (
-            <button
-              key={entry.key}
-              type="button"
-              data-pinned-entry={entry.key}
-              title={`固定对象：${entry.label}（右键可取消固定）`}
-              onClick={() => {
-                if (entry.kind === "database") {
-                  onSelectConnection(conn.id);
-                  setActiveDbByConn((prev) => ({ ...prev, [conn.id]: entry.database }));
-                } else if (entry.kind === "table" && entry.tableName) {
-                  openTableViewer(conn, entry.database, entry.tableName, entry.tableType);
-                } else if (entry.object) {
-                  onSelectConnection(conn.id);
-                  openObjectDefinition?.(conn, entry.database, entry.object);
-                }
-              }}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                const pos = clampMenuPos(e.clientX, e.clientY);
-                if (entry.kind === "object" && entry.object) {
-                  setSchemaContextMenu({
-                    ...pos,
-                    conn,
-                    target: { kind: "object", database: entry.database, object: entry.object },
-                  });
-                } else if (entry.kind === "table" && entry.tableName) {
-                  setSchemaContextMenu({
-                    ...pos,
-                    conn,
-                    target: {
-                      kind: "table",
-                      database: entry.database,
-                      tableName: entry.tableName,
-                      tableType: entry.tableType ?? "TABLE",
-                    },
-                  });
-                } else {
-                  setSchemaContextMenu({
-                    ...pos,
-                    conn,
-                    target: { kind: "database", database: entry.database },
-                  });
-                }
-              }}
-              className="flex w-full items-center gap-1 rounded px-1.5 py-0.5 text-left text-2xs text-slate-300 transition hover:bg-elevated hover:text-slate-100"
-            >
-              <Star className="h-3 w-3 shrink-0 text-amber-400" />
-              <span className="truncate font-mono">{entry.label}</span>
-            </button>
-          ))}
-        </div>
+        <SchemaTreePinnedSection
+          conn={conn}
+          entries={pinnedEntries}
+          onSelectConnection={onSelectConnection}
+          setActiveDbByConn={setActiveDbByConn}
+          openTableViewer={openTableViewer}
+          openObjectDefinition={openObjectDefinition ?? undefined}
+          setSchemaContextMenu={setSchemaContextMenu}
+          clampMenuPos={clampMenuPos}
+        />
       )}
 
       {queryActive && visibleDbs.length === 0 && (
@@ -410,7 +370,7 @@ export function SchemaTree({
                     <div>
                       <button
                         type="button"
-                        onClick={() => toggleGroup(`${dbKey}::tables`)}
+                        onClick={() => clickGroupHeader(`${dbKey}::tables`)}
                         className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-2xs font-medium text-slate-300 hover:bg-elevated"
                       >
                         {tablesOpen ? (
@@ -462,7 +422,7 @@ export function SchemaTree({
                     <div>
                       <button
                         type="button"
-                        onClick={() => toggleGroup(`${dbKey}::views`)}
+                        onClick={() => clickGroupHeader(`${dbKey}::views`)}
                         className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-2xs font-medium text-slate-300 hover:bg-elevated"
                       >
                         {viewsOpen ? (
@@ -513,12 +473,14 @@ export function SchemaTree({
                     {/* 函数 / 存储过程 / 触发器 / 序列 / 事件分组（默认折叠，避免树过密） */}
                     {objectGroups.map(({ meta: { objectType, label, emptyText, icon: Icon, iconClass }, items }) => {
                       const groupKey = `${dbKey}::objects::${objectType}`;
-                      const groupOpen = forceOpen ? true : Boolean(expandedGroups[groupKey]);
+                      const groupOpen = forceOpen
+                        ? !searchCollapsedGroups[groupKey]
+                        : Boolean(expandedGroups[groupKey]);
                       return (
                         <div key={objectType}>
                           <button
                             type="button"
-                            onClick={() => toggleGroup(groupKey)}
+                            onClick={() => clickGroupHeader(groupKey)}
                             className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-2xs font-medium text-slate-300 hover:bg-elevated"
                           >
                             {groupOpen ? (

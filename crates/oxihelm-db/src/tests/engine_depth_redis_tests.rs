@@ -88,7 +88,7 @@ fn test_parse_stream_entries_and_slowlog_entries() {
     assert_eq!(
         parse_stream_entries(&stream),
         serde_json::json!([
-            {"id": "1700000000000-0", "fields": {"user": "alice", "n": "2"}}
+            {"id": "1700000000000-0", "fields": [["user", "alice"], ["n", "2"]]}
         ])
     );
     assert_eq!(
@@ -124,4 +124,62 @@ fn test_parse_stream_entries_and_slowlog_entries() {
         parse_slowlog_entries(&RedisValue::Okay),
         serde_json::json!([])
     );
+}
+
+#[test]
+fn test_parse_stream_entries_preserves_duplicate_fields_and_binary_values() {
+    // 重复字段名（Stream 允许同名字段重复出现）与非法 UTF-8 二进制值都不能静默丢失
+    let stream = RedisValue::Array(vec![RedisValue::Array(vec![
+        bulk("1-0"),
+        RedisValue::Array(vec![
+            bulk("tag"),
+            bulk("first"),
+            bulk("tag"),
+            bulk("second"),
+            bulk("blob"),
+            RedisValue::BulkString(vec![0x00, 0xff, 0x10]),
+        ]),
+    ])]);
+    assert_eq!(
+        parse_stream_entries(&stream),
+        serde_json::json!([
+            {
+                "id": "1-0",
+                "fields": [
+                    ["tag", "first"],
+                    ["tag", "second"],
+                    ["blob", "<binary 3 bytes: 00ff10>"]
+                ]
+            }
+        ])
+    );
+}
+
+#[test]
+fn test_merge_scan_batch_dedupes_and_enforces_page_cap() {
+    // 单轮 SCAN 返回远超请求 count 的整批键：本页严格截断到 limit，不突破 200 硬上限
+    let batch: Vec<String> = (0..350).map(|i| format!("k{i}")).collect();
+    let mut collected: Vec<String> = Vec::new();
+    assert!(merge_scan_batch(&mut collected, batch.clone(), 10));
+    assert_eq!(collected.len(), 10);
+    assert_eq!(collected[0], "k0");
+    assert_eq!(collected[9], "k9");
+
+    // limit 超过 MAX_SCAN_LIMIT 时按 200 收敛
+    let mut collected_big: Vec<String> = Vec::new();
+    assert!(merge_scan_batch(&mut collected_big, batch.clone(), 10_000));
+    assert_eq!(collected_big.len(), 200);
+
+    // 去重 + 跨轮累积：第一轮不足一页返回 false，第二轮凑满
+    let mut acc: Vec<String> = Vec::new();
+    assert!(!merge_scan_batch(&mut acc, vec!["a".into()], 3));
+    assert!(!merge_scan_batch(&mut acc, vec!["a".into(), "b".into()], 3));
+    assert_eq!(acc, vec!["a", "b"]);
+    assert!(merge_scan_batch(&mut acc, vec!["c".into(), "d".into()], 3));
+    assert_eq!(acc, vec!["a", "b", "c"]);
+
+    // 空批次保持未满页
+    let mut empty: Vec<String> = Vec::new();
+    assert!(!merge_scan_batch(&mut empty, Vec::new(), 200));
+    assert!(empty.is_empty());
 }

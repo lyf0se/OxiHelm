@@ -25,11 +25,13 @@ use crate::{ActiveBatchTxGuard, OxiHelmCore};
 use sql_build::{
     build_clear_target_sql, build_create_table_sql, build_risk_command, collect_primary_keys,
     ensure_supported_source_kind, ensure_supported_target_kind, map_structure_for_target,
-    resolve_target_columns, RiskCommandSpec, TransferMode,
+    resolve_column_mapping, ColumnMapping, RiskCommandSpec, TransferMode,
 };
 use stream::{stream_table_copy, StreamTableArgs};
 use validate::{
-    cancelled_error, effective_database, normalize_source_tables, resolve_target_tables,
+    cancelled_error, effective_database, endpoint_storage_key, is_table_not_found_error,
+    normalize_source_tables, resolve_target_tables, same_connection_table_overlap,
+    TransferEndpoints,
 };
 
 /// 每批多行 INSERT 的默认行数。
@@ -100,6 +102,10 @@ struct TransferProgress {
 struct TablePlan {
     source_table: String,
     target_table: String,
+    /// 源表列名（`SELECT *` 返回列顺序，用于校验源端列与结构一致）。
+    source_cols: Vec<String>,
+    /// 源列 → 目标列显式映射（规划阶段忽略大小写解析一次，写入阶段按 `source_index` 取值）。
+    mappings: Vec<ColumnMapping>,
     target_cols: Vec<String>,
     target_metas: Vec<DbColumnMeta>,
     pk_cols: Vec<String>,
@@ -216,6 +222,25 @@ impl OxiHelmCore {
         let source_kind = source_conn.kind;
         let target_kind = target_conn.kind;
 
+        // 同连接、同数据库作用域内源表与目标表存在交集时直接拒绝：
+        // replace/upsert 的前置清空或流式写入会破坏仍在读取的源数据，必须在规划阶段（任何写入之前）失败。
+        let source_storage = endpoint_storage_key(source_kind, &source_conn.id, &source_conn.host);
+        let target_storage = endpoint_storage_key(target_kind, &target_conn.id, &target_conn.host);
+        let overlap = same_connection_table_overlap(&TransferEndpoints {
+            source_storage_key: &source_storage,
+            target_storage_key: &target_storage,
+            source_database: source_db.as_deref(),
+            target_database: target_db.as_deref(),
+            source_tables: &source_tables,
+            target_tables: &target_tables,
+        });
+        if !overlap.is_empty() {
+            return Err(OxiError::Validation(format!(
+                "源表与目标表在同一连接的同一数据库内存在交集：{}；无法在同一连接内传输同名表（清空或写入会破坏仍在读取的源数据），请改用其它连接/目标库或修改目标表名",
+                overlap.join("、")
+            )));
+        }
+
         ProgressEmitter {
             on_progress: &mut *on_progress,
             task_id,
@@ -261,7 +286,17 @@ impl OxiHelmCore {
             .await
             {
                 Ok(st) if !st.columns.is_empty() => Some(st),
-                _ => None,
+                Ok(_) => None,
+                Err(err) => {
+                    let message = err.to_string();
+                    if is_table_not_found_error(target_kind, &message) {
+                        None
+                    } else {
+                        return Err(OxiError::Execution(format!(
+                            "读取目标表 {target_table} 结构失败（非缺表错误，已中止）：{message}"
+                        )));
+                    }
+                }
             };
 
             let (mapped_meta, create_sql, created) = if let Some(st) = existing_target {
@@ -281,7 +316,10 @@ impl OxiHelmCore {
                 )));
             };
 
-            let (target_cols, target_metas) = resolve_target_columns(&source_cols, &mapped_meta)?;
+            let mappings = resolve_column_mapping(&source_cols, &mapped_meta)?;
+            let target_cols: Vec<String> = mappings.iter().map(|m| m.target_name.clone()).collect();
+            let target_metas: Vec<DbColumnMeta> =
+                mappings.iter().map(|m| m.target_meta.clone()).collect();
             let pk_cols = collect_primary_keys(&mapped_meta);
             if mode == TransferMode::Upsert && pk_cols.is_empty() {
                 return Err(OxiError::Validation(format!(
@@ -302,6 +340,8 @@ impl OxiHelmCore {
             plans.push(TablePlan {
                 source_table: source_table.clone(),
                 target_table: target_table.clone(),
+                source_cols,
+                mappings,
                 target_cols,
                 target_metas,
                 pk_cols,

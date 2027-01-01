@@ -57,7 +57,9 @@ export function useRedisPanelAdmin({
   scopeRef.current = scopeKey;
 
   const [pageKeys, setPageKeys] = useState<RedisKeyEntry[] | null>(null);
-  const [nextCursor, setNextCursor] = useState(0);
+  const [nextCursor, setNextCursor] = useState<string>("0");
+  // 本面板内已成功删除的键：在外部 props 刷新前先从列表与详情中隐藏，避免陈旧状态继续展示
+  const [removedKeys, setRemovedKeys] = useState<Set<string>>(new Set());
   const [cursorScanning, setCursorScanning] = useState(false);
   const [cursorScanned, setCursorScanned] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -82,7 +84,8 @@ export function useRedisPanelAdmin({
   // 切换连接 / 逻辑库 / SCAN 模式：重置游标分页与选择状态
   useEffect(() => {
     setPageKeys(null);
-    setNextCursor(0);
+    setNextCursor("0");
+    setRemovedKeys(new Set());
     setCursorScanned(false);
     setCursorScanning(false);
     setLoadingMore(false);
@@ -99,24 +102,33 @@ export function useRedisPanelAdmin({
   // 外部刷新键列表（DevWorkbench 重新扫描/删除键后 props 身份变化）：退出游标分页模式，回落到 props 列表
   useEffect(() => {
     setPageKeys(null);
-    setNextCursor(0);
+    setNextCursor("0");
+    setRemovedKeys(new Set());
     setSelectedKeySet(new Set());
   }, [redisKeys]);
 
-  const selectedKeyName = selectedRedisKey?.key ?? null;
+  // 已删除的当前选中键：立即隐藏详情与 TTL 编辑入口，避免展示过期/已不存在的键
+  const visibleSelectedKey = useMemo(
+    () => (selectedRedisKey && !removedKeys.has(selectedRedisKey.key) ? selectedRedisKey : null),
+    [selectedRedisKey, removedKeys],
+  );
+  const selectedKeyName = visibleSelectedKey?.key ?? null;
   useEffect(() => {
     setTtlEditing(false);
     setTtlError(null);
   }, [selectedKeyName]);
 
-  const displayKeys = useMemo(() => pageKeys ?? redisKeys, [pageKeys, redisKeys]);
+  const displayKeys = useMemo(
+    () => (pageKeys ?? redisKeys).filter((entry) => !removedKeys.has(entry.key)),
+    [pageKeys, redisKeys, removedKeys],
+  );
   const displayKeysRef = useRef(displayKeys);
   displayKeysRef.current = displayKeys;
   const slowlogCountRef = useRef(slowlogCount);
   slowlogCountRef.current = slowlogCount;
 
   const scanPage = useCallback(
-    async (cursor: number) => {
+    async (cursor: string) => {
       const page = await oxiBridge.redisScanKeysPage(
         {
           connectionId: connection.id,
@@ -126,9 +138,13 @@ export function useRedisPanelAdmin({
         },
         cursor,
       );
+      // 游标按十进制字符串透传（后端 u64 游标可能超过 JS 安全整数范围）
+      const rawCursor = page?.nextCursor;
+      const normalizedCursor =
+        typeof rawCursor === "string" ? rawCursor.trim() : String(rawCursor ?? "").trim();
       return {
         entries: Array.isArray(page?.entries) ? page.entries : [],
-        nextCursor: Number(page?.nextCursor) || 0,
+        nextCursor: normalizedCursor === "" ? "0" : normalizedCursor,
       };
     },
     [connection.id, redisPattern, activeRedisDb],
@@ -137,7 +153,7 @@ export function useRedisPanelAdmin({
   const refreshFirstPage = useCallback(async () => {
     const requestScope = scopeRef.current;
     try {
-      const page = await scanPage(0);
+      const page = await scanPage("0");
       if (scopeRef.current !== requestScope) return;
       setPageKeys(page.entries);
       setNextCursor(page.nextCursor);
@@ -154,11 +170,12 @@ export function useRedisPanelAdmin({
     setError(null);
     setNotice(null);
     try {
-      const page = await scanPage(0);
+      const page = await scanPage("0");
       if (scopeRef.current !== requestScope) return;
       setPageKeys(page.entries);
       setNextCursor(page.nextCursor);
       setCursorScanned(true);
+      setRemovedKeys(new Set());
       setSelectedKeySet(new Set());
     } catch (e) {
       if (scopeRef.current === requestScope) setError(errorText(e));
@@ -168,13 +185,14 @@ export function useRedisPanelAdmin({
   }, [cursorScanning, scanPage]);
 
   const handleLoadMore = useCallback(async () => {
-    if (loadingMore || nextCursor === 0) return;
+    if (loadingMore || nextCursor === "0" || nextCursor === "") return;
     const requestScope = scopeRef.current;
     setLoadingMore(true);
     setError(null);
     try {
       const page = await scanPage(nextCursor);
       if (scopeRef.current !== requestScope) return;
+      // 空页 + 非零游标（稀疏 MATCH）同样保留已收集键，仅推进游标继续后续页
       setPageKeys((prev) => mergeRedisKeyPages(prev ?? displayKeysRef.current, page.entries));
       setNextCursor(page.nextCursor);
       setCursorScanned(true);
@@ -257,6 +275,12 @@ export function useRedisPanelAdmin({
           confirmPhrase: phrase ?? null,
         });
         if (scopeRef.current !== requestScope) return;
+        // 立即从列表与详情隐藏已删除键（父级 redisKeys props 未必同步刷新）
+        setRemovedKeys((prev) => {
+          const next = new Set(prev);
+          for (const key of keys) next.add(key);
+          return next;
+        });
         setSelectedKeySet(new Set());
         setNotice(`已删除 ${removed} 个键`);
         await refreshFirstPage();
@@ -277,13 +301,13 @@ export function useRedisPanelAdmin({
   ]);
 
   const startTtlEdit = useCallback(() => {
-    if (!selectedRedisKey || readOnly) return;
-    const draft = initialTtlDraft(selectedRedisKey);
+    if (!visibleSelectedKey || readOnly) return;
+    const draft = initialTtlDraft(visibleSelectedKey);
     setTtlInput(draft.input);
     setTtlPermanent(draft.permanent);
     setTtlError(null);
     setTtlEditing(true);
-  }, [selectedRedisKey, readOnly]);
+  }, [visibleSelectedKey, readOnly]);
 
   const cancelTtlEdit = useCallback(() => {
     setTtlEditing(false);
@@ -291,13 +315,13 @@ export function useRedisPanelAdmin({
   }, []);
 
   const submitTtlEdit = useCallback(() => {
-    if (!selectedRedisKey || readOnly || ttlBusy) return;
+    if (!visibleSelectedKey || readOnly || ttlBusy) return;
     const parsed = parseTtlInput(ttlInput, ttlPermanent);
     if (!parsed.ok) {
       setTtlError(parsed.error);
       return;
     }
-    const detailKey = selectedRedisKey.key;
+    const detailKey = visibleSelectedKey.key;
     const expireSecs = parsed.expireSecs;
     setTtlError(null);
     const command = expireSecs === null ? `PERSIST ${detailKey}` : `EXPIRE ${detailKey} ${expireSecs}`;
@@ -328,7 +352,7 @@ export function useRedisPanelAdmin({
       }
     });
   }, [
-    selectedRedisKey,
+    visibleSelectedKey,
     readOnly,
     ttlBusy,
     ttlInput,
@@ -383,8 +407,9 @@ export function useRedisPanelAdmin({
 
   return {
     displayKeys,
+    visibleSelectedKey,
     nextCursor,
-    hasMore: nextCursor !== 0,
+    hasMore: nextCursor !== "0" && nextCursor !== "",
     cursorScanning,
     cursorScanned,
     loadingMore,

@@ -52,7 +52,8 @@ pub(crate) fn ensure_readonly_local_sql(sql: &str) -> OxiResult<()> {
         .to_uppercase();
     let rest = s[first_word.len()..].trim_start();
     match first_word.as_str() {
-        "SELECT" | "WITH" | "VALUES" => Ok(()),
+        "SELECT" | "VALUES" => Ok(()),
+        "WITH" => reject_write_keywords_in_with(s),
         "EXPLAIN" => {
             // EXPLAIN 只编译不执行；即便内部是 PRAGMA 也不会产生副作用
             Ok(())
@@ -62,6 +63,122 @@ pub(crate) fn ensure_readonly_local_sql(sql: &str) -> OxiResult<()> {
             "本地文件即查模式仅支持只读 SQL 查询与聚合分析（SELECT / WITH / EXPLAIN / 只读 PRAGMA），不支持 `{other}`"
         ))),
     }
+}
+
+/// WITH 语句中禁止出现的写操作/管理关键字（词法级精确 token 匹配，跳过字符串、引号标识符与注释）。
+const WITH_FORBIDDEN_KEYWORDS: &[&str] = &[
+    "INSERT",
+    "UPDATE",
+    "DELETE",
+    "REPLACE",
+    "MERGE",
+    "CREATE",
+    "ALTER",
+    "DROP",
+    "TRUNCATE",
+    "PRAGMA",
+    "ATTACH",
+    "DETACH",
+    "VACUUM",
+    "REINDEX",
+    "ANALYZE",
+    "BEGIN",
+    "COMMIT",
+    "ROLLBACK",
+    "SAVEPOINT",
+    "RELEASE",
+    "EXEC",
+    "EXECUTE",
+    "CALL",
+];
+
+/// 词法扫描 `WITH` 语句：字符串字面量、引号标识符与注释内的词不算；
+/// 其余位置出现任何写操作/管理关键字 token 一律 fail-closed 拒绝（防止 `WITH cte AS (...) DELETE ...` 等数据修改 CTE）。
+fn reject_write_keywords_in_with(sql: &str) -> OxiResult<()> {
+    let chars: Vec<char> = sql.chars().collect();
+    let n = chars.len();
+    let mut i = 0usize;
+    while i < n {
+        let ch = chars[i];
+        if ch == '-' && chars.get(i + 1) == Some(&'-') {
+            i += 2;
+            while i < n && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if ch == '/' && chars.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i < n {
+                if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if ch == '\'' {
+            i += 1;
+            while i < n {
+                if chars[i] == '\'' {
+                    if chars.get(i + 1) == Some(&'\'') {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if ch == '"' || ch == '`' {
+            let quote = ch;
+            i += 1;
+            while i < n {
+                if chars[i] == quote {
+                    if chars.get(i + 1) == Some(&quote) {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if ch == '[' {
+            i += 1;
+            while i < n && chars[i] != ']' {
+                i += 1;
+            }
+            if i < n {
+                i += 1;
+            }
+            continue;
+        }
+        if ch.is_ascii_alphabetic() || ch == '_' {
+            let start = i;
+            while i < n && (chars[i].is_ascii_alphanumeric() || chars[i] == '_' || chars[i] == '$')
+            {
+                i += 1;
+            }
+            let word: String = chars[start..i]
+                .iter()
+                .collect::<String>()
+                .to_ascii_uppercase();
+            if WITH_FORBIDDEN_KEYWORDS.contains(&word.as_str()) {
+                return Err(OxiError::Validation(format!(
+                    "本地文件即查模式仅支持只读查询：WITH 语句中禁止出现写操作关键字 `{word}`（不允许数据修改 CTE 或管理语句）"
+                )));
+            }
+            continue;
+        }
+        i += 1;
+    }
+    Ok(())
 }
 
 /// 校验单条 `PRAGMA ...` 是否为白名单内的只读探测。
@@ -233,5 +350,50 @@ mod tests {
         );
         assert_eq!(pragma_name(""), None);
         assert_eq!(pragma_name("table_info; DROP"), None);
+    }
+
+    #[test]
+    fn with_dml_and_admin_keywords_are_rejected_lexically() {
+        for sql in [
+            "WITH cte AS (SELECT 1) DELETE FROM data",
+            "with cte as (select 1) delete from data where 1=1",
+            "WITH cte AS (SELECT 1) UPDATE data SET x = 1",
+            "WITH cte AS (SELECT 1) INSERT INTO data SELECT * FROM cte",
+            "WITH cte AS (SELECT 1) REPLACE INTO data SELECT * FROM cte",
+            "WITH cte AS (SELECT 1 /*
+                DELETE 注释里的词不算但语句本身已含写关键字 */) UPDATE data SET x = 1",
+            "WITH x AS (SELECT 1) SELECT * FROM x; DROP TABLE data",
+            "WITH x AS (SELECT 1) PRAGMA writable_schema=1",
+            "WITH x AS (SELECT 1) CREATE TABLE y(a)",
+            "WITH x AS (SELECT 1) ALTER TABLE data RENAME TO other",
+            "WITH x AS (SELECT 1) ATTACH DATABASE 'x.db' AS y",
+            "WITH x AS (SELECT 1) VACUUM",
+            "WITH x AS (SELECT 1) ANALYZE",
+            "WITH x AS (SELECT 1) BEGIN",
+        ] {
+            let err = ensure_readonly_local_sql(sql).expect_err(sql);
+            assert!(
+                err.to_string().contains("WITH 语句中禁止出现写操作关键字"),
+                "sql={sql} err={err}"
+            );
+        }
+    }
+
+    #[test]
+    fn with_readonly_select_queries_still_allowed_including_literals_and_comments() {
+        for sql in [
+            "WITH cte AS (SELECT 1) SELECT * FROM cte",
+            "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 3) SELECT sum(x) FROM cnt",
+            "WITH x AS (SELECT 'DELETE FROM data' AS s) SELECT s FROM x",
+            "WITH x AS (SELECT 'DROP TABLE t; UPDATE t SET a=1') SELECT * FROM x",
+            "WITH \"delete\" AS (SELECT 1 AS n) SELECT n FROM \"delete\"",
+            "WITH [update] AS (SELECT 1 AS n) SELECT n FROM [update]",
+            "WITH `insert` AS (SELECT 1 AS n) SELECT n FROM `insert`",
+            "WITH c AS (SELECT 1 /* DELETE UPDATE INSERT */ AS n) SELECT n FROM c",
+            "WITH c AS (SELECT 1 AS n) SELECT n FROM c -- DROP TABLE data",
+            "WITH c AS (SELECT '--' AS dash, '/*' AS slash) SELECT * FROM c",
+        ] {
+            assert!(ensure_readonly_local_sql(sql).is_ok(), "应放行: {sql}");
+        }
     }
 }

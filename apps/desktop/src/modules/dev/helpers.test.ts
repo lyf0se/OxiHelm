@@ -170,4 +170,18 @@ describe("buildTableSelectSql 分页上限放宽", () => {
       "LIMIT 1000 OFFSET 1000",
     );
   });
+
+  it("Oracle 分页使用 OFFSET/FETCH 行限制子句且不生成 LIMIT", () => {
+    const first = buildTableSelectSql("oracle", "shop", "orders", "id > 1", "id desc", 1, 100);
+    expect(first).toBe(
+      'SELECT * FROM "orders" WHERE id > 1 ORDER BY id desc OFFSET 0 ROWS FETCH NEXT 100 ROWS ONLY;',
+    );
+    expect(first).not.toContain("LIMIT");
+    const second = buildTableSelectSql("oracle", "shop", "orders", "", "", 3, 50);
+    expect(second).toContain("OFFSET 100 ROWS FETCH NEXT 50 ROWS ONLY");
+    expect(second).not.toContain("LIMIT");
+    const clamped = buildTableSelectSql("oracle", "shop", "orders", "", "", 1, 9999);
+    expect(clamped).toContain("OFFSET 0 ROWS FETCH NEXT 2000 ROWS ONLY");
+    expect(clamped).not.toContain("LIMIT");
+  });
 });

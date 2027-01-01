@@ -8,8 +8,8 @@ use serde_json::{Map as JsonMap, Value as JsonValue};
 
 /// 单次 SCAN 返回的最大键数量。
 const MAX_SCAN_LIMIT: usize = 200;
-/// 单页扫描最多推进的 SCAN 轮数，防止超大库上空转阻塞。
-const MAX_SCAN_ROUNDS: usize = 8;
+/// 单页扫描最多推进的 SCAN 轮数，防止超大库上空转阻塞；稀疏 MATCH 时允许跨多轮凑满一页。
+const MAX_SCAN_ROUNDS: usize = 64;
 /// 集合限长读取最多推进的 SCAN 轮数。
 const MAX_COLLECTION_SCAN_ROUNDS: usize = 64;
 /// HSCAN/SSCAN 的 COUNT 提示上限。
@@ -69,7 +69,34 @@ pub fn parse_scan_reply(reply: &RedisValue) -> Option<(u64, Vec<RedisValue>)> {
     Some((cursor, items))
 }
 
-/// 解析 Stream `XREVRANGE` 响应为 `[{ id, fields: { ... } }]`。
+/// 将任意 RESP 值转为可展示文本：合法 UTF-8 直接返回；二进制/非文本值保留为
+/// `<binary N bytes: hex...>` 形式，避免 Stream 字段值静默丢失。
+fn stream_value_to_text(value: &RedisValue) -> String {
+    if let Some(text) = value_to_text(value) {
+        return text;
+    }
+    match value {
+        RedisValue::BulkString(bytes) | RedisValue::BigNumber(bytes) => {
+            format!("<binary {} bytes: {}>", bytes.len(), encode_hex(bytes))
+        }
+        RedisValue::Nil => String::new(),
+        other => format!("<{other:?}>"),
+    }
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+/// 解析 Stream `XREVRANGE` 响应为 `[{ id, fields: [[name, value], ...] }]`。
+///
+/// `fields` 使用有序 `[name, value]` 对数组：保留重复字段名的全部条目（对象 map 会覆盖同名键），
+/// 二进制字段值转为 `<binary N bytes: hex>`，不再静默丢失。
 pub fn parse_stream_entries(reply: &RedisValue) -> JsonValue {
     let RedisValue::Array(entries) = reply else {
         return JsonValue::Array(Vec::new());
@@ -82,19 +109,22 @@ pub fn parse_stream_entries(reply: &RedisValue) -> JsonValue {
         let Some(id) = parts.first().and_then(value_to_text) else {
             continue;
         };
-        let mut fields = JsonMap::new();
+        let mut fields = Vec::new();
         if let Some(RedisValue::Array(pairs)) = parts.get(1) {
             let mut idx = 0;
             while idx + 1 < pairs.len() {
-                let name = value_to_text(&pairs[idx]).unwrap_or_default();
-                let val = value_to_text(&pairs[idx + 1]).unwrap_or_default();
-                fields.insert(name, JsonValue::String(val));
+                let name = stream_value_to_text(&pairs[idx]);
+                let val = stream_value_to_text(&pairs[idx + 1]);
+                fields.push(JsonValue::Array(vec![
+                    JsonValue::String(name),
+                    JsonValue::String(val),
+                ]));
                 idx += 2;
             }
         }
         let mut object = JsonMap::new();
         object.insert("id".to_string(), JsonValue::String(id));
-        object.insert("fields".to_string(), JsonValue::Object(fields));
+        object.insert("fields".to_string(), JsonValue::Array(fields));
         out.push(JsonValue::Object(object));
     }
     JsonValue::Array(out)
@@ -255,6 +285,29 @@ pub async fn fetch_slowlog(
     Ok(parse_slowlog_entries(&reply))
 }
 
+/// 将单轮 `SCAN` 批次去重合并进本页收集器，返回是否已达到页上限。
+///
+/// - 去重并保持首次出现顺序；
+/// - 本页返回条数严格不超过 `limit`（且不超过 `MAX_SCAN_LIMIT` 硬上限），
+///   避免单轮 `SCAN` 返回远超 `COUNT` 提示的整批键时突破每页上限；
+/// - 若整批仍不足以凑满一页则返回 `false`，由调用方继续推进游标扫描下一轮。
+pub(crate) fn merge_scan_batch(
+    collected: &mut Vec<String>,
+    batch: Vec<String>,
+    limit: usize,
+) -> bool {
+    let cap = limit.clamp(1, MAX_SCAN_LIMIT);
+    for key in batch {
+        if collected.len() >= cap {
+            break;
+        }
+        if !collected.contains(&key) {
+            collected.push(key);
+        }
+    }
+    collected.len() >= cap
+}
+
 /// 使用 `SCAN` 游标分页扫描键列表（`count` 为单页上限 1–200）。
 ///
 /// 返回 `(entries, next_cursor)`：`next_cursor == 0` 表示扫描已遍历完毕；
@@ -287,13 +340,9 @@ pub async fn scan_keys_page(
             .await
             .map_err(|e| OxiError::Execution(format!("Redis SCAN 失败: {e}")))?;
 
-        for key in batch {
-            if !collected_keys.contains(&key) {
-                collected_keys.push(key);
-            }
-        }
+        let reached_page_cap = merge_scan_batch(&mut collected_keys, batch, limit);
         cursor = next_cursor;
-        if cursor == 0 || collected_keys.len() >= limit {
+        if cursor == 0 || reached_page_cap {
             break;
         }
     }

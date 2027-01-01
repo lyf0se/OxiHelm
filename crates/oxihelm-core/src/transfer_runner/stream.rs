@@ -146,8 +146,10 @@ pub(super) async fn stream_table_copy(args: StreamTableArgs<'_>) -> OxiResult<Co
         base_percent,
         target_kind,
         target_db: target_db.map(str::to_string),
+        source_table: plan.source_table.clone(),
         target_table: plan.target_table.clone(),
-        expected_columns: plan.target_cols.clone(),
+        expected_columns: plan.source_cols.clone(),
+        source_indices: plan.mappings.iter().map(|m| m.source_index).collect(),
         target_cols: plan.target_cols.clone(),
         target_metas: plan.target_metas.clone(),
         pk_cols: plan.pk_cols.clone(),
@@ -227,8 +229,12 @@ struct TransferSink<'a> {
     base_percent: u32,
     target_kind: ConnectionKind,
     target_db: Option<String>,
+    source_table: String,
     target_table: String,
+    /// 源表结构列（`SELECT *` 应返回的列名与顺序）。
     expected_columns: Vec<String>,
+    /// 目标列按源列顺序对应的结果行下标（规划阶段确定的显式映射）。
+    source_indices: Vec<usize>,
     target_cols: Vec<String>,
     target_metas: Vec<DbColumnMeta>,
     pk_cols: Vec<String>,
@@ -366,7 +372,7 @@ impl ExportSink for TransferSink<'_> {
         if columns != self.expected_columns.as_slice() {
             return Err(OxiError::Validation(format!(
                 "源表 {} 结构与 SELECT * 返回列不一致（结构列：{}；查询列：{}），请刷新表结构后重试",
-                self.target_table,
+                self.source_table,
                 self.expected_columns.join(", "),
                 columns.join(", ")
             )));
@@ -383,16 +389,21 @@ impl ExportSink for TransferSink<'_> {
         }
         self.check_interrupt()?;
         for (offset, row) in rows.iter().enumerate() {
-            if row.len() != self.target_cols.len() {
+            if row.len() != self.expected_columns.len() {
                 return Err(OxiError::Validation(format!(
-                    "目标表 {} 待写入的第 {} 行列数 {} 与目标列数 {} 不一致",
-                    self.target_table,
+                    "源表 {} 待写入的第 {} 行列数 {} 与源表列数 {} 不一致",
+                    self.source_table,
                     self.rows_read as usize + self.pending.len() + offset + 1,
                     row.len(),
-                    self.target_cols.len()
+                    self.expected_columns.len()
                 )));
             }
-            self.pending.push(row.clone());
+            // 按规划阶段确定的源列→目标列显式映射取值（列名大小写差异不影响映射结果）
+            let mut mapped_row = Vec::with_capacity(self.source_indices.len());
+            for &source_index in &self.source_indices {
+                mapped_row.push(row.get(source_index).cloned().unwrap_or(JsonValue::Null));
+            }
+            self.pending.push(mapped_row);
         }
         self.flush_batch(false)?;
         self.emit_copy_progress(true);

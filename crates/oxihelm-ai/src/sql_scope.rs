@@ -58,7 +58,14 @@ fn set_expr_scope(expr: &SetExpr) -> StatementScope {
 }
 
 fn query_scope(query: &Query) -> StatementScope {
-    set_expr_scope(&query.body)
+    let mut scope = set_expr_scope(&query.body);
+    if let Some(with) = &query.with {
+        // 数据修改 CTE：WITH x AS (INSERT/UPDATE/DELETE ... RETURNING *) SELECT ...
+        for cte in &with.cte_tables {
+            scope = scope.max(query_scope(&cte.query));
+        }
+    }
+    scope
 }
 
 fn classify_statement(stmt: &Statement) -> StatementScope {
@@ -111,31 +118,28 @@ fn classify_statement(stmt: &Statement) -> StatementScope {
     }
 }
 
-/// 去掉空白/注释后取语句开头的若干大写单词（词法回退用）。
-fn leading_words(sql: &str, max_words: usize) -> Vec<String> {
-    let bytes: Vec<char> = sql.chars().collect();
+/// 词法回退：提取整段 SQL 中所有未加引号的单词（大写，跳过字符串/引号标识符/注释）。
+fn lex_words(sql: &str) -> Vec<String> {
+    const MAX_WORDS: usize = 4096;
+    let chars: Vec<char> = sql.chars().collect();
     let mut words = Vec::new();
     let mut i = 0;
-    while i < bytes.len() && words.len() < max_words {
-        let ch = bytes[i];
-        if ch.is_whitespace() || ch == '(' || ch == ')' {
-            i += 1;
-            continue;
-        }
-        if ch == '-' && bytes.get(i + 1) == Some(&'-') {
-            while i < bytes.len() && bytes[i] != '\n' {
+    while i < chars.len() && words.len() < MAX_WORDS {
+        let ch = chars[i];
+        if ch == '-' && chars.get(i + 1) == Some(&'-') {
+            while i < chars.len() && chars[i] != '\n' {
                 i += 1;
             }
             continue;
         }
-        if ch == '/' && bytes.get(i + 1) == Some(&'*') {
+        if ch == '/' && chars.get(i + 1) == Some(&'*') {
             i += 2;
             let mut depth = 1usize;
-            while i < bytes.len() && depth > 0 {
-                if bytes[i] == '/' && bytes.get(i + 1) == Some(&'*') {
+            while i < chars.len() && depth > 0 {
+                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
                     depth += 1;
                     i += 2;
-                } else if bytes[i] == '*' && bytes.get(i + 1) == Some(&'/') {
+                } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
                     depth -= 1;
                     i += 2;
                 } else {
@@ -144,32 +148,16 @@ fn leading_words(sql: &str, max_words: usize) -> Vec<String> {
             }
             continue;
         }
-        if ch.is_ascii_alphabetic() || ch == '_' {
-            let start = i;
-            while i < bytes.len()
-                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == '_' || bytes[i] == '$')
-            {
-                i += 1;
-            }
-            words.push(
-                bytes[start..i]
-                    .iter()
-                    .collect::<String>()
-                    .to_ascii_uppercase(),
-            );
-            continue;
-        }
-        // 数字/符号/字符串起始：跳过当前字符，字符串整体跳过避免内部关键字误判
         if ch == '\'' || ch == '"' || ch == '`' {
             let quote = ch;
             i += 1;
-            while i < bytes.len() {
-                if bytes[i] == '\\' && quote == '\'' {
+            while i < chars.len() {
+                if chars[i] == '\\' && quote == '\'' {
                     i += 2;
                     continue;
                 }
-                if bytes[i] == quote {
-                    if bytes.get(i + 1) == Some(&quote) {
+                if chars[i] == quote {
+                    if chars.get(i + 1) == Some(&quote) {
                         i += 2;
                         continue;
                     }
@@ -180,14 +168,115 @@ fn leading_words(sql: &str, max_words: usize) -> Vec<String> {
             }
             continue;
         }
+        if ch.is_ascii_alphabetic() || ch == '_' {
+            let start = i;
+            while i < chars.len()
+                && (chars[i].is_ascii_alphanumeric() || chars[i] == '_' || chars[i] == '$')
+            {
+                i += 1;
+            }
+            words.push(
+                chars[start..i]
+                    .iter()
+                    .collect::<String>()
+                    .to_ascii_uppercase(),
+            );
+            continue;
+        }
         i += 1;
     }
     words
 }
 
-/// 词法回退：解析失败时按语句首关键字保守分类。
-fn classify_lexical(sql: &str) -> StatementScope {
-    let words = leading_words(sql, 8);
+/// 按顶层分号切分多条语句（跳过字符串/引号标识符/注释内的分号）。
+fn split_top_level_statements(sql: &str) -> Vec<String> {
+    let chars: Vec<char> = sql.chars().collect();
+    let mut segments = Vec::new();
+    let mut current = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '-' && chars.get(i + 1) == Some(&'-') {
+            while i < chars.len() && chars[i] != '\n' {
+                current.push(chars[i]);
+                i += 1;
+            }
+            continue;
+        }
+        if ch == '/' && chars.get(i + 1) == Some(&'*') {
+            current.push(ch);
+            current.push(chars[i + 1]);
+            i += 2;
+            let mut depth = 1usize;
+            while i < chars.len() && depth > 0 {
+                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+                    depth += 1;
+                    current.push(chars[i]);
+                    current.push(chars[i + 1]);
+                    i += 2;
+                } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                    depth -= 1;
+                    current.push(chars[i]);
+                    current.push(chars[i + 1]);
+                    i += 2;
+                } else {
+                    current.push(chars[i]);
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if ch == '\'' || ch == '"' || ch == '`' {
+            let quote = ch;
+            current.push(ch);
+            i += 1;
+            while i < chars.len() {
+                if chars[i] == '\\' && quote == '\'' {
+                    current.push(chars[i]);
+                    if i + 1 < chars.len() {
+                        current.push(chars[i + 1]);
+                    }
+                    i += 2;
+                    continue;
+                }
+                current.push(chars[i]);
+                if chars[i] == quote {
+                    if chars.get(i + 1) == Some(&quote) {
+                        current.push(chars[i + 1]);
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if ch == ';' {
+            segments.push(current.clone());
+            current.clear();
+            i += 1;
+            continue;
+        }
+        current.push(ch);
+        i += 1;
+    }
+    if !current.trim().is_empty() {
+        segments.push(current);
+    }
+    segments
+}
+
+const LEX_WRITE_KEYWORDS: &[&str] = &[
+    "INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE", "UPSERT", "COPY", "LOAD",
+];
+const LEX_DDL_KEYWORDS: &[&str] = &[
+    "CREATE", "ALTER", "DROP", "TRUNCATE", "RENAME", "GRANT", "REVOKE", "ATTACH", "DETACH",
+    "PRAGMA", "VACUUM", "REINDEX", "CALL",
+];
+
+fn classify_lexical_segment(words: &[String]) -> StatementScope {
     let Some(first) = words.first().map(String::as_str) else {
         return StatementScope::Read;
     };
@@ -201,7 +290,9 @@ fn classify_lexical(sql: &str) -> StatementScope {
             }
         }
         "WITH" => {
-            if contains_any(&["INSERT", "UPDATE", "DELETE", "MERGE", "REPLACE"]) {
+            if contains_any(LEX_DDL_KEYWORDS) {
+                StatementScope::Ddl
+            } else if contains_any(LEX_WRITE_KEYWORDS) {
                 StatementScope::Write
             } else {
                 StatementScope::Read
@@ -209,178 +300,132 @@ fn classify_lexical(sql: &str) -> StatementScope {
         }
         "SHOW" | "DESCRIBE" | "DESC" => StatementScope::Read,
         "EXPLAIN" => {
-            if contains_any(&["ANALYZE"]) {
-                if words.get(1).map(String::as_str) == Some("ANALYZE") {
-                    let rest = &words[2..];
-                    if rest.iter().any(|w| {
-                        matches!(
-                            w.as_str(),
-                            "INSERT"
-                                | "UPDATE"
-                                | "DELETE"
-                                | "MERGE"
-                                | "REPLACE"
-                                | "CREATE"
-                                | "ALTER"
-                                | "DROP"
-                                | "TRUNCATE"
-                        )
-                    }) {
-                        return StatementScope::Write;
-                    }
+            if let Some(pos) = words.iter().position(|w| w == "ANALYZE") {
+                let rest = &words[pos + 1..];
+                if rest.iter().any(|w| LEX_DDL_KEYWORDS.contains(&w.as_str())) {
                     return StatementScope::Ddl;
                 }
-                StatementScope::Read
-            } else {
-                StatementScope::Read
+                if rest
+                    .iter()
+                    .any(|w| LEX_WRITE_KEYWORDS.contains(&w.as_str()))
+                {
+                    return StatementScope::Write;
+                }
+                return StatementScope::Read;
             }
+            StatementScope::Read
         }
-        "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "REPLACE" | "UPSERT" | "COPY" | "LOAD" => {
-            StatementScope::Write
-        }
+        f if LEX_WRITE_KEYWORDS.contains(&f) => StatementScope::Write,
+        f if LEX_DDL_KEYWORDS.contains(&f) => StatementScope::Ddl,
         _ => StatementScope::Ddl,
     }
 }
 
-/// 对一段 SQL（可含多条语句）分类：多条语句取最高级别（Ddl > Write > Read）。
-pub fn classify_statement_scope(sql: &str, dialect_hint: Option<&str>) -> StatementScope {
+/// 词法回退：解析失败时按每条语句的关键字保守分类（多条取最高级）。
+fn classify_lexical(sql: &str) -> StatementScope {
+    split_top_level_statements(sql)
+        .iter()
+        .map(|segment| classify_lexical_segment(&lex_words(segment)))
+        .fold(StatementScope::Read, StatementScope::max)
+}
+
+/// 提取 MySQL/MariaDB 可执行注释（`/*! ... */`、`/*M! ... */`）内部的 SQL 片段。
+fn executable_comment_fragments(sql: &str) -> Vec<String> {
+    let chars: Vec<char> = sql.chars().collect();
+    let mut fragments = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '-' && chars.get(i + 1) == Some(&'-') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if ch == '\'' || ch == '"' || ch == '`' {
+            let quote = ch;
+            i += 1;
+            while i < chars.len() {
+                if chars[i] == '\\' && quote == '\'' {
+                    i += 2;
+                    continue;
+                }
+                if chars[i] == quote {
+                    if chars.get(i + 1) == Some(&quote) {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if ch == '/' && chars.get(i + 1) == Some(&'*') {
+            let is_exec = chars.get(i + 2) == Some(&'!')
+                || (matches!(chars.get(i + 2), Some('M') | Some('m'))
+                    && chars.get(i + 3) == Some(&'!'));
+            let marker_len = if is_exec && matches!(chars.get(i + 2), Some('M') | Some('m')) {
+                4
+            } else {
+                3
+            };
+            let mut j = i + 2;
+            while j < chars.len() && !(chars[j] == '*' && chars.get(j + 1) == Some(&'/')) {
+                j += 1;
+            }
+            if is_exec {
+                let body_start = (i + marker_len).min(j);
+                let raw: String = chars[body_start..j].iter().collect();
+                let trimmed = raw.trim_start();
+                let trimmed = trimmed
+                    .trim_start_matches(|c: char| c.is_ascii_digit())
+                    .trim();
+                if !trimmed.is_empty() {
+                    fragments.push(trimmed.to_string());
+                }
+            }
+            i = if j + 1 < chars.len() {
+                j + 2
+            } else {
+                chars.len()
+            };
+            continue;
+        }
+        i += 1;
+    }
+    fragments
+}
+
+const MAX_EXEC_COMMENT_DEPTH: usize = 4;
+
+fn classify_with_depth(sql: &str, dialect_hint: Option<&str>, depth: usize) -> StatementScope {
     let trimmed = sql.trim().trim_end_matches(';').trim();
     if trimmed.is_empty() {
         return StatementScope::Read;
     }
     let dialect = crate::sql_risk::sql_dialect(dialect_hint);
-    match Parser::parse_sql(dialect.as_ref(), trimmed) {
+    let mut scope = match Parser::parse_sql(dialect.as_ref(), trimmed) {
         Ok(statements) if !statements.is_empty() => statements
             .iter()
             .map(classify_statement)
             .fold(StatementScope::Read, StatementScope::max),
         _ => classify_lexical(trimmed),
+    };
+    if depth < MAX_EXEC_COMMENT_DEPTH {
+        for fragment in executable_comment_fragments(trimmed) {
+            scope = scope.max(classify_with_depth(&fragment, dialect_hint, depth + 1));
+        }
     }
+    scope
+}
+
+/// 对一段 SQL（可含多条语句）分类：多条语句取最高级别（Ddl > Write > Read），
+/// 并递归复评数据修改 CTE 与 MySQL/MariaDB 可执行注释内部语句。
+pub fn classify_statement_scope(sql: &str, dialect_hint: Option<&str>) -> StatementScope {
+    classify_with_depth(sql, dialect_hint, 0)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn scope(sql: &str) -> StatementScope {
-        classify_statement_scope(sql, Some("mysql"))
-    }
-
-    #[test]
-    fn read_statements_classify_as_read() {
-        for sql in [
-            "SELECT * FROM orders WHERE id = 1",
-            "WITH cte AS (SELECT 1 AS x) SELECT * FROM cte",
-            "SHOW TABLES",
-            "DESCRIBE orders",
-            "EXPLAIN SELECT * FROM orders",
-            "(SELECT 1) UNION (SELECT 2)",
-            "SELECT 1; SELECT 2;",
-        ] {
-            assert_eq!(scope(sql), StatementScope::Read, "sql={sql}");
-        }
-    }
-
-    #[test]
-    fn write_statements_classify_as_write() {
-        for sql in [
-            "INSERT INTO t (a) VALUES (1)",
-            "UPDATE t SET a = 1 WHERE id = 2",
-            "DELETE FROM t WHERE id = 1",
-            "REPLACE INTO t (a) VALUES (1)",
-            "WITH cte AS (SELECT 1) INSERT INTO t SELECT * FROM cte",
-            "SELECT * INTO backup_t FROM t",
-            "SELECT 1; UPDATE t SET a = 1;",
-        ] {
-            assert_eq!(scope(sql), StatementScope::Write, "sql={sql}");
-        }
-    }
-
-    #[test]
-    fn ddl_and_admin_statements_classify_as_ddl() {
-        for sql in [
-            "CREATE TABLE t (id INT PRIMARY KEY)",
-            "ALTER TABLE t ADD COLUMN c VARCHAR(10)",
-            "DROP TABLE IF EXISTS t",
-            "TRUNCATE TABLE t",
-            "CREATE INDEX idx_t ON t (a)",
-            "GRANT SELECT ON t TO u",
-            "SET time_zone = '+00:00'",
-            "SET NAMES utf8mb4",
-            "CALL refresh_stats()",
-            "BEGIN",
-            "COMMIT",
-        ] {
-            assert_eq!(scope(sql), StatementScope::Ddl, "sql={sql}");
-        }
-    }
-
-    #[test]
-    fn multi_statement_scope_takes_highest_precedence() {
-        assert_eq!(
-            scope("SELECT 1; INSERT INTO t VALUES (1)"),
-            StatementScope::Write
-        );
-        assert_eq!(
-            scope("INSERT INTO t VALUES (1); CREATE TABLE x (id INT)"),
-            StatementScope::Ddl
-        );
-        assert_eq!(
-            scope("UPDATE t SET a = 1; SELECT * FROM t"),
-            StatementScope::Write
-        );
-    }
-
-    #[test]
-    fn explain_analyze_inherits_inner_statement_scope() {
-        assert_eq!(
-            scope("EXPLAIN ANALYZE SELECT * FROM t"),
-            StatementScope::Read
-        );
-        assert_eq!(
-            scope("EXPLAIN ANALYZE INSERT INTO t VALUES (1)"),
-            StatementScope::Write
-        );
-        assert_eq!(
-            scope("EXPLAIN ANALYZE CREATE TABLE x AS SELECT 1"),
-            StatementScope::Ddl
-        );
-        let pg = classify_statement_scope(
-            "EXPLAIN (ANALYZE, COSTS TRUE) DELETE FROM t WHERE id = 1",
-            Some("postgres"),
-        );
-        assert_eq!(pg, StatementScope::Write);
-    }
-
-    #[test]
-    fn dialect_hint_changes_parsing_for_engine_specific_syntax() {
-        // ClickHouse 的 FINAL / SETTINGS 语法在 MySQL 方言下可能解析失败，回退首关键字仍判为读
-        assert_eq!(
-            classify_statement_scope(
-                "SELECT * FROM events FINAL SETTINGS max_threads = 2",
-                Some("clickhouse")
-            ),
-            StatementScope::Read
-        );
-        // 无分号的语句与带注释语句
-        assert_eq!(scope("-- 注释 SELECT\nSELECT 1"), StatementScope::Read);
-        assert_eq!(scope("/* INSERT */ SELECT 1"), StatementScope::Read);
-    }
-
-    #[test]
-    fn lexical_fallback_is_conservative_for_unknown_statements() {
-        assert_eq!(scope("VACUUM FULL"), StatementScope::Ddl);
-        assert_eq!(scope("PRAGMA table_info('t')"), StatementScope::Ddl);
-        assert_eq!(scope(""), StatementScope::Read);
-        assert_eq!(
-            classify_statement_scope("SELECT * FROM t; CREATE TABLE x (id INT)", None),
-            StatementScope::Ddl
-        );
-        // 回退路径：未闭合引号导致解析失败，但首关键字明确为 SELECT → 读
-        assert_eq!(scope("SELECT 'unterminated"), StatementScope::Read);
-        assert_eq!(
-            scope("INSERT INTO t VALUES ('unterminated"),
-            StatementScope::Write
-        );
-    }
-}
+mod tests;

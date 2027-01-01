@@ -75,6 +75,20 @@ export function RedisKeyListView({
               <RefreshCw className="h-3.5 w-3.5 animate-spin text-accent" />
               <span>正在扫描 db{activeRedisDb} 键空间...</span>
             </div>
+          ) : hasMore ? (
+            <div className="space-y-2">
+              <div className="font-medium text-slate-300">
+                本页未匹配到键（匹配 {redisPattern.trim() || "*"}），仍可继续扫描下一页
+              </div>
+              <button
+                type="button"
+                disabled={loadingMore}
+                onClick={onLoadMore}
+                className="mx-auto block rounded-lg border border-slate-700 bg-panel px-3 py-1.5 text-2xs font-medium text-slate-300 hover:bg-elevated hover:text-slate-100 disabled:opacity-50"
+              >
+                {loadingMore ? "加载中..." : "加载更多"}
+              </button>
+            </div>
           ) : scanned || connected ? (
             <>
               <div className="font-medium text-slate-300">

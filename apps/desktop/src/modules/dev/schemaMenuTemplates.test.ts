@@ -36,6 +36,30 @@ describe("对象树 SQL 模板生成", () => {
     expect(buildObjectTemplate("mysql", "shop", { name: "trg_a", objectType: "TRIGGER" })).toBe(
       "DROP TRIGGER `shop`.`trg_a`;",
     );
+    // PostgreSQL 触发器必须带 ON schema.table（优先 parentTable，其次定义文本解析）
+    expect(
+      buildObjectTemplate("postgres", "shop", {
+        name: "sales.trg_orders",
+        objectType: "TRIGGER",
+        parentTable: "sales.orders",
+      }),
+    ).toBe('DROP TRIGGER "sales"."trg_orders" ON "sales"."orders";');
+    expect(
+      buildObjectTemplate("postgres", "shop", {
+        name: "trg_orders",
+        objectType: "TRIGGER",
+        parentTable: "public.orders",
+      }),
+    ).toBe('DROP TRIGGER "trg_orders" ON "public"."orders";');
+    expect(
+      buildObjectTemplate("postgres", "shop", {
+        name: "trg_orders",
+        objectType: "TRIGGER",
+        parentTable: null,
+        definition:
+          "CREATE TRIGGER trg_orders AFTER INSERT ON sales.orders FOR EACH ROW EXECUTE FUNCTION audit()",
+      }),
+    ).toBe('DROP TRIGGER "trg_orders" ON "sales"."orders";');
     expect(buildObjectTemplate("mysql", "shop", { name: "ev_a", objectType: "EVENT" })).toBe(
       "ALTER EVENT `shop`.`ev_a` DISABLE;",
     );

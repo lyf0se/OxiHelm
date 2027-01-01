@@ -340,7 +340,7 @@ export const devBridge = {
     return invoke<number>("redis_delete_key", { input });
   },
 
-  async redisScanKeysPage(input: RedisScanInput, cursor: number): Promise<RedisScanPage> {
+  async redisScanKeysPage(input: RedisScanInput, cursor: string): Promise<RedisScanPage> {
     if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
     return invoke<RedisScanPage>("redis_scan_keys_page", { input, cursor });
   },

@@ -4,13 +4,6 @@ use mongodb::bson::{Bson, Document};
 use oxihelm_types::{ConnectionSummary, OxiError, OxiResult};
 use serde_json::Value as JsonValue;
 
-use super::mongodb_driver::build_mongo_uri;
-use mongodb::options::{ClientOptions, Tls, TlsOptions};
-use mongodb::Client;
-use oxihelm_types::DbSslMode;
-use std::time::Duration;
-
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 聚合管道未显式指定上限时的默认 `$limit`，防止无界返回拖垮桌面端。
 pub const DEFAULT_AGGREGATE_LIMIT: u64 = 200;
 /// 聚合返回条数上限（输入 `limit` 超出时收敛到该值）。
@@ -65,26 +58,6 @@ fn find_forbidden_aggregate_key(
     }
 }
 
-async fn open_client(conn_info: &ConnectionSummary, password: Option<&str>) -> OxiResult<Client> {
-    let uri = build_mongo_uri(conn_info, password)?;
-    let mut opts = ClientOptions::parse(&uri)
-        .await
-        .map_err(|e| OxiError::Execution(format!("解析 MongoDB URI 失败: {e}")))?;
-    opts.connect_timeout = Some(CONNECT_TIMEOUT);
-    opts.server_selection_timeout = Some(CONNECT_TIMEOUT);
-    if matches!(
-        conn_info.ssl_mode,
-        Some(DbSslMode::Required | DbSslMode::VerifyCa)
-    ) {
-        let mut tls = TlsOptions::builder().build();
-        if matches!(conn_info.ssl_mode, Some(DbSslMode::Required)) {
-            tls.allow_invalid_certificates = Some(true);
-        }
-        opts.tls = Some(Tls::Enabled(tls));
-    }
-    Client::with_options(opts)
-        .map_err(|e| OxiError::Execution(format!("初始化 MongoDB 客户端失败: {e}")))
-}
 use futures_util::TryStreamExt;
 
 /// 校验聚合管道 JSON：必须为数组，递归拒绝 `$out` / `$merge` 等写阶段与
@@ -234,7 +207,7 @@ pub async fn mongo_aggregate(
 ) -> OxiResult<JsonValue> {
     let (stages, cap) =
         prepare_aggregate_stages(validate_aggregate_pipeline(pipeline_json)?, limit);
-    let client = open_client(conn_info, password).await?;
+    let client = crate::managed_pools::mongo_client(conn_info, password).await?;
     let coll = client
         .database(database.trim())
         .collection::<Document>(collection.trim());
@@ -264,7 +237,7 @@ pub async fn mongo_list_indexes(
     database: &str,
     collection: &str,
 ) -> OxiResult<JsonValue> {
-    let client = open_client(conn_info, password).await?;
+    let client = crate::managed_pools::mongo_client(conn_info, password).await?;
     let coll = client
         .database(database.trim())
         .collection::<Document>(collection.trim());
@@ -308,7 +281,7 @@ pub async fn mongo_create_index(
         .keys(keys)
         .options(options)
         .build();
-    let client = open_client(conn_info, password).await?;
+    let client = crate::managed_pools::mongo_client(conn_info, password).await?;
     let coll = client
         .database(database.trim())
         .collection::<Document>(collection.trim());
@@ -328,7 +301,7 @@ pub async fn mongo_drop_index(
     index_name: &str,
 ) -> OxiResult<JsonValue> {
     let name = validate_index_name(index_name)?;
-    let client = open_client(conn_info, password).await?;
+    let client = crate::managed_pools::mongo_client(conn_info, password).await?;
     let coll = client
         .database(database.trim())
         .collection::<Document>(collection.trim());

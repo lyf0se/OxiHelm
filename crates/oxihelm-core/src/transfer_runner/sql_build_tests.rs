@@ -328,3 +328,165 @@ fn risk_command_includes_create_clear_and_write_semantics() {
     .unwrap();
     assert!(upsert_cmd.contains("ON CONFLICT (\"id\") DO UPDATE SET \"name\" = EXCLUDED.\"name\";"));
 }
+
+#[test]
+fn column_mapping_resolves_case_insensitive_names_and_rejects_missing_or_duplicate() {
+    let target = vec![
+        col("id", "INTEGER", false, true),
+        col("name", "TEXT", true, false),
+        col("extra_target_only", "TEXT", true, false),
+    ];
+    let mappings = resolve_column_mapping(&["ID".into(), "Name".into()], &target).unwrap();
+    assert_eq!(mappings.len(), 2);
+    assert_eq!(mappings[0].source_index, 0);
+    assert_eq!(mappings[0].source_name, "ID");
+    assert_eq!(mappings[0].target_name, "id");
+    assert_eq!(mappings[0].target_meta.data_type, "INTEGER");
+    assert_eq!(mappings[1].source_index, 1);
+    assert_eq!(mappings[1].source_name, "Name");
+    assert_eq!(mappings[1].target_name, "name");
+    // 目标表多余列不影响映射（INSERT 仅写入源列）
+    assert!(mappings
+        .iter()
+        .all(|m| m.target_name != "extra_target_only"));
+
+    let missing = resolve_column_mapping(&["id".into(), "missing".into()], &target).unwrap_err();
+    assert!(missing.to_string().contains("missing"));
+
+    let duplicate = resolve_column_mapping(&["id".into(), "ID".into()], &target).unwrap_err();
+    assert!(duplicate.to_string().contains("同时映射"), "{duplicate}");
+
+    let empty = resolve_column_mapping(&[], &target).unwrap_err();
+    assert!(empty.to_string().contains("没有可写入的列"));
+}
+
+#[test]
+fn sqlserver_auto_create_uses_object_id_guard_and_bounded_string_primary_key() {
+    let src = DbTableStructure {
+        database: "main".into(),
+        table: "codes".into(),
+        columns: vec![
+            col("code", "VARCHAR(64)", false, true),
+            col("label", "TEXT", true, false),
+        ],
+        indexes: vec![],
+        foreign_keys: vec![],
+        ddl: None,
+    };
+    let mapped = map_structure_for_target(ConnectionKind::Sqlserver, &src).unwrap();
+    let ddl =
+        build_create_table_sql(ConnectionKind::Sqlserver, None, "codes_copy", &mapped).unwrap();
+    assert!(
+        ddl.starts_with(
+            "IF OBJECT_ID(N'[codes_copy]', N'U') IS NULL BEGIN CREATE TABLE [codes_copy] ("
+        ),
+        "{ddl}"
+    );
+    assert!(ddl.ends_with("); END;"), "{ddl}");
+    assert!(
+        !ddl.to_ascii_uppercase()
+            .contains("CREATE TABLE IF NOT EXISTS"),
+        "{ddl}"
+    );
+    // 字符串主键必须是有界可索引类型，不能是 NVARCHAR(MAX)
+    assert!(ddl.contains("[code] NVARCHAR(450) NOT NULL"), "{ddl}");
+    assert!(!ddl.contains("[code] NVARCHAR(MAX)"), "{ddl}");
+    // 非主键文本列仍可按原映射使用 NVARCHAR(MAX)
+    assert!(ddl.contains("[label] NVARCHAR(MAX)"), "{ddl}");
+    assert!(ddl.contains("PRIMARY KEY ([code])"), "{ddl}");
+
+    // 带 schema 的限定表名进入 OBJECT_ID 名称
+    let qualified =
+        build_create_table_sql(ConnectionKind::Sqlserver, None, "dbo.codes_copy", &mapped).unwrap();
+    assert!(
+        qualified.starts_with("IF OBJECT_ID(N'[dbo].[codes_copy]', N'U') IS NULL BEGIN CREATE TABLE [dbo].[codes_copy] ("),
+        "{qualified}"
+    );
+    assert!(
+        qualified.contains("[code] NVARCHAR(450) NOT NULL"),
+        "{qualified}"
+    );
+
+    // 二进制主键降级为 VARBINARY(450)
+    let bin_src = DbTableStructure {
+        columns: vec![col("key", "VARBINARY(MAX)", false, true)],
+        ..src.clone()
+    };
+    let bin_mapped = map_structure_for_target(ConnectionKind::Sqlserver, &bin_src).unwrap();
+    let bin_ddl =
+        build_create_table_sql(ConnectionKind::Sqlserver, None, "bin_pk", &bin_mapped).unwrap();
+    assert!(
+        bin_ddl.contains("[key] VARBINARY(450) NOT NULL"),
+        "{bin_ddl}"
+    );
+}
+
+#[test]
+fn mysql_text_primary_key_uses_bounded_varchar_and_other_engines_stay_valid() {
+    let src = DbTableStructure {
+        database: "main".into(),
+        table: "docs".into(),
+        columns: vec![
+            col("slug", "TEXT", false, true),
+            col("body", "LONGTEXT", true, false),
+        ],
+        indexes: vec![],
+        foreign_keys: vec![],
+        ddl: None,
+    };
+    for kind in [ConnectionKind::Mysql, ConnectionKind::Mariadb] {
+        let mapped = map_structure_for_target(kind, &src).unwrap();
+        let ddl = build_create_table_sql(kind, Some("app"), "docs_copy", &mapped).unwrap();
+        assert!(
+            ddl.starts_with("CREATE TABLE IF NOT EXISTS `app`.`docs_copy`"),
+            "{ddl}"
+        );
+        assert!(ddl.contains("`slug` VARCHAR(255) NOT NULL"), "{ddl}");
+        // 非主键文本列保留原映射
+        assert!(ddl.contains("`body` LONGTEXT"), "{ddl}");
+        assert!(ddl.contains("PRIMARY KEY (`slug`)"), "{ddl}");
+    }
+
+    // PostgreSQL：普通文本主键合法保留；JSON 主键无 btree 操作符类，降级为 TEXT
+    let pg_src = DbTableStructure {
+        columns: vec![
+            col("slug", "TEXT", false, true),
+            col("payload", "JSONB", true, false),
+        ],
+        ..src.clone()
+    };
+    let pg_mapped = map_structure_for_target(ConnectionKind::Postgres, &pg_src).unwrap();
+    let pg_ddl =
+        build_create_table_sql(ConnectionKind::Postgres, None, "docs_copy", &pg_mapped).unwrap();
+    assert!(pg_ddl.contains("\"slug\" TEXT NOT NULL"), "{pg_ddl}");
+    assert!(pg_ddl.contains("\"payload\" JSONB"), "{pg_ddl}");
+
+    let pg_json_pk_src = DbTableStructure {
+        columns: vec![col("payload", "JSONB", false, true)],
+        ..src.clone()
+    };
+    let pg_json_pk = map_structure_for_target(ConnectionKind::Postgres, &pg_json_pk_src).unwrap();
+    let pg_json_ddl =
+        build_create_table_sql(ConnectionKind::Postgres, None, "json_pk", &pg_json_pk).unwrap();
+    assert!(
+        pg_json_ddl.contains("\"payload\" TEXT NOT NULL"),
+        "{pg_json_ddl}"
+    );
+    assert!(!pg_json_ddl.contains("JSONB"), "{pg_json_ddl}");
+
+    // SQLite 维持 IF NOT EXISTS 文本主键
+    let sqlite_mapped = map_structure_for_target(ConnectionKind::Sqlite, &src).unwrap();
+    let sqlite_ddl =
+        build_create_table_sql(ConnectionKind::Sqlite, None, "docs_copy", &sqlite_mapped).unwrap();
+    assert_eq!(
+        sqlite_ddl,
+        "CREATE TABLE IF NOT EXISTS \"docs_copy\" (\"slug\" TEXT NOT NULL, \"body\" TEXT, PRIMARY KEY (\"slug\"));"
+    );
+
+    // ClickHouse 主键列不使用 Nullable 类型
+    let ch_mapped = map_structure_for_target(ConnectionKind::Clickhouse, &src).unwrap();
+    let ch_ddl =
+        build_create_table_sql(ConnectionKind::Clickhouse, None, "docs_copy", &ch_mapped).unwrap();
+    assert!(ch_ddl.contains("ENGINE = MergeTree"), "{ch_ddl}");
+    assert!(!ch_ddl.contains("Nullable"), "{ch_ddl}");
+}

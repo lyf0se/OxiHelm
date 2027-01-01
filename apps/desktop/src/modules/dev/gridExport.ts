@@ -51,10 +51,10 @@ function quoteCsvCell(raw: string): string {
   return raw;
 }
 
-/** 生成带表头、启用公式防护的 CSV 文本。 */
+/** 生成带表头、启用公式防护的 CSV 文本（表头与数据单元格同样做公式注入防护）。 */
 export function buildProtectedCsvContent(columns: string[], rows: unknown[][]): string {
   if (columns.length === 0) return "";
-  const header = columns.map((col) => quoteCsvCell(col)).join(",");
+  const header = columns.map((col) => quoteCsvCell(formatCellForSpreadsheet(col))).join(",");
   const lines = rows.map((row) =>
     columns
       .map((_, idx) => quoteCsvCell(formatCellForSpreadsheet(row[idx])))
@@ -67,7 +67,7 @@ export function buildProtectedCsvContent(columns: string[], rows: unknown[][]): 
 export function buildProtectedTsvContent(columns: string[], rows: unknown[][]): string {
   if (columns.length === 0) return "";
   const clean = (text: string) => text.replace(/\t/g, " ").replace(/\r?\n/g, " ");
-  const header = columns.map((col) => clean(col)).join("\t");
+  const header = columns.map((col) => clean(formatCellForSpreadsheet(col))).join("\t");
   const lines = rows.map((row) =>
     columns
       .map((_, idx) => clean(formatCellForSpreadsheet(row[idx])))

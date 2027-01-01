@@ -84,119 +84,7 @@ pub(crate) fn ensure_supported_target_kind(
     Ok(())
 }
 
-/// 驱动展示层对二进制 / 未解码高精度数值使用的占位文本（与前端 `isBinaryPlaceholder` 对齐）。
-fn is_lossy_placeholder(text: &str) -> bool {
-    let trimmed = text.trim();
-    if let Some(inner) = trimmed.strip_prefix('<').and_then(|s| s.strip_suffix('>')) {
-        let mut parts = inner.split_whitespace();
-        let tag = parts.next().unwrap_or("");
-        let rest: Vec<&str> = parts.collect();
-        if matches!(tag, "BINARY" | "BLOB" | "NUMERIC") && rest.len() == 2 {
-            let unit_ok = matches!(rest[1], "bytes" | "B");
-            return unit_ok && !rest[0].is_empty() && rest[0].chars().all(|c| c.is_ascii_digit());
-        }
-        return false;
-    }
-    // 十六进制截断占位：0xDEAD... (4 B)
-    if let Some(hex_part) = trimmed.strip_prefix("0x") {
-        if let Some((digits, tail)) = hex_part.split_once(" (") {
-            let hex_ok = digits
-                .strip_suffix("...")
-                .unwrap_or(digits)
-                .chars()
-                .all(|c| c.is_ascii_hexdigit());
-            let tail_ok = tail
-                .strip_suffix(')')
-                .and_then(|s| s.strip_suffix(" B"))
-                .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-            return hex_ok && tail_ok;
-        }
-    }
-    false
-}
-
-fn is_numeric_sql_type(lower: &str) -> bool {
-    lower.contains("int")
-        || lower.contains("decimal")
-        || lower.contains("numeric")
-        || lower.contains("float")
-        || lower.contains("double")
-        || lower.contains("real")
-        || lower.contains("serial")
-        || lower.contains("number")
-}
-
-fn is_bool_sql_type(lower: &str) -> bool {
-    lower == "bool" || lower == "boolean" || lower.starts_with("bit")
-}
-
-fn looks_like_number(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    if bytes.is_empty() {
-        return false;
-    }
-    let mut idx = 0;
-    if matches!(bytes[0], b'+' | b'-') {
-        idx = 1;
-    }
-    let mut digits = 0usize;
-    let mut dot_seen = false;
-    while idx < bytes.len() {
-        let ch = bytes[idx];
-        if ch.is_ascii_digit() {
-            digits += 1;
-        } else if ch == b'.' && !dot_seen {
-            dot_seen = true;
-        } else if ch == b'e' || ch == b'E' {
-            return digits > 0 && is_valid_exponent(&text[idx + 1..]);
-        } else {
-            return false;
-        }
-        idx += 1;
-    }
-    digits > 0
-}
-
-fn is_valid_exponent(rest: &str) -> bool {
-    let bytes = rest.as_bytes();
-    if bytes.is_empty() {
-        return false;
-    }
-    let mut idx = 0;
-    if matches!(bytes[0], b'+' | b'-') {
-        idx = 1;
-    }
-    if idx >= bytes.len() {
-        return false;
-    }
-    bytes[idx..].iter().all(u8::is_ascii_digit)
-}
-
-fn quote_string_literal(kind: ConnectionKind, raw: &str) -> String {
-    match kind {
-        ConnectionKind::Mysql | ConnectionKind::Mariadb => {
-            let escaped = raw
-                .replace('\\', "\\\\")
-                .replace('\0', "\\0")
-                .replace('\r', "\\r")
-                .replace('\n', "\\n")
-                .replace('\'', "''");
-            format!("'{escaped}'")
-        }
-        ConnectionKind::Clickhouse => {
-            let escaped = raw.replace('\\', "\\\\").replace('\'', "''");
-            format!("'{escaped}'")
-        }
-        ConnectionKind::Postgres if raw.contains('\\') => {
-            let escaped = raw.replace('\\', "\\\\").replace('\'', "''");
-            format!("E'{escaped}'")
-        }
-        ConnectionKind::Sqlserver => format!("N'{}'", raw.replace('\'', "''")),
-        _ => format!("'{}'", raw.replace('\'', "''")),
-    }
-}
-
-/// 按目标字段类型与方言把 JSON 单元格值格式化为安全 SQL 字面量。
+/// 按目标字段类型与方言把 JSON 单元格值格式化为安全 SQL 字面量（与 `data_import` 共用同一真相）。
 ///
 /// 遇到二进制/高精度占位文本（`<BINARY N bytes>` 等）直接拒绝，避免把占位文本写入目标库。
 pub(crate) fn format_value_literal(
@@ -204,66 +92,31 @@ pub(crate) fn format_value_literal(
     value: &JsonValue,
     col_meta: Option<&DbColumnMeta>,
 ) -> OxiResult<String> {
-    let type_lower = col_meta
-        .map(|m| m.data_type.to_ascii_lowercase())
-        .unwrap_or_default();
-    let target_is_numeric = is_numeric_sql_type(&type_lower);
-    let target_is_bool = is_bool_sql_type(&type_lower);
+    oxihelm_db::data_io_ext::value_literal::format_value_literal(kind, value, col_meta)
+}
 
-    Ok(match value {
-        JsonValue::Null => "NULL".to_string(),
-        JsonValue::Bool(flag) => match kind {
-            ConnectionKind::Sqlite | ConnectionKind::Sqlserver | ConnectionKind::Oracle => {
-                if *flag { "1" } else { "0" }.to_string()
-            }
-            _ => if *flag { "TRUE" } else { "FALSE" }.to_string(),
-        },
-        JsonValue::Number(n) => n.to_string(),
-        JsonValue::String(text) => {
-            if is_lossy_placeholder(text) {
-                return Err(OxiError::Validation(format!(
-                    "源单元格为驱动占位文本「{}」，流式传输无法保真还原 BLOB / 高精度数值，已中止以避免写入占位文本；请改用 SQL 转储/导入导出该表",
-                    text.trim()
-                )));
-            }
-            let trimmed = text.trim();
-            if target_is_numeric && looks_like_number(trimmed) {
-                trimmed.to_string()
-            } else if target_is_bool && (trimmed.eq_ignore_ascii_case("true") || trimmed == "1") {
-                match kind {
-                    ConnectionKind::Sqlite | ConnectionKind::Sqlserver | ConnectionKind::Oracle => {
-                        "1".to_string()
-                    }
-                    _ => "TRUE".to_string(),
-                }
-            } else if target_is_bool && (trimmed.eq_ignore_ascii_case("false") || trimmed == "0") {
-                match kind {
-                    ConnectionKind::Sqlite | ConnectionKind::Sqlserver | ConnectionKind::Oracle => {
-                        "0".to_string()
-                    }
-                    _ => "FALSE".to_string(),
-                }
-            } else {
-                quote_string_literal(kind, text)
-            }
-        }
-        other => quote_string_literal(kind, &other.to_string()),
-    })
+/// 源列 → 目标列的显式映射（规划阶段解析一次；执行阶段按 `source_index` 从 SELECT 结果行取值）。
+#[derive(Debug, Clone)]
+pub(crate) struct ColumnMapping {
+    /// 源 `SELECT *` 结果行中的列下标（与 `source_name` 对应）。
+    pub(crate) source_index: usize,
+    pub(crate) source_name: String,
+    pub(crate) target_name: String,
+    pub(crate) target_meta: DbColumnMeta,
 }
 
 /// 将源查询列映射到目标表的实际列名与列元数据（精确匹配优先，其次忽略大小写）。
-/// 源列在目标表中不存在时返回明确校验错误。
-pub(crate) fn resolve_target_columns(
+/// 源列在目标表中不存在时返回明确校验错误；同一目标列被多个源列映射时也会拒绝。
+pub(crate) fn resolve_column_mapping(
     source_columns: &[String],
     target_columns: &[DbColumnMeta],
-) -> OxiResult<(Vec<String>, Vec<DbColumnMeta>)> {
+) -> OxiResult<Vec<ColumnMapping>> {
     if source_columns.is_empty() {
         return Err(OxiError::Validation("源表没有可写入的列".into()));
     }
-    let mut names = Vec::with_capacity(source_columns.len());
-    let mut metas = Vec::with_capacity(source_columns.len());
+    let mut mappings = Vec::with_capacity(source_columns.len());
     let mut missing = Vec::new();
-    for src in source_columns {
+    for (source_index, src) in source_columns.iter().enumerate() {
         let exact = target_columns.iter().find(|c| c.name == *src);
         let matched = exact.or_else(|| {
             target_columns
@@ -271,10 +124,12 @@ pub(crate) fn resolve_target_columns(
                 .find(|c| c.name.eq_ignore_ascii_case(src))
         });
         match matched {
-            Some(meta) => {
-                names.push(meta.name.clone());
-                metas.push(meta.clone());
-            }
+            Some(meta) => mappings.push(ColumnMapping {
+                source_index,
+                source_name: src.clone(),
+                target_name: meta.name.clone(),
+                target_meta: meta.clone(),
+            }),
             None => missing.push(src.clone()),
         }
     }
@@ -284,6 +139,29 @@ pub(crate) fn resolve_target_columns(
             missing.join(", ")
         )));
     }
+    for idx in 0..mappings.len() {
+        if let Some(dup) = mappings[..idx].iter().find(|prev| {
+            prev.target_name
+                .eq_ignore_ascii_case(&mappings[idx].target_name)
+        }) {
+            return Err(OxiError::Validation(format!(
+                "源列 {} 与 {} 同时映射到目标列 {}（大小写不敏感重名），请修正列名后重试",
+                dup.source_name, mappings[idx].source_name, mappings[idx].target_name
+            )));
+        }
+    }
+    Ok(mappings)
+}
+
+/// 将源查询列映射到目标表的实际列名与列元数据（`resolve_column_mapping` 的姓名/元数据视图）。
+#[cfg(test)]
+pub(crate) fn resolve_target_columns(
+    source_columns: &[String],
+    target_columns: &[DbColumnMeta],
+) -> OxiResult<(Vec<String>, Vec<DbColumnMeta>)> {
+    let mappings = resolve_column_mapping(source_columns, target_columns)?;
+    let names = mappings.iter().map(|m| m.target_name.clone()).collect();
+    let metas = mappings.into_iter().map(|m| m.target_meta).collect();
     Ok((names, metas))
 }
 
