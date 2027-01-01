@@ -16,6 +16,7 @@ import path from "node:path";
 import process from "node:process";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { checkDriverCapabilitiesSync } from "./gen-driver-capabilities.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -76,7 +77,6 @@ const GOD_FILE_BASELINE = Object.freeze({
   "apps/desktop/src/modules/dev/TableDesignerModal.tsx": 775,
   "crates/oxihelm-ops/src/tunnel.rs": 766,
   "apps/desktop/src/lib/toolboxUtils.ts": 758,
-  "crates/oxihelm-db/src/lib.rs": 743,
   "crates/oxihelm-types/src/db.rs": 741,
   "crates/oxihelm-db/src/mongodb_driver.rs": 735,
   "apps/desktop/src/modules/dev/ExplainPlanPanel.tsx": 712,
@@ -878,6 +878,54 @@ function checkTlsDependencyGuard() {
   };
 }
 
+/**
+ * 护栏 ⑤：驱动能力清单单一真相守卫。
+ * 校验前端 `driverCapabilities.generated.ts` 与 `crates/oxihelm-types/src/driver-capabilities.json` 完全同步，
+ * 并检查 Rust/TS 两侧清单文件均存在，杜绝桌面/CLI/MCP 能力定义分叉。
+ */
+function checkDriverCapabilityManifest() {
+  const start = Date.now();
+  const issues = [];
+  const manifestPath = path.join(REPO_ROOT, "crates/oxihelm-types/src/driver-capabilities.json");
+  const generatedPath = path.join(REPO_ROOT, "apps/desktop/src/lib/driverCapabilities.generated.ts");
+  try {
+    const drift = checkDriverCapabilitiesSync(REPO_ROOT);
+    if (drift) {
+      issues.push({
+        severity: "fail",
+        file: "apps/desktop/src/lib/driverCapabilities.generated.ts",
+        line: 1,
+        message: `驱动能力清单生成文件不同步：${drift}`,
+        action: "运行 `node scripts/gen-driver-capabilities.mjs` 重新生成前端能力表后再提交。",
+      });
+    }
+  } catch (err) {
+    issues.push({
+      severity: "fail",
+      file: "crates/oxihelm-types/src/driver-capabilities.json",
+      line: 1,
+      message: `读取/校验驱动能力清单失败：${err instanceof Error ? err.message : String(err)}`,
+      action: "修复 JSON 清单格式并保证所有引擎的布尔能力字段完整。",
+    });
+  }
+  return {
+    id: "driver-capability-manifest",
+    name: "驱动能力清单单一真相（Rust JSON ↔ 前端生成 TS 同步）",
+    status: issues.length > 0 ? "fail" : "pass",
+    durationMs: Date.now() - start,
+    metrics: {
+      manifestExists: fs.existsSync(manifestPath),
+      generatedExists: fs.existsSync(generatedPath),
+      violations: issues.length,
+    },
+    summary:
+      issues.length > 0
+        ? "驱动能力清单存在漂移或格式错误"
+        : "驱动能力清单 JSON 与前端生成 TS 完全同步",
+    issues,
+  };
+}
+
 /** 包装外部命令为标准校验项。 */
 function runCommandCheck({ id, name, bin, args, action }) {
   const res = runExternalCommand(bin, args);
@@ -1007,6 +1055,7 @@ function runVerify(mode) {
   checks.push(checkGodFileRatchet());
   checks.push(checkCodeHygiene());
   checks.push(checkTlsDependencyGuard());
+  checks.push(checkDriverCapabilityManifest());
 
   // 2. fast 阶段（前端 lint + typecheck + vitest）
   if (mode === "fast" || mode === "full") {

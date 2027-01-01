@@ -4,6 +4,7 @@ import type {
   DbColumnMeta,
   DbDataImportConflictMode,
 } from "../../types/oxihelm";
+import { quoteColumnIdent, quoteTableIdent } from "../devSqlMutation";
 
 /** 写入 SQL 预览输入：基于当前预览行与列映射生成前 N 条写语句（仅展示，不参与实际执行）。 */
 export interface ImportSqlPreviewInput {
@@ -30,29 +31,6 @@ const NUMERIC_LITERAL_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
 
 function isMySqlLike(kind: ConnectionKind): boolean {
   return kind === "mysql" || kind === "mariadb";
-}
-
-/** 与后端 `data_import.rs::quote_ident` 一致的标识符引用（MySQL 反引号，其余双引号）。 */
-function quoteIdent(kind: ConnectionKind, ident: string): string {
-  if (isMySqlLike(kind)) {
-    return `\`${ident.replace(/`/g, "``")}\``;
-  }
-  return `"${ident.replace(/"/g, '""')}"`;
-}
-
-/** 与后端 `data_import.rs::quote_table` 一致的表名引用。 */
-function quoteTable(kind: ConnectionKind, database: string | null | undefined, table: string): string {
-  if (isMySqlLike(kind)) {
-    const db = (database ?? "").trim();
-    return db ? `${quoteIdent(kind, db)}.${quoteIdent(kind, table)}` : quoteIdent(kind, table);
-  }
-  if (kind === "postgres") {
-    return table
-      .split(".")
-      .map((seg) => quoteIdent(kind, seg.trim()))
-      .join(".");
-  }
-  return quoteIdent(kind, table);
 }
 
 function quoteStringLiteral(kind: ConnectionKind, raw: string): string {
@@ -157,11 +135,11 @@ export function buildImportSqlPreview(input: ImportSqlPreviewInput): ImportSqlPr
       if (pkColumns.length === 0) {
         warnings.push("目标表未识别到主键，PostgreSQL 冲突覆盖（ON CONFLICT DO UPDATE）需要主键，预览按标准 INSERT 展示");
       } else {
-        const pkSql = pkColumns.map((c) => quoteIdent(input.kind, c)).join(", ");
+        const pkSql = pkColumns.map((c) => quoteColumnIdent(input.kind, c)).join(", ");
         const updateCols = targetColumnsList
           .filter((c) => !pkColumns.includes(c))
           .map((c) => {
-            const q = quoteIdent(input.kind, c);
+            const q = quoteColumnIdent(input.kind, c);
             return `${q} = EXCLUDED.${q}`;
           });
         suffix =
@@ -174,8 +152,8 @@ export function buildImportSqlPreview(input: ImportSqlPreviewInput): ImportSqlPr
     }
   }
 
-  const qTable = quoteTable(input.kind, input.database, input.table);
-  const colsSql = targetColumnsList.map((c) => quoteIdent(input.kind, c)).join(", ");
+  const qTable = quoteTableIdent(input.kind, input.kind === "clickhouse" ? "" : (input.database ?? ""), input.table);
+  const colsSql = targetColumnsList.map((c) => quoteColumnIdent(input.kind, c)).join(", ");
   const shown = Math.min(totalRows, maxStatements);
   const statements: string[] = [];
   for (let r = 0; r < shown; r += 1) {

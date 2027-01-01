@@ -7,7 +7,8 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 
 use oxihelm_types::{
-    ConnectionSummary, DbColumnMeta, DbExplainNode, DbExplainResult, DbIndexMeta, OxiResult,
+    ConnectionKind, ConnectionSummary, DbColumnMeta, DbExplainNode, DbExplainResult, DbIndexMeta,
+    OxiResult,
 };
 
 /// 把 ClickHouse `EXPLAIN PLAN` / `EXPLAIN PIPELINE` 的缩进文本行解析为树形计划节点。
@@ -344,10 +345,6 @@ pub fn assemble_clickhouse_indexes(
     indexes
 }
 
-fn quote_ch_ident_local(ident: &str) -> String {
-    format!("`{}`", ident.replace('`', "``"))
-}
-
 fn quote_ch_string_local(value: &str) -> String {
     format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
 }
@@ -366,7 +363,7 @@ pub fn build_clickhouse_ddl(
     for col in columns {
         let mut line = format!(
             "    {} {}",
-            quote_ch_ident_local(&col.name),
+            crate::dialect::quote_ident(ConnectionKind::Clickhouse, &col.name),
             col.data_type.trim()
         );
         if let Some(default_expr) = col
@@ -403,8 +400,8 @@ pub fn build_clickhouse_ddl(
     };
     let mut ddl = format!(
         "CREATE TABLE {}.{}\n(\n{}\n)\nENGINE = {engine_expr}",
-        quote_ch_ident_local(database),
-        quote_ch_ident_local(table),
+        crate::dialect::quote_ident(ConnectionKind::Clickhouse, database),
+        crate::dialect::quote_ident(ConnectionKind::Clickhouse, table),
         lines.join(",\n"),
     );
     if let Some(partition) = partition_key.map(str::trim).filter(|s| !s.is_empty()) {
@@ -439,8 +436,8 @@ pub(crate) async fn fetch_table_ddl(
     };
     let ddl_sql = format!(
         "SHOW CREATE TABLE {}.{}",
-        quote_ch_ident_local(db_name),
-        quote_ch_ident_local(table)
+        crate::dialect::quote_ident(ConnectionKind::Clickhouse, db_name),
+        crate::dialect::quote_ident(ConnectionKind::Clickhouse, table)
     );
     if let Ok(res) =
         crate::clickhouse::execute_query(conn_info, password, Some(db_name), &ddl_sql).await

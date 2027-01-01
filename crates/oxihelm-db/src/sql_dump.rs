@@ -37,35 +37,8 @@ pub enum DumpCell {
     Bytes(Vec<u8>),
 }
 
-/// 依据数据库方言转义标识符。
-pub fn quote_ident(kind: ConnectionKind, ident: &str) -> String {
-    match kind {
-        ConnectionKind::Mysql | ConnectionKind::Mariadb | ConnectionKind::Clickhouse => {
-            format!("`{}`", ident.replace('`', "``"))
-        }
-        ConnectionKind::Sqlserver => format!("[{}]", ident.replace(']', "]]")),
-        _ => format!("\"{}\"", ident.replace('"', "\"\"")),
-    }
-}
-
-/// 依据数据库方言构造带库/schema 限定的表名。
-pub fn quote_table(kind: ConnectionKind, database: Option<&str>, table: &str) -> String {
-    match kind {
-        ConnectionKind::Mysql | ConnectionKind::Mariadb => {
-            if let Some(db) = database.map(str::trim).filter(|s| !s.is_empty()) {
-                format!("{}.{}", quote_ident(kind, db), quote_ident(kind, table))
-            } else {
-                quote_ident(kind, table)
-            }
-        }
-        ConnectionKind::Postgres | ConnectionKind::Sqlserver | ConnectionKind::Oracle => table
-            .split('.')
-            .map(|seg| quote_ident(kind, seg.trim()))
-            .collect::<Vec<_>>()
-            .join("."),
-        _ => quote_ident(kind, table),
-    }
-}
+// 标识符引用与表名限定统一由 `crate::dialect` 提供（单一实现），此处保留原公开路径兼容调用方。
+pub use crate::dialect::{quote_ident, quote_table};
 
 fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()

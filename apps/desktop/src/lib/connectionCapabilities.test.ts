@@ -59,3 +59,64 @@ describe("P0-8 SQL 定时备份 / 恢复引擎白名单单一真相", () => {
     }
   });
 });
+
+describe("驱动能力清单单一真相（P2-2 Manifest）", () => {
+  it("SQL / EXPLAIN / 会话 / 事务 / 设计器 / 备份 / 导入能力与后端真实接线一致", async () => {
+    const caps = await import("./connectionCapabilities");
+    // SQL 执行通道：7 种引擎（含 Oracle）
+    for (const kind of ["mysql", "mariadb", "postgres", "sqlite", "clickhouse", "sqlserver", "oracle"] as const) {
+      expect(caps.supportsSqlExecution(kind)).toBe(true);
+      expect(caps.SQL_EXECUTION_SUPPORTED_KINDS).toContain(kind);
+    }
+    for (const kind of ["redis", "mongodb", "ssh", "rdp", "serial", "http_env"] as const) {
+      expect(caps.supportsSqlExecution(kind)).toBe(false);
+    }
+    // EXPLAIN：不含 SQL Server / Oracle
+    for (const kind of ["mysql", "mariadb", "postgres", "sqlite", "clickhouse"] as const) {
+      expect(caps.supportsExplain(kind)).toBe(true);
+    }
+    for (const kind of ["sqlserver", "oracle", "redis", "mongodb"] as const) {
+      expect(caps.supportsExplain(kind)).toBe(false);
+    }
+    // 会话监控 / 终止：MySQL 系列 + PG + ClickHouse + SQL Server
+    for (const kind of ["mysql", "mariadb", "postgres", "clickhouse", "sqlserver"] as const) {
+      expect(caps.supportsSessions(kind)).toBe(true);
+      expect(caps.getDriverCapability(kind).killSession).toBe(true);
+    }
+    for (const kind of ["sqlite", "oracle", "redis", "mongodb"] as const) {
+      expect(caps.supportsSessions(kind)).toBe(false);
+    }
+    // 多结果 / 事务：仅 MySQL 系列 / PG / SQLite
+    for (const kind of ["mysql", "mariadb", "postgres", "sqlite"] as const) {
+      expect(caps.supportsTransactions(kind)).toBe(true);
+      expect(caps.supportsMultiResult(kind)).toBe(true);
+    }
+    for (const kind of ["clickhouse", "sqlserver", "oracle", "redis"] as const) {
+      expect(caps.supportsTransactions(kind)).toBe(false);
+      expect(caps.supportsMultiResult(kind)).toBe(false);
+    }
+    // 表设计器：6 种方言显式支持，Oracle 明确不支持
+    for (const kind of ["mysql", "mariadb", "postgres", "sqlite", "clickhouse", "sqlserver"] as const) {
+      expect(caps.supportsTableDesignerAlter(kind)).toBe(true);
+    }
+    expect(caps.supportsTableDesignerAlter("oracle")).toBe(false);
+    // 按表恢复：MySQL 系列 / PG / SQLite
+    for (const kind of ["mysql", "mariadb", "postgres", "sqlite"] as const) {
+      expect(caps.supportsTableRestore(kind)).toBe(true);
+    }
+    expect(caps.supportsTableRestore("oracle")).toBe(false);
+    expect(caps.supportsTableRestore("clickhouse")).toBe(false);
+    // SSL 模式 / SSH 隧道：8 种网络数据库与 Redis；SQLite 不支持
+    for (const kind of ["mysql", "mariadb", "postgres", "redis", "mongodb", "clickhouse", "sqlserver", "oracle"] as const) {
+      expect(caps.supportsSslMode(kind)).toBe(true);
+      expect(caps.supportsSshTunnel(kind)).toBe(true);
+    }
+    expect(caps.supportsSslMode("sqlite")).toBe(false);
+    expect(caps.supportsSshTunnel("sqlite")).toBe(false);
+    // 数据导入：依赖批事务通道（6 种，Oracle 未接入）
+    for (const kind of ["mysql", "mariadb", "postgres", "sqlite", "clickhouse", "sqlserver"] as const) {
+      expect(caps.supportsDataImport(kind)).toBe(true);
+    }
+    expect(caps.supportsDataImport("oracle")).toBe(false);
+  });
+});

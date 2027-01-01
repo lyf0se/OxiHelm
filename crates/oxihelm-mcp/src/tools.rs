@@ -7,7 +7,7 @@
 
 use oxihelm_core::OxiHelmCore;
 use oxihelm_types::{
-    ActionDomain, ConnectionKind, ConnectionSummary, DbQueryInput, DockerContainerLogsInput,
+    ActionDomain, ConnectionSummary, DbQueryInput, DockerContainerLogsInput,
     EnvironmentTag, GenerateTestCasesInput, HttpHeader, HttpRequestInput, OxiError, OxiResult,
     RedisCommandInput, RedisScanInput, RiskAssessInput, RiskLevel, RunTestSuiteInput, SshExecInput,
 };
@@ -423,15 +423,7 @@ pub async fn call_tool(core: &OxiHelmCore, name: &str, args: &Value, allow_write
                 Ok(c) => c,
                 Err(e) => return err_text(e.to_string()),
             };
-            if !matches!(
-                conn.kind,
-                ConnectionKind::Mysql
-                    | ConnectionKind::Mariadb
-                    | ConnectionKind::Postgres
-                    | ConnectionKind::Sqlite
-                    | ConnectionKind::Clickhouse
-                    | ConnectionKind::Sqlserver
-            ) {
+            if !oxihelm_types::supports_sql(conn.kind) {
                 return err_text(format!("连接 `{}` 不支持 SQL 查询接口", conn.name));
             }
             if let Err(blocked) = enforce_mcp_policy(

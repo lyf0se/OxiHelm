@@ -14,7 +14,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use oxihelm_types::{
-    DbQueryResult, LocalDataFileColumn, LocalDataFileFormat, LocalDataQueryInput,
+    ConnectionKind, DbQueryResult, LocalDataFileColumn, LocalDataFileFormat, LocalDataQueryInput,
     LocalDataSessionInfo, OxiError, OxiResult,
 };
 use parquet::file::reader::{FileReader, SerializedFileReader};
@@ -118,7 +118,7 @@ fn open_local_data_file_sync(raw_path: &str) -> OxiResult<LocalDataSessionInfo> 
     } else {
         format!(
             "SELECT * FROM {} LIMIT {DEFAULT_PREVIEW_LIMIT};",
-            quote_sqlite_ident(&table_name)
+            crate::dialect::quote_ident(ConnectionKind::Sqlite, &table_name)
         )
     };
 
@@ -324,10 +324,6 @@ fn sanitize_table_name(file_name: &str) -> String {
     }
 }
 
-fn quote_sqlite_ident(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
-}
-
 // ===========================================================================
 // 四、各格式装载器：SQLite / Parquet / CSV & TSV / JSON & NDJSON
 // ===========================================================================
@@ -365,7 +361,7 @@ fn open_readonly_sqlite(path: &Path) -> OxiResult<LoadedTableTuple> {
     let mut row_count = 0u64;
 
     if !first_table.is_empty() {
-        let pragma_sql = format!("PRAGMA table_info({});", quote_sqlite_ident(&first_table));
+        let pragma_sql = format!("PRAGMA table_info({});", crate::dialect::quote_ident(ConnectionKind::Sqlite, &first_table));
         if let Ok(mut p_stmt) = conn.prepare(&pragma_sql) {
             if let Ok(iter) = p_stmt.query_map([], |r| {
                 Ok(LocalDataFileColumn {
@@ -376,7 +372,7 @@ fn open_readonly_sqlite(path: &Path) -> OxiResult<LoadedTableTuple> {
                 columns = iter.filter_map(Result::ok).collect();
             }
         }
-        let cnt_sql = format!("SELECT COUNT(*) FROM {};", quote_sqlite_ident(&first_table));
+        let cnt_sql = format!("SELECT COUNT(*) FROM {};", crate::dialect::quote_ident(ConnectionKind::Sqlite, &first_table));
         row_count = conn
             .query_row(&cnt_sql, [], |r| r.get::<_, i64>(0))
             .unwrap_or(0)
@@ -566,8 +562,8 @@ fn insert_json_row<'conn>(
             .unwrap_or_else(|| key.clone());
         let ddl = format!(
             "ALTER TABLE {} ADD COLUMN {} TEXT;",
-            quote_sqlite_ident(table_name),
-            quote_sqlite_ident(&col_name)
+            crate::dialect::quote_ident(ConnectionKind::Sqlite, table_name),
+            crate::dialect::quote_ident(ConnectionKind::Sqlite, &col_name)
         );
         tx.execute(&ddl, []).map_err(|e| {
             OxiError::Execution(format!("为 JSON 新字段 `{key}` 动态加列失败: {e}"))
@@ -760,11 +756,11 @@ fn create_memory_table(
     }
     let defs: Vec<String> = columns
         .iter()
-        .map(|c| format!("{} {}", quote_sqlite_ident(&c.name), c.sql_type))
+        .map(|c| format!("{} {}", crate::dialect::quote_ident(ConnectionKind::Sqlite, &c.name), c.sql_type))
         .collect();
     let ddl = format!(
         "CREATE TABLE {} ({});",
-        quote_sqlite_ident(table_name),
+        crate::dialect::quote_ident(ConnectionKind::Sqlite, table_name),
         defs.join(", ")
     );
     conn.execute(&ddl, [])
@@ -777,7 +773,7 @@ fn create_data_alias_view(conn: &Connection, table_name: &str) -> Vec<String> {
     if !table_name.eq_ignore_ascii_case("data") {
         let view_sql = format!(
             "CREATE VIEW \"data\" AS SELECT * FROM {};",
-            quote_sqlite_ident(table_name)
+            crate::dialect::quote_ident(ConnectionKind::Sqlite, table_name)
         );
         if conn.execute(&view_sql, []).is_ok() {
             list.push("data".to_string());
@@ -789,12 +785,12 @@ fn create_data_alias_view(conn: &Connection, table_name: &str) -> Vec<String> {
 fn build_insert_placeholder_sql(table_name: &str, columns: &[LocalDataFileColumn]) -> String {
     let cols: Vec<String> = columns
         .iter()
-        .map(|c| quote_sqlite_ident(&c.name))
+        .map(|c| crate::dialect::quote_ident(ConnectionKind::Sqlite, &c.name))
         .collect();
     let placeholders = vec!["?"; columns.len()].join(", ");
     format!(
         "INSERT INTO {} ({}) VALUES ({})",
-        quote_sqlite_ident(table_name),
+        crate::dialect::quote_ident(ConnectionKind::Sqlite, table_name),
         cols.join(", "),
         placeholders
     )

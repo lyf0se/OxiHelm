@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { oxiBridge } from "../../lib/bridge";
+import { supportsSessions } from "../../lib/connectionCapabilities";
 import type {
   ConnectionSummary,
   DbActiveSession,
@@ -162,12 +163,7 @@ export function SessionMonitorDrawer({
   const [killingKey, setKillingKey] = useState<string | null>(null);
 
   const readOnly = isReadOnlyConnection(connection);
-  const isSupported =
-    connection.kind === "mysql" ||
-    connection.kind === "mariadb" ||
-    connection.kind === "postgres" ||
-    connection.kind === "clickhouse" ||
-    connection.kind === "sqlserver";
+  const isSupported = supportsSessions(connection.kind);
 
   const fetchSessions = useCallback(async () => {
     if (!isSupported) return;

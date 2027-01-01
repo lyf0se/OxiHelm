@@ -29,18 +29,9 @@ const BACKUP_JOBS_CONFIG_KEY: &str = "db_backup_jobs";
 /// 旧版独立密封文件（`db_backup_jobs.json`）的 AAD 与密文头标识（仅用于一次性迁移）。
 const BACKUP_JOBS_AAD: &str = "oxihelm:backup-jobs:v1";
 const BACKUP_JOBS_SEALED_PREFIX: &str = "OXIHELM_SEALED_V1:";
-/// 支持 SQL 转储 / 导入的引擎白名单（与 `sql_dump_conn` / `sql_io` 能力保持单一真相）。
+/// 支持 SQL 转储 / 导入的引擎白名单（统一取自 `oxihelm-types` 驱动能力清单，禁止本地再维护副本）。
 pub fn backup_supported_kind(kind: ConnectionKind) -> bool {
-    matches!(
-        kind,
-        ConnectionKind::Mysql
-            | ConnectionKind::Mariadb
-            | ConnectionKind::Postgres
-            | ConnectionKind::Sqlite
-            | ConnectionKind::Clickhouse
-            | ConnectionKind::Sqlserver
-            | ConnectionKind::Oracle
-    )
+    oxihelm_types::supports_sql_backup(kind)
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]

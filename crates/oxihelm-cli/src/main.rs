@@ -721,13 +721,7 @@ async fn run(cli: Cli) -> Result<u8, (i32, String)> {
         } => {
             unlock_if_needed(&core, cli.password.as_deref())?;
             let conn = resolve_connection(&core, &target).map_err(map_err)?;
-            if !matches!(
-                conn.kind,
-                ConnectionKind::Mysql
-                    | ConnectionKind::Mariadb
-                    | ConnectionKind::Postgres
-                    | ConnectionKind::Sqlite
-            ) {
+            if !oxihelm_types::supports_sql(conn.kind) {
                 return Err((
                     1,
                     format!(

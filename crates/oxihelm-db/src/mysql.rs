@@ -4,7 +4,7 @@ use mysql_async::consts::{ColumnFlags, ColumnType};
 use mysql_async::prelude::*;
 use mysql_async::{Conn, Row, TxOpts, Value as MysqlValue};
 use oxihelm_types::{
-    ConnectionSummary, DbBatchTxResult, DbColumnMeta, DbDatabaseNode, DbForeignKeyMeta,
+    ConnectionKind, ConnectionSummary, DbBatchTxResult, DbColumnMeta, DbDatabaseNode, DbForeignKeyMeta,
     DbIndexMeta, DbObjectNode, DbQueryResult, DbSchemaTree, DbTableNode, DbTableStructure,
     DbTestResult, OxiError, OxiResult,
 };
@@ -142,10 +142,10 @@ async fn query_db_objects(conn: &mut Conn, db_name: &str) -> Vec<DbObjectNode> {
             } else {
                 Some(format!(
                     "CREATE TRIGGER {} {} {} ON {} FOR EACH ROW\n{}",
-                    quote_mysql_ident(&name),
+                    crate::dialect::quote_ident(ConnectionKind::Mysql, &name),
                     timing,
                     event,
-                    quote_mysql_ident(&table),
+                    crate::dialect::quote_ident(ConnectionKind::Mysql, &table),
                     statement
                 ))
             };
@@ -298,10 +298,6 @@ fn mysql_row_string(row: &Row, idx: usize) -> Option<String> {
 }
 
 /// 将 MySQL 标识符以反引号包裹并翻倍内部反引号。
-fn quote_mysql_ident(ident: &str) -> String {
-    format!("`{}`", ident.replace('`', "``"))
-}
-
 /// 读取 MySQL 指定表的字段结构与建表 DDL。
 pub async fn fetch_table_structure(
     conn_info: &ConnectionSummary,
@@ -370,8 +366,8 @@ pub async fn fetch_table_structure(
 
     let ddl_sql = format!(
         "SHOW CREATE TABLE {}.{}",
-        quote_mysql_ident(&db_name),
-        quote_mysql_ident(table_name)
+        crate::dialect::quote_ident(ConnectionKind::Mysql, &db_name),
+        crate::dialect::quote_ident(ConnectionKind::Mysql, table_name)
     );
     let ddl = conn
         .query_first::<Row, _>(&ddl_sql)

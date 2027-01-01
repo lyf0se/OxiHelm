@@ -12,7 +12,7 @@ use std::time::Instant;
 use crate::engine_depth::pg_types::decode_pg_numeric;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use oxihelm_types::{
-    ConnectionSummary, DbBatchTxResult, DbColumnMeta, DbDatabaseNode, DbForeignKeyMeta,
+    ConnectionKind, ConnectionSummary, DbBatchTxResult, DbColumnMeta, DbDatabaseNode, DbForeignKeyMeta,
     DbIndexMeta, DbObjectNode, DbQueryResult, DbSchemaTree, DbTableNode, DbTableStructure,
     DbTestResult, OxiError, OxiResult,
 };
@@ -334,11 +334,6 @@ pub async fn list_database_objects(
     })
 }
 
-/// 将 PostgreSQL 标识符以双引号包裹并翻倍内部双引号。
-fn quote_pg_ident(ident: &str) -> String {
-    format!("\"{}\"", ident.replace('"', "\"\""))
-}
-
 /// 读取 PostgreSQL 指定表的字段结构与生成 DDL / 视图定义。
 pub async fn fetch_table_structure(
     conn_info: &ConnectionSummary,
@@ -425,8 +420,8 @@ pub async fn fetch_table_structure(
 
     let q_full = format!(
         "{}.{}",
-        quote_pg_ident(schema_name),
-        quote_pg_ident(relname)
+        crate::dialect::quote_ident(ConnectionKind::Postgres, schema_name),
+        crate::dialect::quote_ident(ConnectionKind::Postgres, relname)
     );
     let ddl = match kind_row {
         Some(row) => {
@@ -440,7 +435,7 @@ pub async fn fetch_table_structure(
                 let mut defs: Vec<String> = columns
                     .iter()
                     .map(|col| {
-                        let mut line = format!("  {} {}", quote_pg_ident(&col.name), col.data_type);
+                        let mut line = format!("  {} {}", crate::dialect::quote_ident(ConnectionKind::Postgres, &col.name), col.data_type);
                         if !col.nullable {
                             line.push_str(" NOT NULL");
                         }
@@ -453,7 +448,7 @@ pub async fn fetch_table_structure(
                 let pk_cols: Vec<String> = columns
                     .iter()
                     .filter(|c| c.is_primary_key)
-                    .map(|c| quote_pg_ident(&c.name))
+                    .map(|c| crate::dialect::quote_ident(ConnectionKind::Postgres, &c.name))
                     .collect();
                 if !pk_cols.is_empty() {
                     defs.push(format!("  PRIMARY KEY ({})", pk_cols.join(", ")));

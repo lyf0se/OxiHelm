@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, Clock, HardDriveDownload, Play, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
 import { oxiBridge } from "../../lib/bridge";
-import { supportsSqlBackup } from "../../lib/connectionCapabilities";
+import { supportsSqlBackup, supportsTableRestore } from "../../lib/connectionCapabilities";
 import { ModalBackdrop } from "../../components/ModalBackdrop";
 import type {
   DbBackupJob,
@@ -21,14 +21,6 @@ export interface DbBackupModalProps {
   onNotify: (msg: string) => void;
   onRequestRisk?: (req: RiskAssessInput, assessment: RiskAssessment, run: (phrase?: string) => Promise<void>) => void;
 }
-
-/** 按表恢复支持的引擎（与后端 `restore_sql_backup_tables` 支持范围单一真相）。 */
-const TABLE_RESTORE_SUPPORTED_KINDS = new Set<ConnectionSummary["kind"]>([
-  "mysql",
-  "mariadb",
-  "postgres",
-  "sqlite",
-]);
 
 /** 数据库定时备份任务与恢复管理弹窗（备份只读导出，恢复走 L1/L2 风控）。 */
 export function DbBackupModal({
@@ -73,7 +65,7 @@ export function DbBackupModal({
   const failedJobs = jobs.filter((j) => j.lastStatus === "error");
   const restoreTargetConn = dbConns.find((c) => c.id === restoreConnId);
   const tableRestoreSupported = Boolean(
-    restoreTargetConn && TABLE_RESTORE_SUPPORTED_KINDS.has(restoreTargetConn.kind),
+    restoreTargetConn && supportsTableRestore(restoreTargetConn.kind),
   );
 
   const load = useCallback(async () => {

@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use oxihelm_types::{
-    ConnectionSummary, DbActiveSession, DbBatchTxResult, DbColumnMeta, DbDatabaseNode,
+    ConnectionKind, ConnectionSummary, DbActiveSession, DbBatchTxResult, DbColumnMeta, DbDatabaseNode,
     DbForeignKeyMeta, DbIndexMeta, DbQueryResult, DbSchemaTree, DbSessionListResult, DbSslMode,
     DbTableNode, DbTableStructure, DbTestResult, OxiError, OxiResult,
 };
@@ -131,10 +131,6 @@ pub fn split_mssql_schema_table(raw: &str) -> (&str, &str) {
         "dbo",
         trimmed.trim_matches(|c| c == '[' || c == ']' || c == '"'),
     )
-}
-
-fn quote_mssql_ident(ident: &str) -> String {
-    format!("[{}]", ident.replace(']', "]]"))
 }
 
 fn escape_mssql_str(raw: &str) -> String {
@@ -616,7 +612,7 @@ pub fn synthesize_mssql_ddl(
 ) -> String {
     let mut lines = Vec::new();
     for c in columns {
-        let mut line = format!("  {} {}", quote_mssql_ident(&c.name), c.data_type);
+        let mut line = format!("  {} {}", crate::dialect::quote_ident(ConnectionKind::Sqlserver, &c.name), c.data_type);
         if c.extra.as_deref() == Some("IDENTITY") {
             line.push_str(" IDENTITY(1,1)");
         }
@@ -629,15 +625,15 @@ pub fn synthesize_mssql_ddl(
     if !pk_cols.is_empty() {
         let cols_joined = pk_cols
             .iter()
-            .map(|c| quote_mssql_ident(c))
+            .map(|c| crate::dialect::quote_ident(ConnectionKind::Sqlserver, c))
             .collect::<Vec<_>>()
             .join(", ");
         lines.push(format!("  PRIMARY KEY ({cols_joined})"));
     }
     format!(
         "CREATE TABLE {}.{} (\n{}\n);",
-        quote_mssql_ident(schema),
-        quote_mssql_ident(table),
+        crate::dialect::quote_ident(ConnectionKind::Sqlserver, schema),
+        crate::dialect::quote_ident(ConnectionKind::Sqlserver, table),
         lines.join(",\n")
     )
 }

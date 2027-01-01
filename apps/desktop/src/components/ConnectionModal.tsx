@@ -14,7 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { oxiBridge } from "../lib/bridge";
-import { getSslPemCapabilities } from "../lib/connectionCapabilities";
+import { getDriverCapability } from "../lib/connectionCapabilities";
 import { ModalBackdrop } from "./ModalBackdrop";
 import { ConnectionBrandIcon } from "./SoftwareBrandIcon";
 import { ConnectionSslFields } from "./ConnectionSslFields";
@@ -347,15 +347,9 @@ export function ConnectionModal({
 
   const isSshLike = kind === "ssh" || kind === "ssh_tunnel";
   const isNoDbFieldKind = kind === "ssh" || kind === "rdp" || kind === "telnet";
-  const supportsNetworkDbSecurity =
-    kind === "mysql" ||
-    kind === "mariadb" ||
-    kind === "postgres" ||
-    kind === "redis" ||
-    kind === "mongodb" ||
-    kind === "clickhouse" ||
-    kind === "sqlserver" ||
-    kind === "oracle";
+  // 引擎 TLS / SSH 隧道能力统一取自驱动能力清单（与 Rust 核心、CLI、MCP 同源）
+  const driverCapability = getDriverCapability(kind);
+  const supportsNetworkDbSecurity = driverCapability.sslMode;
   const sshBastionOptions = existingConnections.filter(
     (c) => (c.kind === "ssh" || c.kind === "ssh_tunnel") && c.id !== initial?.id,
   );
@@ -570,7 +564,10 @@ export function ConnectionModal({
         passphrase: sshPassphrase.length > 0 ? sshPassphrase : null,
       });
     }
-    const sslCaps = getSslPemCapabilities(kind);
+    const sslCaps = {
+      caPem: driverCapability.sslCaPem,
+      clientCertPem: driverCapability.sslClientCertPem,
+    };
     const isEditing = Boolean(initial?.id);
     let sslKeyPayload: string | null = null;
     if (supportsNetworkDbSecurity) {

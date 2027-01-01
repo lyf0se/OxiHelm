@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { oxiBridge } from "../../lib/bridge";
+import { supportsSqlExecution } from "../../lib/connectionCapabilities";
 import { ModalBackdrop } from "../../components/ModalBackdrop";
 import { READ_ONLY_TOOLTIP } from "./readOnly";
 import { computeSchemaDiff, generateMigrationSql } from "./schemaDiffEngine";
@@ -23,15 +24,6 @@ import type {
   RiskAssessInput,
   RiskAssessment,
 } from "../../types/oxihelm";
-
-const SQL_CAPABLE_KINDS = new Set([
-  "mysql",
-  "mariadb",
-  "postgres",
-  "sqlite",
-  "clickhouse",
-  "sqlserver",
-]);
 
 const MAX_DIFF_TABLES = 80;
 const CONCURRENCY = 6;
@@ -90,7 +82,7 @@ export function SchemaDiffModal({
   onRequestRisk,
 }: SchemaDiffModalProps) {
   const sqlConns = useMemo(
-    () => connections.filter((c) => SQL_CAPABLE_KINDS.has(c.kind)),
+    () => connections.filter((c) => supportsSqlExecution(c.kind)),
     [connections],
   );
 

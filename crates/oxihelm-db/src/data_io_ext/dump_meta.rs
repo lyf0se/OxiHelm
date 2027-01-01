@@ -55,7 +55,7 @@ pub(super) fn sql_lit(raw: &str) -> String {
 }
 
 pub(super) fn quote(kind: ConnectionKind, ident: &str) -> String {
-    crate::sql_dump::quote_ident(kind, ident)
+    crate::dialect::quote_ident(kind, ident)
 }
 
 /// 在同一转储会话内读取表清单（仅基表，返回与既有 `list_database_tables` 一致的显示名）。

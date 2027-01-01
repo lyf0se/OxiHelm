@@ -77,7 +77,11 @@ describe("dataImportSqlPreview 写入 SQL 预览", () => {
 
     const mssqlSkip = buildImportSqlPreview({ ...base, kind: "sqlserver", table: "users", conflictMode: "skip" });
     expect(mssqlSkip.warning).toContain("不支持忽略冲突语法");
-    expect(mssqlSkip.sql).toContain('INSERT INTO "users"');
+    expect(mssqlSkip.sql).toContain("INSERT INTO [users] ([id], [name], [score], [active])");
+
+    // 标识符引用统一走 devSqlMutation（与 Rust dialect 模块一致）：ClickHouse 使用反引号
+    const chSkip = buildImportSqlPreview({ ...base, kind: "clickhouse", table: "events", conflictMode: "skip" });
+    expect(chSkip.sql).toContain("INSERT INTO `events` (`id`");
   });
 
   it("跳过未映射列、空映射与空数据返回提示，空串不转 NULL 时保留空字符串字面量", () => {

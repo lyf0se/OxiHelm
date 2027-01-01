@@ -27,6 +27,7 @@ use crate::data_io_ext::import_tx::{
     execute_rows_with_savepoints, supports_savepoint_batch, SavepointRowOutcome,
 };
 use crate::data_io_ext::preview::{build_preview_columns, objects_to_table};
+use crate::dialect::{quote_ident, quote_table};
 use crate::{execute_sql_batch_tx, fetch_table_structure};
 
 const DEFAULT_PREVIEW_ROWS: usize = 20;
@@ -573,33 +574,6 @@ fn format_cell_literal(
     col_meta: Option<&DbColumnMeta>,
 ) -> String {
     crate::data_io_ext::value_literal::format_value_literal_allow_placeholder(kind, val, col_meta)
-}
-
-fn quote_ident(kind: ConnectionKind, ident: &str) -> String {
-    match kind {
-        ConnectionKind::Mysql | ConnectionKind::Mariadb => {
-            format!("`{}`", ident.replace('`', "``"))
-        }
-        _ => format!("\"{}\"", ident.replace('"', "\"\"")),
-    }
-}
-
-fn quote_table(kind: ConnectionKind, database: Option<&str>, table: &str) -> String {
-    match kind {
-        ConnectionKind::Mysql | ConnectionKind::Mariadb => {
-            if let Some(db) = database.map(str::trim).filter(|s| !s.is_empty()) {
-                format!("{}.{}", quote_ident(kind, db), quote_ident(kind, table))
-            } else {
-                quote_ident(kind, table)
-            }
-        }
-        ConnectionKind::Postgres => table
-            .split('.')
-            .map(|seg| quote_ident(kind, seg))
-            .collect::<Vec<_>>()
-            .join("."),
-        _ => quote_ident(kind, table),
-    }
 }
 
 // ===========================================================================
