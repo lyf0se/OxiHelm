@@ -47,6 +47,8 @@ import type {
   RedisSaveKeyInput,
   RedisScanInput,
 } from "../../types/oxihelm";
+import type { DbDatabaseDocsInput, DbDatabaseDocsResult } from "../../types/dbDocs";
+import type { DbFieldLineageInput, DbFieldLineageResult } from "../../types/dbLineage";
 import type { DbExportExcelInput, DbExportExcelResult } from "../../types/excel";
 import type { MongoAggregateInput, MongoCreateIndexInput, MongoDropIndexInput } from "../../types/mongoAdmin";
 import { DESKTOP_ONLY_MSG, isTauriRuntime } from "./shared";
@@ -116,6 +118,16 @@ export const devBridge = {
   async dbCancelQuery(queryId: string): Promise<boolean> {
     if (!isTauriRuntime()) return false;
     return invoke<boolean>("db_cancel_query", { queryId });
+  },
+
+  async dbDatabaseDocs(input: DbDatabaseDocsInput): Promise<DbDatabaseDocsResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<DbDatabaseDocsResult>("db_database_docs", { input });
+  },
+
+  async dbFieldLineage(input: DbFieldLineageInput): Promise<DbFieldLineageResult> {
+    if (!isTauriRuntime()) throw new Error(DESKTOP_ONLY_MSG);
+    return invoke<DbFieldLineageResult>("db_field_lineage", { input });
   },
 
   async dbExplainQuery(input: DbExplainInput): Promise<DbExplainResult> {

@@ -323,3 +323,92 @@ describe("P1-11 字段血缘与表依赖影响分析", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("P2-3 字段血缘四档证据（后端 db_field_lineage 图）", () => {
+  const cols = (names: string[]) =>
+    names.map((name, idx) => ({
+      name,
+      dataType: "bigint",
+      nullable: false,
+      isPrimaryKey: idx === 0,
+    }));
+
+  it("优先展示后端返回的视图 AST 与历史推测关系，并支持按置信度筛选", () => {
+    const onClose = vi.fn();
+    const graph = {
+      nodes: [
+        { table: "orders", database: "shop", kind: "table", columns: cols(["id", "user_id", "product_id"]) },
+        { table: "users", database: "shop", kind: "table", columns: cols(["id", "email"]) },
+        { table: "products", database: "shop", kind: "table", columns: cols(["id", "sku"]) },
+        { table: "v_order_summary", database: "shop", kind: "view", columns: cols(["order_id", "customer_email"]) },
+      ],
+      relations: [
+        {
+          id: "fk:orders|user_id|users|id",
+          sourceTable: "orders",
+          sourceColumn: "user_id",
+          sourceDataType: "bigint",
+          targetTable: "users",
+          targetColumn: "id",
+          targetDataType: "bigint",
+          confidence: "foreignKey" as const,
+          evidenceSource: "foreignKeys" as const,
+          constraintName: "fk_orders_user",
+          evidence: "外键约束 fk_orders_user",
+        },
+        {
+          id: "view:v_order_summary|customer_email|users|email",
+          sourceTable: "v_order_summary",
+          sourceColumn: "customer_email",
+          sourceDataType: "text",
+          targetTable: "users",
+          targetColumn: "email",
+          targetDataType: "text",
+          confidence: "viewAst" as const,
+          evidenceSource: "viewAst" as const,
+          evidence: "视图 v_order_summary 定义 AST 解析：v_order_summary.customer_email ← users.email",
+        },
+        {
+          id: "hist:orders|product_id|products|id",
+          sourceTable: "orders",
+          sourceColumn: "product_id",
+          sourceDataType: "bigint",
+          targetTable: "products",
+          targetColumn: "id",
+          targetDataType: "bigint",
+          confidence: "historyHint" as const,
+          evidenceSource: "historyHint" as const,
+          evidence: "本地查询历史等值谓词：orders.product_id = products.id",
+        },
+      ],
+    };
+
+    render(
+      <FieldLineageModal
+        connName="dev_mysql"
+        database="shop"
+        tables={[ordersTable, usersTable]}
+        graph={graph}
+        focusTable="v_order_summary"
+        onClose={onClose}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "选择表 v_order_summary" })).toBeInTheDocument();
+    expect(screen.getByText(/v_order_summary · 视图/)).toBeInTheDocument();
+    expect(screen.getAllByText("视图 · AST").length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/视图 v_order_summary 定义 AST 解析/).length).toBeGreaterThan(0);
+
+    // 仅视图 AST 筛选
+    fireEvent.click(screen.getByRole("button", { name: "仅视图 AST" }));
+    expect(screen.getAllByText("视图 · AST").length).toBeGreaterThan(0);
+    expect(screen.queryByText(/本地查询历史等值谓词/)).not.toBeInTheDocument();
+
+    // 仅历史推测筛选：切到 orders 表可见订单-商品历史谓词
+    fireEvent.click(screen.getByRole("button", { name: "选择表 orders" }));
+    fireEvent.click(screen.getByRole("button", { name: "仅历史推测" }));
+    expect(screen.getAllByText(/本地查询历史等值谓词/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/视图 v_order_summary 定义 AST 解析/)).not.toBeInTheDocument();
+    expect(screen.getAllByText("历史 · 推测").length).toBeGreaterThan(0);
+  });
+});

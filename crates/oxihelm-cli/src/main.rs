@@ -4,22 +4,23 @@
 //! SSH、HTTP 调试、并发压测、自动化测试套件、Docker、离线工具箱、运行环境巡检与三级风控。
 
 mod format;
+mod handlers;
+mod handlers_ops;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use format::{
-    format_bytes, format_json_cell, format_risk_level_cn, parse_header_kv, print_json, print_table,
+    format_json_cell, format_risk_level_cn, parse_header_kv, print_json, print_table,
     resolve_connection,
 };
 use oxihelm_core::OxiHelmCore;
 use oxihelm_types::{
-    ActionDomain, ConnectionKind, DbQueryInput, DockerContainerLogsInput, EnvironmentTag,
-    GenerateTestCasesInput, HttpHeader, HttpRequestInput, LoadTestInput, LoadTestMode, OxiError,
-    PasswordGenOptions, RedisCommandInput, RedisScanInput, RiskAssessInput, RiskLevel,
-    RunTestSuiteInput, SaveConnectionInput, SshExecInput, VaultChangePasswordInput,
-    VaultImportInput, VaultImportMode,
+    ActionDomain, ConnectionKind, DbDatabaseDocsInput, DbExplainInput, DbExplainNode,
+    DbFieldLineageInput, DbQueryInput, DbSslMode, EnvironmentTag, GenerateTestCasesInput,
+    HttpHeader, HttpRequestInput, LoadTestInput, LoadTestMode, OxiError, RedisCommandInput,
+    RedisScanInput, RiskAssessInput, RiskLevel, RunTestSuiteInput, SshExecInput, VaultImportMode,
 };
 
 /// OxiHelm（锈舵）统一命令行工具。
@@ -86,6 +87,41 @@ enum Commands {
         /// 可选覆盖默认数据库名。
         #[arg(long = "db")]
         database: Option<String>,
+    },
+
+    /// 分析只读查询的 EXPLAIN 执行计划（MySQL / PostgreSQL / SQLite / ClickHouse）。
+    Explain {
+        /// 连接名称或 ID。
+        target: String,
+        /// 待分析的只读查询 SQL。
+        sql: String,
+        /// 可选覆盖默认数据库名。
+        #[arg(long = "db")]
+        database: Option<String>,
+    },
+
+    /// 分析字段血缘与表依赖（确定外键 / 视图 AST / 历史推测 / 同名推测）。
+    Lineage {
+        /// 连接名称或 ID。
+        target: String,
+        /// 可选覆盖默认数据库名。
+        #[arg(long = "db")]
+        database: Option<String>,
+        /// 本地查询历史 SQL 文件（每行一条 SELECT 语句，用于提取跨表等值推测）。
+        #[arg(long = "history-file")]
+        history_file: Option<PathBuf>,
+    },
+
+    /// 输出结构化数据库文档数据（表/视图结构 + 例程/触发器/序列/事件对象）。
+    Docs {
+        /// 连接名称或 ID。
+        target: String,
+        /// 可选覆盖默认数据库名。
+        #[arg(long = "db")]
+        database: Option<String>,
+        /// 不包含例程/触发器/序列/事件对象元数据。
+        #[arg(long)]
+        no_objects: bool,
     },
 
     /// 读取指定关系型数据库的 Schema 对象树。
@@ -257,6 +293,24 @@ struct ConnAddArgs {
     /// 从指定环境变量读取敏感凭证（避免明文留在命令行参数中）。
     #[arg(long, conflicts_with = "secret")]
     secret_env: Option<String>,
+    /// 启用连接级只读模式（服务端强制拒绝所有非 L0 写操作）。
+    #[arg(long)]
+    read_only: bool,
+    /// 数据库 / Redis TLS 模式：disabled / preferred / required / verify-ca。
+    #[arg(long, value_enum)]
+    ssl_mode: Option<CliSslMode>,
+    /// 自定义 TLS 根 CA 证书（PEM 文件路径或内联 PEM 文本；仅声明支持 sslCaPem 的引擎有效）。
+    #[arg(long = "ssl-ca", allow_hyphen_values = true)]
+    ssl_ca: Option<String>,
+    /// 自定义 mTLS 客户端证书 PEM（文件路径或内联文本；需与 --ssl-key 同时提供）。
+    #[arg(long = "ssl-cert", allow_hyphen_values = true)]
+    ssl_cert: Option<String>,
+    /// 自定义 mTLS 客户端 PKCS#8 私钥 PEM（文件路径或内联文本；需与 --ssl-cert 同时提供）。
+    #[arg(long = "ssl-key", allow_hyphen_values = true)]
+    ssl_key: Option<String>,
+    /// 关联的 SSH 跳板机连接名称或 ID（数据库 / Redis 经 SSH 本地端口转发直连）。
+    #[arg(long = "ssh-tunnel")]
+    ssh_tunnel: Option<String>,
     /// 颜色标记（可选，如 #E06C3A）。
     #[arg(long)]
     color: Option<String>,
@@ -520,6 +574,25 @@ impl From<CliEnv> for EnvironmentTag {
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliSslMode {
+    Disabled,
+    Preferred,
+    Required,
+    VerifyCa,
+}
+
+impl From<CliSslMode> for DbSslMode {
+    fn from(value: CliSslMode) -> Self {
+        match value {
+            CliSslMode::Disabled => Self::Disabled,
+            CliSslMode::Preferred => Self::Preferred,
+            CliSslMode::Required => Self::Required,
+            CliSslMode::VerifyCa => Self::VerifyCa,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
 enum CliConnKind {
     Mysql,
     Mariadb,
@@ -638,6 +711,26 @@ fn unlock_if_needed(core: &OxiHelmCore, password: Option<&str>) -> Result<(), (i
     Ok(())
 }
 
+/// 递归打印 EXPLAIN 计划树（CLI 可读文本输出）。
+fn print_explain_nodes(nodes: &[DbExplainNode], depth: usize) {
+    for node in nodes {
+        let indent = "  ".repeat(depth);
+        let rows = node
+            .estimated_rows
+            .map(|r| format!(" rows={r}"))
+            .unwrap_or_default();
+        let cost = node
+            .estimated_cost
+            .map(|c| format!(" cost={c:.2}"))
+            .unwrap_or_default();
+        println!("{indent}- {} [{}{}{}]", node.title, node.operation, rows, cost);
+        for warning in &node.warnings {
+            println!("{indent}  ⚠ {warning}");
+        }
+        print_explain_nodes(&node.children, depth + 1);
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -694,7 +787,7 @@ async fn run(cli: Cli) -> Result<u8, (i32, String)> {
             Ok(0)
         }
 
-        Commands::Vault { action } => handle_vault(
+        Commands::Vault { action } => handlers::handle_vault(
             &core,
             action,
             cli.password.as_deref(),
@@ -703,7 +796,7 @@ async fn run(cli: Cli) -> Result<u8, (i32, String)> {
             json_mode,
         ),
         Commands::Conn { action } => {
-            handle_conn(
+            handlers::handle_conn(
                 &core,
                 action,
                 cli.password.as_deref(),
@@ -765,6 +858,174 @@ async fn run(cli: Cli) -> Result<u8, (i32, String)> {
                     "{}（影响 {} 行，耗时 {} ms）",
                     result.message, result.affected_rows, result.elapsed_ms
                 );
+            }
+            Ok(0)
+        }
+
+        Commands::Explain {
+            target,
+            sql,
+            database,
+        } => {
+            unlock_if_needed(&core, cli.password.as_deref())?;
+            let conn = resolve_connection(&core, &target).map_err(map_err)?;
+            if !oxihelm_types::supports_explain(conn.kind) {
+                return Err((
+                    1,
+                    format!("连接 `{}`（{:?}）的引擎不支持 EXPLAIN 执行计划分析", conn.name, conn.kind),
+                ));
+            }
+            let result = core
+                .db_explain_query(DbExplainInput {
+                    connection_id: conn.id,
+                    database,
+                    sql,
+                })
+                .await
+                .map_err(map_err)?;
+            if json_mode {
+                print_json(&result)?;
+            } else {
+                println!(
+                    "引擎：{} | 耗时 {} ms | 总代价：{} | 最大扫描行数：{}",
+                    result.engine,
+                    result.elapsed_ms,
+                    result
+                        .total_cost
+                        .map(|c| format!("{c:.2}"))
+                        .unwrap_or_else(|| "—".to_string()),
+                    result
+                        .estimated_rows
+                        .map(|r| r.to_string())
+                        .unwrap_or_else(|| "—".to_string())
+                );
+                println!("执行语句：{}", result.executed_sql);
+                for warning in &result.warnings {
+                    println!("⚠ {warning}");
+                }
+                print_explain_nodes(&result.nodes, 0);
+            }
+            Ok(0)
+        }
+
+        Commands::Lineage {
+            target,
+            database,
+            history_file,
+        } => {
+            unlock_if_needed(&core, cli.password.as_deref())?;
+            let conn = resolve_connection(&core, &target).map_err(map_err)?;
+            let history_sql = match history_file {
+                Some(path) => std::fs::read_to_string(&path)
+                    .map_err(|e| (1, format!("读取历史 SQL 文件 `{}` 失败：{e}", path.display())))?
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(str::to_string)
+                    .collect::<Vec<_>>(),
+                None => Vec::new(),
+            };
+            let result = core
+                .db_field_lineage(DbFieldLineageInput {
+                    connection_id: conn.id,
+                    database,
+                    history_sql,
+                })
+                .await
+                .map_err(map_err)?;
+            if json_mode {
+                print_json(&result)?;
+            } else {
+                println!(
+                    "节点 {}（表 {} / 视图 {}）| 关系 {}（外键 {} / 视图 AST {} / 历史 {} / 同名 {}）| 已解析视图 {} / 历史查询 {}",
+                    result.nodes.len(),
+                    result.nodes.iter().filter(|n| n.kind != "view").count(),
+                    result.view_count,
+                    result.relations.len(),
+                    result.relations.iter().filter(|r| r.confidence == "foreignKey").count(),
+                    result.relations.iter().filter(|r| r.confidence == "viewAst").count(),
+                    result.relations.iter().filter(|r| r.confidence == "historyHint").count(),
+                    result.relations.iter().filter(|r| r.confidence == "sameName").count(),
+                    result.view_ast_parsed,
+                    result.history_queries_parsed
+                );
+                let rows = result
+                    .relations
+                    .iter()
+                    .map(|r| {
+                        vec![
+                            r.confidence.clone(),
+                            format!("{}.{}", r.source_table, r.source_column),
+                            format!("{}.{}", r.target_table, r.target_column),
+                            r.evidence.clone(),
+                        ]
+                    })
+                    .collect::<Vec<_>>();
+                print_table(&["置信度", "来源列", "目标列", "证据"], &rows);
+                for warning in &result.warnings {
+                    println!("⚠ {warning}");
+                }
+            }
+            Ok(0)
+        }
+
+        Commands::Docs {
+            target,
+            database,
+            no_objects,
+        } => {
+            unlock_if_needed(&core, cli.password.as_deref())?;
+            let conn = resolve_connection(&core, &target).map_err(map_err)?;
+            let result = core
+                .db_database_docs(DbDatabaseDocsInput {
+                    connection_id: conn.id,
+                    database,
+                    include_objects: !no_objects,
+                })
+                .await
+                .map_err(map_err)?;
+            if json_mode {
+                print_json(&result)?;
+            } else {
+                println!(
+                    "数据库：{} | 表/视图 {} | 对象 {} | 读取失败 {}",
+                    result.database,
+                    result.tables.len(),
+                    result.objects.len(),
+                    result.failed.len()
+                );
+                let table_rows = result
+                    .tables
+                    .iter()
+                    .map(|t| {
+                        vec![
+                            t.table.clone(),
+                            t.columns.len().to_string(),
+                            t.indexes.len().to_string(),
+                            t.foreign_keys.len().to_string(),
+                            if t.ddl.is_some() { "有" } else { "无" }.to_string(),
+                        ]
+                    })
+                    .collect::<Vec<_>>();
+                print_table(&["表/视图", "字段数", "索引数", "外键数", "DDL"], &table_rows);
+                if !result.objects.is_empty() {
+                    let object_rows = result
+                        .objects
+                        .iter()
+                        .map(|o| {
+                            vec![
+                                o.object_type.clone(),
+                                o.name.clone(),
+                                o.parent_table.clone().unwrap_or_else(|| "—".to_string()),
+                                o.comment.clone().unwrap_or_else(|| "—".to_string()),
+                            ]
+                        })
+                        .collect::<Vec<_>>();
+                    print_table(&["对象类型", "名称", "所属表", "注释"], &object_rows);
+                }
+                for failure in &result.failed {
+                    println!("⚠ 读取失败 {}：{}", failure.name, failure.error);
+                }
             }
             Ok(0)
         }
@@ -1100,10 +1361,10 @@ async fn run(cli: Cli) -> Result<u8, (i32, String)> {
         }
 
         Commands::Toolbox { action } => {
-            handle_toolbox(&core, action, cli.password.as_deref(), json_mode).await
+            handlers_ops::handle_toolbox(&core, action, cli.password.as_deref(), json_mode).await
         }
-        Commands::Docker { action } => handle_docker(&core, action, json_mode).await,
-        Commands::Runtime { action } => handle_runtime(&core, action, json_mode).await,
+        Commands::Docker { action } => handlers_ops::handle_docker(&core, action, json_mode).await,
+        Commands::Runtime { action } => handlers::handle_runtime(&core, action, json_mode).await,
         Commands::Audit { limit } => {
             unlock_if_needed(&core, cli.password.as_deref())?;
             let logs = core.audit_list_logs(limit).map_err(map_err)?;
@@ -1133,676 +1394,3 @@ async fn run(cli: Cli) -> Result<u8, (i32, String)> {
     }
 }
 
-fn handle_vault(
-    core: &OxiHelmCore,
-    action: VaultAction,
-    password: Option<&str>,
-    yes: bool,
-    confirm_phrase: Option<&str>,
-    json_mode: bool,
-) -> Result<u8, (i32, String)> {
-    match action {
-        VaultAction::Status => {
-            let status = core.vault_status().map_err(map_err)?;
-            if json_mode {
-                print_json(&status)?;
-            } else {
-                println!(
-                    "保险库状态：{} / {}",
-                    if status.initialized {
-                        "已初始化"
-                    } else {
-                        "未初始化"
-                    },
-                    if status.unlocked {
-                        "已解锁"
-                    } else {
-                        "已锁定"
-                    }
-                );
-                println!("连接数量：{}", status.connection_count);
-                println!("数据目录：{}", status.data_dir);
-            }
-            Ok(0)
-        }
-        VaultAction::Init => {
-            let Some(pw) = password.filter(|s| !s.is_empty()) else {
-                return Err((
-                    1,
-                    "请通过 --password 或环境变量 OXIHELM_VAULT_PASSWORD 提供要设置的主密码"
-                        .to_string(),
-                ));
-            };
-            let status = core.vault_initialize(pw).map_err(map_err)?;
-            if json_mode {
-                print_json(&status)?;
-            } else {
-                println!(
-                    "安全保险库已完成初始化并解锁（数据目录：{}）",
-                    status.data_dir
-                );
-            }
-            Ok(0)
-        }
-        VaultAction::Passwd { new_password } => {
-            unlock_if_needed(core, password)?;
-            let Some(old_pw) = password.filter(|s| !s.is_empty()) else {
-                return Err((
-                    1,
-                    "请通过 --password 或环境变量 OXIHELM_VAULT_PASSWORD 提供当前主密码"
-                        .to_string(),
-                ));
-            };
-            let Some(new_pw) = new_password.filter(|s| !s.is_empty()) else {
-                return Err((
-                    1,
-                    "请通过 --new-password 或环境变量 OXIHELM_NEW_VAULT_PASSWORD 提供新主密码"
-                        .to_string(),
-                ));
-            };
-            let status = core
-                .vault_change_password(VaultChangePasswordInput {
-                    old_password: old_pw.to_string(),
-                    new_password: new_pw,
-                })
-                .map_err(map_err)?;
-            if json_mode {
-                print_json(&status)?;
-            } else {
-                println!("主密码已原子轮换并完成全表重加密");
-            }
-            Ok(0)
-        }
-        VaultAction::Export {
-            output,
-            backup_password,
-        } => {
-            unlock_if_needed(core, password)?;
-            let Some(bp) = backup_password.filter(|s| !s.is_empty()) else {
-                return Err((
-                    1,
-                    "请通过 --backup-password 或环境变量 OXIHELM_BACKUP_PASSWORD 提供至少 8 位备份口令"
-                        .to_string(),
-                ));
-            };
-            let exported = core.vault_export_bundle(&bp).map_err(map_err)?;
-            if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| (1, format!("创建输出目录失败: {e}")))?;
-            }
-            std::fs::write(&output, &exported.bundle_json)
-                .map_err(|e| (1, format!("写入备份文件 {} 失败: {e}", output.display())))?;
-            if json_mode {
-                print_json(&serde_json::json!({
-                    "output": output.display().to_string(),
-                    "exportedAt": exported.exported_at,
-                    "connectionsCount": exported.connections_count,
-                    "httpRequestsCount": exported.http_requests_count,
-                    "totpCount": exported.totp_count,
-                    "hasAiConfig": exported.has_ai_config,
-                }))?;
-            } else {
-                println!(
-                    "已导出 E2EE 加密备份至 {}（连接 {}，HTTP 请求 {}，2FA {}，AI 配置：{}）",
-                    output.display(),
-                    exported.connections_count,
-                    exported.http_requests_count,
-                    exported.totp_count,
-                    if exported.has_ai_config { "含" } else { "无" }
-                );
-            }
-            Ok(0)
-        }
-        VaultAction::Import {
-            input,
-            backup_password,
-            mode,
-        } => {
-            unlock_if_needed(core, password)?;
-            let Some(bp) = backup_password.filter(|s| !s.is_empty()) else {
-                return Err((
-                    1,
-                    "请通过 --backup-password 或环境变量 OXIHELM_BACKUP_PASSWORD 提供备份解密口令"
-                        .to_string(),
-                ));
-            };
-            let bundle_json = std::fs::read_to_string(&input)
-                .map_err(|e| (1, format!("读取备份文件 {} 失败: {e}", input.display())))?;
-            let result = core
-                .vault_import_bundle(VaultImportInput {
-                    bundle_json,
-                    backup_password: bp,
-                    mode: mode.into(),
-                    confirmed: yes,
-                    confirm_phrase: confirm_phrase.map(str::to_string),
-                })
-                .map_err(map_err)?;
-            if json_mode {
-                print_json(&result)?;
-            } else {
-                println!(
-                    "备份恢复成功（模式：{:?}，连接 {}，HTTP 请求 {}，2FA {}，AI 配置：{}）",
-                    result.mode,
-                    result.connections_imported,
-                    result.http_requests_imported,
-                    result.totp_imported,
-                    if result.ai_config_imported {
-                        "已导入"
-                    } else {
-                        "未包含"
-                    }
-                );
-            }
-            Ok(0)
-        }
-    }
-}
-
-async fn handle_conn(
-    core: &OxiHelmCore,
-    action: ConnAction,
-    password: Option<&str>,
-    yes: bool,
-    confirm_phrase: Option<&str>,
-    json_mode: bool,
-) -> Result<u8, (i32, String)> {
-    unlock_if_needed(core, password)?;
-
-    match action {
-        ConnAction::List => {
-            let conns = core.list_connections().map_err(map_err)?;
-            if json_mode {
-                print_json(&conns)?;
-            } else {
-                let rows = conns
-                    .iter()
-                    .map(|c| {
-                        vec![
-                            c.id[..c.id.len().min(8)].to_string(),
-                            c.name.clone(),
-                            format!("{:?}", c.kind).to_lowercase(),
-                            format!("{:?}", c.env).to_lowercase(),
-                            if c.port == 0 {
-                                c.host.clone()
-                            } else {
-                                format!("{}:{}", c.host, c.port)
-                            },
-                            if c.has_secret { "已加密" } else { "无" }.to_string(),
-                        ]
-                    })
-                    .collect::<Vec<_>>();
-                print_table(
-                    &["ID(前8位)", "名称", "类型", "环境", "地址", "凭证"],
-                    &rows,
-                );
-            }
-            Ok(0)
-        }
-        ConnAction::Add(args) => {
-            let secret_payload = match (args.secret, args.secret_env) {
-                (Some(val), _) => Some(val),
-                (None, Some(var_name)) => {
-                    let val = std::env::var(&var_name)
-                        .map_err(|_| (1, format!("未能读取环境变量 `{var_name}`")))?;
-                    Some(val)
-                }
-                (None, None) => None,
-            };
-            let port = args.port.unwrap_or_else(|| args.kind.default_port());
-            let summary = core
-                .save_connection(SaveConnectionInput {
-                    id: None,
-                    name: args.name,
-                    kind: args.kind.into_kind(),
-                    env: args.env.into(),
-                    host: args.host,
-                    port,
-                    username: args.username,
-                    database: args.database,
-                    color: args.color,
-                    notes: args.notes,
-                    ssh_tunnel_connection_id: None,
-                    ssl_mode: None,
-                    secret_payload,
-                    read_only: false,
-                    ssl_ca_pem: None,
-                    ssl_cert_pem: None,
-                    ssl_key_pem: None,
-                })
-                .map_err(map_err)?;
-            if json_mode {
-                print_json(&summary)?;
-            } else {
-                println!(
-                    "已加密保存连接：{}（ID：{}，类型：{:?}）",
-                    summary.name, summary.id, summary.kind
-                );
-            }
-            Ok(0)
-        }
-        ConnAction::Test { target } => {
-            let conn = resolve_connection(core, &target).map_err(map_err)?;
-            match conn.kind {
-                ConnectionKind::Ssh | ConnectionKind::SshTunnel => {
-                    let res = core.ssh_test_connection(&conn.id).await.map_err(map_err)?;
-                    if json_mode {
-                        print_json(&res)?;
-                    } else {
-                        println!(
-                            "{} | {} | {} ms | 指纹 {}",
-                            if res.ok {
-                                "SSH 连通成功"
-                            } else {
-                                "SSH 连通失败"
-                            },
-                            res.remote_os,
-                            res.elapsed_ms,
-                            res.host_fingerprint
-                        );
-                    }
-                    Ok(if res.ok { 0 } else { 1 })
-                }
-                ConnectionKind::HttpEnv => Err((
-                    1,
-                    "HTTP 环境连接暂不支持 `conn test`，请改用 `oxh http <URL>` 验证".to_string(),
-                )),
-                _ => {
-                    let res = core.db_test_connection(&conn.id).await.map_err(map_err)?;
-                    if json_mode {
-                        print_json(&res)?;
-                    } else {
-                        println!(
-                            "{} | 版本 {} | {} ms | {}",
-                            if res.ok {
-                                "连通成功"
-                            } else {
-                                "连通失败"
-                            },
-                            res.server_version,
-                            res.elapsed_ms,
-                            res.message
-                        );
-                    }
-                    Ok(if res.ok { 0 } else { 1 })
-                }
-            }
-        }
-        ConnAction::Rm { target } => {
-            let conn = resolve_connection(core, &target).map_err(map_err)?;
-            if !yes {
-                return Err((
-                    2,
-                    format!("风控拦截: 删除连接 `{}` 需要传入 -y/--yes 确认", conn.name),
-                ));
-            }
-            if conn.env.is_production() && confirm_phrase.map(str::trim) != Some(conn.name.as_str())
-            {
-                return Err((
-                    2,
-                    format!(
-                        "风控拦截: 生产环境删除连接必须传入 --confirm-phrase \"{}\" 确认",
-                        conn.name
-                    ),
-                ));
-            }
-            core.delete_connection(&conn.id).map_err(map_err)?;
-            if json_mode {
-                print_json(
-                    &serde_json::json!({ "deleted": true, "id": conn.id, "name": conn.name }),
-                )?;
-            } else {
-                println!("已删除连接：{}（{}）", conn.name, conn.id);
-            }
-            Ok(0)
-        }
-    }
-}
-
-async fn handle_toolbox(
-    core: &OxiHelmCore,
-    action: ToolboxAction,
-    password: Option<&str>,
-    json_mode: bool,
-) -> Result<u8, (i32, String)> {
-    match action {
-        ToolboxAction::Ports { port, query } => {
-            let list = core
-                .toolbox_list_ports(port, query.as_deref())
-                .map_err(map_err)?;
-            if json_mode {
-                print_json(&list)?;
-            } else {
-                let rows = list
-                    .iter()
-                    .map(|p| {
-                        vec![
-                            p.port.to_string(),
-                            p.local_addr.clone(),
-                            p.pid.to_string(),
-                            p.process_name.clone(),
-                            if p.is_protected {
-                                "受保护"
-                            } else {
-                                "常规"
-                            }
-                            .to_string(),
-                        ]
-                    })
-                    .collect::<Vec<_>>();
-                print_table(&["端口", "本地地址", "PID", "进程名", "保护状态"], &rows);
-            }
-        }
-        ToolboxAction::Totp => {
-            unlock_if_needed(core, password)?;
-            let codes = core.toolbox_list_totp_codes().map_err(map_err)?;
-            if json_mode {
-                print_json(&codes)?;
-            } else {
-                let rows = codes
-                    .iter()
-                    .map(|t| {
-                        vec![
-                            t.issuer.clone(),
-                            t.account.clone(),
-                            t.code.clone(),
-                            format!("{}s", t.remaining_secs),
-                        ]
-                    })
-                    .collect::<Vec<_>>();
-                print_table(&["签发方", "账号", "动态口令", "剩余有效"], &rows);
-            }
-        }
-        ToolboxAction::Hash { text } => {
-            let digest = core.toolbox_compute_hashes(&text);
-            if json_mode {
-                print_json(&digest)?;
-            } else {
-                println!("字节长度：{}", digest.byte_len);
-                println!("SHA-1：  {}", digest.sha1);
-                println!("SHA-256：{}", digest.sha256);
-                println!("SHA-512：{}", digest.sha512);
-            }
-        }
-        ToolboxAction::Jwt { token } => {
-            let decoded = core.toolbox_decode_jwt(&token).map_err(map_err)?;
-            if json_mode {
-                print_json(&decoded)?;
-            } else {
-                println!("算法：{}", decoded.algorithm.as_deref().unwrap_or("—"));
-                if let Some(hint) = &decoded.remaining_hint {
-                    println!("状态：{hint}");
-                }
-                println!(
-                    "Header：\n{}",
-                    serde_json::to_string_pretty(&decoded.header).unwrap_or_default()
-                );
-                println!(
-                    "Payload：\n{}",
-                    serde_json::to_string_pretty(&decoded.payload).unwrap_or_default()
-                );
-            }
-        }
-        ToolboxAction::Pwd {
-            length,
-            count,
-            no_upper,
-            no_lower,
-            no_digits,
-            no_symbols,
-        } => {
-            let pwds = core
-                .toolbox_generate_passwords(PasswordGenOptions {
-                    length,
-                    count,
-                    uppercase: !no_upper,
-                    lowercase: !no_lower,
-                    digits: !no_digits,
-                    symbols: !no_symbols,
-                })
-                .map_err(map_err)?;
-            if json_mode {
-                print_json(&pwds)?;
-            } else {
-                for pwd in pwds {
-                    println!("{pwd}");
-                }
-            }
-        }
-        ToolboxAction::Uuid { count } => {
-            let uuids = core.toolbox_generate_uuids(count);
-            if json_mode {
-                print_json(&uuids)?;
-            } else {
-                for id in uuids {
-                    println!("{id}");
-                }
-            }
-        }
-        ToolboxAction::Tcp {
-            host,
-            port,
-            timeout_ms,
-        } => {
-            let probe = core
-                .toolbox_probe_tcp(&host, port, timeout_ms)
-                .await
-                .map_err(map_err)?;
-            if json_mode {
-                print_json(&probe)?;
-            } else {
-                println!(
-                    "{}:{} | {} | {} ms | {}",
-                    probe.host,
-                    probe.port,
-                    if probe.reachable {
-                        "可达"
-                    } else {
-                        "不可达"
-                    },
-                    probe.elapsed_ms,
-                    probe.message
-                );
-            }
-            if !probe.reachable {
-                return Ok(1);
-            }
-        }
-    }
-    Ok(0)
-}
-
-async fn handle_docker(
-    core: &OxiHelmCore,
-    action: DockerAction,
-    json_mode: bool,
-) -> Result<u8, (i32, String)> {
-    match action {
-        DockerAction::Overview => {
-            let ov = core.docker_overview().await.map_err(map_err)?;
-            if json_mode {
-                print_json(&ov)?;
-            } else {
-                println!(
-                    "Docker 引擎：{}（{}）",
-                    if ov.available {
-                        "已连接"
-                    } else {
-                        "不可达"
-                    },
-                    ov.endpoint
-                );
-                println!("版本：{} | {} / {}", ov.server_version, ov.os_info, ov.arch);
-                println!(
-                    "容器：运行中 {} / 已停止 {} | 镜像：{}",
-                    ov.containers_running, ov.containers_stopped, ov.images_count
-                );
-                println!("说明：{}", ov.message);
-            }
-        }
-        DockerAction::Ps { all, query } => {
-            let list = core
-                .docker_list_containers(all, query.as_deref())
-                .await
-                .map_err(map_err)?;
-            if json_mode {
-                print_json(&list)?;
-            } else {
-                let rows = list
-                    .iter()
-                    .map(|c| {
-                        let ports = c
-                            .ports
-                            .iter()
-                            .filter_map(|p| {
-                                p.public_port.map(|pub_p| {
-                                    format!("{pub_p}->{}/{}", p.private_port, p.protocol)
-                                })
-                            })
-                            .collect::<Vec<_>>()
-                            .join(",");
-                        vec![
-                            c.short_id.clone(),
-                            c.name.clone(),
-                            c.image.clone(),
-                            c.state.clone(),
-                            if ports.is_empty() {
-                                "—".to_string()
-                            } else {
-                                ports
-                            },
-                        ]
-                    })
-                    .collect::<Vec<_>>();
-                print_table(&["短ID", "名称", "镜像", "状态", "端口映射"], &rows);
-            }
-        }
-        DockerAction::Images { query } => {
-            let list = core
-                .docker_list_images(query.as_deref())
-                .await
-                .map_err(map_err)?;
-            if json_mode {
-                print_json(&list)?;
-            } else {
-                let rows = list
-                    .iter()
-                    .map(|img| {
-                        vec![
-                            img.short_id.clone(),
-                            img.repo_tags.join(","),
-                            format_bytes(img.size_bytes),
-                            img.containers.to_string(),
-                        ]
-                    })
-                    .collect::<Vec<_>>();
-                print_table(&["短ID", "标签", "大小", "引用容器"], &rows);
-            }
-        }
-        DockerAction::Logs {
-            container_id,
-            tail,
-            timestamps,
-        } => {
-            let logs = core
-                .docker_container_logs(DockerContainerLogsInput {
-                    container_id,
-                    tail,
-                    timestamps,
-                })
-                .await
-                .map_err(map_err)?;
-            if json_mode {
-                print_json(&logs)?;
-            } else {
-                for line in &logs.lines {
-                    println!("{line}");
-                }
-                if logs.truncated {
-                    eprintln!("（日志超过安全上限，已截断）");
-                }
-            }
-        }
-    }
-    Ok(0)
-}
-
-async fn handle_runtime(
-    core: &OxiHelmCore,
-    action: RuntimeAction,
-    json_mode: bool,
-) -> Result<u8, (i32, String)> {
-    match action {
-        RuntimeAction::Env => {
-            let envs = core.runtime_detect_environments().await;
-            if json_mode {
-                print_json(&envs)?;
-            } else {
-                let rows = envs
-                    .iter()
-                    .map(|e| {
-                        vec![
-                            e.id.clone(),
-                            e.name.clone(),
-                            if e.installed {
-                                "已安装"
-                            } else {
-                                "未检测到"
-                            }
-                            .to_string(),
-                            e.version.clone(),
-                        ]
-                    })
-                    .collect::<Vec<_>>();
-                print_table(&["ID", "环境名称", "状态", "版本摘要"], &rows);
-            }
-        }
-        RuntimeAction::Templates => {
-            let templates = core.runtime_service_templates();
-            if json_mode {
-                print_json(&templates)?;
-            } else {
-                let rows = templates
-                    .iter()
-                    .map(|t| {
-                        vec![
-                            t.id.clone(),
-                            t.name.clone(),
-                            t.category.clone(),
-                            t.deploy_mode.clone(),
-                            t.default_port.to_string(),
-                        ]
-                    })
-                    .collect::<Vec<_>>();
-                print_table(&["ID", "名称", "分类", "模式", "默认端口"], &rows);
-            }
-        }
-        RuntimeAction::List => {
-            let services = core.runtime_list_services().await.map_err(map_err)?;
-            if json_mode {
-                print_json(&services)?;
-            } else {
-                let rows = services
-                    .iter()
-                    .map(|s| {
-                        vec![
-                            s.config.id[..s.config.id.len().min(8)].to_string(),
-                            s.config.name.clone(),
-                            if s.running { "运行中" } else { "已停止" }.to_string(),
-                            s.pid
-                                .map(|p| p.to_string())
-                                .unwrap_or_else(|| "—".to_string()),
-                            s.config
-                                .port
-                                .map(|p| {
-                                    format!("{p}({})", if s.port_open { "通" } else { "未开" })
-                                })
-                                .unwrap_or_else(|| "—".to_string()),
-                        ]
-                    })
-                    .collect::<Vec<_>>();
-                print_table(&["ID(前8位)", "服务名称", "状态", "PID", "端口"], &rows);
-            }
-        }
-    }
-    Ok(0)
-}

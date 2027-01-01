@@ -4188,6 +4188,7 @@ version = "0.2.1"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
+ "futures-util",
  "oxihelm-ai",
  "oxihelm-db",
  "oxihelm-ops",
@@ -4227,6 +4228,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "sqlparser",
  "tiberius",
  "tokio",
  "tokio-postgres",
@@ -4259,6 +4261,7 @@ dependencies = [
 name = "oxihelm-mcp"
 version = "0.2.1"
 dependencies = [
+ "chrono",
  "clap",
  "oxihelm-core",
  "oxihelm-types",

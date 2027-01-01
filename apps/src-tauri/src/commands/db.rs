@@ -2,8 +2,9 @@
 
 use oxihelm_types::{
     DbBatchTxInput, DbBatchTxResult, DbBulkColumnsResult, DbDataPreviewInput, DbDataPreviewResult,
-    DbDatabaseNode, DbDumpSqlInput, DbDumpSqlResult, DbExplainInput, DbExplainResult,
-    DbImportDataInput, DbImportDataResult, DbImportSqlInput, DbImportSqlResult, DbKillSessionInput,
+    DbDatabaseDocsInput, DbDatabaseDocsResult, DbDatabaseNode, DbDumpSqlInput, DbDumpSqlResult,
+    DbExplainInput, DbExplainResult, DbFieldLineageInput, DbFieldLineageResult, DbImportDataInput,
+    DbImportDataResult, DbImportSqlInput, DbImportSqlResult, DbKillSessionInput,
     DbKillSessionResult, DbQueryInput, DbQueryResult, DbSchemaTree, DbSessionListResult,
     DbTableNode, DbTableStructure, DbTestResult, LocalDataQueryInput, LocalDataSessionInfo,
     MongoAggregateInput, MongoCreateIndexInput, MongoDeleteDocInput, MongoDropIndexInput,
@@ -107,6 +108,30 @@ pub(crate) async fn db_execute_query(
 #[tauri::command]
 pub(crate) fn db_cancel_query(state: State<'_, AppState>, query_id: String) -> bool {
     state.core.db_cancel_query(&query_id)
+}
+
+#[tauri::command]
+pub(crate) async fn db_database_docs(
+    state: State<'_, AppState>,
+    input: DbDatabaseDocsInput,
+) -> Result<DbDatabaseDocsResult, String> {
+    state
+        .core
+        .db_database_docs(input)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn db_field_lineage(
+    state: State<'_, AppState>,
+    input: DbFieldLineageInput,
+) -> Result<DbFieldLineageResult, String> {
+    state
+        .core
+        .db_field_lineage(input)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

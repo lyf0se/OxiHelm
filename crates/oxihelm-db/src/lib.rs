@@ -10,6 +10,8 @@ pub mod engine_depth;
 pub mod excel_io;
 pub mod http_tls;
 pub mod java_ser;
+pub mod lineage_ast;
+pub mod lineage_history;
 pub mod local_file_query;
 pub(crate) mod managed_pools;
 pub mod mongo_admin;

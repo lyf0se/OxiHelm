@@ -5,6 +5,7 @@
 //! - 所有启动说明与诊断错误均写入 `stderr`；
 //! - 默认运行于只读安全模式，除非显式传入 `--allow-write`。
 
+mod policy;
 mod tools;
 
 use std::path::PathBuf;
@@ -12,6 +13,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use oxihelm_core::OxiHelmCore;
+use policy::{ConfirmPolicy, McpPolicy};
 use serde_json::{json, Value};
 use tokio::io::{stdin, stdout, AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -38,6 +40,19 @@ struct Args {
     /// 显式开启写操作与变更工具放行（默认关闭；即便开启仍须通过服务端 L1/L2 风控校验）。
     #[arg(long, default_value_t = false)]
     allow_write: bool,
+
+    /// 确认策略：high-risk（默认，L1 需 confirmed=true、L2 需 confirmed + confirmPhrase）、
+    /// off（--allow-write 下 L1 自动确认，L2 仍须显式 confirmed + confirmPhrase）、
+    /// full（所有非只读操作均须 confirmed=true 与非空 confirmPhrase）。
+    #[arg(long = "confirm-policy", value_enum, default_value = "high-risk")]
+    confirm_policy: ConfirmPolicy,
+
+    /// 作用域限权（可重复，逗号分隔）：`<目标匹配>[/<库名 glob>]`；
+    /// 目标匹配支持 `*`、`name:<glob>`、`id:<glob>`、`kind:<kinds>`、`env:<envs>`、`group:<groups>`
+    /// （group 可用 relational / embedded / analytics / cache / document / ssh / remote / sql / db / network）或精确连接名。
+    /// 未指定时允许全部连接。
+    #[arg(long = "scope", value_name = "SPEC")]
+    scope: Vec<String>,
 }
 
 /// 写入单行紧凑 JSON-RPC 2.0 响应并立即刷新。
@@ -100,12 +115,26 @@ async fn main() -> ExitCode {
         }
     }
 
+    let policy = match McpPolicy::parse(args.allow_write, args.confirm_policy, &args.scope) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("OxiHelm MCP 启动失败：{e}");
+            return ExitCode::from(1);
+        }
+    };
+
     eprintln!(
-        "OxiHelm MCP Server 已就绪（模式：{}）",
+        "OxiHelm MCP Server 已就绪（模式：{}，确认策略：{}，作用域：{}）",
         if args.allow_write {
             "受控读写（仍受 L1/L2 风控校验）"
         } else {
             "默认只读安全模式"
+        },
+        policy.confirm_policy.as_str(),
+        if policy.has_scope() {
+            format!("{} 条规则", policy.scopes.len())
+        } else {
+            "未限制（全部连接）".to_string()
         }
     );
 
@@ -180,8 +209,7 @@ async fn main() -> ExitCode {
             "tools/call" => match params.get("name").and_then(Value::as_str) {
                 Some(tool_name) => {
                     let tool_args = params.get("arguments").unwrap_or(&Value::Null);
-                    let result =
-                        tools::call_tool(&core, tool_name, tool_args, args.allow_write).await;
+                    let result = tools::call_tool(&core, tool_name, tool_args, &policy).await;
                     rpc_ok(req_id, result)
                 }
                 None => rpc_err(req_id, -32602, "缺少工具名称参数 `params.name`"),

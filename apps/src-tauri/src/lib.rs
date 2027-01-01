@@ -249,6 +249,8 @@ pub fn run() {
             commands::db::db_execute_query,
             commands::db::db_cancel_query,
             commands::db::db_explain_query,
+            commands::db::db_field_lineage,
+            commands::db::db_database_docs,
             commands::db::db_list_sessions,
             commands::db::db_kill_session,
             commands::db::db_execute_batch_tx,

@@ -1,22 +1,35 @@
 import type { DbColumnMeta, DbForeignKeyMeta, DbTableStructure } from "../../types/oxihelm";
 
 /**
- * 字段血缘与表依赖影响分析（纯前端、纯函数，基于已有的表结构元数据推导）。
+ * 字段血缘与表依赖影响分析。
  *
- * 关系分两类置信度：
+ * 关系分四类置信度（由高到低）：
  * - `foreignKey`：确定关系，来自外键约束元数据（或 DDL 中的 FOREIGN KEY 子句）；
+ * - `viewAst`：视图定义经 Rust `sqlparser` AST 解析得到的列映射；
+ * - `historyHint`：本地 SQL 查询历史中 `a.col = b.col` 等值谓词推测；
  * - `sameName`：可能关系，不同表中同名且类型兼容的列，仅作为潜在关联提示。
  *
+ * 本文件的前端纯函数可作为外键 / 同名推测的离线兜底；完整四档证据由后端
+ * `db_field_lineage`（`oxihelm-db::lineage_ast`）统一产出，桌面端优先消费后端结果。
  * 所有表名/列名比较均大小写不敏感，返回值保留元数据中的原始名称。
  */
 
-export type LineageConfidence = "foreignKey" | "sameName";
-export type LineageEvidenceSource = "foreignKeys" | "ddl" | "sameName";
+export type LineageConfidence = "foreignKey" | "viewAst" | "historyHint" | "sameName";
+export type LineageEvidenceSource = "foreignKeys" | "ddl" | "viewAst" | "historyHint" | "sameName";
 
-/** 血缘图节点：一张表及其字段清单。 */
+export const LINEAGE_CONFIDENCE_ORDER: readonly LineageConfidence[] = [
+  "foreignKey",
+  "viewAst",
+  "historyHint",
+  "sameName",
+] as const;
+
+/** 血缘图节点：一张表或视图及其字段清单。 */
 export interface FieldLineageNode {
   table: string;
   database: string;
+  /** 节点类型（后端返回 `table` | `view`；前端兜底推导时缺省）。 */
+  kind?: "table" | "view" | string;
   columns: DbColumnMeta[];
 }
 
@@ -33,7 +46,7 @@ export interface FieldLineageRelation {
   /** 证据来源：元数据外键 / DDL 外键 / 同名列推测。 */
   evidenceSource: LineageEvidenceSource;
   /** 外键约束名（仅 confidence === "foreignKey" 时存在）。 */
-  constraintName?: string;
+  constraintName?: string | null;
   onDelete?: string | null;
   onUpdate?: string | null;
   /** 面向用户的证据说明。 */
@@ -262,7 +275,10 @@ function formatEvidence(fk: NormalizedForeignKey): string {
 }
 
 function pickConfidence(relations: FieldLineageRelation[]): LineageConfidence {
-  return relations.some((r) => r.confidence === "foreignKey") ? "foreignKey" : "sameName";
+  for (const confidence of LINEAGE_CONFIDENCE_ORDER) {
+    if (relations.some((r) => r.confidence === confidence)) return confidence;
+  }
+  return "sameName";
 }
 
 function compareEntries(a: TableImpactEntry, b: TableImpactEntry): number {

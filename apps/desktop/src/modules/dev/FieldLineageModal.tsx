@@ -3,8 +3,10 @@ import { AlertTriangle, ArrowRight, GitBranch, Search, Table2, X } from "lucide-
 import { ModalBackdrop } from "../../components/ModalBackdrop";
 import type { DbTableStructure } from "../../types/oxihelm";
 import {
+  LINEAGE_CONFIDENCE_ORDER,
   buildFieldLineage,
   buildTableImpact,
+  type FieldLineageGraph,
   type LineageConfidence,
   type TableImpactEntry,
 } from "./fieldLineage";
@@ -12,7 +14,10 @@ import {
 export interface FieldLineageModalProps {
   connName: string;
   database: string;
-  tables: DbTableStructure[];
+  /** 前端兜底推导用表结构（未提供 `graph` 时使用）。 */
+  tables?: DbTableStructure[];
+  /** 后端 `db_field_lineage` 返回的完整四档证据血缘图（优先使用）。 */
+  graph?: FieldLineageGraph;
   focusTable?: string;
   onClose: () => void;
   onJumpToTable?: (tableName: string) => void;
@@ -24,14 +29,34 @@ function keyOf(value: string): string {
   return value.trim().toLowerCase();
 }
 
+const CONFIDENCE_META: Record<LineageConfidence, { badge: string; className: string; filter: string }> = {
+  foreignKey: {
+    badge: "确定 · 外键",
+    className: "bg-emerald-500/15 text-emerald-400",
+    filter: "仅确定外键",
+  },
+  viewAst: {
+    badge: "视图 · AST",
+    className: "bg-sky-500/15 text-sky-300",
+    filter: "仅视图 AST",
+  },
+  historyHint: {
+    badge: "历史 · 推测",
+    className: "bg-violet-500/15 text-violet-300",
+    filter: "仅历史推测",
+  },
+  sameName: {
+    badge: "可能 · 同名",
+    className: "bg-amber-500/15 text-amber-400",
+    filter: "仅同名推测",
+  },
+};
+
 function ConfidenceBadge({ confidence }: { confidence: LineageConfidence }) {
-  return confidence === "foreignKey" ? (
-    <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-2xs font-semibold text-emerald-400">
-      确定 · 外键
-    </span>
-  ) : (
-    <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-2xs font-semibold text-amber-400">
-      可能 · 同名
+  const meta = CONFIDENCE_META[confidence] ?? CONFIDENCE_META.sameName;
+  return (
+    <span className={`rounded px-1.5 py-0.5 text-2xs font-semibold ${meta.className}`}>
+      {meta.badge}
     </span>
   );
 }
@@ -112,19 +137,24 @@ function ImpactList({
 export function FieldLineageModal({
   connName,
   database,
-  tables,
+  tables = [],
+  graph: providedGraph,
   focusTable,
   onClose,
   onJumpToTable,
 }: FieldLineageModalProps) {
   const [search, setSearch] = useState("");
   const [confidenceFilter, setConfidenceFilter] = useState<ConfidenceFilter>("all");
+  const graph = useMemo(
+    () => providedGraph ?? buildFieldLineage(tables),
+    [providedGraph, tables],
+  );
   const [selectedTable, setSelectedTable] = useState<string>(() => {
     const focusKey = focusTable ? keyOf(focusTable) : "";
     const matched = focusKey
-      ? tables.find((t) => keyOf(t.table) === focusKey)
+      ? graph.nodes.find((n) => keyOf(n.table) === focusKey)
       : undefined;
-    return matched?.table ?? tables[0]?.table ?? "";
+    return matched?.table ?? graph.nodes[0]?.table ?? "";
   });
 
   useEffect(() => {
@@ -134,8 +164,6 @@ export function FieldLineageModal({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
-
-  const graph = useMemo(() => buildFieldLineage(tables), [tables]);
 
   useEffect(() => {
     if (!focusTable) return;
@@ -244,7 +272,10 @@ export function FieldLineageModal({
                           : "text-slate-300 hover:bg-elevated hover:text-slate-100"
                       }`}
                     >
-                      <span className="truncate font-mono">{node.table}</span>
+                      <span className="truncate font-mono">
+                        {node.table}
+                        {node.kind === "view" ? " · 视图" : ""}
+                      </span>
                       <span className="shrink-0 text-2xs text-slate-500">
                         {node.columns.length} 列
                       </span>
@@ -274,7 +305,7 @@ export function FieldLineageModal({
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {(["all", "foreignKey", "sameName"] as const).map((mode) => (
+                    {(["all", ...LINEAGE_CONFIDENCE_ORDER] as const).map((mode) => (
                       <button
                         key={mode}
                         type="button"
@@ -286,11 +317,7 @@ export function FieldLineageModal({
                             : "border-slate-700 bg-panel text-slate-400 hover:bg-elevated"
                         }`}
                       >
-                        {mode === "all"
-                          ? "全部关系"
-                          : mode === "foreignKey"
-                            ? "仅确定外键"
-                            : "仅同名推测"}
+                        {mode === "all" ? "全部关系" : CONFIDENCE_META[mode].filter}
                       </button>
                     ))}
                     {onJumpToTable && (
@@ -337,7 +364,7 @@ export function FieldLineageModal({
                       {fieldRelations.length}
                     </span>
                     <span className="text-2xs text-slate-500">
-                      来源列 → 目标列 · 确定关系来自外键，可能关系为同名列推测
+                      来源列 → 目标列 · 证据按置信度区分：确定外键 / 视图 AST / 历史推测 / 同名推测
                     </span>
                   </div>
                   {fieldRelations.length === 0 ? (

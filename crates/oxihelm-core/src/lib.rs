@@ -20,7 +20,9 @@ mod backup_scheduler;
 #[path = "tests/backup_scheduler_tests.rs"]
 mod backup_scheduler_tests;
 mod backup_table_restore;
+mod db_analysis;
 mod db_io;
+mod db_lineage;
 mod excel_admin;
 #[cfg(test)]
 mod import_scan_tests;
