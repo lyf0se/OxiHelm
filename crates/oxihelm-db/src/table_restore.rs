@@ -205,6 +205,7 @@ pub fn stream_table_restore_sql<W: Write, F: FnMut(TableRestoreProgress)>(
     let ctx = MatchCtx {
         selected: &selected,
         renames: options.renames,
+        kind: options.kind,
     };
     let mut state = OutState {
         writer,
@@ -355,3 +356,5 @@ fn map_line(temp_line: usize, line_map: &[LineRemap]) -> usize {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_extra;

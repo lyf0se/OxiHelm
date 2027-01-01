@@ -359,3 +359,48 @@ async fn utf16le_backup_restores_and_qualified_selection_is_isolated() {
     assert_eq!(rows.rows, vec![vec![serde_json::json!("ok")]]);
     assert!(fx.exec("SELECT * FROM other_orders").await.is_err());
 }
+
+#[tokio::test]
+async fn import_phase_progress_shares_task_id_and_cancel_with_original_id_aborts() {
+    let fx = Fixture::new("import-progress-shared");
+    let backup = fx.write_file(
+        "backup.sql",
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY, note TEXT);\nINSERT INTO orders (id, note) VALUES (1, 'a');\nINSERT INTO orders (id, note) VALUES (2, 'b');\n",
+    );
+    let task_id = "restore-shared-task-id";
+    let events = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+    let events_cb = events.clone();
+    let core_ref = &fx.core;
+    let cancelled = AtomicBool::new(false);
+    let err = fx
+        .core
+        .restore_sql_backup_tables_with_progress(
+            fx.restore_input(&backup, vec!["orders".into()]),
+            Some(task_id.into()),
+            move |p| {
+                if let Ok(mut guard) = events_cb.lock() {
+                    guard.push((p.task_id.clone(), p.phase.clone()));
+                }
+                // 导入阶段收到进度时用「原始 task_id」取消：修复前导入用 `{task_id}::import` 注册，取消失败
+                if p.phase == "import" && !cancelled.swap(true, Ordering::SeqCst) {
+                    let _ = core_ref.db_cancel_sql_io(task_id);
+                }
+            },
+        )
+        .await
+        .expect_err("导入阶段以原任务 ID 取消后应中止按表恢复");
+    assert!(err.to_string().contains("取消"), "err={err}");
+    let recorded = events.lock().unwrap();
+    assert!(
+        recorded
+            .iter()
+            .any(|(tid, phase)| phase == "import" && tid == task_id),
+        "导入阶段进度必须携带原始 task_id（不得追加 ::import）: {recorded:?}"
+    );
+    assert!(
+        recorded.iter().all(|(tid, _)| tid == task_id),
+        "筛选与导入阶段应统一使用同一 task_id: {recorded:?}"
+    );
+    // 任务结束后取消注册表不应残留
+    assert!(!fx.core.db_cancel_sql_io(task_id));
+}

@@ -7,6 +7,9 @@ use std::sync::{Mutex as StdMutex, OnceLock};
 pub(crate) const MAX_SCAN_LIMIT: usize = 200;
 /// 单页扫描最多推进的 SCAN 轮数，防止超大库上空转阻塞；稀疏 MATCH 时允许跨多轮凑满一页。
 const MAX_SCAN_ROUNDS: usize = 64;
+/// 溢出专用合成游标：当服务端终页游标为 0 但本页装不下整批键时，用该保留值代表「仅归还暂存键、服务端已结束」。
+/// Redis SCAN 游标理论上可能取到任意 u64，命中该保留值的概率可忽略（2^-64）。
+pub(crate) const SCAN_OVERFLOW_CURSOR: u64 = u64::MAX;
 
 /// 单轮 SCAN 返回键数超过页上限时，把超出的键暂存到「(连接/模式/服务端游标) → 待返回队列」，
 /// 下次以同一游标请求时优先归还，避免直接截断整批导致键被永久跳过。
@@ -87,22 +90,32 @@ impl ScanPageBuilder {
                 map.retain(|key, _| !key.starts_with(&prefix));
             }
         }
+        let overflow_only = start_cursor == SCAN_OVERFLOW_CURSOR;
         let mut builder = Self {
             base_key: base_key.to_owned(),
             cap,
             collected: Vec::new(),
             seen: HashSet::new(),
-            cursor: start_cursor,
+            // 合成游标只用于归还暂存键，不对应服务端游标
+            cursor: if overflow_only { 0 } else { start_cursor },
             rounds: 0,
             stalled: false,
         };
-        if drain_overflow(
+        let still_pending = drain_overflow(
             &builder.base_key,
-            builder.cursor,
+            start_cursor,
             &mut builder.collected,
             &mut builder.seen,
             builder.cap,
-        ) {
+        );
+        if overflow_only {
+            // 服务端扫描上一轮已结束（原终页游标为 0）：仅归还暂存键，不再发起 SCAN；
+            // 暂存未排空时继续返回合成游标，排空后返回 0 表示真正结束。
+            if still_pending {
+                builder.cursor = SCAN_OVERFLOW_CURSOR;
+            }
+            builder.stalled = true;
+        } else if still_pending {
             // 暂存队列仍有剩余：本页已满，下一页继续使用同一游标归还
             builder.stalled = true;
         }
@@ -132,8 +145,15 @@ impl ScanPageBuilder {
             }
         }
         if !overflow.is_empty() {
-            // 超出本页上限的键关联到「本轮返回的游标」，下次从该游标请求时优先归还
-            stash_overflow(&self.base_key, self.cursor, overflow);
+            // 超出本页上限的键关联到「本轮返回的游标」；若服务端终页游标为 0（扫描已结束），
+            // 改用合成游标继续归还暂存键，不能返回 0 让前端误以为扫描结束而丢失剩余键。
+            let stash_cursor = if self.cursor == 0 {
+                SCAN_OVERFLOW_CURSOR
+            } else {
+                self.cursor
+            };
+            stash_overflow(&self.base_key, stash_cursor, overflow);
+            self.cursor = stash_cursor;
             self.stalled = true;
         } else if self.cursor == 0 {
             self.stalled = true;

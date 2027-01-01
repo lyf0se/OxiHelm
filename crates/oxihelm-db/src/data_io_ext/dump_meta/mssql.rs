@@ -282,10 +282,7 @@ mod tests {
         assert!(!ddl.contains("[note] nvarchar(100) NULL DEFAULT"), "{ddl}");
         assert!(ddl.contains("[empty_default] int NULL,"), "{ddl}");
         assert!(
-            !ddl.contains(
-                "DEFAULT 
-"
-            ) && !ddl.contains("DEFAULT ,"),
+            !ddl.contains("DEFAULT \n") && !ddl.contains("DEFAULT ,"),
             "{ddl}"
         );
         assert!(ddl.contains("PRIMARY KEY ([id])"), "{ddl}");

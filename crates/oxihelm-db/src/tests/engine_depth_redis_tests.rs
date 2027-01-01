@@ -261,3 +261,54 @@ fn test_scan_page_clamps_limit_and_handles_sparse_empty_rounds() {
     assert!(page.is_empty());
     assert!(cursor > 0);
 }
+
+#[test]
+fn test_scan_page_final_batch_cursor_zero_does_not_lose_overflow_keys() {
+    // 复审探针：单轮批次返回 350 键且服务端终页游标为 0，页上限 10。
+    // 首屏只返回 10 键，游标不得为 0；利用返回的合成游标逐页取回剩余 340 键，最终所有 350 键可达，
+    // 且借还暂存键期间绝不调用服务端 SCAN（不会用合成游标/0 误扫描）。
+    let base = format!(
+        "test-final-zero-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default()
+    );
+    let all: Vec<String> = (0..350).map(|i| format!("z{i:03}")).collect();
+    let mut builder = ScanPageBuilder::new(&base, 0, 10);
+    assert!(builder.needs_round());
+    builder.ingest_round(0, all.clone());
+    let (first, mut cursor) = builder.finish();
+    assert_eq!(first.len(), 10);
+    assert_ne!(cursor, 0, "终页仍有溢出键时不得返回结束游标 0");
+
+    let mut gathered: Vec<String> = first;
+    let mut pages = 0usize;
+    while cursor != 0 {
+        let builder = ScanPageBuilder::new(&base, cursor, 10);
+        assert!(
+            !builder.needs_round(),
+            "归还暂存键期间不得再向服务端发起 SCAN（cursor={cursor}）"
+        );
+        let (page, next) = builder.finish();
+        assert!(page.len() <= 10, "page too large: {}", page.len());
+        gathered.extend(page);
+        cursor = next;
+        pages += 1;
+        assert!(pages <= 40, "unexpected page loop");
+    }
+    assert_eq!(pages, 34, "剩余 340 键应分 34 页归还");
+    assert_eq!(gathered.len(), 350, "终页游标为 0 时暂存键不得丢失");
+    let unique: HashSet<String> = gathered.iter().cloned().collect();
+    assert_eq!(unique.len(), 350);
+    for key in &all {
+        assert!(unique.contains(key), "missing key {key}");
+    }
+    // 扫描真正结束后，新一轮从 cursor=0 开始应可正常发起 SCAN
+    let mut fresh = ScanPageBuilder::new(&base, 0, 10);
+    assert!(fresh.needs_round());
+    fresh.ingest_round(0, vec!["only".to_owned()]);
+    let (page, end) = fresh.finish();
+    assert_eq!(page, vec!["only".to_owned()]);
+    assert_eq!(end, 0);
+}

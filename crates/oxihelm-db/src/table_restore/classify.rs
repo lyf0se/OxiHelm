@@ -1,5 +1,7 @@
 //! 按表恢复的语句分类与表名改写（table_restore 子模块）。
 
+use oxihelm_types::ConnectionKind;
+
 use super::parse::{
     offset_in, ref_span, requote_like, skip_ws, strip_optional_word, strip_phrase, take_table_ref,
     take_word, StagingTable, TableRef,
@@ -39,29 +41,42 @@ impl Classified {
 pub(super) struct MatchCtx<'a> {
     pub(super) selected: &'a [SelectedTable],
     pub(super) renames: Option<&'a [StagingTable]>,
+    pub(super) kind: ConnectionKind,
 }
 
 impl MatchCtx<'_> {
-    /// 匹配所选表：限定选择 `schema.表` 仅匹配同 qualifier 目标（大小写不敏感）；
-    /// 未限定的语句目标仅当所选 qualifier 是转储会折叠省略的默认 schema（`public` / `dbo`）时才匹配，
-    /// 避免选 `sales.orders` 时把 PG 转储中代表 `public` 表的裸 `orders` 一并带入。
-    /// 未限定选择按表名匹配任意 schema。
-    fn match_indices(&self, tref: &TableRef<'_>) -> Vec<usize> {
+    /// 按「(去引号、大小写不敏感) qualifier + 表名」匹配所选表：
+    /// - 限定选择 `schema.表` 优先要求语句 qualifier 精确一致；
+    /// - 未限定语句目标仅当所选 qualifier 是转储折叠省略的默认 schema（PG `public` / SQL Server `dbo`）
+    ///   或 MySQL/MariaDB（`SHOW CREATE TABLE` 的 DDL 表名天然不带库限定、标准 mysqldump 也常为裸表名）时匹配；
+    ///   这样选 `sales.orders` 不会把 PG 转储中代表 `public` 的裸 `orders` 带入，同时 `shop.orders` 仍能恢复
+    ///   MySQL 的裸 `CREATE TABLE \`orders\``；
+    /// - 未限定选择按表名匹配任意 schema。
+    fn match_parts(&self, qualifier: Option<&str>, name: &str) -> Vec<usize> {
+        let tq = qualifier.map(str::to_ascii_lowercase);
+        let tname = name.to_ascii_lowercase();
+        let mysql_like = matches!(self.kind, ConnectionKind::Mysql | ConnectionKind::Mariadb);
         let mut out = Vec::new();
         for (idx, sel) in self.selected.iter().enumerate() {
             let sel_q = sel.qualifier.as_deref().map(str::to_ascii_lowercase);
             let hit = match sel_q {
-                Some(q) => match &tref.qualifier {
-                    Some(tq) => *tq == q && tref.name == sel.name,
-                    None => matches!(q.as_str(), "public" | "dbo") && tref.name == sel.name,
+                Some(q) => match &tq {
+                    Some(tq_value) => *tq_value == q && tname == sel.name,
+                    None => {
+                        (matches!(q.as_str(), "public" | "dbo") || mysql_like) && tname == sel.name
+                    }
                 },
-                None => tref.name == sel.name,
+                None => tname == sel.name,
             };
             if hit {
                 out.push(idx);
             }
         }
         out
+    }
+
+    fn match_indices(&self, tref: &TableRef<'_>) -> Vec<usize> {
+        self.match_parts(tref.qualifier.as_deref(), &tref.name)
     }
 
     fn rewrite_single(&self, base: &str, tref: &TableRef<'_>, matched: &[usize]) -> Option<String> {
@@ -340,18 +355,18 @@ fn classify_plain(base: &str, ctx: &MatchCtx<'_>) -> Classified {
                             break;
                         }
                     }
-                    let table_part = if parts.len() >= 2 {
-                        parts[parts.len() - 2].to_ascii_lowercase()
-                    } else {
+                    if parts.len() < 2 {
                         return Classified::skip();
+                    }
+                    let table_part = parts[parts.len() - 2].to_ascii_lowercase();
+                    let qualifier = if parts.len() >= 3 {
+                        Some(parts[parts.len() - 3].as_str())
+                    } else {
+                        None
                     };
-                    let matched: Vec<usize> = ctx
-                        .selected
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, s)| s.name == table_part)
-                        .map(|(i, _)| i)
-                        .collect();
+                    // 与表级语句同一匹配口径：`COMMENT ON COLUMN sales.orders.id` 只命中 sales.orders，
+                    // 不串到 public.orders；未限定 `orders.id` 仅在默认 schema/MySQL 类下匹配限定选择。
+                    let matched: Vec<usize> = ctx.match_parts(qualifier, &table_part);
                     if matched.is_empty() {
                         Classified::skip()
                     } else {
@@ -367,7 +382,10 @@ fn classify_plain(base: &str, ctx: &MatchCtx<'_>) -> Classified {
         "BEGIN" | "START" | "COMMIT" | "ROLLBACK" | "SAVEPOINT" | "RELEASE" | "USE" => {
             Classified::skip()
         }
-        "PRAGMA" | "LOCK" | "UNLOCK" => Classified::keep(base, Vec::new()),
+        // mysqldump 的 LOCK TABLES 显式锁定原表，而后续 ALTER/INSERT 可能被改写到暂存表，
+        // 保留会触发「表未加锁」错误；本工具导入自带事务/单连接顺序执行，直接跳过锁语句。
+        "LOCK" | "UNLOCK" => Classified::skip(),
+        "PRAGMA" => Classified::keep(base, Vec::new()),
         _ => Classified::skip(),
     }
 }

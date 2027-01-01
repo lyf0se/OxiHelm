@@ -248,7 +248,8 @@ impl OxiHelmCore {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        let import_task_id = format!("{effective_task_id}::import");
+        // 导入阶段沿用同一任务 ID：前端进度订阅与 db_cancel_sql_io 取消在筛选/导入两阶段一致生效
+        let import_task_id = effective_task_id.clone();
         let import_result = self
             .db_import_sql(
                 DbImportSqlInput {
@@ -290,18 +291,20 @@ impl OxiHelmCore {
                 Err(mapped)
             }
             Ok(res) => {
-                if let Some(staging_tables) = staging.as_deref() {
-                    if cancel_flag.load(Ordering::SeqCst) {
+                if cancel_flag.load(Ordering::SeqCst) {
+                    if let Some(staging_tables) = staging.as_deref() {
                         self.cleanup_mysql_staging(
                             &input.connection_id,
                             db_override.as_deref(),
                             staging_tables,
                         )
                         .await;
-                        return Err(OxiError::Execution(
-                            "已取消按表恢复（换表前中止，原表保持不变）".into(),
-                        ));
                     }
+                    return Err(OxiError::Execution(
+                        "已取消按表恢复（换表前中止，原表保持不变）".into(),
+                    ));
+                }
+                if let Some(staging_tables) = staging.as_deref() {
                     self.swap_mysql_staging(
                         &raw_conn,
                         db_override.as_deref(),

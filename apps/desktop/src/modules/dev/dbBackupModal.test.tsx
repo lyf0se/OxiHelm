@@ -444,3 +444,100 @@ describe("P1-6 按表恢复进度与取消（复审非阻断项）", () => {
     });
   });
 });
+
+describe("复审2：L1/L2 风控确认路径的恢复运行态、进度与取消", () => {
+  it("确认弹窗确认后恢复 restoreRunning：进度条与取消按钮可见且恢复按钮禁用防重复提交", async () => {
+    vi.mocked(oxiBridge.assessCommandRisk).mockResolvedValue({
+      level: "l2_destructive",
+      summary: "高危导入含 DROP",
+      reasons: ["DROP TABLE"],
+      requiresConfirmation: true,
+      requiredConfirmPhrase: "MySQL 业务库",
+      detectedActions: ["IMPORT", "DROP"],
+    });
+    let progressCb:
+      | ((p: { taskId: string; phase: string; current: number; total: number; currentItem: string; message: string }) => void)
+      | undefined;
+    let resolveRestore: (value: {
+      executedCount: number;
+      failedCount: number;
+      totalAffectedRows: number;
+      elapsedMs: number;
+      errors: string[];
+      message: string;
+    }) => void = () => {};
+    vi.mocked(oxiBridge.dbRestoreSqlBackupTables).mockImplementation((_input, _taskId, onProgress) => {
+      progressCb = onProgress as typeof progressCb;
+      return new Promise((resolve) => {
+        resolveRestore = resolve;
+      });
+    });
+    const onRequestRisk = vi.fn();
+    const onNotify = vi.fn();
+    render(
+      <DbBackupModal
+        connections={[mysqlConn]}
+        onClose={vi.fn()}
+        onNotify={onNotify}
+        onRequestRisk={onRequestRisk}
+      />,
+    );
+    await waitFor(() => expect(oxiBridge.dbListBackupJobs).toHaveBeenCalled());
+    fireEvent.change(screen.getByLabelText("备份 SQL 文件路径"), {
+      target: { value: "/tmp/drop-backup.sql" },
+    });
+    fireEvent.change(screen.getByLabelText("按表恢复表名"), {
+      target: { value: "orders" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "恢复备份" }));
+    await waitFor(() => expect(onRequestRisk).toHaveBeenCalledTimes(1));
+
+    // 弹窗等待用户确认期间尚未开始恢复：交给 onRequestRisk 的 run 回调在确认后调用
+    const [, , run] = onRequestRisk.mock.calls[0] as [
+      unknown,
+      unknown,
+      (phrase?: string) => Promise<void>,
+    ];
+    expect(oxiBridge.dbRestoreSqlBackupTables).not.toHaveBeenCalled();
+    let pending: Promise<void> = Promise.resolve();
+    act(() => {
+      pending = run("MySQL 业务库");
+    });
+    await waitFor(() => expect(oxiBridge.dbRestoreSqlBackupTables).toHaveBeenCalled());
+    // run() 恢复运行态：按钮禁用显示「恢复中...」，取消按钮可见
+    expect(screen.getByRole("button", { name: "恢复中..." })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "取消按表恢复" })).toBeInTheDocument();
+
+    const [inputArg, taskIdArg] = vi.mocked(oxiBridge.dbRestoreSqlBackupTables).mock.calls[0];
+    expect(inputArg.confirmPhrase).toBe("MySQL 业务库");
+    await act(async () => {
+      progressCb?.({
+        taskId: taskIdArg as string,
+        phase: "import",
+        current: 4,
+        total: 8,
+        currentItem: "orders",
+        message: "正在导入 orders",
+      });
+    });
+    expect(await screen.findByRole("status")).toHaveTextContent("正在导入 orders");
+    expect(screen.getByText("4/8")).toBeInTheDocument();
+
+    await act(async () => {
+      resolveRestore({
+        executedCount: 3,
+        failedCount: 0,
+        totalAffectedRows: 2,
+        elapsedMs: 5,
+        errors: [],
+        message: "已按表恢复 1 张表",
+      });
+      await pending;
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: "恢复备份" })).not.toBeDisabled();
+    expect(onNotify).toHaveBeenCalledWith("恢复完成：已按表恢复 1 张表");
+  });
+});

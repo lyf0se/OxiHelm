@@ -194,6 +194,8 @@ export function DbBackupModal({
     try {
       const assessment = await oxiBridge.assessCommandRisk(req);
       const run = async (phrase?: string) => {
+        // 风控确认弹窗确认后真正开始执行：恢复运行态，禁用重复点击并显示进度条/取消按钮
+        setRestoreRunning(true);
         const taskId =
           tables.length > 0
             ? `table-restore-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`

@@ -82,9 +82,22 @@ impl OxiHelmCore {
             input.confirm_phrase.as_deref(),
         )?;
         let conn = self.resolve_tunneled_db_conn(raw_conn).await?;
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-        if let Ok(mut guard) = self.sql_io_cancels.lock() {
-            guard.insert(task_id.clone(), Arc::clone(&cancel_flag));
+        // 若调用方已用同一 task_id 预注册取消标志（如按表恢复的两阶段筛选+导入），
+        // 复用同一 Arc<AtomicBool>：前端只需用原 task_id 即可在筛选与导入阶段一致取消，
+        // 且入口条目由外层调用方负责清理。
+        let existing = self
+            .sql_io_cancels
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(&task_id).cloned());
+        let (cancel_flag, owned_registration) = match existing {
+            Some(flag) => (flag, false),
+            None => (Arc::new(AtomicBool::new(false)), true),
+        };
+        if owned_registration {
+            if let Ok(mut guard) = self.sql_io_cancels.lock() {
+                guard.insert(task_id.clone(), Arc::clone(&cancel_flag));
+            }
         }
         let res = oxihelm_db::sql_io::import_sql_file(
             &conn,
@@ -95,8 +108,10 @@ impl OxiHelmCore {
             on_progress,
         )
         .await;
-        if let Ok(mut guard) = self.sql_io_cancels.lock() {
-            guard.remove(&task_id);
+        if owned_registration {
+            if let Ok(mut guard) = self.sql_io_cancels.lock() {
+                guard.remove(&task_id);
+            }
         }
         res
     }
