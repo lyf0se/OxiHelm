@@ -191,6 +191,18 @@ describe("OxiHelm 全功能 UI 端到端交互测试", () => {
       ),
     );
     expect(await screen.findByText("查询超时策略已保存并生效")).toBeInTheDocument();
+
+    // 保存失败：错误不得被静默吞掉，须在语句超时区块内展示并弹出提示
+    mocks.saveDesktopSettings.mockRejectedValueOnce(new Error("桌面设置写入失败：磁盘只读"));
+    await user.clear(readInput);
+    await user.type(readInput, "16");
+    await user.click(screen.getByRole("button", { name: "保存超时设置" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("桌面设置写入失败：磁盘只读");
+    await waitFor(() =>
+      expect(mocks.saveDesktopSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ readTimeoutMs: 16_000, writeTimeoutMs: 30_000 }),
+      ),
+    );
   });
 
   it("14. 多主题配色系统：默认冷瓷浅色与靛海蓝强调色、默认深曜石侧边导航、模式切换与布局切换", async () => {

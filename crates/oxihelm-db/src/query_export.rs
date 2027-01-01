@@ -166,12 +166,19 @@ async fn stream_mysql_export<S: ExportSink>(
         .query_iter(sql)
         .await
         .map_err(|e| OxiError::Execution(format!("MySQL 导出查询失败: {e}")))?;
-    let col_meta: Vec<(String, ColumnType, ColumnFlags)> = result
+    let col_meta: Vec<(String, ColumnType, ColumnFlags, u16)> = result
         .columns_ref()
         .iter()
-        .map(|c| (c.name_str().into_owned(), c.column_type(), c.flags()))
+        .map(|c| {
+            (
+                c.name_str().into_owned(),
+                c.column_type(),
+                c.flags(),
+                c.character_set(),
+            )
+        })
         .collect();
-    let columns: Vec<String> = col_meta.iter().map(|(n, _, _)| n.clone()).collect();
+    let columns: Vec<String> = col_meta.iter().map(|(n, _, _, _)| n.clone()).collect();
     if columns.is_empty() {
         return Err(OxiError::Validation(
             "导出 SQL 必须是返回结果集的只读查询".into(),
@@ -191,10 +198,10 @@ async fn stream_mysql_export<S: ExportSink>(
             break;
         }
         let mut vals = Vec::with_capacity(col_meta.len());
-        for (i, (_, col_type, col_flags)) in col_meta.iter().enumerate() {
+        for (i, (_, col_type, col_flags, charset)) in col_meta.iter().enumerate() {
             let v: mysql_async::Value = row.get(i).unwrap_or(mysql_async::Value::NULL);
             vals.push(crate::mysql_export::mysql_val_to_export_cell(
-                v, *col_type, *col_flags,
+                v, *col_type, *col_flags, *charset,
             ));
         }
         total += 1;

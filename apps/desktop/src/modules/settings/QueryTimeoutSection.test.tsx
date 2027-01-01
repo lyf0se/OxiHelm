@@ -38,6 +38,12 @@ describe("语句超时设置纯函数", () => {
     const overflow = parseTimeoutSeconds("86400.1", "只读查询超时");
     expect(overflow.ok).toBe(false);
     if (!overflow.ok) expect(overflow.error).toContain("24 小时");
+    // 极小正小数不得四舍五入为 0ms（否则会被误当成不设限）
+    const tiny = parseTimeoutSeconds("0.0001", "只读查询超时");
+    expect(tiny.ok).toBe(false);
+    if (!tiny.ok) expect(tiny.error).toContain("不能小于 0.001 秒");
+    expect(parseTimeoutSeconds("0.001", "只读查询超时")).toEqual({ ok: true, ms: 1 });
+    expect(parseTimeoutSeconds("0.0004", "写操作超时").ok).toBe(false);
   });
 });
 
@@ -80,5 +86,25 @@ describe("QueryTimeoutSection 组件", () => {
 
     expect(onSave).not.toHaveBeenCalled();
     expect(screen.getByRole("alert")).toHaveTextContent("不能超过 86400 秒");
+  });
+
+  it("透传父组件保存失败错误（桌面设置写入失败时不再静默吞错）", () => {
+    render(
+      <QueryTimeoutSection
+        settings={baseSettings}
+        saving={false}
+        error="桌面设置写入失败：磁盘只读"
+        onSave={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("桌面设置写入失败：磁盘只读");
+  });
+
+  it("文案明确桌面设置与 CLI/MCP 各自独立配置", () => {
+    render(
+      <QueryTimeoutSection settings={baseSettings} saving={false} onSave={vi.fn()} />,
+    );
+    expect(screen.getByText(/仅作用于桌面端/)).toBeInTheDocument();
+    expect(screen.getByText(/不读取该文件/)).toBeInTheDocument();
   });
 });

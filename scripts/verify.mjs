@@ -40,7 +40,7 @@ const GOD_FILE_BASELINE = Object.freeze({
   "apps/desktop/src/modules/ServicesWorkbench.tsx": 2576,
   "apps/desktop/src/components/AiCopilotDrawer.tsx": 2085,
   "crates/oxihelm-db/src/diagnostics.rs": 1082,
-  "apps/desktop/src/modules/SettingsWorkbench.tsx": 1835,
+  "apps/desktop/src/modules/SettingsWorkbench.tsx": 1833,
   "crates/oxihelm-cli/src/main.rs": 1356,
   "apps/src-tauri/src/updater.rs": 1804,
   "apps/desktop/src/types/oxihelm.ts": 1730,

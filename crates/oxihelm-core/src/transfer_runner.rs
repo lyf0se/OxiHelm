@@ -14,6 +14,7 @@ mod sql_build;
 mod stream;
 mod validate;
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -26,8 +27,8 @@ use crate::{ActiveBatchTxGuard, OxiHelmCore};
 use plan::plan_auto_create;
 use sql_build::{
     build_clear_target_sql, build_risk_command, collect_primary_keys, ensure_supported_source_kind,
-    ensure_supported_target_kind, resolve_column_mapping, ColumnMapping, RiskCommandSpec,
-    TransferMode,
+    ensure_supported_target_kind, resolve_column_mapping, table_basename, ColumnMapping,
+    RiskCommandSpec, TransferMode,
 };
 use stream::{stream_table_copy, StreamTableArgs};
 use validate::{
@@ -258,6 +259,8 @@ impl OxiHelmCore {
 
         // 规划阶段：逐表解析源/目标结构、自动建表 DDL、主键与风控代表性命令
         let mut plans: Vec<TablePlan> = Vec::with_capacity(table_total);
+        // 同一批次中先规划的自动建表目标（小写基名），供后续表的外键可用性判定
+        let mut prior_batch_targets: HashSet<String> = HashSet::new();
         for (source_table, target_table) in source_tables.iter().zip(target_tables.iter()) {
             let source_struct = oxihelm_db::fetch_table_structure(
                 &source_conn,
@@ -310,6 +313,7 @@ impl OxiHelmCore {
                     target_kind,
                     target_table,
                     &source_struct,
+                    &prior_batch_targets,
                 )
                 .await?;
                 (mapped, statements, true)
@@ -359,6 +363,7 @@ impl OxiHelmCore {
                 will_clear,
                 risk_sql,
             });
+            prior_batch_targets.insert(table_basename(target_table).to_ascii_lowercase());
         }
 
         // 一次性服务端风控评估：覆盖全部表的建表 / 清空 / 写入语句（只读连接在此被拒）

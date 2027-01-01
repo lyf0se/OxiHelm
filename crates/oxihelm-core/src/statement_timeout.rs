@@ -4,6 +4,14 @@
 //! - 写（`StatementScope::Write`）：默认 0（不设限）；一旦配置正数时限，超时仅停止等待（`Detach`），
 //!   不向服务端发送取消，由目标库继续完成并在错误中提示用户核对最终状态；
 //! - DDL 与其它管理语句（`StatementScope::Ddl`）：始终不限时（`Unlimited`）。
+//!
+//! 覆盖范围（与实现保持同步）：
+//! - **已覆盖**：`OxiHelmCore::db_execute_query`（单语句，经 `sql_scope` 分类套用 Cancel/Detach/Unlimited）、
+//!   `db_explain_query` 与 MongoDB 查询/聚合/索引读取（`run_read_with_policy`，超时停止等待并明确报错）；
+//! - **不覆盖**：原生多结果集 `db_execute_multi_result` 与手动事务会话 `db_execute_in_transaction`
+//!   （`oxihelm-db::multi_query`，面向交互式会话，当前沿用驱动自身超时/无语句级超时），
+//!   以及数据导入、数据传输、SQL 转储等长任务（分别由取消标志 / 批事务边界控制）。
+//!   上述不覆盖路径如需语句级超时须在后续迭代单独接线。
 
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};

@@ -117,9 +117,9 @@
 | 报告条目 | 修复内容 | 实证 |
 | :--- | :--- | :--- |
 | 3.1-1 超时策略无配置入口 | `StatementTimeoutPolicy` 范围校验（0–86400000 ms）与 `try_set_policy`/`apply_overrides`；桌面 `DesktopSettings` 持久化 `readTimeoutMs`/`writeTimeoutMs`（默认 60000/0，旧配置兼容、坏值回退）并即时/启动应用；设置 → 数据库新增「语句超时」区块；`oxh` 与 `oxihelm-mcp` 新增 `--read-timeout-ms`/`--write-timeout-ms` 及同名环境变量 | `(实测)` core 单测 6 项、CLI e2e、MCP e2e、`QueryTimeoutSection.test.tsx` 4 项、`app.e2e.settings.test.tsx` 13b 均通过 |
-| 3.1-2 BLOB 无法经传输向导直传 | 流式导出单元格升级为 `ExportCell::{Json, Bytes}`；SQLite/PostgreSQL/MySQL·MariaDB/SQL Server/Oracle 二进制列保留原始字节，目标端按方言输出 `X'..'` / `'\x..'::bytea` / `0x..` / `unhex('..')` / `HEXTORAW('..')`；文本占位仍 fail-closed，Excel 保持占位文本 | `(实测)` SQLite→SQLite e2e 逐字节断言；PostgreSQL 18.6 与 MySQL 8.4 实库 BLOB 往返。ClickHouse 源二进制未纳入保真通道 `(未验证)` |
-| 3.1-2 autoCreate 仅复制列与主键 | 映射可移植默认值（数值/标准字符串/布尔/`CURRENT_TIMESTAMP` 等，方言表达式跳过）；复制非主键普通/唯一索引；内联外键约束（`CONSTRAINT ... FOREIGN KEY`，自动建表风控保持 L1；非 SQLite 仅当引用表已存在或自引用） | `(实测)` SQLite e2e（`PRAGMA` 校验默认值/索引/外键并验证默认值生效）；PostgreSQL 18.6 实库校验外键计数、索引存在与默认值生效 |
-| 3.1-2 大表吞吐落后（PG COPY / MySQL 自适应） | 新增 `oxihelm-db::bulk_write::PgCopyWriter`：PG 目标 append/replace 走单连接复用 + `COPY ... FROM STDIN` 文本流（Upsert 回落 `INSERT ... ON CONFLICT`）；MySQL/MariaDB 单条 INSERT 超 1 MB 对半拆分；PG/MySQL/MariaDB 默认批大小 200 → 1000 | `(实测)` PostgreSQL 18.6 实库 COPY/replace/upsert 通过；MySQL 8.4 2 MB 宽表拆为 4 批、10 行数据与 BLOB 零丢失。SQL Server Bulk Insert 未实现 `(未验证：无实例)` |
+| 3.1-2 BLOB 无法经传输向导直传 | 流式导出单元格升级为 `ExportCell::{Json, Bytes}`；SQLite/PostgreSQL/MySQL·MariaDB/SQL Server/Oracle 二进制列保留原始字节（MySQL 以 `character_set() == 63` 区分真 BLOB/BINARY 与 TEXT 家族及 `utf8mb4_bin` 文本列），目标端按方言输出 `X'..'` / `'\x..'::bytea` / `0x..` / `unhex('..')` / `HEXTORAW('..')`；文本占位仍 fail-closed，Excel 保持占位文本 | `(实测)` SQLite→SQLite e2e 逐字节断言；MySQL 8.4 作源端（TEXT/LONGTEXT/BLOB/VARBINARY/utf8mb4_bin VARCHAR）传输与 Excel 导出回归；PostgreSQL 18.6 与 MySQL 8.4 实库 BLOB 往返。ClickHouse 源二进制未纳入保真通道 `(未验证)` |
+| 3.1-2 autoCreate 仅复制列与主键 | 映射可移植默认值（数值/标准字符串/布尔/时间关键字按方言输出，MySQL JSON 跳过默认值）；复制非主键普通/唯一索引；内联外键约束（`CONSTRAINT ... FOREIGN KEY`，自动建表风控保持 L1）；MySQL/MariaDB/SQL Server 对索引/外键/默认值列收窄为有界类型（VARCHAR(255)/VARBINARY(255)/NVARCHAR(450) 等）；索引/约束名按目标表名限定并限长哈希；PG 源 `schema.table` 引用归一化；同批次先前规划的目标表可作为外键引用 | `(实测)` SQLite e2e + 单测；PostgreSQL 18.6 同批次 `[parent, child]` 实库；MySQL 8.4 约束列/外键/索引/默认值实库回归 |
+| 3.1-2 大表吞吐落后（PG COPY / MySQL 自适应） | 新增 `oxihelm-db::bulk_write::PgCopyWriter`：PG 目标 append/replace 走单连接复用 + `COPY ... FROM STDIN` 文本流（Upsert 回落 `INSERT ... ON CONFLICT`）；MySQL/MariaDB 单趟按已序列化字节累加切批（上限 1 MB，无重复格式化）；PG/MySQL/MariaDB 默认批大小 200 → 1000；桌面端每批行数默认「自动（引擎默认）」 | `(实测)` PostgreSQL 18.6 实库 COPY/replace/upsert 通过；MySQL 8.4 2 MB 宽表拆为 3 批、10 行数据与 BLOB 零丢失。SQL Server Bulk Insert 未实现 `(未验证：无实例)` |
 | 3.1-3 文档口径滞后 4 处 | `CHANGELOG.md` 补全迭代 A–C 与 E、勘误 `[0.2.1]`；`docs/USER_GUIDE.md` 升至 v0.2.1（含迭代 A–E）与 15 种连接类型；`docs/DBX_GAP_ANALYSIS.md` IPC 172/172 → 193/193 并移除已完成候选；`docs/DBX_DIFF_OPTIMIZATION.md` 日期统一为 2027-01-01、重写勘误清单并追加第十五节；`docs/CLI_AND_MCP.md` 补超时参数 | `(实测)` 文档 grep 复核 + `git diff --check` |
 | 4.3-3 发版前实库冒烟 | 本地临时 Docker 容器（PostgreSQL 18.6 / MySQL 8.4.13 / Redis 8.10.2）上既有 `live_env_suite` 全链路（MySQL/PG/Redis）与新增传输用例全部通过 | `(实测)`；ClickHouse / SQL Server / Oracle / MongoDB 无可用镜像未做实库回归 `(未验证)` |
 
@@ -128,3 +128,17 @@
 - 3.2-4 引擎能力代差：SQL Server 手动事务 / 原生多结果 / EXPLAIN / tableRestore / 自定义 PEM；Oracle 索引·外键·DDL 元数据与 `list_database_objects` 定义；MongoDB 集合管理、批量文档 CRUD 与流式 BSON 恢复；Redis 跨库传输与备份还原；MongoDB / SQL Server / Oracle 自定义 PEM 与 MySQL / MariaDB / Redis mTLS。
 - 3.2-5 桌面长尾体验：连接侧栏嵌套分组/置顶/拼音搜索/外部客户端导入；SQL 编辑器 Vim 模式、参数化 SQL、CTE 未使用列淡化、多结果对比；表设计器触发器页签/包含列/过滤条件/分区表；备份调度 IANA 时区与关应用后独立 worker。
 - 3.2-6 维护债务：`vendor/oracle-rs` 上游 `deprecated` 编译警告（1 条）；剩余 54 个基线大文件继续拆解。
+- 语句超时覆盖边界（P3 记录）：`StatementTimeout` 当前覆盖 `db_execute_query` 单语句（读 Cancel / 写 Detach / DDL Unlimited）、`db_explain_query` 与 MongoDB 只读操作；不覆盖原生多结果集 `db_execute_multi_result` 与手动事务会话 `db_execute_in_transaction`（`oxihelm-db::multi_query`），以及数据导入、数据传输、SQL 转储等由取消标志控制的长任务；已在 `crates/oxihelm-core/src/statement_timeout.rs` 模块文档明确标注。
+
+### 5.3 复审修复回执（Neno Request Changes，P0/P1/P2/P3 全量闭环）
+
+1. **P0 MySQL 文本列误判为二进制**：`mysql_export.rs` 改用 `character_set() == 63`（MYSQL_BINARY_CHARSET）判定，仅 GEOMETRY 或二进制字符集的 BLOB/STRING/VAR_STRING/VARCHAR 返回 `ExportCell::Bytes`，TEXT/LONGTEXT 与 `VARCHAR ... COLLATE utf8mb4_bin` 按文本处理；补单元测试与 MySQL 作源端的传输 + Excel 导出实库回归 `(实测)`。
+2. **P1 MySQL/MariaDB/SQL Server autoCreate 有界类型**：`map_structure_for_target` 对主键、非主键索引列、外键列（含自引用引用列）与带字面量默认值的列按方言收窄为 VARCHAR(255)/VARBINARY(255) 或 NVARCHAR(450)/VARBINARY(450)；MySQL JSON 跳过字面量默认值与相关索引/外键；`CURRENT_DATE`/`CURRENT_TIME` 仅 SQLite/PG 原样、MySQL/MariaDB 输出带括号表达式默认值、SQL Server 跳过 `(实测：单测 + MySQL 8.4 实库)`。
+3. **P1 设置页超时保存错误被吞**：`updateDesktopSetting` 失败分支调用 `onNotify` 并透传 `desktopError` 给 `QueryTimeoutSection` 在区块内展示；补组件与 e2e 失败用例 `(实测)`。
+4. **P1 autoCreate 命名冲突 / PG schema 外键 / 同批父子表**：索引与外键约束名统一 `{table}__{name}`（超方言长度上限截断 + FNV-1a 哈希）；`normalize_fk_ref_table` 将 PG 源 `public.orgs` 对非 PG 目标去 schema、PG 自引用改写为目标表名；`run_transfer` 规划时把同批先前目标表纳入外键可用集合 `(实测：单测 + PostgreSQL 18.6 / MySQL 8.4 实库)`。
+5. **P2 桌面批大小与摘要文案**：`DataTransferModal` 每批行数默认 `null`（自动，后端按引擎默认 1000/200）；`buildRunnerPlanSummary` 的 COPY/字节自适应提要与 autoCreate 解耦且仅按目标引擎与模式显示（PG Upsert 不提示 COPY） `(实测：Vitest)`。
+6. **P2 超时区块文案**：明确桌面设置仅写 `desktop-settings.json`，CLI/MCP 需各自通过参数或环境变量配置 `(实测：Vitest)`。
+7. **P2 极小小数解析**：`parseTimeoutSeconds` 对 `seconds > 0 && ms === 0` 拒绝（提示不小于 0.001 秒） `(实测：Vitest)`。
+8. **P2 MySQL 切批复杂度**：`build_mysql_insert_chunks` 单趟逐行格式化并按已序列化字节累加切批，不再整条构造后二分重算 `(实测：单测 + MySQL 8.4 实库 3 批)`。
+9. **P3 过期注释**：`sql_build_auto_create_tests.rs` 注释更正为内联外键 `(实测)`。
+10. **P3 超时覆盖边界**：`statement_timeout.rs` 模块文档与本节明确 `db_execute_query`/`db_explain_query`/Mongo 只读已覆盖，原生多结果集、手动事务会话与导入/传输/转储长任务不覆盖，留待后续接线。

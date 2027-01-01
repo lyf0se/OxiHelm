@@ -78,6 +78,7 @@ export function buildRunnerRiskCommand(args: {
 
 /** 传输计划可读摘要（弹窗内展示，说明流式不限 2000 行、分批与风控语义）。 */
 export function buildRunnerPlanSummary(args: {
+  targetKind: ConnectionKind;
   sourceConnectionName: string;
   sourceDatabase: string;
   sourceTables: string[];
@@ -86,7 +87,7 @@ export function buildRunnerPlanSummary(args: {
   targetTables: string[];
   mode: TransferWriteMode;
   autoCreate: boolean;
-  batchSize: number;
+  batchSize: number | null;
 }): string {
   const srcDb = args.sourceDatabase.trim();
   const dstDb = args.targetDatabase.trim();
@@ -99,7 +100,21 @@ export function buildRunnerPlanSummary(args: {
         ? "Upsert 按主键冲突覆盖（需目标表主键，仅 MySQL/MariaDB/PG/SQLite）"
         : "仅追加（INSERT）";
   const autoCreateNote = args.autoCreate
-    ? "；自动建表 CREATE TABLE IF NOT EXISTS（复制列、主键、可移植默认值、索引与可用外键；PostgreSQL/MySQL 走 COPY/字节自适应批加速）"
+    ? "；自动建表 CREATE TABLE IF NOT EXISTS（复制列、主键、可移植默认值、索引与可用外键）"
     : "";
-  return `传输计划：${src} → ${dst}；共 ${args.sourceTables.length} 张表；模式：${modeLabel}${autoCreateNote}；Rust 流式读取不受 2000 行预览限制，每批 ≤${args.batchSize} 行原子事务提交；启动前一次性完成服务端 L1/L2 风控确认。`;
+  // 写入加速仅取决于目标引擎与写入模式：Upsert 不走 COPY；MySQL/MariaDB 始终按 1 MB 字节上限自适应拆批
+  const isMysqlLike = args.targetKind === "mysql" || args.targetKind === "mariadb";
+  const speedNote =
+    args.targetKind === "postgres"
+      ? args.mode === "upsert"
+        ? ""
+        : "；PostgreSQL 目标走 COPY 文本流批写"
+      : isMysqlLike
+        ? "；MySQL/MariaDB 按 1 MB 字节上限自适应拆批"
+        : "";
+  const batchNote =
+    args.batchSize === null
+      ? "每批按引擎默认（PostgreSQL / MySQL / MariaDB 1000 行，其余 200 行）原子事务提交"
+      : `每批 ≤${args.batchSize} 行原子事务提交`;
+  return `传输计划：${src} → ${dst}；共 ${args.sourceTables.length} 张表；模式：${modeLabel}${autoCreateNote}${speedNote}；Rust 流式读取不受 2000 行预览限制，${batchNote}；启动前一次性完成服务端 L1/L2 风控确认。`;
 }

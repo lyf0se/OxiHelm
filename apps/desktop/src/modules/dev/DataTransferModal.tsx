@@ -85,7 +85,7 @@ export function DataTransferModal({ connections, onClose, onNotify, onRequestRis
   const [batchSourceTables, setBatchSourceTables] = useState<string[]>([]);
   const [mode, setMode] = useState<TransferWriteMode>("append");
   const [autoCreate, setAutoCreate] = useState(false);
-  const [batchSize, setBatchSize] = useState<number>(200);
+  const [batchSize, setBatchSize] = useState<number | null>(null);
   const [preview, setPreview] = useState<DbQueryResult | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [running, setRunning] = useState(false);
@@ -319,6 +319,7 @@ export function DataTransferModal({ connections, onClose, onNotify, onRequestRis
   const effectiveTargetTables = resolveRunnerTargetTables(effectiveSourceTables, target.table);
   const planSummary = sourceConn && targetConn && effectiveSourceTables.length > 0
     ? buildRunnerPlanSummary({
+        targetKind: targetConn.kind,
         sourceConnectionName: sourceConn.name,
         sourceDatabase: source.db,
         sourceTables: effectiveSourceTables,
@@ -426,9 +427,10 @@ export function DataTransferModal({ connections, onClose, onNotify, onRequestRis
                 </label>
                 <label className="block space-y-1">
                   <span className="text-slate-400">每批行数（单事务原子提交）</span>
-                  <select aria-label="每批行数" value={batchSize} disabled={running}
-                    onChange={(e) => setBatchSize(Number(e.target.value))}
+                  <select aria-label="每批行数" value={batchSize === null ? "auto" : String(batchSize)} disabled={running}
+                    onChange={(e) => setBatchSize(e.target.value === "auto" ? null : Number(e.target.value))}
                     className="w-full rounded-lg border border-slate-700 bg-elevated px-2.5 py-1.5 font-mono text-xs text-slate-100 outline-none focus:border-accent">
+                    <option value="auto">自动（PG/MySQL 1000，其余 200）</option>
                     {BATCH_SIZES.map((size) => <option key={size} value={size}>{size} 行 / 批</option>)}
                   </select>
                 </label>

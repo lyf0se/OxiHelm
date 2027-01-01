@@ -12,8 +12,8 @@ use oxihelm_types::{ConnectionKind, ConnectionSummary, DbColumnMeta, OxiError, O
 use serde_json::Value as JsonValue;
 
 use super::sql_build::{
-    build_batch_insert_cells_sql, build_pg_copy_sql, encode_pg_copy_batch, InsertSqlSpec,
-    TransferMode,
+    build_batch_insert_cells_sql, build_mysql_insert_chunks, build_pg_copy_sql,
+    encode_pg_copy_batch, InsertSqlSpec, TransferMode,
 };
 use super::{TablePlan, TransferProgress};
 
@@ -21,7 +21,7 @@ use super::{TablePlan, TransferProgress};
 pub(super) const WRITER_QUEUE_CAPACITY: usize = 4;
 /// 进度回调最小间隔，避免百万行时刷屏。
 const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(120);
-/// MySQL/MariaDB 单条多行 INSERT 的安全字节上限（超过即对半拆分，避免 max_allowed_packet 失败）。
+/// MySQL/MariaDB 单条多行 INSERT 的安全字节上限（单趟按已序列化字节累加切批，避免 max_allowed_packet 失败）。
 const MYSQL_MAX_INSERT_BYTES: usize = 1_000_000;
 
 /// 写入线程批次载荷：普通 SQL 事务或 PostgreSQL COPY 文本流。
@@ -402,7 +402,7 @@ impl TransferSink<'_> {
     }
 
     /// 发送一批行：PostgreSQL append/replace 走 COPY 文本流，其余（含 Upsert）走多行 INSERT；
-    /// MySQL/MariaDB 单条 INSERT 超过安全字节上限时对半拆分，避免触发 max_allowed_packet 失败。
+    /// MySQL/MariaDB 单趟按已序列化字节上限切批，避免触发 max_allowed_packet 失败与重复格式化。
     fn send_rows(&mut self, rows: Vec<Vec<ExportCell>>) -> OxiResult<()> {
         if self.target_kind == ConnectionKind::Postgres && self.mode != TransferMode::Upsert {
             let payload = encode_pg_copy_batch(&rows, &self.target_metas)?;
@@ -418,18 +418,18 @@ impl TransferSink<'_> {
             pk_cols: &self.pk_cols,
             mode: self.mode,
         };
-        let sql = build_batch_insert_cells_sql(&spec, &rows)?;
         if matches!(
             self.target_kind,
             ConnectionKind::Mysql | ConnectionKind::Mariadb
-        ) && sql.len() > MYSQL_MAX_INSERT_BYTES
-            && rows.len() > 1
-        {
-            let mut left = rows;
-            let right = left.split_off(left.len() / 2);
-            self.send_rows(left)?;
-            return self.send_rows(right);
+        ) {
+            for (sql, chunk_rows) in
+                build_mysql_insert_chunks(&spec, &rows, MYSQL_MAX_INSERT_BYTES)?
+            {
+                self.send_message(BatchPayload::Sql(sql), chunk_rows as u64)?;
+            }
+            return Ok(());
         }
+        let sql = build_batch_insert_cells_sql(&spec, &rows)?;
         let row_count = rows.len() as u64;
         self.send_message(BatchPayload::Sql(sql), row_count)
     }

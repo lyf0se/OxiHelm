@@ -1,5 +1,7 @@
 //! 自动建表的源类型归类与目标方言类型映射（`sql_build` 子模块，避免单文件超 600 行）。
 
+use std::collections::HashSet;
+
 use oxihelm_db::sql_dump::{quote_ident, quote_table};
 use oxihelm_types::{ConnectionKind, DbColumnMeta, DbTableStructure, OxiError, OxiResult};
 
@@ -144,7 +146,32 @@ fn portable_sql_type(target: ConnectionKind, portable: PortableType) -> &'static
     }
 }
 
+/// 取标识符路径最后一段（去除 schema / 库前缀）。
+pub(crate) fn table_basename(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or(name).trim()
+}
+
+/// 目标方言的有界文本 / 二进制类型：用于主键、索引列、外键列与 MySQL 字面量默认值列。
+fn bounded_sql_type(kind: ConnectionKind, portable: PortableType) -> Option<&'static str> {
+    match (kind, portable) {
+        (ConnectionKind::Mysql | ConnectionKind::Mariadb, PortableType::Text) => {
+            Some("VARCHAR(255)")
+        }
+        (ConnectionKind::Mysql | ConnectionKind::Mariadb, PortableType::Binary) => {
+            Some("VARBINARY(255)")
+        }
+        (ConnectionKind::Sqlserver, PortableType::Text) => Some("NVARCHAR(450)"),
+        (ConnectionKind::Sqlserver, PortableType::Binary) => Some("VARBINARY(450)"),
+        (ConnectionKind::Sqlserver, PortableType::Json) => Some("NVARCHAR(450)"),
+        _ => None,
+    }
+}
+
 /// 由源表结构推导目标表的列元数据（用于自动建表后的 upsert 主键识别与字面量类型格式化）。
+///
+/// 约束相关列按目标方言收窄为有界类型：MySQL/MariaDB 的 LONGTEXT/LONGBLOB 不可建索引、
+/// 不可作外键列且不可带字面量默认值（ERROR 1101/1170）；SQL Server 的 NVARCHAR(MAX)/VARBINARY(MAX)
+/// 不可作索引 / 外键键列（Msg 1919）。
 pub(crate) fn map_structure_for_target(
     target: ConnectionKind,
     source: &DbTableStructure,
@@ -155,19 +182,55 @@ pub(crate) fn map_structure_for_target(
             source.table
         )));
     }
+    let mut indexed_cols: HashSet<String> = HashSet::new();
+    for index in &source.indexes {
+        if index.is_primary {
+            continue;
+        }
+        for column in &index.columns {
+            indexed_cols.insert(column.trim().to_ascii_lowercase());
+        }
+    }
+    let mut fk_cols: HashSet<String> = HashSet::new();
+    for fk in &source.foreign_keys {
+        for column in &fk.columns {
+            fk_cols.insert(column.trim().to_ascii_lowercase());
+        }
+        // 自引用外键的引用列同样必须是有界类型
+        if table_basename(&fk.referenced_table).eq_ignore_ascii_case(table_basename(&source.table))
+        {
+            for column in &fk.referenced_columns {
+                fk_cols.insert(column.trim().to_ascii_lowercase());
+            }
+        }
+    }
     let mut mapped = Vec::with_capacity(source.columns.len());
     for col in &source.columns {
         let portable = classify_source_type(&col.data_type)?;
+        let name_key = col.name.trim().to_ascii_lowercase();
+        let in_constraint = indexed_cols.contains(&name_key) || fk_cols.contains(&name_key);
+        let mapped_default =
+            portable_default_for_target(target, col.default_value.as_deref(), portable);
+        let needs_bounded = match target {
+            ConnectionKind::Mysql | ConnectionKind::Mariadb => {
+                col.is_primary_key || in_constraint || mapped_default.is_some()
+            }
+            ConnectionKind::Sqlserver => col.is_primary_key || in_constraint,
+            _ => col.is_primary_key,
+        };
+        let data_type = if needs_bounded {
+            bounded_sql_type(target, portable)
+                .map(String::from)
+                .unwrap_or_else(|| String::from(portable_sql_type(target, portable)))
+        } else {
+            String::from(portable_sql_type(target, portable))
+        };
         mapped.push(DbColumnMeta {
             name: col.name.clone(),
-            data_type: portable_sql_type(target, portable).to_string(),
+            data_type,
             nullable: col.nullable,
             is_primary_key: col.is_primary_key,
-            default_value: portable_default_for_target(
-                target,
-                col.default_value.as_deref(),
-                portable,
-            ),
+            default_value: mapped_default,
             extra: None,
             comment: None,
         });
@@ -269,12 +332,39 @@ fn is_standard_string_literal(value: &str) -> bool {
     true
 }
 
+/// 时间关键字默认值按目标方言输出：MySQL/MariaDB 使用带括号的表达式默认值；
+/// SQL Server 无 CURRENT_DATE / CURRENT_TIME 关键字，直接跳过该默认值。
+fn temporal_default_for_target(kind: ConnectionKind, keyword: &str) -> Option<String> {
+    match (kind, keyword) {
+        (ConnectionKind::Mysql | ConnectionKind::Mariadb, "CURRENT_TIMESTAMP") => {
+            Some(String::from("(CURRENT_TIMESTAMP)"))
+        }
+        (ConnectionKind::Mysql | ConnectionKind::Mariadb, "CURRENT_DATE" | "CURRENT_TIME") => {
+            Some(format!("({keyword})"))
+        }
+        (
+            ConnectionKind::Sqlite | ConnectionKind::Postgres | ConnectionKind::Sqlserver,
+            "CURRENT_TIMESTAMP",
+        ) => Some(String::from("CURRENT_TIMESTAMP")),
+        (ConnectionKind::Sqlite | ConnectionKind::Postgres, "CURRENT_DATE" | "CURRENT_TIME") => {
+            Some(String::from(keyword))
+        }
+        _ => None,
+    }
+}
+
 /// 将源列默认值映射为跨方言可移植的默认值表达式；方言强相关表达式（序列/函数/类型转换）返回 `None` 跳过。
 fn portable_default_for_target(
     kind: ConnectionKind,
     raw: Option<&str>,
     portable: PortableType,
 ) -> Option<String> {
+    // MySQL/MariaDB 的 JSON（或别名 LONGTEXT）列不支持字面量默认值，直接跳过避免 ERROR 1101
+    if matches!(kind, ConnectionKind::Mysql | ConnectionKind::Mariadb)
+        && portable == PortableType::Json
+    {
+        return None;
+    }
     let value = strip_outer_parens(raw?.trim());
     if value.is_empty() {
         return None;
@@ -296,13 +386,13 @@ fn portable_default_for_target(
         upper.as_str(),
         "CURRENT_TIMESTAMP" | "CURRENT_DATE" | "CURRENT_TIME"
     ) {
-        return Some(upper);
+        return temporal_default_for_target(kind, &upper);
     }
     if matches!(
         upper.as_str(),
         "CURRENT_TIMESTAMP()" | "NOW()" | "GETDATE()"
     ) {
-        return Some(String::from("CURRENT_TIMESTAMP"));
+        return temporal_default_for_target(kind, "CURRENT_TIMESTAMP");
     }
     if looks_like_numeric_literal(value) || is_standard_string_literal(value) {
         return Some(String::from(value));
@@ -424,4 +514,4 @@ pub(crate) fn build_create_table_sql(
 }
 
 mod constraints;
-pub(crate) use constraints::build_auto_create_statements;
+pub(crate) use constraints::{build_auto_create_statements, normalize_fk_ref_table};

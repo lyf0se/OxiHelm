@@ -349,7 +349,7 @@ describe("P1-5 DataTransferModal Rust transfer_runner 执行链路", () => {
           targetTables: ["users_archive"],
           mode: "append",
           autoCreate: false,
-          batchSize: 200,
+          batchSize: null,
           confirmed: true,
           confirmPhrase: null,
         },

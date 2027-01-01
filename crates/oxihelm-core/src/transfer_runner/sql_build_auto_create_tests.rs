@@ -99,18 +99,18 @@ fn auto_create_maps_portable_defaults_indexes_and_foreign_keys() {
     .unwrap();
     assert_eq!(
         stmts[0],
-        "CREATE TABLE IF NOT EXISTS \"users_copy\" (\"id\" INTEGER NOT NULL, \"org_id\" INTEGER, \"status\" TEXT DEFAULT 'new', \"active\" INTEGER DEFAULT 1 NOT NULL, \"created_at\" TEXT DEFAULT CURRENT_TIMESTAMP, \"weird\" TEXT, PRIMARY KEY (\"id\"), CONSTRAINT \"fk_users_org\" FOREIGN KEY (\"org_id\") REFERENCES \"orgs\" (\"id\") ON DELETE CASCADE);"
+        "CREATE TABLE IF NOT EXISTS \"users_copy\" (\"id\" INTEGER NOT NULL, \"org_id\" INTEGER, \"status\" TEXT DEFAULT 'new', \"active\" INTEGER DEFAULT 1 NOT NULL, \"created_at\" TEXT DEFAULT CURRENT_TIMESTAMP, \"weird\" TEXT, PRIMARY KEY (\"id\"), CONSTRAINT \"users_copy__fk_users_org\" FOREIGN KEY (\"org_id\") REFERENCES \"orgs\" (\"id\") ON DELETE CASCADE);"
     );
     assert_eq!(
         stmts[1..],
         vec![
-            "CREATE INDEX \"idx_users_status\" ON \"users_copy\" (\"status\");",
-            "CREATE UNIQUE INDEX \"ux_users_status_active\" ON \"users_copy\" (\"status\", \"active\");",
-            "CREATE UNIQUE INDEX \"oxi_idx_users_copy_4\" ON \"users_copy\" (\"status\");",
+            "CREATE INDEX \"users_copy__idx_users_status\" ON \"users_copy\" (\"status\");",
+            "CREATE UNIQUE INDEX \"users_copy__ux_users_status_active\" ON \"users_copy\" (\"status\", \"active\");",
+            "CREATE UNIQUE INDEX \"users_copy__idx_4\" ON \"users_copy\" (\"status\");",
         ]
     );
 
-    // PostgreSQL：独立 ALTER TABLE ADD CONSTRAINT；引用表不被允许（返回 false）时跳过
+    // PostgreSQL：外键内联进 CREATE TABLE（CONSTRAINT ... FOREIGN KEY）；引用表不被允许（返回 false）时跳过
     let pg_mapped = map_structure_for_target(ConnectionKind::Postgres, &src).unwrap();
     let pg_stmt = &pg_mapped[3];
     assert_eq!(pg_stmt.default_value.as_deref(), Some("TRUE"));
@@ -132,7 +132,7 @@ fn auto_create_maps_portable_defaults_indexes_and_foreign_keys() {
         pg_stmts[0]
     );
     assert!(
-        pg_stmts[0].contains("CONSTRAINT \"fk_users_org\" FOREIGN KEY (\"org_id\") REFERENCES \"orgs\" (\"id\") ON DELETE CASCADE"),
+        pg_stmts[0].contains("CONSTRAINT \"users_copy__fk_users_org\" FOREIGN KEY (\"org_id\") REFERENCES \"orgs\" (\"id\") ON DELETE CASCADE"),
         "{:?}",
         pg_stmts[0]
     );
@@ -179,13 +179,14 @@ fn auto_create_maps_portable_defaults_indexes_and_foreign_keys() {
         my_stmts[0]
     );
     assert!(
-        my_stmts[1]
-            .starts_with("CREATE INDEX `idx_users_status` ON `app`.`users_copy` (`status`);"),
+        my_stmts[1].starts_with(
+            "CREATE INDEX `users_copy__idx_users_status` ON `app`.`users_copy` (`status`);"
+        ),
         "{:?}",
         my_stmts[1]
     );
     assert!(
-        my_stmts[0].contains("CONSTRAINT `fk_users_org` FOREIGN KEY (`org_id`) REFERENCES `orgs` (`id`) ON DELETE CASCADE"),
+        my_stmts[0].contains("CONSTRAINT `users_copy__fk_users_org` FOREIGN KEY (`org_id`) REFERENCES `orgs` (`id`) ON DELETE CASCADE"),
         "{:?}",
         my_stmts[0]
     );
@@ -249,3 +250,6 @@ fn pg_copy_sql_and_text_payload_encode_rows_with_escapes_and_nulls() {
     assert_eq!(default_batch_size_for(ConnectionKind::Sqlite), 200);
     assert_eq!(default_batch_size_for(ConnectionKind::Sqlserver), 200);
 }
+
+#[path = "sql_build_constraint_tests.rs"]
+mod constraint_tests;

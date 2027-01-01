@@ -1435,6 +1435,35 @@ async fn run_live_transfer(
         .await
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn run_live_transfer_batch(
+    core: &OxiHelmCore,
+    source_id: &str,
+    target_id: &str,
+    tables: &[(&str, &str)],
+    target_db: Option<&str>,
+    mode: &str,
+    auto_create: bool,
+    phrase: Option<&str>,
+) -> oxihelm_types::OxiResult<serde_json::Value> {
+    let source_tables: Vec<&str> = tables.iter().map(|(s, _)| *s).collect();
+    let target_tables: Vec<&str> = tables.iter().map(|(_, t)| *t).collect();
+    let payload = json!({
+        "sourceConnectionId": source_id,
+        "sourceTables": source_tables,
+        "targetConnectionId": target_id,
+        "targetDatabase": target_db,
+        "targetTables": target_tables,
+        "mode": mode,
+        "autoCreate": auto_create,
+        "confirmed": true,
+        "confirmPhrase": phrase,
+    });
+    let task_id = format!("live-xfer-batch-{mode}-{}", unique_suffix());
+    core.db_transfer_data(&payload.to_string(), task_id, |_| {})
+        .await
+}
+
 fn save_live_sqlite(
     core: &OxiHelmCore,
     dir: &std::path::Path,
@@ -1542,15 +1571,21 @@ async fn live_transfer_pg_copy_blob_and_structure_roundtrip() {
     };
 
     let body = async {
-        // 1) 先复制父表，再以 autoCreate 复制子表：建表（含可移植默认值）+ 索引 + 外键
-        let r1 = run_live_transfer(&core, &src.id, &pg_conn.id, &parent, &parent, Some(&db), "append", true, None)
-            .await
-            .map_err(|e| format!("父表 COPY 传输失败: {e}"))?;
-        assert_eq!(r1["totalRows"], json!(2), "{r1}");
-        let r2 = run_live_transfer(&core, &src.id, &pg_conn.id, &child, &child, Some(&db), "append", true, None)
-            .await
-            .map_err(|e| format!("子表 COPY 传输失败: {e}"))?;
-        assert_eq!(r2["totalRows"], json!(3), "{r2}");
+        // 1) 同一批次 [parent, child] autoCreate：父表先建，子表规划时即可放行尚未存在的引用表
+        let batch = run_live_transfer_batch(
+            &core,
+            &src.id,
+            &pg_conn.id,
+            &[(&parent, &parent), (&child, &child)],
+            Some(&db),
+            "append",
+            true,
+            None,
+        )
+        .await
+        .map_err(|e| format!("同批次 COPY 传输失败: {e}"))?;
+        assert_eq!(batch["totalRows"], json!(5), "{batch}");
+        assert_eq!(batch["tables"].as_array().map(|a| a.len()), Some(2), "{batch}");
 
         // 2) COPY 文本流保真：BLOB（含空字节串）、NULL、制表/换行/反斜杠文本均无损
         let rows = q(format!(
@@ -1576,7 +1611,7 @@ async fn live_transfer_pg_copy_blob_and_structure_roundtrip() {
         .map_err(|e| format!("查询外键失败: {e}"))?;
         assert_eq!(fk.rows[0][0], json!(1), "外键未复制：{:?}", fk.rows);
         let idx = q(format!(
-            "SELECT count(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = '{child}' AND indexname = '{child_idx}'"
+            "SELECT count(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = '{child}' AND indexdef LIKE '%(status)%'"
         ))
         .await
         .map_err(|e| format!("查询索引失败: {e}"))?;
@@ -1674,6 +1709,7 @@ async fn live_transfer_mysql_blob_and_byte_adaptive_batch() {
         })
         .unwrap();
     let src = save_live_sqlite(&core, &dir, "mysql_xfer_src.sqlite");
+    let dst_lite = save_live_sqlite(&core, &dir, "mysql_src_target.sqlite");
 
     core.db_execute_query(DbQueryInput {
         connection_id: src.id.clone(),
@@ -1682,7 +1718,14 @@ async fn live_transfer_mysql_blob_and_byte_adaptive_batch() {
               WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 10) \
               INSERT INTO wide (id, payload, body) SELECT x, \
                 CASE WHEN x % 3 = 0 THEN X'00FF10' ELSE NULL END, \
-                substr(hex(zeroblob(100000)), 1, 200000) FROM c;"
+                substr(hex(zeroblob(100000)), 1, 200000) FROM c; \
+              CREATE TABLE m_parent (id INTEGER PRIMARY KEY, code TEXT DEFAULT 'n/a'); \
+              CREATE UNIQUE INDEX ux_m_parent_code ON m_parent(code); \
+              CREATE TABLE m_child (id INTEGER PRIMARY KEY, parent_code TEXT REFERENCES m_parent(code) ON DELETE CASCADE, \
+                note TEXT DEFAULT 'hello', body TEXT); \
+              CREATE INDEX idx_m_child_note ON m_child(note); \
+              INSERT INTO m_parent (id) VALUES (1); \
+              INSERT INTO m_child (id, parent_code, body) VALUES (1, 'n/a', 'plain');"
             .into(),
         confirmed: true,
         confirm_phrase: None,
@@ -1738,6 +1781,184 @@ async fn live_transfer_mysql_blob_and_byte_adaptive_batch() {
         assert_eq!(stats.rows[0][2], json!("7"), "{:?}", stats.rows[0]);
         assert_eq!(stats.rows[0][3], json!("3"), "{:?}", stats.rows[0]);
         println!("[MySQL-XFER] BLOB 保真 + 字节自适应批（{batches} 批）实库验证通过");
+
+        // 6) P0 回归：MySQL 作为源端时 TEXT/LONGTEXT 与 utf8mb4_bin 字符串列不得被当成二进制字节
+        core.db_execute_query(DbQueryInput {
+            connection_id: my_conn.id.clone(),
+            database: Some(temp_db.clone()),
+            sql: "CREATE TABLE src_kinds (id INT PRIMARY KEY, t TEXT, lt LONGTEXT, b BLOB, vb VARBINARY(16), \
+                  vbin VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin); \
+                  INSERT INTO src_kinds VALUES (1, 'text-值', 'long-text', X'00FF10', X'DEAD', 'MixedCase');"
+                .into(),
+            confirmed: true,
+            confirm_phrase: Some(target_name.into()),
+        })
+        .await
+        .map_err(|e| format!("创建 MySQL 源端类型表失败: {e}"))?;
+        let kinds_payload = json!({
+            "sourceConnectionId": my_conn.id,
+            "sourceDatabase": temp_db,
+            "sourceTables": ["src_kinds"],
+            "targetConnectionId": dst_lite.id,
+            "targetTables": ["src_kinds_copy"],
+            "mode": "append",
+            "autoCreate": true,
+            "confirmed": true,
+        });
+        let kinds_res = core
+            .db_transfer_data(
+                &kinds_payload.to_string(),
+                format!("live-mysql-src-kinds-{}", unique_suffix()),
+                |_| {},
+            )
+            .await
+            .map_err(|e| format!("MySQL→SQLite 类型传输失败: {e}"))?;
+        assert_eq!(kinds_res["totalRows"], json!(1), "{kinds_res}");
+        let kinds = core
+            .db_execute_query(DbQueryInput {
+                connection_id: dst_lite.id.clone(),
+                database: None,
+                sql: "SELECT typeof(t), t, typeof(lt), lt, typeof(b), hex(b), typeof(vb), hex(vb), typeof(vbin), vbin FROM src_kinds_copy"
+                    .into(),
+                confirmed: true,
+                confirm_phrase: None,
+            })
+            .await
+            .map_err(|e| format!("读取 SQLite 目标类型失败: {e}"))?;
+        let row = &kinds.rows[0];
+        assert_eq!(row[0], json!("text"), "TEXT 被误判为二进制: {row:?}");
+        assert_eq!(row[1], json!("text-值"), "{row:?}");
+        assert_eq!(row[2], json!("text"), "LONGTEXT 被误判为二进制: {row:?}");
+        assert_eq!(row[3], json!("long-text"), "{row:?}");
+        assert_eq!(row[4], json!("blob"), "{row:?}");
+        assert_eq!(row[5], json!("00FF10"), "{row:?}");
+        assert_eq!(row[6], json!("blob"), "{row:?}");
+        assert_eq!(row[7], json!("DEAD"), "{row:?}");
+        assert_eq!(row[8], json!("text"), "utf8mb4_bin VARCHAR 被误判为二进制: {row:?}");
+        assert_eq!(row[9], json!("MixedCase"), "{row:?}");
+
+        // Excel 导出同走流式导出通道：TEXT 列必须是文本而非 <BINARY N bytes> 占位
+        let xlsx_path = dir.join("mysql_src_kinds.xlsx");
+        core.db_export_excel(oxihelm_types::DbExportExcelInput {
+            connection_id: my_conn.id.clone(),
+            database: Some(temp_db.clone()),
+            sql: Some("SELECT id, t, b, vbin FROM src_kinds".into()),
+            table: None,
+            file_path: xlsx_path.to_string_lossy().into_owned(),
+            max_rows: Some(10),
+        })
+        .await
+        .map_err(|e| format!("MySQL Excel 导出失败: {e}"))?;
+        let preview = core
+            .db_preview_data_file(oxihelm_types::DbDataPreviewInput {
+                file_path: xlsx_path.to_string_lossy().into_owned(),
+                format: None,
+                delimiter: None,
+                has_header: Some(true),
+                max_rows: Some(10),
+                sheet: None,
+            })
+            .map_err(|e| format!("读取 Excel 导出结果失败: {e}"))?;
+        let xrow = &preview.rows[0];
+        assert_eq!(xrow[1], json!("text-值"), "Excel 导出 TEXT 退化为占位: {xrow:?}");
+        assert_eq!(xrow[3], json!("MixedCase"), "Excel 导出 utf8mb4_bin VARCHAR 退化: {xrow:?}");
+        assert!(
+            xrow[2].as_str().unwrap_or_default().contains("<BINARY"),
+            "Excel 导出 BLOB 应保持占位文本: {xrow:?}"
+        );
+
+        // 7) P1 回归：MySQL autoCreate 对索引/外键/默认值列生成有界类型与合法命名（同批 [m_parent, m_child]）
+        let constrained = run_live_transfer_batch(
+            &core,
+            &src.id,
+            &my_conn.id,
+            &[("m_parent", "m_parent"), ("m_child", "m_child")],
+            Some(&temp_db),
+            "append",
+            true,
+            Some(target_name),
+        )
+        .await
+        .map_err(|e| format!("MySQL autoCreate 约束表传输失败: {e}"))?;
+        assert_eq!(constrained["totalRows"], json!(2), "{constrained}");
+
+        let col_meta = core
+            .db_execute_query(DbQueryInput {
+                connection_id: my_conn.id.clone(),
+                database: Some(temp_db.clone()),
+                sql: format!(
+                    "SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, COLUMN_DEFAULT FROM information_schema.columns                      WHERE table_schema = '{temp_db}' AND ((table_name = 'm_parent' AND column_name = 'code')                      OR (table_name = 'm_child' AND column_name IN ('parent_code', 'note', 'body')))                      ORDER BY table_name, column_name"
+                ),
+                confirmed: true,
+                confirm_phrase: None,
+            })
+            .await
+            .map_err(|e| format!("读取 MySQL 列类型失败: {e}"))?;
+        let find_col = |table: &str, col: &str| {
+            col_meta
+                .rows
+                .iter()
+                .find(|r| r[0] == json!(table) && r[1] == json!(col))
+                .unwrap_or_else(|| panic!("缺少列 {table}.{col}: {:?}", col_meta.rows))
+        };
+        assert_eq!(find_col("m_parent", "code")[2], json!("varchar"), "{:?}", col_meta.rows);
+        assert_eq!(find_col("m_child", "parent_code")[2], json!("varchar"), "{:?}", col_meta.rows);
+        assert_eq!(find_col("m_child", "note")[2], json!("varchar"), "{:?}", col_meta.rows);
+        assert_eq!(find_col("m_child", "body")[2], json!("longtext"), "{:?}", col_meta.rows);
+        assert!(
+            find_col("m_child", "note")[3].as_str().unwrap_or_default().contains("hello"),
+            "默认值丢失: {:?}",
+            find_col("m_child", "note")
+        );
+        let fk_count = core
+            .db_execute_query(DbQueryInput {
+                connection_id: my_conn.id.clone(),
+                database: Some(temp_db.clone()),
+                sql: format!(
+                    "SELECT COUNT(*) FROM information_schema.table_constraints WHERE table_schema = '{temp_db}'                      AND table_name = 'm_child' AND constraint_type = 'FOREIGN KEY'"
+                ),
+                confirmed: true,
+                confirm_phrase: None,
+            })
+            .await
+            .map_err(|e| format!("读取 MySQL 外键失败: {e}"))?;
+        assert_eq!(fk_count.rows[0][0], json!(1), "MySQL 外键未复制: {:?}", fk_count.rows);
+        for index_name in ["m_parent__ux_m_parent_code", "m_child__idx_m_child_note"] {
+            let idx_count = core
+                .db_execute_query(DbQueryInput {
+                    connection_id: my_conn.id.clone(),
+                    database: Some(temp_db.clone()),
+                    sql: format!(
+                        "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = '{temp_db}' AND index_name = '{index_name}'"
+                    ),
+                    confirmed: true,
+                    confirm_phrase: None,
+                })
+                .await
+                .map_err(|e| format!("读取 MySQL 索引失败: {e}"))?;
+            assert_eq!(idx_count.rows[0][0], json!(1), "索引 {index_name} 未复制: {:?}", idx_count.rows);
+        }
+        core.db_execute_query(DbQueryInput {
+            connection_id: my_conn.id.clone(),
+            database: Some(temp_db.clone()),
+            sql: "INSERT INTO m_child (id, parent_code) VALUES (2, 'n/a')".into(),
+            confirmed: true,
+            confirm_phrase: None,
+        })
+        .await
+        .map_err(|e| format!("MySQL 默认值验证写入失败: {e}"))?;
+        let default_row = core
+            .db_execute_query(DbQueryInput {
+                connection_id: my_conn.id.clone(),
+                database: Some(temp_db.clone()),
+                sql: "SELECT note FROM m_child WHERE id = 2".into(),
+                confirmed: true,
+                confirm_phrase: None,
+            })
+            .await
+            .map_err(|e| format!("MySQL 默认值验证查询失败: {e}"))?;
+        assert_eq!(default_row.rows[0][0], json!("hello"), "{:?}", default_row.rows);
+        println!("[MySQL-XFER] 源端类型保真 / Excel 导出 / 约束列有界类型与外键索引克隆实库验证通过");
         Ok::<(), String>(())
     }
     .await;

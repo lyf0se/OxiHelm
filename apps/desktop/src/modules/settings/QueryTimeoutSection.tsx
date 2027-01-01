@@ -30,24 +30,30 @@ export function parseTimeoutSeconds(
   if (!Number.isFinite(seconds) || seconds > MAX_TIMEOUT_SECONDS) {
     return { ok: false, error: `${label}不能超过 ${MAX_TIMEOUT_SECONDS} 秒（24 小时）` };
   }
-  return { ok: true, ms: Math.round(seconds * 1000) };
+  const ms = Math.round(seconds * 1000);
+  if (seconds > 0 && ms === 0) {
+    return { ok: false, error: `${label}不能小于 0.001 秒（1 毫秒）` };
+  }
+  return { ok: true, ms };
 }
 
 export interface QueryTimeoutSectionProps {
   settings: DesktopSettings;
   saving: boolean;
+  /** 保存失败时由父组件透传的错误文案（如磁盘写入失败）。 */
+  error?: string | null;
   onSave: (patch: Partial<DesktopSettings>, successMsg: string) => Promise<void> | void;
 }
 
 /**
  * 设置 -> 数据库：语句超时策略（只读取消 / 写操作停止等待 / DDL 不限时），持久化到桌面设置并即时应用到内核。
  */
-export function QueryTimeoutSection({ settings, saving, onSave }: QueryTimeoutSectionProps) {
+export function QueryTimeoutSection({ settings, saving, error: saveError, onSave }: QueryTimeoutSectionProps) {
   const savedReadMs = settings.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS;
   const savedWriteMs = settings.writeTimeoutMs ?? DEFAULT_WRITE_TIMEOUT_MS;
   const [readDraft, setReadDraft] = useState(() => formatTimeoutSeconds(savedReadMs));
   const [writeDraft, setWriteDraft] = useState(() => formatTimeoutSeconds(savedWriteMs));
-  const [error, setError] = useState<string | null>(null);
+  const [validationError, setValidationError] = useState<string | null>(null);
 
   useEffect(() => {
     setReadDraft(formatTimeoutSeconds(savedReadMs));
@@ -61,15 +67,15 @@ export function QueryTimeoutSection({ settings, saving, onSave }: QueryTimeoutSe
   const handleSave = () => {
     const read = parseTimeoutSeconds(readDraft, "只读查询超时");
     if (!read.ok) {
-      setError(read.error);
+      setValidationError(read.error);
       return;
     }
     const write = parseTimeoutSeconds(writeDraft, "写操作超时");
     if (!write.ok) {
-      setError(write.error);
+      setValidationError(write.error);
       return;
     }
-    setError(null);
+    setValidationError(null);
     void onSave(
       { readTimeoutMs: read.ms, writeTimeoutMs: write.ms },
       "查询超时策略已保存并生效",
@@ -118,17 +124,17 @@ export function QueryTimeoutSection({ settings, saving, onSave }: QueryTimeoutSe
           />
         </div>
       </div>
-      {error && (
+      {(validationError ?? saveError) && (
         <div
           role="alert"
           className="rounded-lg border border-red-500/30 bg-red-500/10 px-3.5 py-2 text-xs text-red-400"
         >
-          {error}
+          {validationError ?? saveError}
         </div>
       )}
       <div className="flex items-center justify-between gap-3 px-1">
         <p className="text-xs leading-relaxed text-slate-500">
-          对桌面端、oxh CLI（--read-timeout-ms / --write-timeout-ms）与 oxihelm-mcp 同源生效。
+          此处设置仅作用于桌面端并保存到本地桌面设置；oxh 与 oxihelm-mcp 不读取该文件，请分别通过 --read-timeout-ms / --write-timeout-ms 或环境变量 OXIHELM_READ_TIMEOUT_MS / OXIHELM_WRITE_TIMEOUT_MS 配置同一策略。
         </p>
         <button
           type="button"

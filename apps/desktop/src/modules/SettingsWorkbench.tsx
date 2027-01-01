@@ -352,8 +352,10 @@ export function SettingsWorkbench({
       setDesktopSettings(saved);
       onNotify(successMsg);
     } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
       setDesktopSettings(prev);
-      setDesktopError(err instanceof Error ? err.message : String(err));
+      setDesktopError(message);
+      onNotify(message);
     } finally {
       setDesktopSaving(false);
     }
@@ -975,11 +977,7 @@ export function SettingsWorkbench({
               <EditorSettingsSection dbPrefs={dbPrefs} onChange={updateDbPrefs} />
 
               {/* 语句超时策略（只读取消 / 写操作停止等待） */}
-              <QueryTimeoutSection
-                settings={desktopSettings}
-                saving={desktopSaving}
-                onSave={updateDesktopSetting}
-              />
+              <QueryTimeoutSection settings={desktopSettings} saving={desktopSaving} error={desktopError} onSave={updateDesktopSetting} />
             </div>
           )}
 

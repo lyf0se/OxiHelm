@@ -8,7 +8,9 @@ use oxihelm_db::sql_dump::{quote_ident, quote_table};
 mod sql_ddl;
 #[cfg(test)]
 pub(crate) use sql_ddl::build_create_table_sql;
-pub(crate) use sql_ddl::{build_auto_create_statements, map_structure_for_target};
+pub(crate) use sql_ddl::{
+    build_auto_create_statements, map_structure_for_target, normalize_fk_ref_table, table_basename,
+};
 
 /// 传输写入模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -274,25 +276,19 @@ pub(crate) fn build_batch_insert_sql(
     build_batch_insert_cells_sql(spec, &cells)
 }
 
-/// 构造一批行的多行 INSERT（含 append/replace/upsert 方言差异与二进制十六进制字面量）。
-pub(crate) fn build_batch_insert_cells_sql(
-    spec: &InsertSqlSpec<'_>,
-    rows: &[Vec<oxihelm_db::query_export::ExportCell>],
-) -> OxiResult<String> {
+/// 校验并构造 INSERT 语句的固定前缀与后缀（列清单 / Upsert 子句）。
+fn insert_statement_parts(spec: &InsertSqlSpec<'_>) -> OxiResult<(String, String)> {
     let InsertSqlSpec {
         kind,
         database,
         table,
         target_cols,
-        target_metas,
         pk_cols,
         mode,
+        ..
     } = *spec;
     if target_cols.is_empty() {
         return Err(OxiError::Validation("目标表列不能为空".into()));
-    }
-    if rows.is_empty() {
-        return Err(OxiError::Validation("没有可写入的数据行".into()));
     }
     if pk_cols.is_empty() && mode == TransferMode::Upsert {
         return Err(OxiError::Validation(
@@ -306,36 +302,97 @@ pub(crate) fn build_batch_insert_cells_sql(
         .map(|c| quote_ident(kind, c))
         .collect::<Vec<_>>()
         .join(", ");
-
-    let verb = "INSERT INTO";
-
-    let mut tuples = Vec::with_capacity(rows.len());
-    for (row_idx, row) in rows.iter().enumerate() {
-        if row.len() != target_cols.len() {
-            return Err(OxiError::Validation(format!(
-                "源数据第 {} 行列数 {} 与目标列数 {} 不一致",
-                row_idx + 1,
-                row.len(),
-                target_cols.len()
-            )));
-        }
-        let mut formatted = Vec::with_capacity(row.len());
-        for (idx, value) in row.iter().enumerate() {
-            let meta = target_metas.get(idx);
-            formatted.push(format_export_cell_literal(kind, value, meta)?);
-        }
-        tuples.push(format!("({})", formatted.join(", ")));
-    }
-
+    let prefix = format!("INSERT INTO {q_table} ({cols_sql}) VALUES ");
     let suffix = if mode == TransferMode::Upsert {
         upsert_suffix(kind, target_cols, pk_cols)?
     } else {
         String::new()
     };
-    Ok(format!(
-        "{verb} {q_table} ({cols_sql}) VALUES {}{suffix};",
-        tuples.join(", ")
-    ))
+    Ok((prefix, suffix))
+}
+
+/// 格式化单行为多行 INSERT 的元组字面量（`(...)`）。
+fn format_insert_tuple(
+    spec: &InsertSqlSpec<'_>,
+    row: &[ExportCell],
+    row_idx: usize,
+) -> OxiResult<String> {
+    if row.len() != spec.target_cols.len() {
+        return Err(OxiError::Validation(format!(
+            "源数据第 {} 行列数 {} 与目标列数 {} 不一致",
+            row_idx + 1,
+            row.len(),
+            spec.target_cols.len()
+        )));
+    }
+    let mut formatted = Vec::with_capacity(row.len());
+    for (idx, value) in row.iter().enumerate() {
+        formatted.push(format_export_cell_literal(
+            spec.kind,
+            value,
+            spec.target_metas.get(idx),
+        )?);
+    }
+    Ok(format!("({})", formatted.join(", ")))
+}
+
+/// 构造一批行的多行 INSERT（含 append/replace/upsert 方言差异与二进制十六进制字面量）。
+pub(crate) fn build_batch_insert_cells_sql(
+    spec: &InsertSqlSpec<'_>,
+    rows: &[Vec<ExportCell>],
+) -> OxiResult<String> {
+    if rows.is_empty() {
+        return Err(OxiError::Validation("没有可写入的数据行".into()));
+    }
+    let (prefix, suffix) = insert_statement_parts(spec)?;
+    let mut tuples = Vec::with_capacity(rows.len());
+    for (row_idx, row) in rows.iter().enumerate() {
+        tuples.push(format_insert_tuple(spec, row, row_idx)?);
+    }
+    Ok(format!("{prefix}{}{suffix};", tuples.join(", ")))
+}
+
+/// MySQL/MariaDB 单趟按字节上限切批：逐行格式化一次并累加已序列化字节，超限前落盘当前批，
+/// 避免“先拼整条超限 SQL 再二分重算”造成的 O(N log N) 重复格式化与瞬时内存翻倍。
+pub(crate) fn build_mysql_insert_chunks(
+    spec: &InsertSqlSpec<'_>,
+    rows: &[Vec<ExportCell>],
+    max_bytes: usize,
+) -> OxiResult<Vec<(String, usize)>> {
+    if rows.is_empty() {
+        return Err(OxiError::Validation("没有可写入的数据行".into()));
+    }
+    let (prefix, suffix) = insert_statement_parts(spec)?;
+    // 固定开销：前缀 + 后缀 + 末尾分号
+    let overhead = prefix.len() + suffix.len() + 1;
+    let mut chunks: Vec<(String, usize)> = Vec::new();
+    let mut tuples: Vec<String> = Vec::new();
+    let mut chunk_len = overhead;
+    let mut chunk_rows = 0usize;
+    for (row_idx, row) in rows.iter().enumerate() {
+        let tuple = format_insert_tuple(spec, row, row_idx)?;
+        // 元组间以 ", " 分隔（2 字节）；单行自身超限时仍独立成批（无法再拆）
+        let added = tuple.len() + usize::from(!tuples.is_empty()) * 2;
+        if !tuples.is_empty() && chunk_len + added > max_bytes {
+            chunks.push((
+                format!("{prefix}{}{suffix};", tuples.join(", ")),
+                chunk_rows,
+            ));
+            tuples.clear();
+            chunk_len = overhead;
+            chunk_rows = 0;
+        }
+        chunk_len += tuple.len() + usize::from(!tuples.is_empty()) * 2;
+        tuples.push(tuple);
+        chunk_rows += 1;
+    }
+    if !tuples.is_empty() {
+        chunks.push((
+            format!("{prefix}{}{suffix};", tuples.join(", ")),
+            chunk_rows,
+        ));
+    }
+    Ok(chunks)
 }
 
 /// 引擎默认批大小（未显式传入 `batchSize` 时）：PostgreSQL COPY / MySQL 字节自适应批可承受更大批次。

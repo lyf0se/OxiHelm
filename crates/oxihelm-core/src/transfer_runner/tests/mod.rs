@@ -1241,11 +1241,13 @@ async fn transfer_auto_create_copies_defaults_indexes_and_foreign_keys() {
     assert!(
         names
             .iter()
-            .any(|(n, u)| n == "idx_users_status" && *u == 0),
+            .any(|(n, u)| n == "users__idx_users_status" && *u == 0),
         "{names:?}"
     );
     assert!(
-        names.iter().any(|(n, u)| n == "ux_users_email" && *u == 1),
+        names
+            .iter()
+            .any(|(n, u)| n == "users__ux_users_email" && *u == 1),
         "{names:?}"
     );
 
