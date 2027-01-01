@@ -217,3 +217,77 @@ flowchart LR
 - **P1-6 按表恢复（优先 MySQL/PG，同时支持 SQLite）**：`OxiHelmCore::restore_sql_backup_tables` 通过 `oxihelm_db::table_restore::extract_table_restore_sql` 流式（自动编码识别）筛选所选表的 `DROP/CREATE/ALTER TABLE`、`CREATE INDEX`、`INSERT/REPLACE`、`TRUNCATE/DELETE`、`SET IDENTITY_INSERT`、`COMMENT ON` 及会话控制语句，写入临时过滤文件后复用 `db_import_sql`（文件内容预扫描风控 + 事务导入 + 行号错误定位），结束后清理临时文件；所选表在备份文件中不存在时直接报错且不执行任何写入；SQL Server / ClickHouse / Oracle 返回明确不支持错误。
 - **P1-6 失败告警通知**：后台调度 ticker 在 `run_due_backup_jobs` 出错时推送 `backup-scheduler-error` 事件，`App.tsx` 订阅后弹出 warning toast；弹窗内对最近失败任务显示告警横幅（既有实现，已核对）。
 - **P1-6 `oxh --backup-worker` 评估结论（暂不实现）**：① 常驻 worker 需脱离保险库主密码上下文运行，与零知识加密（备份任务清单与数据库凭据需解锁后使用）冲突，必须引入新的本地密钥托管（OS 钥匙串或加密状态库）与解锁授权模型；② 桌面端 Tauri 运行时已按 tick 调度 `run_due_backup_jobs`，覆盖个人桌面场景；③ 若需桌面关闭后仍定时备份，优先方案是复用系统计划任务（Windows 任务计划 / launchd / systemd timer）周期性调用 `oxh` 一次性子命令（需在 CLI 侧设计非交互解锁或受控密钥环），属于 P2「三端同源」范畴，不在本轮自建守护进程。
+
+---
+
+## 十四、迭代 D（P2 1–4）落地记录与评估结论（2027-01-01）
+
+> 标注约定延续全文：`(实测)` 为命令 / 单测 / 源码实证；`(未验证)` 为当前环境缺少真实目标库而尚未做实库回归的项目。
+
+### P2-1 三端同源（`oxh` CLI / `oxihelm-mcp`）
+
+- **`oxh` CLI**
+  - `sql` 引擎门槛改由 `oxihelm_types::supports_sql` 驱动能力清单判定，放开 ClickHouse / SQL Server / Oracle；实际执行经 `oxihelm_db::execute_sql_cancellable` 已支持 7 种 SQL 引擎 `(实测)`。
+  - `conn add` 新增 `--read-only`、`--ssl-mode <disabled|preferred|required|verify-ca>`、`--ssl-ca`、`--ssl-cert`、`--ssl-key`、`--ssh-tunnel`；
+    按驱动能力清单显式拒绝不支持项（如 SQLite 传 `--ssl-mode`、SQL Server 传 `--ssl-ca`、非 SSH 连接作跳板机），PEM 支持文件路径或内联文本（`allow_hyphen_values`）`(实测：cli_e2e 5 项通过)`。
+  - 新增 `explain` / `lineage` / `docs` 只读分析子命令（JSON 与可读表格双输出）`(实测)`。
+- **`oxihelm-mcp`**
+  - 工具 14 → 19：新增 `oxihelm_db_table_structure`、`oxihelm_db_objects`、`oxihelm_db_explain`、`oxihelm_db_docs`、`oxihelm_field_lineage` 五个只读工具；
+    `oxihelm_db_query` 放开 Oracle（不再命中「不支持 SQL 查询接口」，Oracle 占位连接实测进入驱动连接阶段）`(实测：mcp_e2e 6 项通过)`。
+  - `--scope` 作用域限权：`<目标匹配>[/<库名 glob>]`，目标匹配支持 `*`、`name:<glob>`、`id:<glob>`、`kind:<kinds>`、`env:<envs>`、
+    `group:<groups>`（含 `relational` / `embedded` / `analytics` / `cache` / `document` / `ssh` / `remote` / `sql` / `db` / `network` 分组别名）或精确连接名；
+    `oxihelm_list_connections` 按连接级过滤，表结构 / 文档 / 血缘 / 查询等全部受库路径校验；非法规则启动即退出（fail-closed）`(实测)`。
+  - `--confirm-policy off|high-risk|full`：默认 `high-risk` 保持既有行为；`off` 在 `--allow-write` 下 L1 自动确认但 L2 仍需 `confirmed + confirmPhrase`；
+    `full` 要求所有非只读操作均带 `confirmed=true` 与非空 `confirmPhrase`；核心 `enforce_risk_guard` 仍二次校验 `(实测)`。
+- **遗留**：ClickHouse / SQL Server / Oracle 仅验证了「引擎门槛 + 错误路径」，未连真实服务做实库 SQL / EXPLAIN / 元数据回归 `(未验证)`。
+
+### P2-2 架构收敛与大文件拆解
+
+- **方言转义单一实现**：新增 `oxihelm-db/src/dialect.rs`（`quote_ident` / `quote_table` / `dialect_profile`），收敛
+  `sql_dump`、`data_import`、`data_io_ext/dump_meta`、`engine_depth/clickhouse_ext`、`local_file_query`、`mysql`、`postgres`、`sqlserver` 共 8 处重复实现；
+  `verify.mjs` 新增「方言标识符转义单一实现」护栏（已用临时探针文件反向验证可拦截重复 `quote_pg_ident`）`(实测)`。
+- **驱动能力清单 Manifest**：`crates/oxihelm-types/src/driver-capabilities.json` 为唯一真值，Rust 侧 `driver_capabilities.rs` 强类型读取并附覆盖穷举与后端接线一致性单测；
+  `scripts/gen-driver-capabilities.mjs` 生成 `apps/desktop/src/lib/driverCapabilities.generated.ts`，`verify:guard` 校验 JSON↔TS 同步；
+  `connectionCapabilities.ts`、`ConnectionModal`、`DbBackupModal`、`SessionMonitorDrawer`、`SchemaDiffModal` 与 core/CLI/MCP 引擎白名单统一改为清单派生 `(实测)`。
+- **大文件拆解**（`(实测)` 行数为 `cargo fmt` 后文件计数）：
+
+  | 文件 | 拆解前 | 拆解后 | 拆出模块 |
+  | :--- | ---: | ---: | :--- |
+  | `crates/oxihelm-core/src/lib.rs` | 3,118（基线） | 2,001 | `api_docker.rs` / `api_ops.rs` / `api_runtime.rs` / `tests/core_lib_tests.rs` |
+  | `crates/oxihelm-db/src/diagnostics.rs` | 2,057 | 1,081 | `diagnostics_mysql.rs` / `tests/diagnostics_tests.rs` |
+  | `crates/oxihelm-db/src/data_import.rs` | 1,672 | 931 | `data_import_preview.rs` / `tests/data_import_tests.rs` |
+  | `crates/oxihelm-db/src/postgres.rs` | 1,449 | 872 | `postgres_cells.rs` / `tests/postgres_tests.rs` |
+  | `crates/oxihelm-db/src/local_file_query.rs` | 1,164 | 328 | `local_file_query_loaders.rs` / `tests/local_file_query_tests.rs` |
+  | `crates/oxihelm-cli/src/main.rs` | 1,815 | 1,409 | `handlers.rs` / `handlers_ops.rs` |
+  | `crates/oxihelm-mcp/src/tools.rs` | 864 | 98 | `tools_common.rs` / `tools_db.rs` / `tools_rest.rs` / `tools_defs.rs` / `policy.rs`（+ `policy_tests.rs`） |
+
+  - `scripts/verify.mjs` 上帝文件基线同步下调至各文件实测行数并移除 4 项已降至 ≤600 行的历史条目（`local_file_query.rs`、`oxihelm-mcp/tools.rs`、`TableViewer.tsx`、`RedisPanel.tsx`），基线 59 → 54 条 `(实测)`。
+  - 仍高于 600 行的核心文件后续可继续拆出 `oxihelm-db` 各驱动元数据查询与 `oxihelm-core/src/lib.rs` 的 vault/db 编排区段（本轮已达成「首轮大幅瘦身 + 基线只缩不增」）。
+
+### P2-3 分析与建模深度
+
+- **数据库文档**：内核 `OxiHelmCore::db_database_docs` 并发读取表/视图结构与例程/触发器/序列/事件对象；桌面端单次 IPC 获取后由
+  `databaseDocs.ts` / `databaseDocsHtml.ts` 生成 Markdown / HTML / DBML（纳入视图清单与详情、对象清单与定义、备注）；HTML 默认沙箱 `iframe` 内嵌预览并可切换源码；
+  `databaseDocNotes.ts` 按连接 + 库持久化对象备注并并入导出 `(实测：core 文档 E2E + 前端 databaseDocs 10 项测试通过)`。
+- **字段血缘 AST**：`oxihelm-db/src/lineage_ast.rs` + `lineage_history.rs` 使用 `sqlparser 0.53` 解析视图定义（含 MySQL DEFINER/ALGORITHM 前缀兜底、通配符展开、别名与 JOIN）
+  与查询历史等值谓词；`OxiHelmCore::db_field_lineage` 合并 `foreignKey` / `viewAst` / `historyHint` / `sameName` 四档证据（同一列对仅保留最高置信度）；
+  桌面端 `FieldLineageLoader` 透传本地查询历史并按四档筛选展示，`oxh lineage` 与 `oxihelm_field_lineage` 复用同一内核 `(实测：SQLite 真实库 E2E 断言四档证据通过)`。
+- **Schema Diff 与 ER**：取消 80 表硬截断（ER 与 Schema Diff 均经 `db_database_docs` 并发加载全部表/视图，85 表回归测试通过）；
+  Schema Diff 新增视图差异（DROP + CREATE）、例程/触发器/序列/事件对象差异、表/列重命名启发式检测（列集合重合度 ≥ 0.6 / 同类型约束列名相似）、
+  逆向回滚脚本 `generateRollbackSql` 与只读数据行差异（双端 `SELECT COUNT(*)`，仅差异筛选与失败继续）`(实测：前端 erAndSchemaDiff 8 项 + schemaDiffRows 2 项通过)`。
+- **对象浏览器**：新增批量删除（`planBatchDrop` 按方言/对象类型生成 DROP，不支持项显式跳过；L1/L2 一次性风控确认后逐对象执行，单对象失败不中断并仅移除成功项；只读连接禁用）
+  与批量导出 SQL 文件 `(实测：objectBrowser 13 项测试通过)`。
+
+### P2-4 TLS 后端统一体检
+
+- **依赖树复核**：`cargo tree --workspace --exclude oxihelm-desktop -e normal,build -i aws-lc-rs / -i aws-lc-sys / -i cmake` 在整治前全部命中
+  （来源：`mongodb 3.11` 的 `rustls-tls` 特性硬编码 `rustls/aws_lc_rs` + `tokio-rustls/aws_lc_rs`；`oracle-rs 0.1.7` 默认特性依赖 `tokio-rustls 0.26` → `aws_lc_rs`）`(实测)`。
+- **整治**：根 `Cargo.toml` 锁定 `mongodb = "=3.2.5"`（其 `rustls-tls` 不强制 aws-lc）；`oracle-rs` 走 `vendor/oracle-rs` 本地补丁副本，
+  仅将 `tokio-rustls` 改为 `default-features = false, features = ["logging", "tls12", "ring"]`（源码零改动，见 `vendor/oracle-rs/PATCHES.md`）`(实测)`。
+- **整治后复核**：`-i aws-lc-rs` / `-i aws-lc-sys` / `-i cmake` 均无匹配；`rustls 0.23` 与 `tokio-rustls 0.26` 仅启用 `ring`；`cargo test -p oxihelm-db --lib` 193 项通过 `(实测)`。
+  `windows` 目标下 `openssl-sys` 仍不在依赖树（`Cargo.lock` 中 `openssl-sys` 仅为 `native-tls` 的类 Unix 传递依赖保留）`(实测)`。
+- **左移守卫**：`scripts/verify.mjs` 新增「纯 Rust 编译链 TLS 依赖锁守卫」，扫描 `Cargo.lock` 禁止 `aws-lc-rs` / `aws-lc-sys` / `cmake`；
+  已用旧锁文件反向验证会拦截 3 项 `(实测)`。
+- **统一 TLS 抽象评估**：`SslCaPem` 能力声明已收敛进驱动能力清单（`sslCaPem` / `sslClientCertPem`，ConnectionModal 与 `oxh conn add` 共用）；
+  运行时连接器目前仍为 `pg_tls.rs`（PostgreSQL 建连与 CancelToken 共用）、`http_tls.rs`（ClickHouse/reqwest 共用）与 `pool.rs`（MySQL/Redis 共用）三处适配器，
+  三者语义（自定义 CA、mTLS、危险校验降级）尚未合并为单一 native-tls 构建器；后续可抽出公共 `native_tls_profile.rs` 统一，当前行为已有各自单测覆盖，未在本轮强行合并 `(推断：收益主要是减少重复代码，不影响现有 TLS 能力)`。

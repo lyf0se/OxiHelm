@@ -1,16 +1,25 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ObjectBrowserModal } from "./ObjectBrowserModal";
+import { oxiBridge } from "../../lib/bridge";
 import {
   buildBatchCopyText,
   buildBatchDefinitionText,
+  buildBatchSqlExport,
+  buildBatchSqlExportFilename,
+  buildDropObjectSql,
   buildObjectInventoryMarkdown,
   buildObjectSummary,
   collectObjects,
   filterObjects,
   objectIdentity,
+  planBatchDrop,
 } from "./objectBrowser";
-import type { DbDatabaseNode, DbTableStructure } from "../../types/oxihelm";
+import type {
+  ConnectionSummary,
+  DbDatabaseNode,
+  DbTableStructure,
+} from "../../types/oxihelm";
 
 const STRUCTURES: DbTableStructure[] = [
   {
@@ -351,5 +360,200 @@ describe("ObjectBrowserModal 交互", () => {
     fireEvent.mouseDown(backdrop as HTMLElement);
     fireEvent.click(backdrop as HTMLElement);
     expect(onClose).toHaveBeenCalledTimes(2);
+  });
+});
+
+
+describe("P2-3 对象浏览器批量删除与 SQL 文件导出", () => {
+  const mysqlConn: ConnectionSummary = {
+    id: "conn-mysql",
+    name: "测试 MySQL",
+    kind: "mysql",
+    env: "dev",
+    host: "127.0.0.1",
+    port: 3306,
+    username: "root",
+    database: "shop",
+    color: null,
+    notes: null,
+    hasSecret: true,
+    createdAt: "2026-12-31T00:00:00Z",
+    updatedAt: "2026-12-31T00:00:00Z",
+  };
+
+  it("buildDropObjectSql 按方言与对象类型生成 DROP，不支持项显式返回 null", () => {
+    expect(buildDropObjectSql("mysql", "shop", { name: "orders", objectType: "TABLE" })).toBe(
+      "DROP TABLE `shop`.`orders`;",
+    );
+    expect(buildDropObjectSql("postgres", "public", { name: "public.v_orders", objectType: "VIEW" })).toBe(
+      'DROP VIEW "public"."v_orders";',
+    );
+    expect(buildDropObjectSql("sqlserver", "dbo", { name: "dbo.trg_audit", objectType: "TRIGGER" })).toBe(
+      "DROP TRIGGER [dbo].[trg_audit];",
+    );
+    expect(buildDropObjectSql("mysql", "shop", { name: "fn_discount", objectType: "FUNCTION" })).toBe(
+      "DROP FUNCTION `shop`.`fn_discount`;",
+    );
+    expect(buildDropObjectSql("mysql", "shop", { name: "ev_cleanup", objectType: "EVENT" })).toBe(
+      "DROP EVENT `shop`.`ev_cleanup`;",
+    );
+    expect(buildDropObjectSql("mariadb", "shop", { name: "seq_order_no", objectType: "SEQUENCE" })).toBe(
+      "DROP SEQUENCE `shop`.`seq_order_no`;",
+    );
+    // 不支持组合显式拒绝（绝不静默生成非法 SQL）
+    expect(buildDropObjectSql("sqlite", "main", { name: "fn_x", objectType: "FUNCTION" })).toBeNull();
+    expect(buildDropObjectSql("mysql", "shop", { name: "seq_order_no", objectType: "SEQUENCE" })).toBeNull();
+    expect(buildDropObjectSql("postgres", "public", { name: "ev_cleanup", objectType: "EVENT" })).toBeNull();
+    expect(buildDropObjectSql("redis", "0", { name: "k", objectType: "TABLE" })).toBeNull();
+  });
+
+  it("planBatchDrop 保留顺序并标注跳过原因；buildBatchSqlExport 拼装可执行定义与占位说明", () => {
+    const items = collectObjects(SCHEMA, STRUCTURES);
+    const plan = planBatchDrop("sqlite", "main", items);
+    expect(plan.statements.map((stmt) => stmt.sql)).toContain('DROP TABLE "orders";');
+    expect(plan.statements.map((stmt) => stmt.sql)).toContain('DROP TRIGGER "trg_orders_ai";');
+    const skippedNames = plan.skipped.map((item) => item.name);
+    expect(skippedNames).toContain("fn_discount");
+    expect(skippedNames).toContain("ev_cleanup");
+    expect(skippedNames).toContain("seq_order_no");
+    expect(plan.skipped.every((item) => item.reason.includes("不支持"))).toBe(true);
+
+    const exported = buildBatchSqlExport([
+      { name: "orders", objectType: "TABLE", ddl: "CREATE TABLE orders (id INT)" },
+      { name: "v_orders", objectType: "VIEW", ddl: "CREATE VIEW v_orders AS SELECT 1;" },
+      { name: "fn_discount", objectType: "FUNCTION", ddl: null },
+    ]);
+    expect(exported).toContain("-- OxiHelm 对象批量导出");
+    expect(exported).toContain("-- 对象数量：3");
+    expect(exported).toContain("-- TABLE orders\nCREATE TABLE orders (id INT);");
+    expect(exported).toContain("-- VIEW v_orders\nCREATE VIEW v_orders AS SELECT 1;");
+    expect(exported).toContain("-- FUNCTION fn_discount\n-- 暂无 DDL / 定义文本");
+    expect(buildBatchSqlExportFilename("测试/MySQL", "shop prod")).toBe(
+      "oxihelm_objects_MySQL_shop_prod.sql",
+    );
+  });
+
+  it("导出 SQL 文件：选中对象优先生成下载，未选中时导出当前筛选结果", () => {
+    const createObjectURL = vi.fn((_blob: Blob) => "blob:objects-mock");
+    const revokeObjectURL = vi.fn();
+    Object.defineProperty(URL, "createObjectURL", { value: createObjectURL, configurable: true });
+    Object.defineProperty(URL, "revokeObjectURL", { value: revokeObjectURL, configurable: true });
+    let downloaded = "";
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      downloaded = this.download;
+    });
+
+    render(
+      <ObjectBrowserModal
+        connName="测试 MySQL"
+        database="shop"
+        schema={SCHEMA}
+        structures={STRUCTURES}
+        connection={mysqlConn}
+        onClose={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择 orders" }));
+    fireEvent.click(screen.getByRole("button", { name: /导出 SQL 文件/ }));
+    expect(downloaded).toBe("oxihelm_objects_MySQL_shop.sql");
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    const blob = createObjectURL.mock.calls[0][0] as Blob;
+    expect(blob.type).toContain("text/plain");
+    expect(screen.getByRole("status")).toHaveTextContent("已导出 SQL 文件：oxihelm_objects_MySQL_shop.sql（1 个对象）");
+  });
+
+  it("批量删除：一次性风控确认后逐对象执行，单对象失败不中断其余对象并仅移除成功项", async () => {
+    const riskSpy = vi.spyOn(oxiBridge, "assessCommandRisk").mockResolvedValue({
+      level: "l2_destructive",
+      summary: "DROP 高危",
+      reasons: [],
+      requiresConfirmation: true,
+      requiredConfirmPhrase: "测试 MySQL",
+      detectedActions: ["DROP"],
+    });
+    const execSpy = vi
+      .spyOn(oxiBridge, "dbExecuteQuery")
+      .mockResolvedValueOnce({
+        columns: [],
+        rows: [],
+        affectedRows: 0,
+        elapsedMs: 1,
+        truncated: false,
+        message: "ok",
+      })
+      .mockRejectedValueOnce(new Error("permission denied"));
+    const onRequestRisk = vi.fn(
+      (
+        _req: unknown,
+        _assessment: unknown,
+        run: (phrase?: string) => Promise<void>,
+      ) => {
+        void run("测试 MySQL");
+      },
+    );
+
+    render(
+      <ObjectBrowserModal
+        connName="测试 MySQL"
+        database="shop"
+        schema={SCHEMA}
+        structures={STRUCTURES}
+        connection={mysqlConn}
+        onRequestRisk={onRequestRisk}
+        onClose={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择 orders" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择 v_orders" }));
+    fireEvent.click(screen.getByRole("button", { name: /删除选中对象/ }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("批量删除完成：成功 1，失败 1");
+    });
+    expect(riskSpy).toHaveBeenCalledTimes(1);
+    expect(riskSpy).toHaveBeenCalledWith({
+      domain: "sql",
+      command: "DROP TABLE `shop`.`orders`;\nDROP VIEW `shop`.`v_orders`;",
+      env: "dev",
+      targetName: "测试 MySQL",
+    });
+    expect(onRequestRisk).toHaveBeenCalledTimes(1);
+    expect(execSpy).toHaveBeenCalledTimes(2);
+    expect(execSpy).toHaveBeenNthCalledWith(1, {
+      connectionId: "conn-mysql",
+      database: "shop",
+      sql: "DROP TABLE `shop`.`orders`;",
+      confirmed: true,
+      confirmPhrase: "测试 MySQL",
+    });
+    expect(execSpy).toHaveBeenNthCalledWith(2, {
+      connectionId: "conn-mysql",
+      database: "shop",
+      sql: "DROP VIEW `shop`.`v_orders`;",
+      confirmed: true,
+      confirmPhrase: "测试 MySQL",
+    });
+    // 成功的 orders 从列表移除，失败的 v_orders 保留可见并报告原因
+    expect(screen.queryByTestId("object-row-TABLE:orders")).not.toBeInTheDocument();
+    expect(screen.getByTestId("object-row-VIEW:v_orders")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("v_orders（permission denied）");
+  });
+
+  it("只读连接禁用批量删除并阻止执行", () => {
+    render(
+      <ObjectBrowserModal
+        connName="测试 MySQL"
+        database="shop"
+        schema={SCHEMA}
+        structures={STRUCTURES}
+        connection={{ ...mysqlConn, readOnly: true }}
+        onRequestRisk={vi.fn()}
+        onClose={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择 orders" }));
+    expect(screen.getByRole("button", { name: /删除选中对象/ })).toBeDisabled();
   });
 });

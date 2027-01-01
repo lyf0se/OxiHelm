@@ -68,7 +68,8 @@ const RAW_MANIFEST: &str = include_str!("driver-capabilities.json");
 fn manifest() -> &'static DriverCapabilityManifest {
     static MANIFEST: OnceLock<DriverCapabilityManifest> = OnceLock::new();
     MANIFEST.get_or_init(|| {
-        serde_json::from_str(RAW_MANIFEST).expect("driver-capabilities.json 必须是合法的驱动能力清单")
+        serde_json::from_str(RAW_MANIFEST)
+            .expect("driver-capabilities.json 必须是合法的驱动能力清单")
     })
 }
 
@@ -131,7 +132,11 @@ mod tests {
         assert_eq!(engines.len(), ALL_KINDS.len());
         for kind in ALL_KINDS {
             let matches: Vec<_> = engines.iter().filter(|cap| cap.kind == kind).collect();
-            assert_eq!(matches.len(), 1, "连接类型 {kind:?} 必须在清单中恰好声明一次");
+            assert_eq!(
+                matches.len(),
+                1,
+                "连接类型 {kind:?} 必须在清单中恰好声明一次"
+            );
             let cap = matches[0];
             assert!(!cap.label.trim().is_empty());
             assert!(!cap.category.trim().is_empty());
@@ -152,7 +157,11 @@ mod tests {
                     | ConnectionKind::Sqlserver
                     | ConnectionKind::Oracle
             );
-            assert_eq!(supports_sql(kind), expected, "{kind:?} 的 sql 能力与驱动实际接线不一致");
+            assert_eq!(
+                supports_sql(kind),
+                expected,
+                "{kind:?} 的 sql 能力与驱动实际接线不一致"
+            );
         }
     }
 
@@ -161,22 +170,33 @@ mod tests {
         use ConnectionKind::*;
         for kind in [Mysql, Mariadb, Redis] {
             let cap = driver_capability(kind).unwrap();
-            assert!(cap.ssl_ca_pem && !cap.ssl_client_cert_pem, "{kind:?} 仅支持 CA");
+            assert!(
+                cap.ssl_ca_pem && !cap.ssl_client_cert_pem,
+                "{kind:?} 仅支持 CA"
+            );
         }
         for kind in [Postgres, Clickhouse] {
             let cap = driver_capability(kind).unwrap();
-            assert!(cap.ssl_ca_pem && cap.ssl_client_cert_pem, "{kind:?} 支持 CA + mTLS");
+            assert!(
+                cap.ssl_ca_pem && cap.ssl_client_cert_pem,
+                "{kind:?} 支持 CA + mTLS"
+            );
         }
         for kind in [Sqlserver, Mongodb, Oracle, Sqlite] {
             let cap = driver_capability(kind).unwrap();
-            assert!(!cap.ssl_ca_pem && !cap.ssl_client_cert_pem, "{kind:?} 不读取自定义 PEM");
+            assert!(
+                !cap.ssl_ca_pem && !cap.ssl_client_cert_pem,
+                "{kind:?} 不读取自定义 PEM"
+            );
         }
     }
 
     #[test]
     fn backup_and_explain_capabilities_match_backend() {
         use ConnectionKind::*;
-        for kind in [Mysql, Mariadb, Postgres, Sqlite, Clickhouse, Sqlserver, Oracle] {
+        for kind in [
+            Mysql, Mariadb, Postgres, Sqlite, Clickhouse, Sqlserver, Oracle,
+        ] {
             assert!(supports_sql_backup(kind));
         }
         for kind in [Redis, Mongodb, Ssh, SshTunnel, Rdp, Telnet, Serial, HttpEnv] {
@@ -195,7 +215,9 @@ mod tests {
         use ConnectionKind::*;
         for kind in [Redis, Mongodb, Ssh, SshTunnel, Rdp, Telnet, Serial, HttpEnv] {
             let cap = driver_capability(kind).unwrap();
-            assert!(!cap.sql && !cap.explain && !cap.backup && !cap.table_restore && !cap.data_import);
+            assert!(
+                !cap.sql && !cap.explain && !cap.backup && !cap.table_restore && !cap.data_import
+            );
             assert!(!cap.transactions && !cap.multi_result && !cap.table_designer_alter);
         }
     }

@@ -7,6 +7,8 @@ import type {
   DbDatabaseNode,
   DbSchemaTree,
   DbTableStructure,
+  RiskAssessment,
+  RiskAssessInput,
 } from "../../types/oxihelm";
 import { ObjectBrowserModal } from "./ObjectBrowserModal";
 
@@ -65,6 +67,12 @@ export interface ObjectBrowserLoaderProps {
   onClose: () => void;
   onCopyText?: (text: string, label: string) => Promise<void>;
   onOpenTable?: (tableName: string) => void;
+  /** 批量删除所选对象时复用的风控确认回调。 */
+  onRequestRisk?: (
+    req: RiskAssessInput,
+    assessment: RiskAssessment,
+    run: (phrase?: string) => Promise<void>,
+  ) => void;
 }
 
 /**
@@ -81,6 +89,7 @@ export function ObjectBrowserLoader({
   onClose,
   onCopyText,
   onOpenTable,
+  onRequestRisk,
 }: ObjectBrowserLoaderProps) {
   const requestedDb =
     database.trim() ||
@@ -205,6 +214,8 @@ export function ObjectBrowserLoader({
       onClose={onClose}
       onCopyText={onCopyText}
       onOpenTable={onOpenTable}
+      connection={connection}
+      onRequestRisk={onRequestRisk}
     />
   );
 }

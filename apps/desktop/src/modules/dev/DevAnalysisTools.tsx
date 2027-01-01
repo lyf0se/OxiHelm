@@ -154,6 +154,7 @@ export function DevAnalysisModals({
         schema={schema}
         onClose={onClose}
         onCopyText={onCopyText}
+        onRequestRisk={onRequestRisk}
         onOpenTable={(tableName) => {
           onClose();
           onJumpToTable(target.conn, target.database, tableName);

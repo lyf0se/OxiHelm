@@ -67,8 +67,7 @@ async fn test_sqlite_real_crud_and_schema_tree() {
         path_str.clone(),
         vec![
             "UPDATE users SET score = 95.0 WHERE id = 1;".to_string(),
-            "INSERT INTO users (id, name, score, bio) VALUES (3, 'helm', 88.0, 'tx');"
-                .to_string(),
+            "INSERT INTO users (id, name, score, bio) VALUES (3, 'helm', 88.0, 'tx');".to_string(),
         ],
     )
     .await
@@ -81,8 +80,7 @@ async fn test_sqlite_real_crud_and_schema_tree() {
         path_str.clone(),
         vec![
             "UPDATE users SET name = 'should_rollback' WHERE id = 1;".to_string(),
-            "INSERT INTO users (id, name, score, bio) VALUES (1, 'dup', 1.0, NULL);"
-                .to_string(),
+            "INSERT INTO users (id, name, score, bio) VALUES (1, 'dup', 1.0, NULL);".to_string(),
         ],
     )
     .await;

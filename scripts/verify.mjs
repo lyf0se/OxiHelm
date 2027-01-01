@@ -33,60 +33,56 @@ const MAX_SOURCE_LINES = 600;
  * - 拆分瘦身完成后，可随 PR 下调或移除对应基线条目，锁定重构成果。
  */
 const GOD_FILE_BASELINE = Object.freeze({
-  "apps/desktop/src/modules/DevWorkbench.tsx": 3434,
+  "apps/desktop/src/modules/DevWorkbench.tsx": 3415,
   "crates/oxihelm-runtime/src/software.rs": 3352,
-  "crates/oxihelm-core/src/lib.rs": 3118,
-  "crates/oxihelm-vault/src/lib.rs": 3072,
+  "crates/oxihelm-core/src/lib.rs": 2002,
+  "crates/oxihelm-vault/src/lib.rs": 3062,
   "apps/desktop/src/modules/ServicesWorkbench.tsx": 2576,
   "apps/desktop/src/components/AiCopilotDrawer.tsx": 2085,
-  "crates/oxihelm-db/src/diagnostics.rs": 2057,
+  "crates/oxihelm-db/src/diagnostics.rs": 1082,
   "apps/desktop/src/modules/SettingsWorkbench.tsx": 1972,
-  "crates/oxihelm-cli/src/main.rs": 1815,
+  "crates/oxihelm-cli/src/main.rs": 1410,
   "apps/src-tauri/src/updater.rs": 1804,
-  "apps/desktop/src/types/oxihelm.ts": 1789,
+  "apps/desktop/src/types/oxihelm.ts": 1739,
   "apps/desktop/src/modules/OpsWorkbench.tsx": 1756,
-  "crates/oxihelm-db/src/data_import.rs": 1672,
-  "apps/desktop/src/components/ConnectionModal.tsx": 1495,
-  "crates/oxihelm-db/src/postgres.rs": 1449,
+  "crates/oxihelm-db/src/data_import.rs": 932,
+  "apps/desktop/src/components/ConnectionModal.tsx": 1434,
+  "crates/oxihelm-db/src/postgres.rs": 873,
   "apps/desktop/src/modules/toolbox/DevToolsPanels.tsx": 1328,
   "apps/desktop/src/modules/TestWorkbench.tsx": 1262,
-  "crates/oxihelm-ai/src/lib.rs": 1253,
-  "crates/oxihelm-db/src/local_file_query.rs": 1164,
+  "crates/oxihelm-ai/src/lib.rs": 913,
   "crates/oxihelm-db/src/java_ser.rs": 1139,
   "crates/oxihelm-ops/src/docker.rs": 1107,
   "crates/oxihelm-ai/src/client.rs": 1037,
   "apps/desktop/src/modules/toolbox/TotpPanel.tsx": 1036,
   "crates/oxihelm-test/src/mitm.rs": 1015,
-  "crates/oxihelm-db/src/clickhouse.rs": 1002,
-  "crates/oxihelm-db/src/sqlserver.rs": 977,
+  "crates/oxihelm-db/src/clickhouse.rs": 970,
+  "crates/oxihelm-db/src/sqlserver.rs": 947,
   "apps/desktop/src/modules/DockerPanel.tsx": 980,
-  "crates/oxihelm-db/src/mysql.rs": 979,
-  "apps/desktop/src/modules/dev/TableDataGrid.tsx": 973,
-  "apps/desktop/src/modules/dev/DataImportModal.tsx": 967,
+  "crates/oxihelm-db/src/mysql.rs": 975,
+  "apps/desktop/src/modules/dev/TableDataGrid.tsx": 721,
+  "apps/desktop/src/modules/dev/DataImportModal.tsx": 951,
   "apps/desktop/src/modules/LoadTestPanel.tsx": 920,
-  "apps/desktop/src/modules/dev/MongoPanel.tsx": 916,
+  "apps/desktop/src/modules/dev/MongoPanel.tsx": 913,
   "crates/oxihelm-test/src/load_test.rs": 908,
-  "crates/oxihelm-mcp/src/tools.rs": 864,
   "apps/desktop/src/modules/MitmCapturePanel.tsx": 860,
-  "crates/oxihelm-db/src/sql_io.rs": 829,
+  "crates/oxihelm-db/src/sql_io.rs": 613,
   "crates/oxihelm-toolbox/src/network.rs": 824,
-  "crates/oxihelm-db/src/redis_driver.rs": 815,
+  "crates/oxihelm-db/src/redis_driver.rs": 763,
   "apps/desktop/src/modules/toolbox/ConverterToolsPanels.tsx": 807,
   "crates/oxihelm-test/src/test_cases.rs": 799,
   "apps/desktop/src/modules/ToolboxWorkbench.tsx": 798,
-  "apps/desktop/src/modules/dev/TableDesignerModal.tsx": 775,
+  "apps/desktop/src/modules/dev/TableDesignerModal.tsx": 757,
   "crates/oxihelm-ops/src/tunnel.rs": 766,
   "apps/desktop/src/lib/toolboxUtils.ts": 758,
-  "crates/oxihelm-types/src/db.rs": 741,
+  "crates/oxihelm-types/src/db.rs": 616,
   "crates/oxihelm-db/src/mongodb_driver.rs": 735,
   "apps/desktop/src/modules/dev/ExplainPlanPanel.tsx": 712,
-  "apps/desktop/src/modules/dev/SchemaDiffModal.tsx": 705,
-  "apps/desktop/src/modules/dev/TableViewer.tsx": 699,
-  "apps/desktop/src/modules/dev/ErDiagramModal.tsx": 676,
-  "apps/desktop/src/modules/dev/RedisPanel.tsx": 658,
+  "apps/desktop/src/modules/dev/SchemaDiffModal.tsx": 681,
+  "apps/desktop/src/modules/dev/ErDiagramModal.tsx": 633,
   "apps/desktop/src/modules/devSqlMutation.ts": 652,
   "apps/desktop/src/components/TableRowEditorModal.tsx": 646,
-  "apps/desktop/src/modules/dev/SessionMonitorDrawer.tsx": 624,
+  "apps/desktop/src/modules/dev/SessionMonitorDrawer.tsx": 615,
   "apps/desktop/src/modules/TestSuitePanel.tsx": 642,
   "apps/desktop/src/modules/ops/WebMonitorPanel.tsx": 639,
   "apps/desktop/src/components/MarkdownRenderer.tsx": 620,
@@ -822,6 +818,51 @@ function checkCodeHygiene() {
 }
 
 /**
+ * 护栏 ⑥：方言标识符转义单一实现守卫。
+ * 禁止在 `crates/oxihelm-db/src` 的 `dialect.rs` 之外新增 `quote_ident` / `quote_table` / `quote_*_ident`
+ * 重复实现（历史 8 处方言转义散落已收敛到 `dialect.rs`）。
+ */
+function checkDialectSingleSource() {
+  const start = Date.now();
+  const issues = [];
+  const root = "crates/oxihelm-db/src";
+  const files = walkFiles(root).filter(
+    ({ relPath }) => relPath.endsWith(".rs") && !isTestOrGeneratedFile(relPath),
+  );
+  const duplicateFn = /\bfn\s+(quote_ident|quote_table|quote_[a-z0-9_]+_ident)\s*\(/g;
+  let scannedCount = 0;
+  for (const { absPath, relPath } of files) {
+    if (relPath.endsWith("/dialect.rs")) continue;
+    scannedCount += 1;
+    const lines = fs.readFileSync(absPath, "utf8").split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      for (const match of lines[i].matchAll(duplicateFn)) {
+        issues.push({
+          severity: "fail",
+          file: relPath,
+          line: i + 1,
+          match: match[0],
+          message: `检测到重复方言标识符转义实现：\`${match[0].trim()}（应统一调用 crates/oxihelm-db/src/dialect.rs）\``,
+          action: "删除本地 quote_* 实现，改为 `crate::dialect::quote_ident` / `quote_table`。",
+        });
+      }
+    }
+  }
+  return {
+    id: "dialect-single-source",
+    name: "方言标识符转义单一实现（crates/oxihelm-db/src/dialect.rs）",
+    status: issues.length > 0 ? "fail" : "pass",
+    durationMs: Date.now() - start,
+    metrics: { scannedFiles: scannedCount, violations: issues.length },
+    summary:
+      issues.length > 0
+        ? `检测到 dialect.rs 之外的重复标识符转义实现 ${issues.length} 处`
+        : "oxihelm-db 全部方言标识符转义均来自 dialect.rs 单一实现",
+    issues,
+  };
+}
+
+/**
  * 护栏 ④：纯 Rust 编译链 TLS 依赖锁守卫。
  * Cargo.lock 中一旦解析出 aws-lc-rs / aws-lc-sys / cmake（如 mongodb 3.11 `rustls-tls` 或
  * oracle-rs 默认 tokio-rustls 特性被重新引入），Windows 开箱直编即会触发 CMake/NASM 原生构建。
@@ -1056,6 +1097,7 @@ function runVerify(mode) {
   checks.push(checkCodeHygiene());
   checks.push(checkTlsDependencyGuard());
   checks.push(checkDriverCapabilityManifest());
+  checks.push(checkDialectSingleSource());
 
   // 2. fast 阶段（前端 lint + typecheck + vitest）
   if (mode === "fast" || mode === "full") {

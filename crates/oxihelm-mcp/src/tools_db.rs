@@ -6,11 +6,11 @@ use oxihelm_types::{
 };
 use serde_json::{json, Value};
 
-use crate::policy::McpPolicy;
 use super::tools_common::{
     effective_db, err_text, ok_text, opt_str, parse_history_sql, req_str, require_scope,
     resolve_connection,
 };
+use crate::policy::{ConfirmRequest, McpPolicy};
 
 /// 返回 7 个数据库工具定义（JSON Schema 与 annotations）。
 pub(crate) fn tool_definitions() -> Vec<Value> {
@@ -185,12 +185,14 @@ async fn handle_db_query(core: &OxiHelmCore, args: &Value, policy: &McpPolicy) -
     let confirm_phrase = opt_str(args, "confirmPhrase");
     let (effective_confirmed, effective_phrase) = match policy.enforce_confirmation(
         core,
-        ActionDomain::Sql,
-        sql,
-        conn.env,
-        &conn.name,
-        confirmed,
-        confirm_phrase,
+        ConfirmRequest {
+            domain: ActionDomain::Sql,
+            command: sql,
+            env: conn.env,
+            target_name: &conn.name,
+            confirmed,
+            confirm_phrase,
+        },
     ) {
         Ok(values) => values,
         Err(blocked) => return blocked,

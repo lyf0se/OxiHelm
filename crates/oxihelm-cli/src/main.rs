@@ -251,7 +251,7 @@ enum ConnAction {
     /// 列出已保存的连接摘要（不含任何明文凭证）。
     List,
     /// 新建加密连接。
-    Add(ConnAddArgs),
+    Add(Box<ConnAddArgs>),
     /// 测试指定连接连通性（支持数据库 / Redis / SSH）。
     Test {
         /// 连接名称或 ID。
@@ -723,7 +723,10 @@ fn print_explain_nodes(nodes: &[DbExplainNode], depth: usize) {
             .estimated_cost
             .map(|c| format!(" cost={c:.2}"))
             .unwrap_or_default();
-        println!("{indent}- {} [{}{}{}]", node.title, node.operation, rows, cost);
+        println!(
+            "{indent}- {} [{}{}{}]",
+            node.title, node.operation, rows, cost
+        );
         for warning in &node.warnings {
             println!("{indent}  ⚠ {warning}");
         }
@@ -872,7 +875,10 @@ async fn run(cli: Cli) -> Result<u8, (i32, String)> {
             if !oxihelm_types::supports_explain(conn.kind) {
                 return Err((
                     1,
-                    format!("连接 `{}`（{:?}）的引擎不支持 EXPLAIN 执行计划分析", conn.name, conn.kind),
+                    format!(
+                        "连接 `{}`（{:?}）的引擎不支持 EXPLAIN 执行计划分析",
+                        conn.name, conn.kind
+                    ),
                 ));
             }
             let result = core
@@ -917,7 +923,12 @@ async fn run(cli: Cli) -> Result<u8, (i32, String)> {
             let conn = resolve_connection(&core, &target).map_err(map_err)?;
             let history_sql = match history_file {
                 Some(path) => std::fs::read_to_string(&path)
-                    .map_err(|e| (1, format!("读取历史 SQL 文件 `{}` 失败：{e}", path.display())))?
+                    .map_err(|e| {
+                        (
+                            1,
+                            format!("读取历史 SQL 文件 `{}` 失败：{e}", path.display()),
+                        )
+                    })?
                     .lines()
                     .map(str::trim)
                     .filter(|line| !line.is_empty())
@@ -1007,7 +1018,10 @@ async fn run(cli: Cli) -> Result<u8, (i32, String)> {
                         ]
                     })
                     .collect::<Vec<_>>();
-                print_table(&["表/视图", "字段数", "索引数", "外键数", "DDL"], &table_rows);
+                print_table(
+                    &["表/视图", "字段数", "索引数", "外键数", "DDL"],
+                    &table_rows,
+                );
                 if !result.objects.is_empty() {
                     let object_rows = result
                         .objects
@@ -1393,4 +1407,3 @@ async fn run(cli: Cli) -> Result<u8, (i32, String)> {
         }
     }
 }
-

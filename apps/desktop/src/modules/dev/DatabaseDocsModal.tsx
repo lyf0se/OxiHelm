@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Check, Copy, Download, FileText, Loader2, RefreshCw, X } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  Download,
+  FileText,
+  Loader2,
+  NotebookPen,
+  RefreshCw,
+  X,
+} from "lucide-react";
 import { ModalBackdrop } from "../../components/ModalBackdrop";
 import { oxiBridge } from "../../lib/bridge";
 import {
@@ -11,9 +21,17 @@ import {
   buildHtmlDocs,
   buildMarkdownDocs,
   downloadDocFile,
+  isViewStructure,
 } from "./databaseDocs";
 import type { DatabaseDocFormat } from "./databaseDocs";
-import type { ConnectionSummary, DbTableStructure } from "../../types/oxihelm";
+import {
+  loadDatabaseDocNotes,
+  saveDatabaseDocNote,
+  type DatabaseDocNotes,
+} from "./databaseDocNotes";
+import { DatabaseDocsNotesPanel } from "./DatabaseDocsNotesPanel";
+import type { DbDocsLoadFailure } from "../../types/dbDocs";
+import type { ConnectionSummary, DbObjectNode, DbTableStructure } from "../../types/oxihelm";
 
 export interface DatabaseDocsModalProps {
   connection: ConnectionSummary;
@@ -24,9 +42,9 @@ export interface DatabaseDocsModalProps {
 
 /**
  * 数据库文档 / 数据字典一键生成弹窗：
- * - 按当前库表清单逐表读取 DbTableStructure，展示加载进度并容忍单表失败降级；
- * - 纯前端生成 Markdown / HTML / DBML 三种格式，支持源码预览、一键下载与复制；
- * - 全程只读，不触发任何写操作。
+ * - 经内核 `db_database_docs` 并发读取全部表/视图结构与例程/触发器/序列/事件对象（单次 IPC，失败项显式降级）；
+ * - 纯前端生成 Markdown / HTML / DBML 三种格式，HTML 采用沙箱 iframe 内嵌预览（可切换源码）；
+ * - 支持对象备注编辑（本地持久化并入导出），全程只读。
  */
 export function DatabaseDocsModal({
   connection,
@@ -41,12 +59,13 @@ export function DatabaseDocsModal({
 
   const [format, setFormat] = useState<DatabaseDocFormat>("markdown");
   const [structures, setStructures] = useState<DbTableStructure[]>([]);
-  const [failedTables, setFailedTables] = useState<string[]>([]);
+  const [objects, setObjects] = useState<DbObjectNode[]>([]);
+  const [viewNames, setViewNames] = useState<string[]>([]);
+  const [failedObjects, setFailedObjects] = useState<DbDocsLoadFailure[]>([]);
+  const [notes, setNotes] = useState<DatabaseDocNotes>({});
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [htmlSourceView, setHtmlSourceView] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [progress, setProgress] = useState<{ done: number; total: number }>({
-    done: 0,
-    total: 0,
-  });
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const disposedRef = useRef(false);
@@ -62,38 +81,25 @@ export function DatabaseDocsModal({
     disposedRef.current = false;
     setLoading(true);
     setError(null);
-    setFailedTables([]);
-    setProgress({ done: 0, total: 0 });
+    setFailedObjects([]);
     try {
-      const nodes = await oxiBridge.dbListDatabaseTables(connection.id, effectiveDb);
-      const targets = nodes.filter((n) => n.tableType.toUpperCase() !== "VIEW");
-      setProgress({ done: 0, total: targets.length });
-
-      const collected: DbTableStructure[] = [];
-      const failed: string[] = [];
-      for (let i = 0; i < targets.length; i += 1) {
-        const target = targets[i];
-        try {
-          const structure = await oxiBridge.dbTableStructure(
-            connection.id,
-            effectiveDb || null,
-            target.name,
-          );
-          collected.push(structure);
-        } catch {
-          failed.push(target.name);
-        }
-        if (!disposedRef.current) {
-          setProgress({ done: i + 1, total: targets.length });
-        }
-      }
+      const result = await oxiBridge.dbDatabaseDocs({
+        connectionId: connection.id,
+        database: effectiveDb || null,
+        includeObjects: true,
+      });
       if (!disposedRef.current) {
-        setStructures(collected);
-        setFailedTables(failed);
+        setStructures(result.tables ?? []);
+        setObjects(result.objects ?? []);
+        setViewNames(result.views ?? []);
+        setFailedObjects(result.failed ?? []);
+        setNotes(loadDatabaseDocNotes(connection.id, effectiveDb));
       }
     } catch (err) {
       if (!disposedRef.current) {
-        setStructures([]);
+          setStructures([]);
+        setObjects([]);
+        setViewNames([]);
         setError(err instanceof Error ? err.message : String(err));
       }
     } finally {
@@ -119,14 +125,23 @@ export function DatabaseDocsModal({
   }, [onClose]);
 
   const content = useMemo(() => {
-    if (format === "html") return buildHtmlDocs(connection.name, effectiveDb, structures);
-    if (format === "dbml") return buildDbmlDocs(effectiveDb, structures);
-    return buildMarkdownDocs(connection.name, effectiveDb, structures);
-  }, [format, connection.name, effectiveDb, structures]);
+    const options = { objects, notes, viewNames };
+    if (format === "html") return buildHtmlDocs(connection.name, effectiveDb, structures, options);
+    if (format === "dbml") return buildDbmlDocs(effectiveDb, structures, options);
+    return buildMarkdownDocs(connection.name, effectiveDb, structures, options);
+  }, [format, connection.name, effectiveDb, structures, objects, notes, viewNames]);
 
+  const viewCount = useMemo(() => {
+    const namedViews = new Set(viewNames.map((name) => name.toLowerCase()));
+    return structures.filter((s) => isViewStructure(s) || namedViews.has(s.table.toLowerCase()))
+      .length;
+  }, [structures, viewNames]);
+  const tableCount = structures.length - viewCount;
+  const editableNames = useMemo(
+    () => [...structures.map((s) => s.table), ...objects.map((o) => o.name)],
+    [structures, objects],
+  );
   const filename = buildDatabaseDocFilename(connection.name, effectiveDb, format);
-  const percent =
-    progress.total > 0 ? Math.round((progress.done / progress.total) * 100) : 100;
 
   const handleDownload = () => {
     downloadDocFile(content, filename, DATABASE_DOC_MIMES[format]);
@@ -145,6 +160,14 @@ export function DatabaseDocsModal({
     }
   };
 
+  const handleNoteChange = (objectName: string, note: string) => {
+    const next = saveDatabaseDocNote(connection.id, effectiveDb, objectName, note);
+    setNotes({ ...next });
+    onNotify(note.trim() ? `已保存「${objectName}」备注` : `已清空「${objectName}」备注`);
+  };
+
+  const showHtmlPreview = format === "html" && !htmlSourceView;
+
   return (
     <ModalBackdrop
       onClose={onClose}
@@ -154,9 +177,9 @@ export function DatabaseDocsModal({
         role="dialog"
         aria-modal="true"
         aria-label="数据库文档"
-        className="flex h-[88vh] w-[94vw] max-w-[1280px] flex-col overflow-hidden rounded-2xl border border-slate-800 bg-panel shadow-2xl"
+        className={`flex h-[88vh] w-[94vw] ${notesOpen ? "max-w-[1480px]" : "max-w-[1280px]"} flex-col overflow-hidden rounded-2xl border border-slate-800 bg-panel shadow-2xl`}
       >
-        {/* 顶栏：格式切换、下载与复制 */}
+        {/* 顶栏：格式切换、备注、下载与复制 */}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-elevated/55 px-4 py-2.5">
           <div className="flex flex-wrap items-center gap-2">
             <FileText className="h-4 w-4 text-accent" />
@@ -165,8 +188,18 @@ export function DatabaseDocsModal({
               {connection.name} · {effectiveDb || "default"}
             </span>
             <span className="rounded-md bg-accent-soft px-2 py-0.5 font-mono text-2xs text-accent">
-              {structures.length} 表
+              {tableCount} 表
             </span>
+            {viewCount > 0 && (
+              <span className="rounded-md bg-violet-500/15 px-2 py-0.5 font-mono text-2xs text-violet-300">
+                {viewCount} 视图
+              </span>
+            )}
+            {objects.length > 0 && (
+              <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 font-mono text-2xs text-emerald-300">
+                {objects.length} 对象
+              </span>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
@@ -193,11 +226,56 @@ export function DatabaseDocsModal({
               ))}
             </div>
 
+            {format === "html" && (
+              <div
+                role="group"
+                aria-label="HTML 视图模式"
+                className="inline-flex items-center overflow-hidden rounded-lg border border-slate-700 bg-panel p-0.5"
+              >
+                <button
+                  type="button"
+                  aria-pressed={!htmlSourceView}
+                  onClick={() => setHtmlSourceView(false)}
+                  className={`rounded-md px-2 py-1 text-2xs font-semibold ${
+                    !htmlSourceView ? "bg-accent-soft text-accent" : "text-slate-400 hover:bg-elevated"
+                  }`}
+                >
+                  内嵌预览
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={htmlSourceView}
+                  onClick={() => setHtmlSourceView(true)}
+                  className={`rounded-md px-2 py-1 text-2xs font-semibold ${
+                    htmlSourceView ? "bg-accent-soft text-accent" : "text-slate-400 hover:bg-elevated"
+                  }`}
+                >
+                  源码
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={loading}
+              aria-pressed={notesOpen}
+              onClick={() => setNotesOpen((open) => !open)}
+              title="编辑对象备注（并入导出文档）"
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-2xs ${
+                notesOpen
+                  ? "border-accent/60 bg-accent-soft text-accent"
+                  : "border-slate-700 bg-panel text-slate-300 hover:bg-elevated"
+              } disabled:opacity-50`}
+            >
+              <NotebookPen className="h-3 w-3" />
+              备注
+            </button>
+
             <button
               type="button"
               disabled={loading}
               onClick={() => void loadAll()}
-              title="重新读取表结构"
+              title="重新读取表/视图结构与对象元数据"
               className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-2xs text-slate-300 hover:bg-elevated disabled:opacity-50"
             >
               <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
@@ -210,7 +288,11 @@ export function DatabaseDocsModal({
               onClick={() => void handleCopy()}
               className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-2xs font-medium text-slate-200 hover:bg-elevated disabled:opacity-50"
             >
-              {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+              {copied ? (
+                <Check className="h-3.5 w-3.5 text-emerald-400" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )}
               复制
             </button>
 
@@ -235,74 +317,90 @@ export function DatabaseDocsModal({
           </div>
         </div>
 
-        {/* 主预览区 */}
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-4">
-          {loading ? (
-            <div className="flex h-full flex-col items-center justify-center gap-3 text-xs text-slate-400">
-              <Loader2 className="h-5 w-5 animate-spin text-accent" />
-              <span>
-                正在逐表读取结构与外键（{progress.done} / {progress.total || "..."}）...
-              </span>
-              <div className="h-1.5 w-64 overflow-hidden rounded-full bg-slate-800">
-                <div
-                  className="h-full rounded-full bg-accent transition-[width] duration-200"
-                  style={{ width: `${percent}%` }}
-                />
+        {/* 主预览区 + 可选备注编辑侧栏 */}
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden p-4">
+            {loading ? (
+              <div className="flex h-full flex-col items-center justify-center gap-3 text-xs text-slate-400">
+                <Loader2 className="h-5 w-5 animate-spin text-accent" />
+                <span>正在并发读取表 / 视图结构与对象元数据...</span>
               </div>
-            </div>
-          ) : error ? (
-            <div className="flex h-full flex-col items-center justify-center gap-3">
-              <div
-                role="alert"
-                className="inline-flex max-w-xl items-start gap-2 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-xs text-red-300"
-              >
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
-                <span>读取库表清单失败：{error}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => void loadAll()}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-3 py-1.5 text-xs text-slate-200 hover:bg-elevated"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                重试
-              </button>
-            </div>
-          ) : (
-            <>
-              {failedTables.length > 0 && (
+            ) : error ? (
+              <div className="flex h-full flex-col items-center justify-center gap-3">
                 <div
-                  role="status"
-                  className="mb-3 flex shrink-0 items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-2xs text-amber-300"
+                  role="alert"
+                  className="inline-flex max-w-xl items-start gap-2 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-xs text-red-300"
                 >
-                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <span className="break-all">
-                    {failedTables.length} 张表结构读取失败已跳过：{failedTables.slice(0, 8).join("、")}
-                    {failedTables.length > 8 ? " 等" : ""}（其余 {structures.length} 张表可正常生成文档）
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+                  <span>读取库表清单失败：{error}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void loadAll()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-3 py-1.5 text-xs text-slate-200 hover:bg-elevated"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  重试
+                </button>
+              </div>
+            ) : (
+              <>
+                {failedObjects.length > 0 && (
+                  <div
+                    role="status"
+                    className="mb-3 flex shrink-0 items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-2xs text-amber-300"
+                  >
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span className="break-all">
+                      {failedObjects.length} 张表结构读取失败已跳过：
+                      {failedObjects.slice(0, 8).map((item) => item.name).join("、")}
+                      {failedObjects.length > 8 ? " 等" : ""}（其余 {structures.length} 张表可正常生成文档）
+                      {failedObjects[0]?.error ? `（${failedObjects[0].error}）` : ""}
+                    </span>
+                  </div>
+                )}
+
+                <div className="flex shrink-0 items-center justify-between gap-2 pb-2 text-2xs text-slate-400">
+                  <span className="truncate font-mono text-slate-300">{filename}</span>
+                  <span>
+                    {format === "html"
+                      ? showHtmlPreview
+                        ? "HTML 内嵌预览（沙箱 iframe，禁用脚本；严格转义防 XSS）"
+                        : "HTML 源码预览（自包含单文件，内联样式与目录）"
+                      : format === "dbml"
+                        ? "DBML 源码预览（含视图标记、外键推导的 Ref 关系与对象注释）"
+                        : "Markdown 源码预览（含表/视图/对象/备注）"}
+                    {" · "}
+                    {content.length} 字符
                   </span>
                 </div>
-              )}
 
-              <div className="flex shrink-0 items-center justify-between gap-2 pb-2 text-2xs text-slate-400">
-                <span className="truncate font-mono text-slate-300">{filename}</span>
-                <span>
-                  {format === "html"
-                    ? "自包含单文件 HTML 源码预览（内联样式与目录，严格转义防 XSS）"
-                    : format === "dbml"
-                      ? "DBML 源码预览（含外键推导的 Ref 关系）"
-                      : "Markdown 源码预览"}
-                  {" · "}
-                  {content.length} 字符
-                </span>
-              </div>
+                {showHtmlPreview ? (
+                  <iframe
+                    title="HTML 文档预览"
+                    sandbox=""
+                    srcDoc={content}
+                    className="min-h-0 flex-1 rounded-xl border border-slate-800 bg-code"
+                  />
+                ) : (
+                  <pre
+                    aria-label="文档预览"
+                    className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-slate-800 bg-code p-4 font-mono text-xs leading-relaxed text-slate-200"
+                  >
+                    {content}
+                  </pre>
+                )}
+              </>
+            )}
+          </div>
 
-              <pre
-                aria-label="文档预览"
-                className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-slate-800 bg-code p-4 font-mono text-xs leading-relaxed text-slate-200"
-              >
-                {content}
-              </pre>
-            </>
+          {notesOpen && !loading && !error && (
+            <DatabaseDocsNotesPanel
+              names={editableNames}
+              notes={notes}
+              onChange={handleNoteChange}
+              onClose={() => setNotesOpen(false)}
+            />
           )}
         </div>
       </div>

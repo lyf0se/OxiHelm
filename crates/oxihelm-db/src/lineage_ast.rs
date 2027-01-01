@@ -52,10 +52,7 @@ pub(crate) fn parse_statements(kind: ConnectionKind, sql: &str) -> Result<Vec<St
 }
 
 fn last_ident(name: &ObjectName) -> String {
-    name.0
-        .last()
-        .map(|id| id.value.clone())
-        .unwrap_or_default()
+    name.0.last().map(|id| id.value.clone()).unwrap_or_default()
 }
 
 fn full_name_lower(name: &ObjectName) -> String {
@@ -82,7 +79,11 @@ pub fn build_table_lookup<'a>(table_names: impl IntoIterator<Item = &'a str>) ->
     }
     for name in &names {
         let lower = name.trim().to_lowercase();
-        let short = lower.rsplit('.').next().unwrap_or(lower.as_str()).to_string();
+        let short = lower
+            .rsplit('.')
+            .next()
+            .unwrap_or(lower.as_str())
+            .to_string();
         match lookup.get(&short) {
             Some(existing) if existing == name => {}
             Some(_) => {
@@ -176,7 +177,9 @@ impl<'a> QueryContext<'a> {
                     .insert(lower_ident(&alias.name), canonical.clone());
             }
             let short = last_ident(name).to_lowercase();
-            self.alias_map.entry(short).or_insert_with(|| canonical.clone());
+            self.alias_map
+                .entry(short)
+                .or_insert_with(|| canonical.clone());
             self.alias_map
                 .entry(full_name_lower(name))
                 .or_insert(canonical);
@@ -386,8 +389,20 @@ fn analyze_query(
         SetExpr::SetOperation { left, right, .. } => {
             let mut left_mappings = Vec::new();
             let mut right_mappings = Vec::new();
-            analyze_set_expr(left, view_columns, lookup, table_columns, &mut left_mappings);
-            analyze_set_expr(right, view_columns, lookup, table_columns, &mut right_mappings);
+            analyze_set_expr(
+                left,
+                view_columns,
+                lookup,
+                table_columns,
+                &mut left_mappings,
+            );
+            analyze_set_expr(
+                right,
+                view_columns,
+                lookup,
+                table_columns,
+                &mut right_mappings,
+            );
             for mapping in left_mappings.into_iter().chain(right_mappings) {
                 push_mapping(out, mapping);
             }
@@ -528,8 +543,7 @@ pub fn extract_view_lineage(
             } = stmt
             {
                 let _ = name;
-                let view_cols: Vec<String> =
-                    columns.into_iter().map(|c| c.name.value).collect();
+                let view_cols: Vec<String> = columns.into_iter().map(|c| c.name.value).collect();
                 query_and_columns = Some((*query, view_cols));
                 break;
             }
@@ -555,7 +569,9 @@ fn fallback_extract_view_query(kind: ConnectionKind, ddl: &str) -> Option<Query>
     let after_view = &ddl[view_pos + " view ".len()..];
     let after_lower = after_view.to_lowercase();
     let as_pos = after_lower.find(" as ")?;
-    let select_part = after_view[as_pos + " as ".len()..].trim().trim_end_matches(';');
+    let select_part = after_view[as_pos + " as ".len()..]
+        .trim()
+        .trim_end_matches(';');
     let stmts = parse_statements(kind, select_part).ok()?;
     for stmt in stmts {
         if let Statement::Query(q) = stmt {

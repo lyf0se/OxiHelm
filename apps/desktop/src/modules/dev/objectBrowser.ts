@@ -1,10 +1,13 @@
+import { supportsSqlExecution } from "../../lib/connectionCapabilities";
 import type {
+  ConnectionKind,
   DbColumnMeta,
   DbDatabaseNode,
   DbForeignKeyMeta,
   DbIndexMeta,
   DbTableStructure,
 } from "../../types/oxihelm";
+import { quoteTableIdent } from "../devSqlMutation";
 
 /** 对象浏览器支持的类型；OTHER 用于兼容驱动返回的未知类型。 */
 export const BROWSER_OBJECT_TYPES = [
@@ -36,6 +39,18 @@ export const OBJECT_TYPE_LABELS: Record<BrowserObjectType, string> = {
   SEQUENCE: "序列",
   EVENT: "事件",
   OTHER: "其他",
+};
+
+/** 对象类型徽标样式（对象浏览器列表与详情共用）。 */
+export const OBJECT_TYPE_BADGE_CLASS: Record<BrowserObjectType, string> = {
+  TABLE: "bg-sky-500/15 text-sky-300",
+  VIEW: "bg-violet-500/15 text-violet-300",
+  FUNCTION: "bg-emerald-500/15 text-emerald-300",
+  PROCEDURE: "bg-amber-500/15 text-amber-300",
+  TRIGGER: "bg-orange-500/15 text-orange-300",
+  SEQUENCE: "bg-teal-500/15 text-teal-300",
+  EVENT: "bg-pink-500/15 text-pink-300",
+  OTHER: "bg-slate-700/60 text-slate-300",
 };
 
 export const OBJECT_FILTER_OPTIONS: ReadonlyArray<{
@@ -262,4 +277,107 @@ export function buildObjectInventoryMarkdown(
     );
   }
   return lines.join("\n");
+}
+
+
+/** 批量删除单条可执行语句。 */
+export interface BatchDropStatement {
+  key: string;
+  name: string;
+  objectType: BrowserObjectType;
+  sql: string;
+}
+
+/** 批量删除中被跳过的对象及原因。 */
+export interface BatchDropSkipped {
+  key: string;
+  name: string;
+  reason: string;
+}
+
+/** 批量删除执行计划（按对象逐个 DROP，单对象失败不中断）。 */
+export interface BatchDropPlan {
+  statements: BatchDropStatement[];
+  skipped: BatchDropSkipped[];
+}
+
+const DROP_SUPPORTED_KINDS: Record<string, readonly ConnectionKind[]> = {
+  FUNCTION: ["mysql", "mariadb", "postgres", "sqlserver", "oracle"],
+  PROCEDURE: ["mysql", "mariadb", "postgres", "sqlserver", "oracle"],
+  TRIGGER: ["mysql", "mariadb", "sqlite", "postgres", "sqlserver", "oracle"],
+  SEQUENCE: ["mariadb", "postgres", "sqlserver", "oracle"],
+  EVENT: ["mysql", "mariadb"],
+};
+
+/**
+ * 按目标方言生成对象的 DROP 语句；不支持的引擎/对象类型返回 null（显式跳过而非静默执行）。
+ * 函数/过程按对象名生成语句，带参数重载时可能需手动补充参数签名（执行失败会记录并继续其余对象）。
+ */
+export function buildDropObjectSql(
+  kind: ConnectionKind,
+  database: string,
+  item: Pick<BrowserObjectItem, "name" | "objectType">,
+): string | null {
+  if (!supportsSqlExecution(kind)) return null;
+  const quoted = quoteTableIdent(kind, database ?? "", item.name);
+  if (item.objectType === "TABLE") return `DROP TABLE ${quoted};`;
+  if (item.objectType === "VIEW") return `DROP VIEW ${quoted};`;
+  const supported = DROP_SUPPORTED_KINDS[item.objectType];
+  if (!supported || !supported.includes(kind)) return null;
+  return `DROP ${item.objectType} ${quoted};`;
+}
+
+/** 为选中对象生成批量删除执行计划（逐个 DROP，保留顺序并标注跳过项）。 */
+export function planBatchDrop(
+  kind: ConnectionKind,
+  database: string,
+  items: BrowserObjectItem[],
+): BatchDropPlan {
+  const statements: BatchDropStatement[] = [];
+  const skipped: BatchDropSkipped[] = [];
+  for (const item of dedupeItems(items)) {
+    const key = objectIdentity(item);
+    const sql = buildDropObjectSql(kind, database, item);
+    if (sql) {
+      statements.push({ key, name: item.name, objectType: item.objectType, sql });
+    } else {
+      skipped.push({
+        key,
+        name: item.name,
+        reason: `当前引擎（${kind}）不支持通过对象浏览器删除 ${OBJECT_TYPE_LABELS[item.objectType]}，请使用专属 DDL 手动处理`,
+      });
+    }
+  }
+  return { statements, skipped };
+}
+
+/** 生成批量导出 SQL 文件内容（对象定义按类型注释分组，缺失定义显式标注）。 */
+export function buildBatchSqlExport(items: BrowserObjectItem[]): string {
+  const unique = dedupeItems(items);
+  const header = [
+    "-- OxiHelm 对象批量导出",
+    `-- 对象数量：${unique.length}`,
+    "-- 说明：以下为对象 DDL / 定义原文；执行前请核对目标库与依赖顺序",
+  ].join("\n");
+  const sections = unique.map((item) => {
+    const raw = item.ddl?.trim() ?? "";
+    const body = raw
+      ? raw.endsWith(";")
+        ? raw
+        : `${raw};`
+      : "-- 暂无 DDL / 定义文本";
+    return `-- ${item.objectType} ${item.name}\n${body}`;
+  });
+  return `${header}\n\n${sections.join("\n\n")}\n`;
+}
+
+/** 生成批量导出 SQL 文件的安全默认文件名。 */
+export function buildBatchSqlExportFilename(connName: string, database: string): string {
+  const safePart = (value: string) =>
+    value
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 48) || "schema";
+  return `oxihelm_objects_${safePart(connName)}_${safePart(database || "default")}.sql`;
 }

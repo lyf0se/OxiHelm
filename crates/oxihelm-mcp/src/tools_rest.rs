@@ -7,11 +7,11 @@ use oxihelm_types::{
 };
 use serde_json::{json, Value};
 
-use crate::policy::McpPolicy;
 use super::tools_common::{
     effective_db, err_text, ok_text, opt_str, parse_domain, parse_env, parse_headers, req_str,
     require_scope, resolve_connection,
 };
+use crate::policy::{ConfirmRequest, McpPolicy};
 
 /// 分发非数据库类工具调用；未命中返回 `None`。
 pub(crate) async fn dispatch(
@@ -140,12 +140,14 @@ async fn handle_redis_exec(core: &OxiHelmCore, args: &Value, policy: &McpPolicy)
     let confirm_phrase = opt_str(args, "confirmPhrase");
     let (effective_confirmed, effective_phrase) = match policy.enforce_confirmation(
         core,
-        ActionDomain::Redis,
-        command,
-        conn.env,
-        &conn.name,
-        confirmed,
-        confirm_phrase,
+        ConfirmRequest {
+            domain: ActionDomain::Redis,
+            command,
+            env: conn.env,
+            target_name: &conn.name,
+            confirmed,
+            confirm_phrase,
+        },
     ) {
         Ok(values) => values,
         Err(blocked) => return blocked,
@@ -206,12 +208,14 @@ async fn handle_ssh_exec(core: &OxiHelmCore, args: &Value, policy: &McpPolicy) -
     let confirm_phrase = opt_str(args, "confirmPhrase");
     let (effective_confirmed, effective_phrase) = match policy.enforce_confirmation(
         core,
-        ActionDomain::Shell,
-        command,
-        conn.env,
-        &conn.name,
-        confirmed,
-        confirm_phrase,
+        ConfirmRequest {
+            domain: ActionDomain::Shell,
+            command,
+            env: conn.env,
+            target_name: &conn.name,
+            confirmed,
+            confirm_phrase,
+        },
     ) {
         Ok(values) => values,
         Err(blocked) => return blocked,
@@ -260,12 +264,14 @@ async fn handle_http_request(core: &OxiHelmCore, args: &Value, policy: &McpPolic
     let confirm_phrase = opt_str(args, "confirmPhrase");
     let (effective_confirmed, effective_phrase) = match policy.enforce_confirmation(
         core,
-        ActionDomain::Http,
-        &pseudo_cmd,
-        env,
-        target_name,
-        confirmed,
-        confirm_phrase,
+        ConfirmRequest {
+            domain: ActionDomain::Http,
+            command: &pseudo_cmd,
+            env,
+            target_name,
+            confirmed,
+            confirm_phrase,
+        },
     ) {
         Ok(values) => values,
         Err(blocked) => return blocked,
@@ -349,12 +355,14 @@ async fn handle_test_run_suite(core: &OxiHelmCore, args: &Value, policy: &McpPol
     let confirm_phrase = opt_str(args, "confirmPhrase");
     let (effective_confirmed, effective_phrase) = match policy.enforce_confirmation(
         core,
-        ActionDomain::Http,
-        &pseudo_cmd,
-        env,
-        &suite_name,
-        confirmed,
-        confirm_phrase,
+        ConfirmRequest {
+            domain: ActionDomain::Http,
+            command: &pseudo_cmd,
+            env,
+            target_name: &suite_name,
+            confirmed,
+            confirm_phrase,
+        },
     ) {
         Ok(values) => values,
         Err(blocked) => return blocked,

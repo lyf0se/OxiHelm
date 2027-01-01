@@ -136,6 +136,9 @@ pub struct DbDatabaseDocsResult {
     /// 例程 / 触发器 / 序列 / 事件对象元数据。
     #[serde(default)]
     pub objects: Vec<DbObjectNode>,
+    /// 视图名称清单（来自对象树 `table_type` 判定，即使视图缺少 DDL 定义也能准确区分表/视图）。
+    #[serde(default)]
+    pub views: Vec<String>,
     /// 结构读取失败的对象明细。
     #[serde(default)]
     pub failed: Vec<DbDocsLoadFailure>,

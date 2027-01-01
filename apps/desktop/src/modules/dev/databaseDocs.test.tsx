@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { oxiBridge } from "../../lib/bridge";
 import { DevWorkbench } from "../DevWorkbench";
 import { DatabaseDocsModal } from "./DatabaseDocsModal";
+import { loadDatabaseDocNotes } from "./databaseDocNotes";
 import {
   buildDatabaseDocFilename,
   buildDbmlDocs,
@@ -12,7 +13,7 @@ import {
   escapeHtml,
   quoteDbmlIdent,
 } from "./databaseDocs";
-import type { ConnectionSummary, DbTableStructure } from "../../types/oxihelm";
+import type { ConnectionSummary, DbObjectNode, DbTableStructure } from "../../types/oxihelm";
 
 const usersTable: DbTableStructure = {
   database: "shop",
@@ -262,6 +263,30 @@ describe("P1 数据库文档 / 数据字典生成器", () => {
     expect(dbml.split("\n").some((line) => line.trim() === "Ref: hack")).toBe(false);
   });
 
+  it("viewNames 清单可将缺少 DDL 的对象准确归入视图章节", () => {
+    const noDdlView: DbTableStructure = {
+      database: "shop",
+      table: "v_stats",
+      columns: [{ name: "total", dataType: "bigint", nullable: true, isPrimaryKey: false }],
+      indexes: [],
+      foreignKeys: [],
+      ddl: null,
+    };
+    const md = buildMarkdownDocs(conn.name, "shop", [usersTable, noDdlView], {
+      viewNames: ["v_stats"],
+    });
+    expect(md).toContain("## 视图清单");
+    expect(md).toContain("| 1 | `v_stats` | 1 | - |");
+    expect(md).toContain("视图数量：1");
+    const html = buildHtmlDocs(conn.name, "shop", [usersTable, noDdlView], {
+      viewNames: ["v_stats"],
+    });
+    expect(html).toContain('id="view-0"');
+    expect(html).toContain("1 个视图");
+    const dbml = buildDbmlDocs("shop", [usersTable, noDdlView], { viewNames: ["v_stats"] });
+    expect(dbml).toContain("// View: v_stats");
+  });
+
   it("downloadDocFile 通过 Blob 与 <a download> 触发下载", () => {
     const createObjectURL = vi.fn((_blob: Blob) => "blob:doc-mock");
     const revokeObjectURL = vi.fn();
@@ -307,19 +332,36 @@ describe("DatabaseDocsModal 弹窗交互", () => {
     vi.restoreAllMocks();
   });
 
-  it("逐表拉取结构、切换三种格式预览并一键下载与复制", async () => {
-    const listSpy = vi.spyOn(oxiBridge, "dbListDatabaseTables").mockResolvedValue([
-      { name: "users", tableType: "TABLE" },
-      { name: "orders", tableType: "TABLE" },
-      { name: "v_users", tableType: "VIEW" },
-    ]);
-    const structSpy = vi
-      .spyOn(oxiBridge, "dbTableStructure")
-      .mockImplementation(async (_cid, _db, tableName) =>
-        tableName === "users" ? usersTable : ordersTable,
-      );
+  const viewTable: DbTableStructure = {
+    database: "shop",
+    table: "v_user_orders",
+    columns: [
+      { name: "id", dataType: "bigint", nullable: false, isPrimaryKey: false },
+      { name: "order_id", dataType: "bigint", nullable: false, isPrimaryKey: false },
+    ],
+    indexes: [],
+    foreignKeys: [],
+    ddl: "CREATE VIEW v_user_orders AS SELECT u.id, o.id AS order_id FROM users u JOIN orders o ON o.user_id = u.id;",
+  };
+
+  const triggerObject: DbObjectNode = {
+    name: "trg_orders_audit",
+    objectType: "TRIGGER",
+    definition: "CREATE TRIGGER trg_orders_audit AFTER INSERT ON orders BEGIN SELECT 1; END;",
+    comment: "订单审计触发器",
+    parentTable: "orders",
+  };
+
+  it("单次并发拉取表/视图/对象、切换三种格式预览、HTML 沙箱内嵌预览、备注编辑与下载复制", async () => {
+    const docsSpy = vi.spyOn(oxiBridge, "dbDatabaseDocs").mockResolvedValue({
+      database: "shop",
+      tables: [usersTable, ordersTable, viewTable],
+      objects: [triggerObject],
+      failed: [],
+    });
     const notify = vi.fn();
     const onClose = vi.fn();
+    window.localStorage.clear();
     const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
     const createObjectURL = vi.fn(() => "blob:docs-mock");
     const revokeObjectURL = vi.fn();
@@ -347,36 +389,85 @@ describe("DatabaseDocsModal 弹窗交互", () => {
       />,
     );
 
-    expect(screen.getByText(/正在逐表读取结构与外键/)).toBeInTheDocument();
+    expect(screen.getByText(/正在并发读取表 \/ 视图结构与对象元数据/)).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByLabelText("文档预览")).toHaveTextContent("# 数据库文档 · dev_mysql / shop");
     });
-    expect(listSpy).toHaveBeenCalledWith("conn-dev", "shop");
-    expect(structSpy).toHaveBeenCalledTimes(2);
-    expect(structSpy).toHaveBeenCalledWith("conn-dev", "shop", "users");
-    expect(structSpy).toHaveBeenCalledWith("conn-dev", "shop", "orders");
-    expect(structSpy).not.toHaveBeenCalledWith("conn-dev", "shop", "v_users");
+    expect(docsSpy).toHaveBeenCalledTimes(1);
+    expect(docsSpy).toHaveBeenCalledWith({
+      connectionId: "conn-dev",
+      database: "shop",
+      includeObjects: true,
+    });
     expect(screen.getByText("2 表")).toBeInTheDocument();
+    expect(screen.getByText("1 视图")).toBeInTheDocument();
+    expect(screen.getByText("1 对象")).toBeInTheDocument();
 
+    // Markdown 纳入视图、对象与定义
+    const mdPreview = screen.getByLabelText("文档预览");
+    expect(mdPreview).toHaveTextContent("## 视图清单");
+    expect(mdPreview).toHaveTextContent("v_user_orders");
+    expect(mdPreview).toHaveTextContent("## 例程 / 触发器 / 序列 / 事件");
+    expect(mdPreview).toHaveTextContent("trg_orders_audit");
+    expect(mdPreview).toHaveTextContent("订单审计触发器");
+
+    // HTML：默认沙箱 iframe 内嵌预览，可切换源码
     fireEvent.click(screen.getByRole("tab", { name: "HTML" }));
-    expect(screen.getByLabelText("文档预览")).toHaveTextContent("<!doctype html>");
-    expect(screen.getByLabelText("文档预览")).toHaveTextContent("href=\"#table-0\"");
+    const iframe = screen.getByTitle("HTML 文档预览") as HTMLIFrameElement;
+    expect(iframe.getAttribute("sandbox")).toBe("");
+    const srcDoc = iframe.getAttribute("srcdoc") ?? "";
+    expect(srcDoc).toContain("<!doctype html>");
+    expect(srcDoc).toContain('href="#table-0"');
+    expect(srcDoc).toContain('id="view-0"');
+    expect(srcDoc).toContain('id="objects"');
+    expect(srcDoc).toContain("v_user_orders");
+    expect(srcDoc).toContain("Content-Security-Policy");
+    expect(screen.queryByLabelText("文档预览")).not.toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole("button", { name: "源码" }));
+    expect(screen.getByLabelText("文档预览")).toHaveTextContent("<!doctype html>");
+    fireEvent.click(screen.getByRole("button", { name: "内嵌预览" }));
+    expect(screen.getByTitle("HTML 文档预览")).toBeInTheDocument();
+
+    // DBML：视图标记与对象注释
     fireEvent.click(screen.getByRole("tab", { name: "DBML" }));
     const preview = screen.getByLabelText("文档预览");
     expect(preview).toHaveTextContent("Table users {");
     expect(preview).toHaveTextContent("Ref: orders.user_id > users.id [delete: cascade]");
+    expect(preview).toHaveTextContent("// View: v_user_orders");
+    expect(preview).toHaveTextContent("// 触发器 trg_orders_audit ON orders");
 
-    fireEvent.click(screen.getByRole("button", { name: "下载 DBML" }));
+    // 备注编辑：保存后并入 DBML / Markdown 输出并持久化到 localStorage
+    fireEvent.click(screen.getByRole("button", { name: "备注" }));
+    expect(screen.getByLabelText("文档备注编辑")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "编辑 orders 备注" }));
+    fireEvent.change(screen.getByLabelText("对象备注内容"), { target: { value: "订单主表" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存备注" }));
+    expect(notify).toHaveBeenCalledWith("已保存「orders」备注");
+    expect(loadDatabaseDocNotes("conn-dev", "shop")).toEqual({ orders: "订单主表" });
+    expect(screen.getByLabelText("文档预览")).toHaveTextContent("Note: '订单主表'");
+    fireEvent.click(screen.getByRole("tab", { name: "Markdown" }));
+    expect(screen.getByLabelText("文档预览")).toHaveTextContent("> **备注**：订单主表");
+    expect(screen.getByLabelText("文档预览")).toHaveTextContent("## 备注");
+
+    // 清空备注
+    fireEvent.click(screen.getByRole("button", { name: "清空备注" }));
+    expect(loadDatabaseDocNotes("conn-dev", "shop")).toEqual({});
+    expect(screen.getByLabelText("文档预览")).not.toHaveTextContent("订单主表");
+    fireEvent.click(screen.getByRole("button", { name: "关闭备注编辑" }));
+    expect(screen.queryByLabelText("文档备注编辑")).not.toBeInTheDocument();
+
+    // 下载与复制（以当前 Markdown 为准）
+    fireEvent.click(screen.getByRole("button", { name: "下载 Markdown" }));
     expect(createObjectURL).toHaveBeenCalledTimes(1);
-    expect(clicked.anchor?.download).toBe("oxihelm_docs_dev_mysql_shop.dbml");
-    expect(notify).toHaveBeenCalledWith(expect.stringContaining("已下载 DBML 文档"));
+    expect(clicked.anchor?.download).toBe("oxihelm_docs_dev_mysql_shop.md");
+    expect(notify).toHaveBeenCalledWith(expect.stringContaining("已下载 Markdown 文档"));
 
     fireEvent.click(screen.getByRole("button", { name: "复制" }));
     await waitFor(() => {
-      expect(writeText).toHaveBeenCalledWith(expect.stringContaining("Ref: orders.user_id > users.id"));
+      expect(writeText).toHaveBeenCalledWith(expect.stringContaining("v_user_orders"));
     });
-    expect(notify).toHaveBeenCalledWith("已复制 DBML 文档");
+    expect(notify).toHaveBeenCalledWith("已复制 Markdown 文档");
 
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -389,13 +480,11 @@ describe("DatabaseDocsModal 弹窗交互", () => {
   });
 
   it("单表结构读取失败时降级提示并继续生成其余表的文档", async () => {
-    vi.spyOn(oxiBridge, "dbListDatabaseTables").mockResolvedValue([
-      { name: "users", tableType: "TABLE" },
-      { name: "orders", tableType: "TABLE" },
-    ]);
-    vi.spyOn(oxiBridge, "dbTableStructure").mockImplementation(async (_cid, _db, tableName) => {
-      if (tableName === "orders") throw new Error("permission denied");
-      return usersTable;
+    vi.spyOn(oxiBridge, "dbDatabaseDocs").mockResolvedValue({
+      database: "shop",
+      tables: [usersTable],
+      objects: [],
+      failed: [{ name: "orders", error: "permission denied" }],
     });
 
     render(
@@ -410,17 +499,22 @@ describe("DatabaseDocsModal 弹窗交互", () => {
     await waitFor(() => {
       expect(screen.getByRole("status")).toHaveTextContent("1 张表结构读取失败已跳过：orders");
     });
+    expect(screen.getByRole("status")).toHaveTextContent("permission denied");
     expect(screen.getByText("1 表")).toBeInTheDocument();
     expect(screen.getByLabelText("文档预览")).toHaveTextContent("| 1 | `users` | 3 | 2 | 0 |");
     expect(screen.getByRole("button", { name: "下载 Markdown" })).toBeEnabled();
   });
 
-  it("库表清单加载失败时显示错误并支持重试", async () => {
-    const listSpy = vi
-      .spyOn(oxiBridge, "dbListDatabaseTables")
+  it("内核读取失败时显示错误并支持重试", async () => {
+    const docsSpy = vi
+      .spyOn(oxiBridge, "dbDatabaseDocs")
       .mockRejectedValueOnce(new Error("connection lost"))
-      .mockResolvedValueOnce([{ name: "users", tableType: "TABLE" }]);
-    vi.spyOn(oxiBridge, "dbTableStructure").mockResolvedValue(usersTable);
+      .mockResolvedValueOnce({
+        database: "shop",
+        tables: [usersTable],
+        objects: [],
+        failed: [],
+      });
 
     render(
       <DatabaseDocsModal
@@ -438,7 +532,7 @@ describe("DatabaseDocsModal 弹窗交互", () => {
     await waitFor(() => {
       expect(screen.getByLabelText("文档预览")).toHaveTextContent("users");
     });
-    expect(listSpy).toHaveBeenCalledTimes(2);
+    expect(docsSpy).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -463,10 +557,12 @@ describe("DevWorkbench 数据库文档顶栏入口", () => {
         },
       ],
     });
-    vi.spyOn(oxiBridge, "dbListDatabaseTables").mockResolvedValue([
-      { name: "users", tableType: "TABLE" },
-    ]);
-    vi.spyOn(oxiBridge, "dbTableStructure").mockResolvedValue(usersTable);
+    const docsSpy = vi.spyOn(oxiBridge, "dbDatabaseDocs").mockResolvedValue({
+      database: "shop",
+      tables: [usersTable],
+      objects: [],
+      failed: [],
+    });
     vi.spyOn(oxiBridge, "dbTableColumnsBulk").mockResolvedValue({
       database: "shop",
       columnsByTable: {},
@@ -493,6 +589,11 @@ describe("DevWorkbench 数据库文档顶栏入口", () => {
     const dialog = await screen.findByRole("dialog", { name: "数据库文档" });
     await waitFor(() => {
       expect(within(dialog).getByLabelText("文档预览")).toHaveTextContent("users");
+    });
+    expect(docsSpy).toHaveBeenCalledWith({
+      connectionId: conn.id,
+      database: "shop",
+      includeObjects: true,
     });
     // 只读功能：不触发任何 SQL 执行或风控确认
     expect(execSpy).not.toHaveBeenCalled();

@@ -18,20 +18,20 @@ use std::time::Instant;
 
 use oxihelm_types::{
     ConnectionKind, ConnectionSummary, DbColumnMeta, DbDataFileFormat, DbDataImportConflictMode,
-    DbDataPreviewInput, DbDataPreviewResult, DbImportDataInput, DbImportDataResult,
-    DbSqlIoProgress, OxiError, OxiResult,
+    DbImportDataInput, DbImportDataResult, DbSqlIoProgress, OxiError, OxiResult,
 };
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
 use crate::data_io_ext::import_tx::{
     execute_rows_with_savepoints, supports_savepoint_batch, SavepointRowOutcome,
 };
-use crate::data_io_ext::preview::{build_preview_columns, objects_to_table};
 use crate::dialect::{quote_ident, quote_table};
-use crate::{execute_sql_batch_tx, fetch_table_structure};
 
-const DEFAULT_PREVIEW_ROWS: usize = 20;
-const MAX_PREVIEW_ROWS: usize = 100;
+#[path = "data_import_preview.rs"]
+mod preview;
+use crate::{execute_sql_batch_tx, fetch_table_structure};
+pub use preview::preview_data_file;
+
 const DEFAULT_BATCH_SIZE: usize = 200;
 const MAX_BATCH_SIZE: usize = 500;
 const MAX_RECORDED_ERRORS: usize = 50;
@@ -39,59 +39,6 @@ const MAX_RECORDED_ERRORS: usize = 50;
 // ===========================================================================
 // 公共入口：本地文件预览 & 分批事务导入
 // ===========================================================================
-
-/// 预览本地 CSV / JSON / NDJSON 文件结构、前 N 行样本与推断列类型。
-pub fn preview_data_file(input: &DbDataPreviewInput) -> OxiResult<DbDataPreviewResult> {
-    let path_str = input.file_path.trim();
-    if path_str.is_empty() {
-        return Err(OxiError::Validation(
-            "待预览的数据文件路径不能为空".to_string(),
-        ));
-    }
-    let path = Path::new(path_str);
-    if !path.is_file() {
-        return Err(OxiError::Validation(format!(
-            "数据文件不存在或不是常规文件：{}",
-            path.display()
-        )));
-    }
-    let file_size_bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    let max_rows = input
-        .max_rows
-        .unwrap_or(DEFAULT_PREVIEW_ROWS)
-        .clamp(1, MAX_PREVIEW_ROWS);
-    let (encoding, sample_head) = read_head_bytes(path, 64 * 1024)?;
-    let format = input
-        .format
-        .unwrap_or_else(|| detect_format(path, &sample_head));
-    match format {
-        DbDataFileFormat::Csv => {
-            let delimiter_char = resolve_delimiter(input.delimiter.as_deref(), &sample_head);
-            let has_header = input.has_header.unwrap_or(true);
-            preview_csv_file(
-                path,
-                file_size_bytes,
-                encoding,
-                delimiter_char,
-                has_header,
-                max_rows,
-            )
-        }
-        DbDataFileFormat::Json => {
-            preview_json_array_file(path, file_size_bytes, encoding, max_rows)
-        }
-        DbDataFileFormat::Ndjson => preview_ndjson_file(path, file_size_bytes, encoding, max_rows),
-        DbDataFileFormat::Xlsx | DbDataFileFormat::Xls | DbDataFileFormat::Ods => {
-            crate::excel_io::preview_excel(
-                path,
-                file_size_bytes,
-                max_rows,
-                input.has_header.unwrap_or(true),
-                input.sheet.as_deref(),
-            )
-        }
-    }
-}
 
 /// 将本地 CSV / JSON / NDJSON 文件按列映射分批事务导入目标数据表。
 pub async fn import_data_file<F>(
@@ -580,7 +527,7 @@ fn format_cell_literal(
 // 预览实现与类型推断
 // ===========================================================================
 
-fn read_head_bytes(path: &Path, limit: usize) -> OxiResult<(String, Vec<u8>)> {
+pub(crate) fn read_head_bytes(path: &Path, limit: usize) -> OxiResult<(String, Vec<u8>)> {
     let mut file =
         File::open(path).map_err(|e| OxiError::Execution(format!("打开数据文件失败: {e}")))?;
     let mut buf = vec![0u8; limit];
@@ -593,7 +540,7 @@ fn read_head_bytes(path: &Path, limit: usize) -> OxiResult<(String, Vec<u8>)> {
     Ok((enc.label().to_string(), buf))
 }
 
-fn detect_format(path: &Path, sample_head: &[u8]) -> DbDataFileFormat {
+pub(crate) fn detect_format(path: &Path, sample_head: &[u8]) -> DbDataFileFormat {
     if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
         match ext.to_ascii_lowercase().as_str() {
             "xlsx" | "xlsm" | "xlsb" => return DbDataFileFormat::Xlsx,
@@ -623,7 +570,7 @@ fn detect_format(path: &Path, sample_head: &[u8]) -> DbDataFileFormat {
         DbDataFileFormat::Csv
     }
 }
-fn resolve_delimiter(explicit: Option<&str>, sample_head: &[u8]) -> char {
+pub(crate) fn resolve_delimiter(explicit: Option<&str>, sample_head: &[u8]) -> char {
     if let Some(raw) = explicit {
         if raw == "\\t" || raw == "\t" {
             return '\t';
@@ -650,7 +597,7 @@ fn resolve_delimiter(explicit: Option<&str>, sample_head: &[u8]) -> char {
     }
     best
 }
-fn count_unquoted_occurrences(line: &str, target: char) -> usize {
+pub(crate) fn count_unquoted_occurrences(line: &str, target: char) -> usize {
     let mut in_quotes = false;
     let mut count = 0usize;
     for ch in line.chars() {
@@ -662,173 +609,7 @@ fn count_unquoted_occurrences(line: &str, target: char) -> usize {
     }
     count
 }
-fn preview_csv_file(
-    path: &Path,
-    file_size_bytes: u64,
-    encoding: String,
-    delimiter: char,
-    has_header: bool,
-    max_rows: usize,
-) -> OxiResult<DbDataPreviewResult> {
-    let mut csv = CsvStreamReader::open(path, delimiter)?;
-    let first_row = match csv.next_row()? {
-        Some(r) => r,
-        None => {
-            return Ok(DbDataPreviewResult {
-                file_path: path.to_string_lossy().to_string(),
-                format: DbDataFileFormat::Csv,
-                delimiter: delimiter_to_str(delimiter),
-                has_header,
-                file_size_bytes,
-                encoding,
-                columns: vec![],
-                rows: vec![],
-                estimated_total_rows: Some(0),
-                sheets: vec![],
-                selected_sheet: None,
-            });
-        }
-    };
-    let mut headers: Vec<String> = if has_header {
-        deduplicate_headers(&first_row)
-    } else {
-        (1..=first_row.len()).map(|i| format!("col_{i}")).collect()
-    };
-    let mut rows: Vec<Vec<JsonValue>> = Vec::with_capacity(max_rows);
-    if !has_header {
-        rows.push(first_row.into_iter().map(JsonValue::String).collect());
-    }
-    while rows.len() < max_rows {
-        let Some(r) = csv.next_row()? else {
-            break;
-        };
-        if r.len() > headers.len() {
-            for i in (headers.len() + 1)..=r.len() {
-                headers.push(format!("col_{i}"));
-            }
-        }
-        let mut vals: Vec<JsonValue> = r.into_iter().map(JsonValue::String).collect();
-        vals.resize(headers.len(), JsonValue::Null);
-        rows.push(vals);
-    }
-    let estimated_total_rows = estimate_csv_total_rows(&mut csv, rows.len(), file_size_bytes)?;
-    let columns = build_preview_columns(&headers, &rows);
-    Ok(DbDataPreviewResult {
-        file_path: path.to_string_lossy().to_string(),
-        format: DbDataFileFormat::Csv,
-        delimiter: delimiter_to_str(delimiter),
-        has_header,
-        file_size_bytes,
-        encoding,
-        columns,
-        rows,
-        estimated_total_rows,
-        sheets: vec![],
-        selected_sheet: None,
-    })
-}
-fn estimate_csv_total_rows(
-    csv: &mut CsvStreamReader,
-    already_read: usize,
-    file_size_bytes: u64,
-) -> OxiResult<Option<u64>> {
-    // 2 MB 以内直接精确计数，更大文件按已读平均行字节数估算
-    if file_size_bytes <= 2 * 1024 * 1024 {
-        let mut total = already_read as u64;
-        while csv.next_row()?.is_some() {
-            total += 1;
-        }
-        return Ok(Some(total));
-    }
-    let bytes = csv.bytes_read();
-    if bytes > 0 && already_read > 0 {
-        let est = ((file_size_bytes as f64 / bytes as f64) * already_read as f64).round() as u64;
-        return Ok(Some(est.max(already_read as u64)));
-    }
-    Ok(None)
-}
-fn preview_json_array_file(
-    path: &Path,
-    file_size_bytes: u64,
-    encoding: String,
-    max_rows: usize,
-) -> OxiResult<DbDataPreviewResult> {
-    let items = load_json_array_objects(path)?;
-    let total = items.len() as u64;
-    let slice = &items[..items.len().min(max_rows)];
-    let (headers, rows) = objects_to_table(slice);
-    let columns = build_preview_columns(&headers, &rows);
-    Ok(DbDataPreviewResult {
-        file_path: path.to_string_lossy().to_string(),
-        format: DbDataFileFormat::Json,
-        delimiter: ",".to_string(),
-        has_header: true,
-        file_size_bytes,
-        encoding,
-        columns,
-        rows,
-        estimated_total_rows: Some(total),
-        sheets: vec![],
-        selected_sheet: None,
-    })
-}
-fn preview_ndjson_file(
-    path: &Path,
-    file_size_bytes: u64,
-    encoding: String,
-    max_rows: usize,
-) -> OxiResult<DbDataPreviewResult> {
-    let (mut reader, _enc) = crate::data_io_ext::encoding::EncodedLines::open_path(path)?;
-    let mut objs: Vec<JsonMap<String, JsonValue>> = Vec::with_capacity(max_rows);
-    let mut line_no = 0usize;
-    while objs.len() < max_rows {
-        let Some(line) = reader.next_line()? else {
-            break;
-        };
-        line_no += 1;
-        let trimmed = line.trim_start_matches('\u{feff}').trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let val: JsonValue = serde_json::from_str(trimmed)
-            .map_err(|e| OxiError::Validation(format!("NDJSON 第 {line_no} 行解析失败: {e}")))?;
-        let obj = val
-            .as_object()
-            .cloned()
-            .ok_or_else(|| OxiError::Validation(format!("NDJSON 第 {line_no} 行不是 JSON 对象")))?;
-        objs.push(obj);
-    }
-    let bytes_read = reader.bytes_read();
-    let estimated_total_rows = if file_size_bytes <= 2 * 1024 * 1024 {
-        let mut total = objs.len() as u64;
-        while let Some(line) = reader.next_line()? {
-            if !line.trim().is_empty() {
-                total += 1;
-            }
-        }
-        Some(total)
-    } else if bytes_read > 0 && !objs.is_empty() {
-        Some(((file_size_bytes as f64 / bytes_read as f64) * objs.len() as f64).round() as u64)
-    } else {
-        None
-    };
-    let (headers, rows) = objects_to_table(&objs);
-    let columns = build_preview_columns(&headers, &rows);
-    Ok(DbDataPreviewResult {
-        file_path: path.to_string_lossy().to_string(),
-        format: DbDataFileFormat::Ndjson,
-        delimiter: ",".to_string(),
-        has_header: true,
-        file_size_bytes,
-        encoding,
-        columns,
-        rows,
-        estimated_total_rows,
-        sheets: vec![],
-        selected_sheet: None,
-    })
-}
-fn deduplicate_headers(raw: &[String]) -> Vec<String> {
+pub(crate) fn deduplicate_headers(raw: &[String]) -> Vec<String> {
     let mut used: HashMap<String, usize> = HashMap::new();
     let mut out = Vec::with_capacity(raw.len());
     for (idx, h) in raw.iter().enumerate() {
@@ -849,13 +630,6 @@ fn deduplicate_headers(raw: &[String]) -> Vec<String> {
         }
     }
     out
-}
-fn delimiter_to_str(d: char) -> String {
-    if d == '\t' {
-        "\\t".to_string()
-    } else {
-        d.to_string()
-    }
 }
 // ===========================================================================
 // 统一流式记录读取器（CSV / JSON 数组 / NDJSON）
@@ -1018,7 +792,7 @@ impl DataRecordReader {
         }
     }
 }
-fn load_json_array_objects(path: &Path) -> OxiResult<Vec<JsonMap<String, JsonValue>>> {
+pub(crate) fn load_json_array_objects(path: &Path) -> OxiResult<Vec<JsonMap<String, JsonValue>>> {
     let bytes =
         fs::read(path).map_err(|e| OxiError::Execution(format!("读取 JSON 文件失败: {e}")))?;
     let (raw, _encoding) = crate::data_io_ext::encoding::decode_text_bytes(&bytes);
@@ -1153,399 +927,5 @@ impl CsvStreamReader {
 // ===========================================================================
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use oxihelm_types::{DbColumnMapping, EnvironmentTag};
-    use std::io::Write;
-
-    fn temp_file(name: &str, content: &[u8]) -> std::path::PathBuf {
-        let p = std::env::temp_dir().join(format!(
-            "oxihelm_data_import_{}_{}_{name}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let mut f = File::create(&p).unwrap();
-        f.write_all(content).unwrap();
-        p
-    }
-
-    fn sqlite_conn(db_path: &Path) -> ConnectionSummary {
-        ConnectionSummary {
-            id: "sqlite-test".to_string(),
-            name: "测试 SQLite".to_string(),
-            kind: ConnectionKind::Sqlite,
-            env: EnvironmentTag::Dev,
-            host: db_path.to_string_lossy().to_string(),
-            port: 0,
-            username: None,
-            database: Some("main".to_string()),
-            color: None,
-            notes: None,
-            read_only: false,
-            ssl_ca_pem: None,
-            ssl_cert_pem: None,
-            ssl_key_pem: None,
-            has_secret: false,
-            ssh_tunnel_connection_id: None,
-            ssl_mode: None,
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
-        }
-    }
-
-    #[test]
-    fn test_preview_csv_with_bom_quotes_and_multiline() {
-        let csv_bytes = b"\xEF\xBB\xBFid,name,score,bio\r\n1,\"Alice, \"\"A\"\"\",98.5,\"line1\nline2\"\r\n2,Bob,100,\r\n";
-        let path = temp_file("sample.csv", csv_bytes);
-
-        let res = preview_data_file(&DbDataPreviewInput {
-            file_path: path.to_string_lossy().to_string(),
-            format: None,
-            delimiter: None,
-            has_header: Some(true),
-            max_rows: Some(10),
-            sheet: None,
-        })
-        .unwrap();
-
-        assert_eq!(res.format, DbDataFileFormat::Csv);
-        assert_eq!(res.encoding, "UTF-8 (BOM)");
-        assert_eq!(res.delimiter, ",");
-        assert_eq!(res.estimated_total_rows, Some(2));
-        assert_eq!(res.columns.len(), 4);
-        assert_eq!(res.columns[0].name, "id");
-        assert_eq!(res.columns[0].inferred_type, "integer");
-        assert_eq!(res.columns[2].inferred_type, "float");
-        assert_eq!(
-            res.rows[0][1],
-            JsonValue::String("Alice, \"A\"".to_string())
-        );
-        assert_eq!(
-            res.rows[0][3],
-            JsonValue::String("line1\nline2".to_string())
-        );
-
-        let _ = fs::remove_file(path);
-    }
-
-    #[test]
-    fn test_preview_json_and_ndjson() {
-        let json_path = temp_file(
-            "users.json",
-            br#"[{"id":1,"name":"mars","active":true},{"id":2,"name":"oxi","active":false}]"#,
-        );
-        let jres = preview_data_file(&DbDataPreviewInput {
-            file_path: json_path.to_string_lossy().to_string(),
-            format: None,
-            delimiter: None,
-            has_header: None,
-            max_rows: None,
-            sheet: None,
-        })
-        .unwrap();
-        assert_eq!(jres.format, DbDataFileFormat::Json);
-        let j_id = jres.columns.iter().find(|c| c.name == "id").unwrap();
-        let j_active = jres.columns.iter().find(|c| c.name == "active").unwrap();
-        assert_eq!(j_id.inferred_type, "integer");
-        assert_eq!(j_active.inferred_type, "boolean");
-        assert_eq!(jres.estimated_total_rows, Some(2));
-
-        let nd_path = temp_file(
-            "events.ndjson",
-            b"{\"id\":10,\"meta\":{\"k\":1}}\n{\"id\":11,\"meta\":{\"k\":2}}\n",
-        );
-        let nres = preview_data_file(&DbDataPreviewInput {
-            file_path: nd_path.to_string_lossy().to_string(),
-            format: None,
-            delimiter: None,
-            has_header: None,
-            max_rows: None,
-            sheet: None,
-        })
-        .unwrap();
-        assert_eq!(nres.format, DbDataFileFormat::Ndjson);
-        let n_meta = nres.columns.iter().find(|c| c.name == "meta").unwrap();
-        assert_eq!(n_meta.inferred_type, "json");
-        assert_eq!(nres.estimated_total_rows, Some(2));
-
-        let _ = fs::remove_file(json_path);
-        let _ = fs::remove_file(nd_path);
-    }
-
-    #[tokio::test]
-    async fn test_sqlite_real_csv_import_conflict_and_continue_on_error() {
-        let db_path = temp_file("import_e2e.db", b"");
-        let conn = sqlite_conn(&db_path);
-
-        crate::execute_sql(
-            &conn,
-            None,
-            Some("main"),
-            "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, score REAL, bio TEXT);",
-        )
-        .await
-        .unwrap();
-
-        let csv_path = temp_file(
-            "users.csv",
-            b"uid,uname,score,bio\n1,Alice,95.5,\n2,Bob,88,hello\n3,Carol,99.2,rust\n",
-        );
-
-        let mut progress_events = 0usize;
-        let res = import_data_file(
-            &conn,
-            None,
-            &DbImportDataInput {
-                connection_id: conn.id.clone(),
-                database: Some("main".to_string()),
-                table: "users".to_string(),
-                file_path: csv_path.to_string_lossy().to_string(),
-                format: None,
-                delimiter: None,
-                has_header: Some(true),
-                sheet: None,
-                mappings: vec![
-                    DbColumnMapping {
-                        source_column: "uid".to_string(),
-                        target_column: "id".to_string(),
-                        empty_as_null: true,
-                    },
-                    DbColumnMapping {
-                        source_column: "uname".to_string(),
-                        target_column: "name".to_string(),
-                        empty_as_null: true,
-                    },
-                    DbColumnMapping {
-                        source_column: "score".to_string(),
-                        target_column: "score".to_string(),
-                        empty_as_null: true,
-                    },
-                    DbColumnMapping {
-                        source_column: "bio".to_string(),
-                        target_column: "bio".to_string(),
-                        empty_as_null: true,
-                    },
-                ],
-                batch_size: Some(2),
-                conflict_mode: DbDataImportConflictMode::Abort,
-                continue_on_error: false,
-                confirmed: true,
-                confirm_phrase: None,
-            },
-            "task-1",
-            Arc::new(AtomicBool::new(false)),
-            |_| progress_events += 1,
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(res.imported_rows, 3);
-        assert_eq!(res.failed_rows, 0);
-        assert!(progress_events >= 2);
-
-        // 验证空字符串转 NULL 生效
-        let q = crate::execute_sql(
-            &conn,
-            None,
-            Some("main"),
-            "SELECT id, name, score, bio FROM users ORDER BY id;",
-        )
-        .await
-        .unwrap();
-        assert_eq!(q.rows.len(), 3);
-        assert_eq!(q.rows[0][3], JsonValue::Null);
-
-        // 测试 Skip 冲突策略（1 冲突跳过，4 新增）
-        let csv_skip = temp_file("users_skip.csv", b"uid,uname\n1,Dup\n4,Dave\n");
-        let skip_res = import_data_file(
-            &conn,
-            None,
-            &DbImportDataInput {
-                connection_id: conn.id.clone(),
-                database: Some("main".to_string()),
-                table: "users".to_string(),
-                file_path: csv_skip.to_string_lossy().to_string(),
-                format: None,
-                delimiter: None,
-                has_header: Some(true),
-                sheet: None,
-                mappings: vec![
-                    DbColumnMapping {
-                        source_column: "uid".to_string(),
-                        target_column: "id".to_string(),
-                        empty_as_null: true,
-                    },
-                    DbColumnMapping {
-                        source_column: "uname".to_string(),
-                        target_column: "name".to_string(),
-                        empty_as_null: true,
-                    },
-                ],
-                batch_size: Some(10),
-                conflict_mode: DbDataImportConflictMode::Skip,
-                continue_on_error: false,
-                confirmed: true,
-                confirm_phrase: None,
-            },
-            "task-2",
-            Arc::new(AtomicBool::new(false)),
-            |_| {},
-        )
-        .await
-        .unwrap();
-        assert_eq!(skip_res.imported_rows, 1);
-        assert_eq!(skip_res.skipped_rows, 1);
-
-        // 测试 continue_on_error：第 1 行违反 NOT NULL，第 2 行正常入库
-        let csv_err = temp_file("users_err.csv", b"uid,uname\n5,\n6,Frank\n");
-        let err_res = import_data_file(
-            &conn,
-            None,
-            &DbImportDataInput {
-                connection_id: conn.id.clone(),
-                database: Some("main".to_string()),
-                table: "users".to_string(),
-                file_path: csv_err.to_string_lossy().to_string(),
-                format: None,
-                delimiter: None,
-                has_header: Some(true),
-                sheet: None,
-                mappings: vec![
-                    DbColumnMapping {
-                        source_column: "uid".to_string(),
-                        target_column: "id".to_string(),
-                        empty_as_null: true,
-                    },
-                    DbColumnMapping {
-                        source_column: "uname".to_string(),
-                        target_column: "name".to_string(),
-                        empty_as_null: true,
-                    },
-                ],
-                batch_size: Some(10),
-                conflict_mode: DbDataImportConflictMode::Abort,
-                continue_on_error: true,
-                confirmed: true,
-                confirm_phrase: None,
-            },
-            "task-3",
-            Arc::new(AtomicBool::new(false)),
-            |_| {},
-        )
-        .await
-        .unwrap();
-        assert_eq!(err_res.imported_rows, 1);
-        assert_eq!(err_res.failed_rows, 1);
-        assert_eq!(err_res.errors.len(), 1);
-        assert!(err_res.errors[0].contains("第 1 行"));
-
-        let _ = fs::remove_file(csv_path);
-        let _ = fs::remove_file(csv_skip);
-        let _ = fs::remove_file(csv_err);
-        let _ = fs::remove_file(db_path);
-    }
-
-    #[test]
-    fn test_preview_gbk_csv_and_utf16_ndjson_with_encoding() {
-        // GBK CSV（分号分隔）：首行解码后才能正确探测分隔符
-        let mut gbk = b"id;".to_vec();
-        gbk.extend_from_slice(&[0xD0, 0xD5, 0xC3, 0xFB]); // 姓名
-        gbk.extend_from_slice(b"\n1;");
-        gbk.extend_from_slice(&[0xD5, 0xC5, 0xC8, 0xFD]); // 张三
-        gbk.extend_from_slice(b"\n2;");
-        gbk.extend_from_slice(&[0xC0, 0xEE, 0xCB, 0xC4]); // 李四
-        gbk.push(b'\n');
-        let csv_path = temp_file("gbk.csv", &gbk);
-        let res = preview_data_file(&DbDataPreviewInput {
-            file_path: csv_path.to_string_lossy().into_owned(),
-            format: None,
-            delimiter: None,
-            has_header: Some(true),
-            max_rows: Some(10),
-            sheet: None,
-        })
-        .unwrap();
-        assert_eq!(res.format, DbDataFileFormat::Csv);
-        assert_eq!(res.encoding, "GB18030");
-        assert_eq!(res.delimiter, ";");
-        assert_eq!(res.columns.len(), 2);
-        assert_eq!(res.columns[1].name, "姓名");
-        assert_eq!(res.columns[0].inferred_type, "integer");
-        assert_eq!(res.rows[0][1], JsonValue::String("张三".to_string()));
-        assert_eq!(res.rows[1][1], JsonValue::String("李四".to_string()));
-        let _ = fs::remove_file(&csv_path);
-
-        // UTF-16BE BOM NDJSON
-        let nd_text = "{\"id\":1,\"tag\":\"甲\"}\n{\"id\":2,\"tag\":\"乙\"}\n";
-        let mut nd_bytes = vec![0xFE, 0xFF];
-        for unit in nd_text.encode_utf16() {
-            nd_bytes.extend_from_slice(&unit.to_be_bytes());
-        }
-        let nd_path = temp_file("utf16.ndjson", &nd_bytes);
-        let nres = preview_data_file(&DbDataPreviewInput {
-            file_path: nd_path.to_string_lossy().into_owned(),
-            format: None,
-            delimiter: None,
-            has_header: None,
-            max_rows: None,
-            sheet: None,
-        })
-        .unwrap();
-        assert_eq!(nres.format, DbDataFileFormat::Ndjson);
-        assert_eq!(nres.encoding, "UTF-16BE");
-        assert_eq!(nres.rows.len(), 2);
-        assert_eq!(nres.rows[1][1], JsonValue::String("乙".to_string()));
-        let _ = fs::remove_file(&nd_path);
-    }
-
-    #[test]
-    fn test_preview_excel_exposes_sheets_and_rejects_unknown_sheet() {
-        let dir = std::env::temp_dir().join(format!(
-            "oxihelm_data_import_xlsx_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        let xlsx_path = dir.join("sheet.xlsx");
-        let cols = vec!["id".to_string(), "name".to_string()];
-        let rows = vec![
-            vec![JsonValue::from(1), JsonValue::String("Alice".to_string())],
-            vec![JsonValue::from(2), JsonValue::String("Bob".to_string())],
-        ];
-        crate::excel_io::write_query_result_xlsx(&cols, &rows, &xlsx_path, "Orders").unwrap();
-        let path_str = xlsx_path.to_string_lossy().into_owned();
-
-        let res = preview_data_file(&DbDataPreviewInput {
-            file_path: path_str.clone(),
-            format: None,
-            delimiter: None,
-            has_header: Some(true),
-            max_rows: Some(10),
-            sheet: Some("Orders".to_string()),
-        })
-        .unwrap();
-        assert_eq!(res.format, DbDataFileFormat::Xlsx);
-        assert_eq!(res.sheets, vec!["Orders".to_string()]);
-        assert_eq!(res.selected_sheet.as_deref(), Some("Orders"));
-        assert_eq!(res.rows.len(), 2);
-        assert_eq!(res.rows[1][1], JsonValue::String("Bob".to_string()));
-
-        let missing = preview_data_file(&DbDataPreviewInput {
-            file_path: path_str,
-            format: None,
-            delimiter: None,
-            has_header: Some(true),
-            max_rows: Some(10),
-            sheet: Some("Missing".to_string()),
-        })
-        .unwrap_err();
-        assert!(format!("{missing}").contains("不存在"), "实际: {missing}");
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
+#[path = "tests/data_import_tests.rs"]
+mod tests;

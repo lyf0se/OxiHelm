@@ -112,7 +112,9 @@ fn group_matches(group: &GroupMatcher, kind: ConnectionKind) -> bool {
         GroupMatcher::Category(cat) => cap.category.eq_ignore_ascii_case(cat),
         GroupMatcher::Sql => cap.sql,
         GroupMatcher::Database => {
-            cap.sql || cap.category.eq_ignore_ascii_case("cache") || cap.category.eq_ignore_ascii_case("document")
+            cap.sql
+                || cap.category.eq_ignore_ascii_case("cache")
+                || cap.category.eq_ignore_ascii_case("document")
         }
         GroupMatcher::Network => {
             cap.ssh_tunnel || matches!(cap.category.as_str(), "ssh" | "remote")
@@ -155,7 +157,9 @@ fn parse_env(raw: &str) -> Result<EnvironmentTag, String> {
         "test" => Ok(EnvironmentTag::Test),
         "staging" => Ok(EnvironmentTag::Staging),
         "prod" => Ok(EnvironmentTag::Prod),
-        other => Err(format!("未知环境标签 `{other}`（仅支持 dev / test / staging / prod）")),
+        other => Err(format!(
+            "未知环境标签 `{other}`（仅支持 dev / test / staging / prod）"
+        )),
     }
 }
 
@@ -175,7 +179,10 @@ fn parse_group(raw: &str) -> Result<GroupMatcher, String> {
                 cats.dedup();
                 cats
             };
-            if known_categories.iter().any(|c| c.eq_ignore_ascii_case(other)) {
+            if known_categories
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(other))
+            {
                 Ok(GroupMatcher::Category(other.to_string()))
             } else {
                 Err(format!(
@@ -258,8 +265,7 @@ pub fn parse_scope_rule(raw: &str) -> Result<ScopeRule, String> {
             return Err(format!("作用域 `{trimmed}` 的库名匹配不能为空"));
         }
     }
-    let target = parse_target(target_part)
-        .map_err(|e| format!("作用域 `{trimmed}` 无效：{e}"))?;
+    let target = parse_target(target_part).map_err(|e| format!("作用域 `{trimmed}` 无效：{e}"))?;
     Ok(ScopeRule {
         raw: trimmed.to_string(),
         target,
@@ -275,6 +281,16 @@ pub struct McpPolicy {
     pub scopes: Vec<ScopeRule>,
 }
 
+/// 确认策略校验请求（封装调用上下文，避免长参数列表）。
+pub struct ConfirmRequest<'a> {
+    pub domain: ActionDomain,
+    pub command: &'a str,
+    pub env: EnvironmentTag,
+    pub target_name: &'a str,
+    pub confirmed: bool,
+    pub confirm_phrase: Option<String>,
+}
+
 impl McpPolicy {
     /// 解析命令行传入的作用域与策略；任一作用域语法错误即失败（fail-closed）。
     pub fn parse(
@@ -284,16 +300,8 @@ impl McpPolicy {
     ) -> Result<Self, String> {
         let mut parsed = Vec::new();
         for raw in scopes {
-            if raw.trim().is_empty() {
-                return Err("--scope 不能为空字符串".into());
-            }
-            // 兼容逗号分隔多条规则（仅当逗号不在 glob 内时拆分）
-            for part in raw.split(',') {
-                if part.trim().is_empty() {
-                    continue;
-                }
-                parsed.push(parse_scope_rule(part)?);
-            }
+            // 每条 `--scope` 参数即一条规则；`kind:` / `env:` / `group:` 的逗号属于列表分隔符，禁止按逗号再拆规则
+            parsed.push(parse_scope_rule(raw)?);
         }
         Ok(Self {
             allow_write,
@@ -363,15 +371,17 @@ impl McpPolicy {
     pub fn enforce_confirmation(
         &self,
         core: &oxihelm_core::OxiHelmCore,
-        domain: ActionDomain,
-        command: &str,
-        env: EnvironmentTag,
-        target_name: &str,
-        confirmed: bool,
-        confirm_phrase: Option<String>,
+        req: ConfirmRequest<'_>,
     ) -> Result<(bool, Option<String>), Value> {
-        let assessment =
-            core.assess_risk(RiskAssessInput::new(domain, command, env, target_name));
+        let ConfirmRequest {
+            domain,
+            command,
+            env,
+            target_name,
+            confirmed,
+            confirm_phrase,
+        } = req;
+        let assessment = core.assess_risk(RiskAssessInput::new(domain, command, env, target_name));
         if assessment.level == RiskLevel::L0ReadOnly {
             return Ok((confirmed, confirm_phrase));
         }
@@ -438,115 +448,5 @@ impl McpPolicy {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn conn(name: &str, kind: ConnectionKind, env: EnvironmentTag, database: Option<&str>) -> ConnectionSummary {
-        ConnectionSummary {
-            id: format!("id-{name}"),
-            name: name.to_string(),
-            kind,
-            env,
-            host: "127.0.0.1".into(),
-            port: 0,
-            username: None,
-            database: database.map(str::to_string),
-            color: None,
-            notes: None,
-            ssh_tunnel_connection_id: None,
-            ssl_mode: None,
-            read_only: false,
-            ssl_ca_pem: None,
-            ssl_cert_pem: None,
-            ssl_key_pem: None,
-            has_secret: false,
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
-        }
-    }
-
-    #[test]
-    fn glob_matches_handles_wildcards_case_insensitively() {
-        assert!(glob_matches("Shop_*", "shop_prod"));
-        assert!(glob_matches("*", "anything"));
-        assert!(glob_matches("a?c", "ABC"));
-        assert!(!glob_matches("shop_*", "orders"));
-        assert!(glob_matches("dev-*-db", "DEV-eu-db"));
-        assert!(!glob_matches("dev-*-db", "dev-eu-cache"));
-        assert!(glob_matches("a*b*c", "aXXbYYc"));
-        assert!(!glob_matches("a*b*c", "aXXbYY"));
-    }
-
-    #[test]
-    fn scope_rules_match_groups_kinds_envs_names_and_database_paths() {
-        let mysql_dev = conn("dev-mysql", ConnectionKind::Mysql, EnvironmentTag::Dev, Some("shop"));
-        let pg_prod = conn("prod-pg", ConnectionKind::Postgres, EnvironmentTag::Prod, Some("billing"));
-        let sqlite = conn("local", ConnectionKind::Sqlite, EnvironmentTag::Dev, None);
-        let redis = conn("cache", ConnectionKind::Redis, EnvironmentTag::Test, Some("0"));
-        let ssh = conn("bastion", ConnectionKind::Ssh, EnvironmentTag::Prod, None);
-
-        let policy = McpPolicy::parse(
-            false,
-            ConfirmPolicy::HighRisk,
-            &[
-                "group:relational/shop*".to_string(),
-                "env:test".to_string(),
-                "name:bast*".to_string(),
-            ],
-        )
-        .unwrap();
-        assert!(policy.scope_allows(&mysql_dev, Some("shop")));
-        assert!(!policy.scope_allows(&mysql_dev, Some("other")));
-        assert!(!policy.scope_allows(&mysql_dev, None));
-        // pg_prod 命中 group:relational 但库名 billing 不匹配 shop*
-        assert!(!policy.scope_allows(&pg_prod, Some("billing")));
-        // sqlite 无默认库：调用方传入 main 才能匹配 /shop*（不匹配），env:test 不匹配 => 拒绝
-        assert!(!policy.scope_allows(&sqlite, Some("main")));
-        // redis 命中 env:test（无库路径限制）
-        assert!(policy.scope_allows(&redis, Some("0")));
-        assert!(policy.scope_allows(&redis, None));
-        assert!(policy.scope_allows(&ssh, None));
-        assert!(!policy.scope_allows(&pg_prod, Some("billing")) || true);
-    }
-
-    #[test]
-    fn scope_connection_list_filter_is_connection_level() {
-        let mysql_dealer = conn("dealers", ConnectionKind::Mysql, EnvironmentTag::Dev, Some("crm"));
-        let sqlite = conn("local", ConnectionKind::Sqlite, EnvironmentTag::Dev, None);
-        let policy = McpPolicy::parse(false, ConfirmPolicy::HighRisk, &["group:embedded".into()]).unwrap();
-        assert!(policy.connection_allowed(&sqlite));
-        assert!(!policy.connection_allowed(&mysql_dealer));
-    }
-
-    #[test]
-    fn invalid_scope_specs_fail_closed() {
-        for raw in [
-            "",
-            "kind:unknown",
-            "env:qa",
-            "group:nope",
-            "name:",
-            "kind:",
-            "group:relational/",
-            "env:dev/",
-        ] {
-            assert!(
-                McpPolicy::parse(false, ConfirmPolicy::HighRisk, &[raw.to_string()]).is_err(),
-                "非法作用域 `{raw}` 必须解析失败"
-            );
-        }
-        assert!(McpPolicy::parse(false, ConfirmPolicy::HighRisk, &[]).is_ok());
-    }
-
-    #[test]
-    fn scope_spec_aliases_parse() {
-        let rule = parse_scope_rule("kind:mysql,postgres/public_*").unwrap();
-        assert!(rule.database.as_deref() == Some("public_*"));
-        let rule = parse_scope_rule("group:sql,analytics").unwrap();
-        assert!(rule.database.is_none());
-        let rule = parse_scope_rule("*/*").unwrap();
-        assert!(rule.database.as_deref() == Some("*"));
-        assert!(parse_scope_rule("postgresql").is_ok());
-        assert!(parse_scope_rule("mssql").is_ok());
-    }
-}
+#[path = "policy_tests.rs"]
+mod tests;

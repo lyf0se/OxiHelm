@@ -3,9 +3,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { oxiBridge } from "../../lib/bridge";
 import { buildExportableErSvg, computeErDiagramLayout } from "./erDiagramLayout";
 import { ErDiagramModal } from "./ErDiagramModal";
-import { computeSchemaDiff, generateMigrationSql } from "./schemaDiffEngine";
+import { fetchErDiagramStructures } from "./erDiagramLoader";
+import { computeSchemaDiff, generateMigrationSql, generateRollbackSql } from "./schemaDiffEngine";
 import { SchemaDiffModal } from "./SchemaDiffModal";
-import type { ConnectionSummary, DbTableStructure } from "../../types/oxihelm";
+import type { ConnectionSummary, DbObjectNode, DbTableStructure } from "../../types/oxihelm";
 
 const usersTable: DbTableStructure = {
   database: "shop",
@@ -166,15 +167,11 @@ describe("M3.2 ER 关系图（SVG）与 Schema Diff 结构对比", () => {
   });
 
   it("ErDiagramModal 支持加载库表、筛选仅看关联表与定位打开表", async () => {
-    vi.spyOn(oxiBridge, "dbListDatabaseTables").mockResolvedValue([
-      { name: "users", tableType: "TABLE" },
-      { name: "orders", tableType: "TABLE" },
-      { name: "audit_logs", tableType: "TABLE" },
-    ]);
-    vi.spyOn(oxiBridge, "dbTableStructure").mockImplementation(async (_cid, _db, tbl) => {
-      if (tbl === "users") return usersTable;
-      if (tbl === "orders") return ordersTable;
-      return isolatedAuditTable;
+    vi.spyOn(oxiBridge, "dbDatabaseDocs").mockResolvedValue({
+      database: "shop",
+      tables: [usersTable, ordersTable, isolatedAuditTable],
+      objects: [],
+      failed: [],
     });
 
     const onLocateTable = vi.fn();
@@ -208,12 +205,12 @@ describe("M3.2 ER 关系图（SVG）与 Schema Diff 结构对比", () => {
     vi.spyOn(oxiBridge, "dbSchemaTree").mockImplementation(async (cid) => ({
       databases: [{ name: cid === "conn-dev" ? "shop_dev" : "shop_prod", tables: [] }],
     }));
-    vi.spyOn(oxiBridge, "dbListDatabaseTables").mockImplementation(async (_cid, db) =>
-      db === "shop_dev"
-        ? [{ name: "users", tableType: "TABLE" }]
-        : [],
-    );
-    vi.spyOn(oxiBridge, "dbTableStructure").mockResolvedValue(usersTable);
+    vi.spyOn(oxiBridge, "dbDatabaseDocs").mockImplementation(async ({ database }) => ({
+      database: database ?? "",
+      tables: database === "shop_dev" ? [usersTable] : [],
+      objects: [],
+      failed: [],
+    }));
 
     const assessSpy = vi.spyOn(oxiBridge, "assessCommandRisk").mockResolvedValue({
       level: "l2_destructive",
@@ -284,10 +281,12 @@ describe("M3.2 ER 关系图（SVG）与 Schema Diff 结构对比", () => {
     vi.spyOn(oxiBridge, "dbSchemaTree").mockImplementation(async (cid) => ({
       databases: [{ name: cid === "conn-dev" ? "shop_dev" : "shop_ro", tables: [] }],
     }));
-    vi.spyOn(oxiBridge, "dbListDatabaseTables").mockImplementation(async (_cid, db) =>
-      db === "shop_dev" ? [{ name: "users", tableType: "TABLE" }] : [],
-    );
-    vi.spyOn(oxiBridge, "dbTableStructure").mockResolvedValue(usersTable);
+    vi.spyOn(oxiBridge, "dbDatabaseDocs").mockImplementation(async ({ database }) => ({
+      database: database ?? "",
+      tables: database === "shop_dev" ? [usersTable] : [],
+      objects: [],
+      failed: [],
+    }));
     const assessSpy = vi.spyOn(oxiBridge, "assessCommandRisk");
     const readOnlyTarget: ConnectionSummary = {
       ...prodMysqlConn,
@@ -322,6 +321,185 @@ describe("M3.2 ER 关系图（SVG）与 Schema Diff 结构对比", () => {
     expect(execBtn).toHaveAttribute("title", expect.stringContaining("只读模式"));
     fireEvent.click(execBtn);
     expect(assessSpy).not.toHaveBeenCalled();
+  });
+
+
+  it("Schema Diff 检出表/列重命名并生成逆向回滚脚本", () => {
+    const srcCustomers: DbTableStructure = {
+      database: "shop_dev",
+      table: "customers",
+      columns: [
+        { name: "id", dataType: "bigint", nullable: false, isPrimaryKey: true },
+        { name: "email", dataType: "varchar(120)", nullable: false, isPrimaryKey: false },
+        { name: "display_name", dataType: "varchar(80)", nullable: true, isPrimaryKey: false },
+      ],
+      indexes: [],
+      foreignKeys: [],
+      ddl: null,
+    };
+    const tgtClients: DbTableStructure = {
+      database: "shop_prod",
+      table: "clients",
+      columns: [
+        { name: "id", dataType: "bigint", nullable: false, isPrimaryKey: true },
+        { name: "email", dataType: "varchar(120)", nullable: false, isPrimaryKey: false },
+        { name: "full_name", dataType: "varchar(80)", nullable: true, isPrimaryKey: false },
+      ],
+      indexes: [],
+      foreignKeys: [],
+      ddl: null,
+    };
+    const report = computeSchemaDiff([srcCustomers], [tgtClients], "mysql", "shop_prod");
+    expect(report.renamedCount).toBe(2);
+    expect(report.tablesAdded).toBe(0);
+    expect(report.tablesRemoved).toBe(0);
+    expect(report.tablesModified).toBe(1);
+    const items = report.groups.flatMap((g) => g.items);
+    const tableRename = items.find((i) => i.kind === "table_renamed");
+    expect(tableRename?.statements).toEqual(["RENAME TABLE `shop_prod`.`clients` TO `shop_prod`.`customers`;"]);
+    expect(tableRename?.rollbackStatements).toEqual(["RENAME TABLE `shop_prod`.`customers` TO `shop_prod`.`clients`;"]);
+    const colRename = items.find((i) => i.kind === "column_renamed");
+    expect(colRename?.statements[0]).toContain("RENAME COLUMN `full_name` TO `display_name`");
+    expect(colRename?.rollbackStatements[0]).toContain("RENAME COLUMN `display_name` TO `full_name`");
+
+    const allIds = new Set(items.map((i) => i.id));
+    const forward = generateMigrationSql(report, allIds);
+    expect(forward.executableStatements[0]).toContain("RENAME TABLE `shop_prod`.`clients`");
+    expect(forward.executableStatements[1]).toContain("RENAME COLUMN");
+    const rollback = generateRollbackSql(report, allIds);
+    // 回滚按迁移逆序：先回滚列重命名，再回滚表重命名
+    expect(rollback.executableStatements[0]).toContain("RENAME COLUMN `display_name` TO `full_name`");
+    expect(rollback.executableStatements[1]).toContain("RENAME TABLE `shop_prod`.`customers` TO `shop_prod`.`clients`");
+  });
+
+  it("Schema Diff 纳入视图与例程/触发器/序列/事件对象并生成回滚语句", () => {
+    const viewV1: DbTableStructure = {
+      database: "shop",
+      table: "v_active_users",
+      columns: [{ name: "id", dataType: "bigint", nullable: false, isPrimaryKey: false }],
+      indexes: [],
+      foreignKeys: [],
+      ddl: "CREATE VIEW v_active_users AS SELECT id FROM users WHERE active = 1;",
+    };
+    const viewV2: DbTableStructure = {
+      ...viewV1,
+      ddl: "CREATE VIEW v_active_users AS SELECT id FROM users WHERE active = 1 AND deleted_at IS NULL;",
+    };
+    const srcObjects: DbObjectNode[] = [
+      { name: "fn_discount", objectType: "FUNCTION", definition: "CREATE FUNCTION fn_discount(x INT) RETURNS INT RETURN x;" },
+      { name: "seq_order_no", objectType: "SEQUENCE", definition: "CREATE SEQUENCE seq_order_no START 1;" },
+    ];
+    const tgtObjects: DbObjectNode[] = [
+      { name: "trg_legacy", objectType: "TRIGGER", definition: "CREATE TRIGGER trg_legacy ...", parentTable: "orders" },
+    ];
+    const report = computeSchemaDiff([usersTable, viewV1], [usersTable, viewV2], "mysql", "shop_prod", {
+      sourceObjects: srcObjects,
+      targetObjects: tgtObjects,
+    });
+    expect(report.viewsModified).toBe(1);
+    expect(report.objectsAdded).toBe(2);
+    expect(report.objectsRemoved).toBe(1);
+    expect(report.totalChanges).toBe(4);
+    const items = report.groups.flatMap((g) => g.items);
+    const viewItem = items.find((i) => i.kind === "view_modified");
+    expect(viewItem?.statements[0]).toBe("DROP VIEW `shop_prod`.`v_active_users`;");
+    expect(viewItem?.statements[1]).toContain("WHERE active = 1;");
+    expect(viewItem?.statements[1]).not.toContain("deleted_at IS NULL");
+    expect(viewItem?.rollbackStatements[1]).toContain("deleted_at IS NULL");
+    const fnItem = items.find((i) => i.kind === "object_added" && i.objectName === "fn_discount");
+    expect(fnItem?.statements[0]).toBe("CREATE FUNCTION fn_discount(x INT) RETURNS INT RETURN x;");
+    expect(fnItem?.rollbackStatements[0]).toBe("DROP FUNCTION `shop_prod`.`fn_discount`;");
+    const trgItem = items.find((i) => i.kind === "object_removed" && i.objectName === "trg_legacy");
+    expect(trgItem?.isDestructive).toBe(true);
+    expect(trgItem?.statements[0]).toBe("DROP TRIGGER `shop_prod`.`trg_legacy`;");
+    expect(trgItem?.rollbackStatements[0]).toContain("CREATE TRIGGER trg_legacy");
+    // 分组标题区分视图与对象类型
+    const labels = report.groups.map((g) => g.objectLabel ?? g.table);
+    expect(labels).toContain("视图 v_active_users");
+    expect(labels).toContain("函数 fn_discount");
+    expect(labels).toContain("触发器 trg_legacy");
+  });
+
+  it("取消 80 表硬截断：ER 加载与 Schema Diff 均返回全部 85 张表", async () => {
+    const manyTables: DbTableStructure[] = Array.from({ length: 85 }, (_, idx) => ({
+      database: "shop",
+      table: `t_${String(idx).padStart(2, "0")}`,
+      columns: [{ name: "id", dataType: "bigint", nullable: false, isPrimaryKey: true }],
+      indexes: [],
+      foreignKeys: [],
+      ddl: null,
+    }));
+    const docsSpy = vi.spyOn(oxiBridge, "dbDatabaseDocs").mockImplementation(async ({ database }) => ({
+      database: database ?? "",
+      tables: database === "shop_dev" ? manyTables : [],
+      objects: [],
+      failed: [],
+    }));
+    const loaded = await fetchErDiagramStructures("conn-dev", "shop_dev");
+    expect(loaded).toHaveLength(85);
+    expect(loaded[84].table).toBe("t_84");
+
+    render(
+      <SchemaDiffModal
+        connections={[devMysqlConn, prodMysqlConn]}
+        initialSourceConn={devMysqlConn}
+        initialSourceDb="shop_dev"
+        onClose={vi.fn()}
+        onNotify={vi.fn()}
+        onCopyText={vi.fn().mockResolvedValue(undefined)}
+        onOpenSqlInNewTab={vi.fn()}
+        onRequestRisk={vi.fn()}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText("目标数据库连接"), { target: { value: "conn-prod" } });
+    await waitFor(() => {
+      expect((screen.getByLabelText("目标数据库名") as HTMLSelectElement).value).toBe("shop_prod");
+    });
+    fireEvent.click(screen.getByRole("button", { name: /开始对比/ }));
+    await waitFor(() => {
+      expect(screen.getByText("+85 新表")).toBeInTheDocument();
+    });
+    expect(docsSpy).toHaveBeenCalledWith({
+      connectionId: "conn-dev",
+      database: "shop_dev",
+      includeObjects: true,
+    });
+
+    // 回滚 SQL 页签展示所选新增表的 DROP 回滚语句
+    fireEvent.click(screen.getByRole("button", { name: /回滚 SQL/ }));
+    expect(screen.getByText(/DROP TABLE `shop_prod`\.`t_00`;/)).toBeInTheDocument();
+    // 数据行差异页签可用
+    fireEvent.click(screen.getByRole("button", { name: "数据行差异" }));
+    expect(screen.getByRole("button", { name: /对比行数/ })).toBeInTheDocument();
+  });
+
+
+  it("视图缺少 DDL 时绝不生成 DROP（避免不可重建导致视图丢失）", () => {
+    const srcNoDdl: DbTableStructure = {
+      database: "shop",
+      table: "v_stats",
+      columns: [{ name: "total", dataType: "bigint", nullable: true, isPrimaryKey: false }],
+      indexes: [],
+      foreignKeys: [],
+      ddl: null,
+    };
+    const tgtNoDdl: DbTableStructure = {
+      ...srcNoDdl,
+      columns: [
+        { name: "total", dataType: "bigint", nullable: true, isPrimaryKey: false },
+        { name: "extra", dataType: "text", nullable: true, isPrimaryKey: false },
+      ],
+    };
+    const report = computeSchemaDiff([srcNoDdl], [tgtNoDdl], "oracle", "ORCL", {
+      sourceViewNames: ["v_stats"],
+      targetViewNames: ["v_stats"],
+    });
+    expect(report.viewsModified).toBe(1);
+    const item = report.groups.flatMap((g) => g.items).find((i) => i.kind === "view_modified");
+    expect(item?.statements.join("\n")).not.toContain("DROP VIEW");
+    expect(item?.statements[0]).toContain("缺少定义文本");
+    expect(item?.warning).toContain("已跳过 DROP");
+    expect(item?.rollbackStatements.join("\n")).not.toContain("DROP VIEW");
   });
 
 });

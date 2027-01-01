@@ -19,5 +19,7 @@ export interface DbDatabaseDocsResult {
   database: string;
   tables: DbTableStructure[];
   objects: DbObjectNode[];
+  /** 视图名称清单（来自对象树 table_type 判定，即使视图缺少 DDL 也能准确区分）。 */
+  views?: string[];
   failed: DbDocsLoadFailure[];
 }

@@ -16,7 +16,12 @@ fn tables() -> (Vec<String>, BTreeMap<String, Vec<String>>) {
     );
     cols.insert(
         "orders".to_string(),
-        vec!["id".into(), "user_id".into(), "total".into(), "created_at".into()],
+        vec![
+            "id".into(),
+            "user_id".into(),
+            "total".into(),
+            "created_at".into(),
+        ],
     );
     cols.insert(
         "products".to_string(),
@@ -90,7 +95,10 @@ fn view_ast_handles_wildcard_and_mysql_definer_prefix() {
     // SELECT * 展开为全部基础表列
     let star = "CREATE VIEW v_products AS SELECT * FROM products";
     let star_mappings = extract_view_lineage(ConnectionKind::Sqlite, star, &names, &cols).unwrap();
-    let names_out: Vec<&str> = star_mappings.iter().map(|m| m.view_column.as_str()).collect();
+    let names_out: Vec<&str> = star_mappings
+        .iter()
+        .map(|m| m.view_column.as_str())
+        .collect();
     assert_eq!(names_out, vec!["id", "sku", "price"]);
     assert!(star_mappings
         .iter()
@@ -142,7 +150,7 @@ fn invalid_or_non_select_sql_returns_empty_or_error() {
     )
     .unwrap();
     assert!(hints.is_empty());
-    let err = extract_view_lineage(ConnectionKind::Postgres, "not a view", &names, &cols)
-        .unwrap_err();
+    let err =
+        extract_view_lineage(ConnectionKind::Postgres, "not a view", &names, &cols).unwrap_err();
     assert!(err.contains("CREATE VIEW"));
 }

@@ -13,8 +13,8 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { oxiBridge } from "../../lib/bridge";
 import { ModalBackdrop } from "../../components/ModalBackdrop";
+import { fetchErDiagramStructures } from "./erDiagramLoader";
 import { triggerDownload } from "./helpers";
 import {
   ER_CARD_HEADER_H,
@@ -23,40 +23,6 @@ import {
   computeErDiagramLayout,
 } from "./erDiagramLayout";
 import type { ConnectionSummary, DbTableStructure } from "../../types/oxihelm";
-
-const MAX_ER_TABLES = 80;
-const CONCURRENCY = 6;
-
-async function fetchDatabaseStructures(
-  connId: string,
-  database: string,
-  onProgress: (done: number, total: number) => void,
-): Promise<{ structures: DbTableStructure[]; truncated: boolean; totalTables: number }> {
-  const nodes = await oxiBridge.dbListDatabaseTables(connId, database);
-  const baseTables = nodes.filter((n) => n.tableType.toUpperCase() !== "VIEW");
-  const truncated = baseTables.length > MAX_ER_TABLES;
-  const targets = baseTables.slice(0, MAX_ER_TABLES);
-  onProgress(0, targets.length);
-
-  const results: DbTableStructure[] = [];
-  let completed = 0;
-
-  for (let i = 0; i < targets.length; i += CONCURRENCY) {
-    const chunk = targets.slice(i, i + CONCURRENCY);
-    const settled = await Promise.allSettled(
-      chunk.map((t) => oxiBridge.dbTableStructure(connId, database || null, t.name)),
-    );
-    for (const item of settled) {
-      completed += 1;
-      if (item.status === "fulfilled") {
-        results.push(item.value);
-      }
-    }
-    onProgress(completed, targets.length);
-  }
-
-  return { structures: results, truncated, totalTables: baseTables.length };
-}
 
 export interface ErDiagramModalProps {
   connection: ConnectionSummary;
@@ -82,7 +48,6 @@ export function ErDiagramModal({
   const [structures, setStructures] = useState<DbTableStructure[]>([]);
   const [loading, setLoading] = useState(true);
   const [progress, setProgress] = useState<{ done: number; total: number }>({ done: 0, total: 0 });
-  const [truncatedCount, setTruncatedCount] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [search, setSearch] = useState("");
@@ -108,15 +73,11 @@ export function ErDiagramModal({
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
-    setTruncatedCount(null);
     try {
-      const { structures: list, truncated, totalTables } = await fetchDatabaseStructures(
-        connection.id,
-        effectiveDb,
-        (done, total) => setProgress({ done, total }),
+      const list = await fetchErDiagramStructures(connection.id, effectiveDb, (done, total) =>
+        setProgress({ done, total }),
       );
       setStructures(list);
-      if (truncated) setTruncatedCount(totalTables);
       setCustomPositions({});
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -254,11 +215,7 @@ export function ErDiagramModal({
             <span className="rounded-md bg-accent-soft px-2 py-0.5 font-mono text-2xs text-accent">
               {filteredLayout.nodes.length} 表 · {filteredLayout.edges.length} 外键关系
             </span>
-            {truncatedCount && (
-              <span className="rounded-md border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-2xs text-amber-300">
-                共 {truncatedCount} 表，已加载前 {MAX_ER_TABLES} 张基础表
-              </span>
-            )}
+
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 text-2xs">

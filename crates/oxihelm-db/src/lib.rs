@@ -4,8 +4,8 @@ pub mod clickhouse;
 pub(crate) mod clickhouse_types;
 pub mod data_import;
 pub mod data_io_ext;
-pub mod dialect;
 pub mod diagnostics;
+pub mod dialect;
 pub mod engine_depth;
 pub mod excel_io;
 pub mod http_tls;
@@ -34,6 +34,7 @@ pub mod pool;
 #[cfg(test)]
 mod pool_tests;
 pub mod postgres;
+pub(crate) mod postgres_cells;
 pub mod query_cancel;
 pub mod query_export;
 #[cfg(test)]

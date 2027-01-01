@@ -9,7 +9,6 @@ use oxihelm_types::{
 use crate::{map_err, unlock_if_needed};
 use crate::{ConnAction, RuntimeAction, VaultAction};
 
-
 /// 读取 PEM 参数：支持内联 PEM 文本（含 `-----BEGIN`）或本地文件路径，拒绝无效内容。
 fn read_pem_input(flag: &str, value: Option<String>) -> Result<Option<String>, (i32, String)> {
     let Some(raw) = value else {
@@ -22,8 +21,12 @@ fn read_pem_input(flag: &str, value: Option<String>) -> Result<Option<String>, (
     if trimmed.contains("-----BEGIN") {
         return Ok(Some(format!("{}\n", trimmed.trim_end())));
     }
-    let content = std::fs::read_to_string(trimmed)
-        .map_err(|e| (1, format!("读取 {flag} 指定的 PEM 文件 `{trimmed}` 失败：{e}")))?;
+    let content = std::fs::read_to_string(trimmed).map_err(|e| {
+        (
+            1,
+            format!("读取 {flag} 指定的 PEM 文件 `{trimmed}` 失败：{e}"),
+        )
+    })?;
     if !content.contains("-----BEGIN") {
         return Err((
             1,
@@ -239,16 +242,14 @@ pub(crate) async fn handle_conn(
             Ok(0)
         }
         ConnAction::Add(args) => {
+            let args = *args;
             let kind = args.kind.into_kind();
             let capability = oxihelm_types::driver_capability(kind);
             let supports = |pick: fn(&oxihelm_types::DriverCapability) -> bool| {
                 capability.map(pick).unwrap_or(false)
             };
             if args.ssl_mode.is_some() && !supports(|c| c.ssl_mode) {
-                return Err((
-                    1,
-                    format!("连接类型 {kind:?} 不支持 --ssl-mode 配置"),
-                ));
+                return Err((1, format!("连接类型 {kind:?} 不支持 --ssl-mode 配置")));
             }
             if args.ssl_ca.is_some() && !supports(|c| c.ssl_ca_pem) {
                 return Err((
@@ -260,7 +261,9 @@ pub(crate) async fn handle_conn(
             if wants_mtls && !supports(|c| c.ssl_client_cert_pem) {
                 return Err((
                     1,
-                    format!("连接类型 {kind:?} 不支持 mTLS 客户端证书/私钥（--ssl-cert / --ssl-key）"),
+                    format!(
+                        "连接类型 {kind:?} 不支持 mTLS 客户端证书/私钥（--ssl-cert / --ssl-key）"
+                    ),
                 ));
             }
             if args.ssl_cert.is_some() != args.ssl_key.is_some() {
@@ -277,13 +280,13 @@ pub(crate) async fn handle_conn(
             {
                 Some(tunnel_target) => {
                     if !supports(|c| c.ssh_tunnel) {
-                        return Err((1, format!("连接类型 {kind:?} 不支持 --ssh-tunnel 跳板机隧道")));
+                        return Err((
+                            1,
+                            format!("连接类型 {kind:?} 不支持 --ssh-tunnel 跳板机隧道"),
+                        ));
                     }
                     let tunnel = resolve_connection(core, tunnel_target).map_err(map_err)?;
-                    if !matches!(
-                        tunnel.kind,
-                        ConnectionKind::Ssh | ConnectionKind::SshTunnel
-                    ) {
+                    if !matches!(tunnel.kind, ConnectionKind::Ssh | ConnectionKind::SshTunnel) {
                         return Err((
                             1,
                             format!(

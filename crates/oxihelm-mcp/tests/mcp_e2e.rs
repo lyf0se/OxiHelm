@@ -1,7 +1,7 @@
 //! `oxihelm-mcp` 真实 stdio JSON-RPC 2.0 端到端集成测试。
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -135,7 +135,10 @@ fn mcp_stdio_handshake_tools_resources_and_risk_tool() {
         "oxihelm_db_docs",
         "oxihelm_field_lineage",
     ] {
-        assert!(tool_names.contains(&expected), "缺少新只读工具 {expected}: {tool_names:?}");
+        assert!(
+            tool_names.contains(&expected),
+            "缺少新只读工具 {expected}: {tool_names:?}"
+        );
     }
 
     // 5. resources/list（3 个资源）
@@ -446,7 +449,6 @@ fn mcp_list_connections_redacts_mtls_private_key() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-
 fn parse_tool_text(resp: &Value) -> String {
     resp["result"]["content"][0]["text"]
         .as_str()
@@ -463,7 +465,12 @@ fn init_session(sess: &mut McpSession) {
     }));
 }
 
-fn save_sqlite_conn(core: &OxiHelmCore, name: &str, db_path: &PathBuf, database: Option<&str>) -> String {
+fn save_sqlite_conn(
+    core: &OxiHelmCore,
+    name: &str,
+    db_path: &Path,
+    database: Option<&str>,
+) -> String {
     core.save_connection(SaveConnectionInput {
         id: None,
         name: name.to_string(),
@@ -497,10 +504,11 @@ fn mcp_new_readonly_tools_table_structure_objects_explain_docs_and_lineage() {
         core.vault_initialize(pw).unwrap();
         let conn_id = save_sqlite_conn(&core, "分析测试库", &db_path, Some("main"));
         let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(core.db_execute_query(oxihelm_types::DbQueryInput {
-            connection_id: conn_id,
-            database: None,
-            sql: "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL);
+        rt.block_on(
+            core.db_execute_query(oxihelm_types::DbQueryInput {
+                connection_id: conn_id,
+                database: None,
+                sql: "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL);
                   CREATE TABLE products (id INTEGER PRIMARY KEY, sku TEXT, price REAL);
                   CREATE TABLE orders (
                       id INTEGER PRIMARY KEY,
@@ -513,10 +521,11 @@ fn mcp_new_readonly_tools_table_structure_objects_explain_docs_and_lineage() {
                       FROM orders o JOIN users u ON o.user_id = u.id;
                   CREATE TRIGGER trg_users_audit AFTER INSERT ON users
                   BEGIN UPDATE users SET email = NEW.email WHERE id = NEW.id; END;"
-                .into(),
-            confirmed: true,
-            confirm_phrase: None,
-        }))
+                    .into(),
+                confirmed: true,
+                confirm_phrase: None,
+            }),
+        )
         .unwrap();
     }
 
@@ -530,8 +539,14 @@ fn mcp_new_readonly_tools_table_structure_objects_explain_docs_and_lineage() {
     }));
     assert_eq!(res["result"]["isError"], false, "{}", parse_tool_text(&res));
     let text = parse_tool_text(&res);
-    assert!(text.contains("user_id") && text.contains("product_id"), "{text}");
-    assert!(text.contains("CREATE TABLE orders"), "应返回建表 DDL: {text}");
+    assert!(
+        text.contains("user_id") && text.contains("product_id"),
+        "{text}"
+    );
+    assert!(
+        text.contains("CREATE TABLE orders"),
+        "应返回建表 DDL: {text}"
+    );
 
     // 2) 对象元数据只读工具（表/视图 + 触发器）
     let res = sess.call(&json!({
@@ -540,9 +555,21 @@ fn mcp_new_readonly_tools_table_structure_objects_explain_docs_and_lineage() {
     }));
     assert_eq!(res["result"]["isError"], false, "{}", parse_tool_text(&res));
     let obj: Value = serde_json::from_str(&parse_tool_text(&res)).unwrap();
-    let table_names: Vec<&str> = obj["tables"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-    assert!(table_names.contains(&"orders") && table_names.contains(&"v_order_summary"), "{table_names:?}");
-    assert!(obj["objects"].as_array().unwrap().iter().any(|o| o["name"] == "trg_users_audit" && o["objectType"] == "TRIGGER"));
+    let table_names: Vec<&str> = obj["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(
+        table_names.contains(&"orders") && table_names.contains(&"v_order_summary"),
+        "{table_names:?}"
+    );
+    assert!(obj["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|o| o["name"] == "trg_users_audit" && o["objectType"] == "TRIGGER"));
 
     // 3) EXPLAIN 只读分析
     let res = sess.call(&json!({
@@ -562,9 +589,21 @@ fn mcp_new_readonly_tools_table_structure_objects_explain_docs_and_lineage() {
     assert_eq!(res["result"]["isError"], false, "{}", parse_tool_text(&res));
     let docs: Value = serde_json::from_str(&parse_tool_text(&res)).unwrap();
     assert_eq!(docs["database"], "main");
-    let docs_tables: Vec<&str> = docs["tables"].as_array().unwrap().iter().filter_map(|t| t["table"].as_str()).collect();
-    assert!(docs_tables.contains(&"v_order_summary") && docs_tables.contains(&"orders"), "{docs_tables:?}");
-    assert!(docs["objects"].as_array().unwrap().iter().any(|o| o["name"] == "trg_users_audit"));
+    let docs_tables: Vec<&str> = docs["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["table"].as_str())
+        .collect();
+    assert!(
+        docs_tables.contains(&"v_order_summary") && docs_tables.contains(&"orders"),
+        "{docs_tables:?}"
+    );
+    assert!(docs["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|o| o["name"] == "trg_users_audit"));
     assert!(docs["failed"].as_array().unwrap().is_empty());
 
     // 5) 字段血缘只读工具（四档证据）
@@ -639,15 +678,25 @@ fn mcp_scope_limits_connections_and_database_paths() {
     }
 
     // 场景 A：group:embedded/main 只放行嵌入式（SQLite）连接
-    let mut sess = McpSession::spawn_with(&dir, Some(pw), false, &["--scope", "group:embedded/main"]);
+    let mut sess =
+        McpSession::spawn_with(&dir, Some(pw), false, &["--scope", "group:embedded/main"]);
     init_session(&mut sess);
     let res = sess.call(&json!({
         "jsonrpc": "2.0", "id": 2, "method": "tools/call",
         "params": { "name": "oxihelm_list_connections", "arguments": {} }
     }));
     let listed: Value = serde_json::from_str(&parse_tool_text(&res)).unwrap();
-    let names: Vec<&str> = listed.as_array().unwrap().iter().filter_map(|c| c["name"].as_str()).collect();
-    assert_eq!(names.len(), 2, "group:embedded 应排除 MySQL 连接: {names:?}");
+    let names: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["name"].as_str())
+        .collect();
+    assert_eq!(
+        names.len(),
+        2,
+        "group:embedded 应排除 MySQL 连接: {names:?}"
+    );
     assert!(!names.contains(&"远端MySQL"));
     sess.close();
 
@@ -659,7 +708,12 @@ fn mcp_scope_limits_connections_and_database_paths() {
         "params": { "name": "oxihelm_list_connections", "arguments": {} }
     }));
     let listed: Value = serde_json::from_str(&parse_tool_text(&res)).unwrap();
-    let names: Vec<&str> = listed.as_array().unwrap().iter().filter_map(|c| c["name"].as_str()).collect();
+    let names: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["name"].as_str())
+        .collect();
     assert_eq!(names, vec!["允许库"]);
 
     // 作用域内只读查询放行
@@ -675,7 +729,11 @@ fn mcp_scope_limits_connections_and_database_paths() {
         "params": { "name": "oxihelm_db_query", "arguments": { "target": "禁止库", "sql": "SELECT v FROM t;" } }
     }));
     assert_eq!(res["result"]["isError"], true);
-    assert!(parse_tool_text(&res).contains("超出 MCP 作用域限权"), "{}", parse_tool_text(&res));
+    assert!(
+        parse_tool_text(&res).contains("超出 MCP 作用域限权"),
+        "{}",
+        parse_tool_text(&res)
+    );
 
     // 作用域内连接但库路径不匹配同样被拒绝
     let res = sess.call(&json!({
@@ -683,7 +741,11 @@ fn mcp_scope_limits_connections_and_database_paths() {
         "params": { "name": "oxihelm_db_query", "arguments": { "target": "允许库", "database": "other", "sql": "SELECT v FROM t;" } }
     }));
     assert_eq!(res["result"]["isError"], true);
-    assert!(parse_tool_text(&res).contains("超出 MCP 作用域限权"), "{}", parse_tool_text(&res));
+    assert!(
+        parse_tool_text(&res).contains("超出 MCP 作用域限权"),
+        "{}",
+        parse_tool_text(&res)
+    );
 
     // 表结构 / 文档 / 血缘等只读工具同样受作用域限制
     let res = sess.call(&json!({
@@ -691,8 +753,44 @@ fn mcp_scope_limits_connections_and_database_paths() {
         "params": { "name": "oxihelm_db_docs", "arguments": { "target": "禁止库" } }
     }));
     assert_eq!(res["result"]["isError"], true);
-    assert!(parse_tool_text(&res).contains("超出 MCP 作用域限权"), "{}", parse_tool_text(&res));
+    assert!(
+        parse_tool_text(&res).contains("超出 MCP 作用域限权"),
+        "{}",
+        parse_tool_text(&res)
+    );
     sess.close();
+
+    // 场景 B2：逗号列表属于同一条 --scope 规则，不得被拆成多条规则
+    let mut grouped = McpSession::spawn_with(
+        &dir,
+        Some(pw),
+        false,
+        &["--scope", "kind:sqlite,postgres/main"],
+    );
+    init_session(&mut grouped);
+    let res = grouped.call(&json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": { "name": "oxihelm_list_connections", "arguments": {} }
+    }));
+    let listed: Value = serde_json::from_str(&parse_tool_text(&res)).unwrap();
+    let names: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["name"].as_str())
+        .collect();
+    assert_eq!(
+        names.len(),
+        2,
+        "kind:sqlite,postgres/main 应作为单条规则放行两个 SQLite 连接: {names:?}"
+    );
+    assert!(!names.contains(&"远端MySQL"));
+    let res = grouped.call(&json!({
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": { "name": "oxihelm_db_query", "arguments": { "target": "允许库", "sql": "SELECT v FROM t;" } }
+    }));
+    assert_eq!(res["result"]["isError"], false, "{}", parse_tool_text(&res));
+    grouped.close();
 
     // 场景 C：非法作用域在启动阶段 fail-closed（非零退出码）
     let mut bad = Command::new(MCP_BIN);
@@ -711,7 +809,10 @@ fn mcp_scope_limits_connections_and_database_paths() {
     let output = bad.output().unwrap();
     assert!(!output.status.success(), "非法 --scope 必须启动失败");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("作用域") && stderr.contains("未知连接类型"), "{stderr}");
+    assert!(
+        stderr.contains("作用域") && stderr.contains("未知连接类型"),
+        "{stderr}"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -726,14 +827,17 @@ fn mcp_confirm_policies_off_and_full_and_oracle_gate() {
         core.vault_initialize(pw).unwrap();
         let conn_id = save_sqlite_conn(&core, "策略测试库", &db_path, Some("main"));
         let rt = tokio::runtime::Runtime::new().unwrap();
-        rt.block_on(core.db_execute_query(oxihelm_types::DbQueryInput {
-            connection_id: conn_id,
-            database: None,
-            sql: "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);
-                  CREATE TABLE items (id INTEGER PRIMARY KEY, body TEXT);".into(),
-            confirmed: true,
-            confirm_phrase: None,
-        }))
+        rt.block_on(
+            core.db_execute_query(oxihelm_types::DbQueryInput {
+                connection_id: conn_id,
+                database: None,
+                sql: "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);
+                  CREATE TABLE items (id INTEGER PRIMARY KEY, body TEXT);"
+                    .into(),
+                confirmed: true,
+                confirm_phrase: None,
+            }),
+        )
         .unwrap();
         // Oracle 占位连接（端口 1 无服务）：用于验证 MCP db_query 已放开 Oracle 引擎门槛
         core.save_connection(SaveConnectionInput {
@@ -759,24 +863,31 @@ fn mcp_confirm_policies_off_and_full_and_oracle_gate() {
     }
 
     // --- off 策略：L1 自动确认（无需 confirmed），L2 仍需 confirmed + confirmPhrase ---
-    let mut off = McpSession::spawn_with(
-        &dir,
-        Some(pw),
-        true,
-        &["--confirm-policy", "off"],
-    );
+    let mut off = McpSession::spawn_with(&dir, Some(pw), true, &["--confirm-policy", "off"]);
     init_session(&mut off);
     let res = off.call(&json!({
         "jsonrpc": "2.0", "id": 2, "method": "tools/call",
         "params": { "name": "oxihelm_db_query", "arguments": { "target": "策略测试库", "sql": "INSERT INTO notes (body) VALUES ('off-auto');" } }
     }));
-    assert_eq!(res["result"]["isError"], false, "off 策略下 L1 应自动确认: {}", parse_tool_text(&res));
+    assert_eq!(
+        res["result"]["isError"],
+        false,
+        "off 策略下 L1 应自动确认: {}",
+        parse_tool_text(&res)
+    );
     let res = off.call(&json!({
         "jsonrpc": "2.0", "id": 3, "method": "tools/call",
         "params": { "name": "oxihelm_db_query", "arguments": { "target": "策略测试库", "sql": "DROP TABLE notes;", "confirmed": true } }
     }));
-    assert_eq!(res["result"]["isError"], true, "off 策略下 L2 无口令仍须拦截");
-    assert!(parse_tool_text(&res).contains("L2 高危操作仍必须"), "{}", parse_tool_text(&res));
+    assert_eq!(
+        res["result"]["isError"], true,
+        "off 策略下 L2 无口令仍须拦截"
+    );
+    assert!(
+        parse_tool_text(&res).contains("L2 高危操作仍必须"),
+        "{}",
+        parse_tool_text(&res)
+    );
     let res = off.call(&json!({
         "jsonrpc": "2.0", "id": 4, "method": "tools/call",
         "params": { "name": "oxihelm_db_query", "arguments": { "target": "策略测试库", "sql": "DROP TABLE notes;", "confirmed": true, "confirmPhrase": "策略测试库" } }
@@ -785,24 +896,31 @@ fn mcp_confirm_policies_off_and_full_and_oracle_gate() {
     off.close();
 
     // --- full 策略：所有写操作（含 L1）均须 confirmed + 非空 confirmPhrase ---
-    let mut full = McpSession::spawn_with(
-        &dir,
-        Some(pw),
-        true,
-        &["--confirm-policy", "full"],
-    );
+    let mut full = McpSession::spawn_with(&dir, Some(pw), true, &["--confirm-policy", "full"]);
     init_session(&mut full);
     let res = full.call(&json!({
         "jsonrpc": "2.0", "id": 2, "method": "tools/call",
         "params": { "name": "oxihelm_db_query", "arguments": { "target": "策略测试库", "sql": "INSERT INTO items (body) VALUES ('no-phrase');", "confirmed": true } }
     }));
-    assert_eq!(res["result"]["isError"], true, "full 策略下 L1 缺口令应拦截");
-    assert!(parse_tool_text(&res).contains("当前确认策略为 full"), "{}", parse_tool_text(&res));
+    assert_eq!(
+        res["result"]["isError"], true,
+        "full 策略下 L1 缺口令应拦截"
+    );
+    assert!(
+        parse_tool_text(&res).contains("当前确认策略为 full"),
+        "{}",
+        parse_tool_text(&res)
+    );
     let res = full.call(&json!({
         "jsonrpc": "2.0", "id": 3, "method": "tools/call",
         "params": { "name": "oxihelm_db_query", "arguments": { "target": "策略测试库", "sql": "INSERT INTO items (body) VALUES ('full-ok');", "confirmed": true, "confirmPhrase": "策略测试库" } }
     }));
-    assert_eq!(res["result"]["isError"], false, "full 策略带确认口令应放行: {}", parse_tool_text(&res));
+    assert_eq!(
+        res["result"]["isError"],
+        false,
+        "full 策略带确认口令应放行: {}",
+        parse_tool_text(&res)
+    );
 
     // --- Oracle 已放开：db_query 不再返回「不支持 SQL 查询接口」，而是进入真实驱动连接阶段 ---
     let res = full.call(&json!({
@@ -811,8 +929,14 @@ fn mcp_confirm_policies_off_and_full_and_oracle_gate() {
     }));
     assert_eq!(res["result"]["isError"], true);
     let text = parse_tool_text(&res);
-    assert!(!text.contains("不支持 SQL 查询接口"), "Oracle 不应再被引擎门槛拒绝: {text}");
-    assert!(text.contains("Oracle"), "应进入 Oracle 驱动连接阶段: {text}");
+    assert!(
+        !text.contains("不支持 SQL 查询接口"),
+        "Oracle 不应再被引擎门槛拒绝: {text}"
+    );
+    assert!(
+        text.contains("Oracle"),
+        "应进入 Oracle 驱动连接阶段: {text}"
+    );
     full.close();
 
     let _ = std::fs::remove_dir_all(&dir);

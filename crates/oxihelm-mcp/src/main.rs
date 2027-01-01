@@ -47,8 +47,8 @@ struct Args {
     #[arg(long = "confirm-policy", value_enum, default_value = "high-risk")]
     confirm_policy: ConfirmPolicy,
 
-    /// 作用域限权（可重复，逗号分隔）：`<目标匹配>[/<库名 glob>]`；
-    /// 目标匹配支持 `*`、`name:<glob>`、`id:<glob>`、`kind:<kinds>`、`env:<envs>`、`group:<groups>`
+    /// 作用域限权（可重复传入多个 `--scope`，每条参数为一条规则）：`<目标匹配>[/<库名 glob>]`；
+    /// 目标匹配支持 `*`、`name:<glob>`、`id:<glob>`、`kind:<k1,k2>`、`env:<e1,e2>`、`group:<g1,g2>`
     /// （group 可用 relational / embedded / analytics / cache / document / ssh / remote / sql / db / network）或精确连接名。
     /// 未指定时允许全部连接。
     #[arg(long = "scope", value_name = "SPEC")]

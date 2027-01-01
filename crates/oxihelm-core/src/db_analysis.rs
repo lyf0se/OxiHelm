@@ -11,8 +11,8 @@
 use futures_util::stream::{self, StreamExt};
 use oxihelm_types::{
     ConnectionKind, ConnectionSummary, DbDatabaseDocsInput, DbDatabaseDocsResult,
-    DbDocsLoadFailure, DbFieldLineageInput, DbFieldLineageNode, DbFieldLineageResult,
-    DbTableNode, DbTableStructure, OxiError, OxiResult,
+    DbDocsLoadFailure, DbFieldLineageInput, DbFieldLineageNode, DbFieldLineageResult, DbTableNode,
+    DbTableStructure, OxiError, OxiResult,
 };
 
 use crate::OxiHelmCore;
@@ -42,6 +42,12 @@ pub(crate) fn resolve_analysis_database(
     ))
 }
 
+/// 单表结构并发读取结果（保留对象树原始下标用于排序）。
+type StructureFetchItem = (
+    usize,
+    Result<(DbTableNode, DbTableStructure), DbDocsLoadFailure>,
+);
+
 /// 并发读取指定库全部表/视图结构（失败项跳过并记录警告）。
 pub(crate) async fn load_database_structures(
     conn: &ConnectionSummary,
@@ -49,25 +55,23 @@ pub(crate) async fn load_database_structures(
     database: &str,
     tables: Vec<DbTableNode>,
 ) -> (Vec<(DbTableNode, DbTableStructure)>, Vec<DbDocsLoadFailure>) {
-    let fetched: Vec<(usize, Result<(DbTableNode, DbTableStructure), DbDocsLoadFailure>)> =
-        stream::iter(tables.into_iter().enumerate())
-            .map(|(idx, table)| async move {
-                match oxihelm_db::fetch_table_structure(conn, secret, Some(database), &table.name)
-                    .await
-                {
-                    Ok(structure) => (idx, Ok((table, structure))),
-                    Err(err) => (
-                        idx,
-                        Err(DbDocsLoadFailure {
-                            name: table.name,
-                            error: err.to_string(),
-                        }),
-                    ),
-                }
-            })
-            .buffer_unordered(STRUCTURE_CONCURRENCY)
-            .collect()
-            .await;
+    let fetched: Vec<StructureFetchItem> = stream::iter(tables.into_iter().enumerate())
+        .map(|(idx, table)| async move {
+            match oxihelm_db::fetch_table_structure(conn, secret, Some(database), &table.name).await
+            {
+                Ok(structure) => (idx, Ok((table, structure))),
+                Err(err) => (
+                    idx,
+                    Err(DbDocsLoadFailure {
+                        name: table.name,
+                        error: err.to_string(),
+                    }),
+                ),
+            }
+        })
+        .buffer_unordered(STRUCTURE_CONCURRENCY)
+        .collect()
+        .await;
     let mut fetched = fetched;
     fetched.sort_by_key(|(idx, _)| *idx);
     let mut ok = Vec::new();
@@ -94,6 +98,12 @@ impl OxiHelmCore {
             conn.database.as_deref(),
         )?;
         let node = oxihelm_db::list_database_objects(&conn, secret.as_deref(), &database).await?;
+        let views: Vec<String> = node
+            .tables
+            .iter()
+            .filter(|t| t.table_type.to_uppercase().contains("VIEW"))
+            .map(|t| t.name.clone())
+            .collect();
         let (pairs, failed) =
             load_database_structures(&conn, secret.as_deref(), &database, node.tables).await;
         let tables: Vec<DbTableStructure> = pairs.into_iter().map(|(_, s)| s).collect();
@@ -105,6 +115,7 @@ impl OxiHelmCore {
             } else {
                 Vec::new()
             },
+            views,
             failed,
         })
     }
@@ -123,7 +134,7 @@ impl OxiHelmCore {
         let node = oxihelm_db::list_database_objects(&conn, secret.as_deref(), &database).await?;
         let (pairs, failures) =
             load_database_structures(&conn, secret.as_deref(), &database, node.tables).await;
-        let mut warnings: Vec<String> = failures
+        let warnings: Vec<String> = failures
             .into_iter()
             .take(MAX_WARNINGS)
             .map(|f| format!("结构读取失败 {}：{}", f.name, f.error))
@@ -136,7 +147,11 @@ impl OxiHelmCore {
             nodes.push(DbFieldLineageNode {
                 table: table.name.clone(),
                 database: database.clone(),
-                kind: if is_view { "view".to_string() } else { "table".to_string() },
+                kind: if is_view {
+                    "view".to_string()
+                } else {
+                    "table".to_string()
+                },
                 columns: structure.columns.clone(),
             });
             structures.push(Some(structure));
@@ -159,7 +174,8 @@ mod tests {
     #[test]
     fn resolve_database_prefers_explicit_then_connection_then_sqlite_main() {
         assert_eq!(
-            resolve_analysis_database(ConnectionKind::Postgres, Some(" shop "), Some("app")).unwrap(),
+            resolve_analysis_database(ConnectionKind::Postgres, Some(" shop "), Some("app"))
+                .unwrap(),
             "shop"
         );
         assert_eq!(

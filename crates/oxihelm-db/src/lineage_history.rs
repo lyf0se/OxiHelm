@@ -9,8 +9,8 @@ use sqlparser::ast::{
 };
 
 use crate::lineage_ast::{
-    build_context, build_table_lookup, parse_statements, resolve_table_name, ColumnRef, QueryContext,
-    TableLookup,
+    build_context, build_table_lookup, parse_statements, resolve_table_name, ColumnRef,
+    QueryContext, TableLookup,
 };
 
 /// 查询历史中的跨表等值谓词推测（`left = right`）。
@@ -45,13 +45,13 @@ fn collect_equalities(expr: &Expr, ctx: &QueryContext, out: &mut Vec<HistoryHint
             op: BinaryOperator::Eq,
             right,
         } => {
-            let (Some(a), Some(b)) = (expr_as_column_ref(left, ctx), expr_as_column_ref(right, ctx))
-            else {
+            let (Some(a), Some(b)) = (
+                expr_as_column_ref(left, ctx),
+                expr_as_column_ref(right, ctx),
+            ) else {
                 return;
             };
-            if a.table.eq_ignore_ascii_case(&b.table)
-                && a.column.eq_ignore_ascii_case(&b.column)
-            {
+            if a.table.eq_ignore_ascii_case(&b.table) && a.column.eq_ignore_ascii_case(&b.column) {
                 return;
             }
             out.push(HistoryHint { left: a, right: b });
@@ -119,7 +119,8 @@ fn collect_join_equalties(twj: &TableWithJoins, ctx: &QueryContext, out: &mut Ve
         if let Some(expr) = join_constraint(constraint) {
             collect_equalities(expr, ctx, out);
         }
-        if let (Some(cols), Some(primary)) = (join_constraint_using(constraint), primary_table.as_ref())
+        if let (Some(cols), Some(primary)) =
+            (join_constraint_using(constraint), primary_table.as_ref())
         {
             if let TableFactor::Table { name, .. } = &join.relation {
                 let joined = resolve_table_name(name, ctx.lookup);
@@ -210,5 +211,3 @@ pub fn extract_history_hints(
     });
     Ok(hints)
 }
-
-

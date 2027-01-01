@@ -10,9 +10,10 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use oxihelm_types::{
-    ConnectionKind, ConnectionSummary, DbActiveSession, DbBatchTxResult, DbColumnMeta, DbDatabaseNode,
-    DbForeignKeyMeta, DbIndexMeta, DbQueryResult, DbSchemaTree, DbSessionListResult, DbSslMode,
-    DbTableNode, DbTableStructure, DbTestResult, OxiError, OxiResult,
+    ConnectionKind, ConnectionSummary, DbActiveSession, DbBatchTxResult, DbColumnMeta,
+    DbDatabaseNode, DbForeignKeyMeta, DbIndexMeta, DbQueryResult, DbSchemaTree,
+    DbSessionListResult, DbSslMode, DbTableNode, DbTableStructure, DbTestResult, OxiError,
+    OxiResult,
 };
 use serde_json::Value as JsonValue;
 use tiberius::{AuthMethod, Client, ColumnData, Config, EncryptionLevel, Row};
@@ -612,7 +613,11 @@ pub fn synthesize_mssql_ddl(
 ) -> String {
     let mut lines = Vec::new();
     for c in columns {
-        let mut line = format!("  {} {}", crate::dialect::quote_ident(ConnectionKind::Sqlserver, &c.name), c.data_type);
+        let mut line = format!(
+            "  {} {}",
+            crate::dialect::quote_ident(ConnectionKind::Sqlserver, &c.name),
+            c.data_type
+        );
         if c.extra.as_deref() == Some("IDENTITY") {
             line.push_str(" IDENTITY(1,1)");
         }

@@ -187,4 +187,3 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
         }),
     ]
 }
-

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
-  ArrowLeftRight,
   CheckCircle2,
   Code2,
   Copy,
@@ -9,45 +8,34 @@ import {
   GitCompare,
   Loader2,
   Play,
-  ShieldAlert,
   X,
 } from "lucide-react";
 import { oxiBridge } from "../../lib/bridge";
 import { supportsSqlExecution } from "../../lib/connectionCapabilities";
 import { ModalBackdrop } from "../../components/ModalBackdrop";
 import { READ_ONLY_TOOLTIP } from "./readOnly";
-import { computeSchemaDiff, generateMigrationSql } from "./schemaDiffEngine";
+import { isViewStructure } from "./databaseDocs";
+import { SchemaDiffConnectionBar } from "./SchemaDiffConnectionBar";
+import { SchemaDiffRowsPanel } from "./SchemaDiffRowsPanel";
+import {
+  computeSchemaDiff,
+  generateMigrationSql,
+  generateRollbackSql,
+} from "./schemaDiffEngine";
 import type { SchemaDiffItem, SchemaDiffReport } from "./schemaDiffEngine";
-import type {
-  ConnectionSummary,
-  DbTableStructure,
-  RiskAssessInput,
-  RiskAssessment,
-} from "../../types/oxihelm";
+import type { ConnectionSummary, RiskAssessInput, RiskAssessment } from "../../types/oxihelm";
 
-const MAX_DIFF_TABLES = 80;
-const CONCURRENCY = 6;
+async function loadDbDocs(connId: string, database: string, onProgress: (label: string) => void) {
+  onProgress(database || "main");
+  return oxiBridge.dbDatabaseDocs({
+    connectionId: connId,
+    database: database || null,
+    includeObjects: true,
+  });
+}
 
-async function loadDbTableStructures(
-  connId: string,
-  database: string,
-  onProgress: (label: string) => void,
-): Promise<DbTableStructure[]> {
-  const nodes = await oxiBridge.dbListDatabaseTables(connId, database);
-  const baseTables = nodes.filter((n) => n.tableType.toUpperCase() !== "VIEW").slice(0, MAX_DIFF_TABLES);
-  const out: DbTableStructure[] = [];
-
-  for (let i = 0; i < baseTables.length; i += CONCURRENCY) {
-    const chunk = baseTables.slice(i, i + CONCURRENCY);
-    onProgress(`${database || "main"} (${Math.min(i + chunk.length, baseTables.length)}/${baseTables.length})`);
-    const settled = await Promise.allSettled(
-      chunk.map((t) => oxiBridge.dbTableStructure(connId, database || null, t.name)),
-    );
-    for (const s of settled) {
-      if (s.status === "fulfilled") out.push(s.value);
-    }
-  }
-  return out;
+function sDbFallback(db: string, conn: ConnectionSummary): string {
+  return db.trim() || conn.database || (conn.kind === "sqlite" ? "main" : "");
 }
 
 export interface SchemaDiffModalProps {
@@ -101,7 +89,8 @@ export function SchemaDiffModal({
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<SchemaDiffReport | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [activeTab, setActiveTab] = useState<"diff" | "sql">("diff");
+  const [activeTab, setActiveTab] = useState<"diff" | "sql" | "rollback" | "rows">("diff");
+  const [comparedTableNames, setComparedTableNames] = useState<string[]>([]);
   const [statusFilter, setStatusFilter] = useState<"all" | "changes" | "added" | "modified" | "removed">("changes");
   const [executing, setExecuting] = useState(false);
 
@@ -178,16 +167,27 @@ export function SchemaDiffModal({
     setError(null);
     setReport(null);
     try {
-      setProgressText(`读取源库 ${sourceConn.name}.${sDb}...`);
-      const srcTables = await loadDbTableStructures(sourceConn.id, sDb, (p) =>
+      setProgressText(`读取源库 ${sourceConn.name}.${sDb}（并发加载表/视图/对象）...`);
+      const srcDocs = await loadDbDocs(sourceConn.id, sDb, (p) =>
         setProgressText(`读取源库 ${p}`),
       );
-      setProgressText(`读取目标库 ${targetConn.name}.${tDb}...`);
-      const tgtTables = await loadDbTableStructures(targetConn.id, tDb, (p) =>
+      setProgressText(`读取目标库 ${targetConn.name}.${tDb}（并发加载表/视图/对象）...`);
+      const tgtDocs = await loadDbDocs(targetConn.id, tDb, (p) =>
         setProgressText(`读取目标库 ${p}`),
       );
 
-      const diff = computeSchemaDiff(srcTables, tgtTables, targetConn.kind, tDb);
+      const diff = computeSchemaDiff(srcDocs.tables, tgtDocs.tables, targetConn.kind, tDb, {
+        sourceObjects: srcDocs.objects, targetObjects: tgtDocs.objects,
+        sourceViewNames: srcDocs.views, targetViewNames: tgtDocs.views,
+      });
+      const targetNames = new Set(
+        tgtDocs.tables.filter((t) => !isViewStructure(t)).map((t) => t.table.toLowerCase()),
+      );
+      setComparedTableNames(
+        srcDocs.tables
+          .filter((t) => !isViewStructure(t) && targetNames.has(t.table.toLowerCase()))
+          .map((t) => t.table),
+      );
       setReport(diff);
 
       // 默认勾选所有非破坏性新增/索引变更，破坏性删表/删列需用户显式勾选确认
@@ -216,6 +216,23 @@ export function SchemaDiffModal({
     if (!report) return { script: "", executableStatements: [] };
     return generateMigrationSql(report, selectedIds);
   }, [report, selectedIds]);
+
+  const rollback = useMemo(() => {
+    if (!report) return { script: "", executableStatements: [] };
+    return generateRollbackSql(report, selectedIds);
+  }, [report, selectedIds]);
+
+  const handleSourceConnChange = (nextId: string) => {
+    setSourceConnId(nextId);
+    const nextConn = sqlConns.find((c) => c.id === nextId);
+    setSourceDb(nextConn?.database ?? (nextConn?.kind === "sqlite" ? "main" : ""));
+  };
+
+  const handleTargetConnChange = (nextId: string) => {
+    setTargetConnId(nextId);
+    const nextConn = sqlConns.find((c) => c.id === nextId);
+    setTargetDb(nextConn?.database ?? (nextConn?.kind === "sqlite" ? "main" : ""));
+  };
 
   const visibleGroups = useMemo(() => {
     if (!report) return [];
@@ -329,121 +346,28 @@ export function SchemaDiffModal({
         </div>
 
         {/* 源库 / 目标库选择条 */}
-        <div className="flex shrink-0 flex-wrap items-end gap-2.5 border-b border-slate-800 bg-surface/55 px-4 py-3 text-2xs">
-          <div className="min-w-[200px] flex-1 space-y-1">
-            <div className="font-semibold text-emerald-400">源库（基准期望结构）</div>
-            <div className="flex gap-1.5">
-              <select
-                aria-label="源数据库连接"
-                value={sourceConnId}
-                onChange={(e) => {
-                  const nextId = e.target.value;
-                  setSourceConnId(nextId);
-                  const nextConn = sqlConns.find((c) => c.id === nextId);
-                  setSourceDb(nextConn?.database ?? (nextConn?.kind === "sqlite" ? "main" : ""));
-                }}
-                className="flex-1 rounded-lg border border-slate-700 bg-panel px-2 py-1.5 font-mono text-2xs text-slate-200 outline-none focus:border-accent"
-              >
-                {sqlConns.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.kind})
-                  </option>
-                ))}
-              </select>
-              <select
-                aria-label="源数据库名"
-                value={sourceDb}
-                disabled={loadingDbsFor[sourceConnId]}
-                onChange={(e) => setSourceDb(e.target.value)}
-                className="w-36 rounded-lg border border-slate-700 bg-panel px-2 py-1.5 font-mono text-2xs text-slate-200 outline-none focus:border-accent"
-              >
-                {(dbsByConn[sourceConnId] ?? (sourceDb ? [sourceDb] : [])).map((db) => (
-                  <option key={db} value={db}>
-                    {db}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            title="互换源库与目标库"
-            onClick={() => {
-              setSourceConnId(targetConnId);
-              setSourceDb(targetDb);
-              setTargetConnId(sourceConnId);
-              setTargetDb(sourceDb);
-            }}
-            className="mb-0.5 rounded-lg border border-slate-700 bg-panel p-1.5 text-slate-300 hover:bg-elevated hover:text-accent"
-          >
-            <ArrowLeftRight className="h-4 w-4" />
-          </button>
-
-          <div className="min-w-[200px] flex-1 space-y-1">
-            <div className="flex items-center gap-1.5 font-semibold text-amber-400">
-              <span>目标库（待生成迁移脚本）</span>
-              {targetConn.env === "prod" && (
-                <span className="inline-flex items-center gap-0.5 rounded bg-red-500/20 px-1.5 py-0.5 text-[10px] text-red-300">
-                  <ShieldAlert className="h-3 w-3" />
-                  PROD
-                </span>
-              )}
-            </div>
-            <div className="flex gap-1.5">
-              <select
-                aria-label="目标数据库连接"
-                value={targetConnId}
-                onChange={(e) => {
-                  const nextId = e.target.value;
-                  setTargetConnId(nextId);
-                  const nextConn = sqlConns.find((c) => c.id === nextId);
-                  setTargetDb(nextConn?.database ?? (nextConn?.kind === "sqlite" ? "main" : ""));
-                }}
-                className="flex-1 rounded-lg border border-slate-700 bg-panel px-2 py-1.5 font-mono text-2xs text-slate-200 outline-none focus:border-accent"
-              >
-                {sqlConns.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.kind})
-                  </option>
-                ))}
-              </select>
-              <select
-                aria-label="目标数据库名"
-                value={targetDb}
-                disabled={loadingDbsFor[targetConnId]}
-                onChange={(e) => setTargetDb(e.target.value)}
-                className="w-36 rounded-lg border border-slate-700 bg-panel px-2 py-1.5 font-mono text-2xs text-slate-200 outline-none focus:border-accent"
-              >
-                {(dbsByConn[targetConnId] ?? (targetDb ? [targetDb] : [])).map((db) => (
-                  <option key={db} value={db}>
-                    {db}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            disabled={comparing || loadingDbsFor[sourceConnId] || loadingDbsFor[targetConnId]}
-            onClick={() => void handleRunCompare()}
-            className="mb-0.5 inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-1.5 text-xs font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-50"
-          >
-            {comparing || loadingDbsFor[sourceConnId] || loadingDbsFor[targetConnId] ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <GitCompare className="h-3.5 w-3.5" />
-            )}
-            <span>
-              {comparing
-                ? "对比中..."
-                : loadingDbsFor[sourceConnId] || loadingDbsFor[targetConnId]
-                  ? "加载库中..."
-                  : "开始对比"}
-            </span>
-          </button>
-        </div>
+        <SchemaDiffConnectionBar
+          sqlConns={sqlConns}
+          sourceConnId={sourceConnId}
+          sourceDb={sourceDb}
+          targetConnId={targetConnId}
+          targetDb={targetDb}
+          targetConn={targetConn}
+          dbsByConn={dbsByConn}
+          loadingDbsFor={loadingDbsFor}
+          comparing={comparing}
+          onSourceConnChange={handleSourceConnChange}
+          onSourceDbChange={setSourceDb}
+          onTargetConnChange={handleTargetConnChange}
+          onTargetDbChange={setTargetDb}
+          onSwap={() => {
+            setSourceConnId(targetConnId);
+            setSourceDb(targetDb);
+            setTargetConnId(sourceConnId);
+            setTargetDb(sourceDb);
+          }}
+          onCompare={() => void handleRunCompare()}
+        />
 
         {error && (
           <div className="flex shrink-0 items-center justify-between gap-2 border-b border-red-500/35 bg-red-500/10 px-4 py-2 text-xs text-red-300">
@@ -495,6 +419,20 @@ export function SchemaDiffModal({
                   <Code2 className="h-3 w-3" />
                   迁移 SQL ({migration.executableStatements.length} 条)
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("rollback")}
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold ${activeTab === "rollback" ? "bg-accent-soft text-accent" : "text-slate-400 hover:bg-elevated hover:text-slate-100"}`}
+                >
+                  回滚 SQL ({rollback.executableStatements.length} 条)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("rows")}
+                  className={`rounded-md px-2.5 py-1 font-semibold ${activeTab === "rows" ? "bg-accent-soft text-accent" : "text-slate-400 hover:bg-elevated hover:text-slate-100"}`}
+                >
+                  数据行差异
+                </button>
 
                 <span className="mx-1 text-slate-700">|</span>
                 <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-emerald-300">
@@ -509,6 +447,21 @@ export function SchemaDiffModal({
                 <span className="rounded bg-elevated px-1.5 py-0.5 font-mono text-slate-400">
                   ={report.tablesIdentical} 一致
                 </span>
+                {report.renamedCount > 0 && (
+                  <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-sky-300">
+                    ↻{report.renamedCount} 重命名
+                  </span>
+                )}
+                {report.viewsAdded + report.viewsRemoved + report.viewsModified > 0 && (
+                  <span className="rounded bg-violet-500/15 px-1.5 py-0.5 font-mono text-violet-300">
+                    视图 +{report.viewsAdded}/~{report.viewsModified}/-{report.viewsRemoved}
+                  </span>
+                )}
+                {report.objectsAdded + report.objectsRemoved + report.objectsModified > 0 && (
+                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-emerald-300">
+                    对象 +{report.objectsAdded}/~{report.objectsModified}/-{report.objectsRemoved}
+                  </span>
+                )}
               </div>
 
               {activeTab === "diff" && (
@@ -560,7 +513,7 @@ export function SchemaDiffModal({
                   <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/[0.06] p-8 text-xs text-emerald-300">
                     <CheckCircle2 className="h-7 w-7" />
                     <span className="font-semibold">
-                      源库与目标库的表结构、字段、索引及外键完全一致
+                      源库与目标库的表/视图/对象结构完全一致
                     </span>
                   </div>
                 ) : visibleGroups.length === 0 ? (
@@ -574,7 +527,7 @@ export function SchemaDiffModal({
                       className="overflow-hidden rounded-xl border border-slate-800 bg-elevated/30"
                     >
                       <div className="flex items-center justify-between border-b border-slate-800/80 bg-elevated/55 px-3.5 py-2 text-xs">
-                        <span className="font-mono font-semibold text-slate-100">{g.table}</span>
+                        <span className="font-mono font-semibold text-slate-100">{g.objectLabel ?? g.table}</span>
                         <span className="font-mono text-2xs text-slate-400">
                           {g.status === "identical"
                             ? "结构一致"
@@ -625,6 +578,39 @@ export function SchemaDiffModal({
                       )}
                     </div>
                   ))
+                )}
+              </div>
+            ) : activeTab === "rows" ? (
+              <SchemaDiffRowsPanel
+                sourceConn={sourceConn}
+                sourceDb={sDbFallback(sourceDb, sourceConn)}
+                targetConn={targetConn}
+                targetDb={sDbFallback(targetDb, targetConn)}
+                tables={comparedTableNames}
+              />
+            ) : activeTab === "rollback" ? (
+              <div className="flex-1 overflow-auto p-4">
+                {rollback.script ? (
+                  <>
+                    <div className="mb-2 flex items-center justify-between text-2xs text-slate-400">
+                      <span>按迁移逆序生成的回滚脚本（请人工核对数据丢失类变更的可逆性）</span>
+                      <button
+                        type="button"
+                        onClick={() => void onCopyText(rollback.script, "回滚 SQL 脚本")}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-slate-200 hover:bg-elevated"
+                      >
+                        <Copy className="h-3 w-3" />
+                        复制回滚脚本
+                      </button>
+                    </div>
+                    <pre className="whitespace-pre-wrap break-all rounded-xl border border-slate-800 bg-code p-4 font-mono text-xs leading-relaxed text-slate-100">
+                      {rollback.script}
+                    </pre>
+                  </>
+                ) : (
+                  <div className="rounded-xl border border-slate-800 p-8 text-center text-xs text-slate-500">
+                    请先在「差异清单」中勾选变更项以生成对应回滚 SQL
+                  </div>
                 )}
               </div>
             ) : (

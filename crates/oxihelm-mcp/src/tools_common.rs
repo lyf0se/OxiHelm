@@ -2,7 +2,8 @@
 
 use oxihelm_core::OxiHelmCore;
 use oxihelm_types::{
-    ActionDomain, ConnectionKind, ConnectionSummary, EnvironmentTag, HttpHeader, OxiError, OxiResult,
+    ActionDomain, ConnectionKind, ConnectionSummary, EnvironmentTag, HttpHeader, OxiError,
+    OxiResult,
 };
 use serde_json::{json, Value};
 
@@ -54,15 +55,6 @@ pub(crate) fn ok_text(value: &Value) -> Value {
 pub(crate) fn err_text(message: impl Into<String>) -> Value {
     json!({
         "content": [{ "type": "text", "text": message.into() }],
-        "isError": true
-    })
-}
-
-/// 构造携带结构化详情的错误响应。
-pub(crate) fn err_json(value: &Value) -> Value {
-    let text = serde_json::to_string_pretty(value).unwrap_or_else(|_| "{}".to_string());
-    json!({
-        "content": [{ "type": "text", "text": text }],
         "isError": true
     })
 }

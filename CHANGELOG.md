@@ -2,6 +2,42 @@
 
 本项目遵循 [语义化版本（Semantic Versioning）](https://semver.org/lang/zh-CN/) 规范。
 
+## [Unreleased] - 迭代 D（P2 1–4：长期演进与三端同源） - 2027-01-01
+
+### 三端同源（CLI / MCP）
+
+- **`oxh` CLI**：`sql` 引擎门槛统一走驱动能力清单并放开 ClickHouse / SQL Server / Oracle；`conn add` 新增 `--read-only`、`--ssl-mode`、
+  `--ssl-ca`、`--ssl-cert`、`--ssl-key`、`--ssh-tunnel`（按能力清单显式拒绝不支持项，PEM 支持文件或内联文本）；新增 `explain` / `lineage` / `docs` 只读分析子命令。
+- **`oxihelm-mcp`**：工具 14 → 19，`db_query` 放开 Oracle；新增只读工具 `db_table_structure`、`db_objects`、`db_explain`、`db_docs`、`field_lineage`；
+  新增 `--scope`（`name:` / `id:` / `kind:` / `env:` / `group:` / 精确名 + `/<db-glob>` 库路径，`list_connections` 过滤、非法规则启动 fail-closed）
+  与 `--confirm-policy off|high-risk|full` 细粒度确认策略（默认 `high-risk` 保持原行为）。
+
+### 架构收敛与大文件拆解
+
+- **驱动能力清单单一真相**：新增 `crates/oxihelm-types/src/driver-capabilities.json` + Rust 强类型访问 + 脚本生成前端 `driverCapabilities.generated.ts`，
+  `verify:guard` 校验同步；ConnectionModal / DbBackupModal / SessionMonitorDrawer / SchemaDiffModal 与 core/CLI/MCP 引擎白名单统一改为清单派生。
+- **方言转义收敛**：新增 `oxihelm-db/src/dialect.rs`（`quote_ident` / `quote_table` / `dialect_profile`），收敛 sql_dump / data_import / dump_meta /
+  clickhouse_ext / local_file_query / mysql / postgres / sqlserver 共 8 处重复实现；`verify:guard` 新增「方言标识符转义单一实现」护栏。
+- **大文件拆解**（均为领域子模块，非测试逻辑拆分）：`oxihelm-core/src/lib.rs` 2924 → 2001 行（docker/ops/runtime API 拆为 `api_*.rs`）、
+  `diagnostics.rs` 1878 → 1081 行（MySQL 解析器拆出）、`data_import.rs` 1578 → 931 行（预览拆出）、`postgres.rs` 1390 → 872 行（单元格解码拆出）、
+  `local_file_query.rs` 1142 → 328 行（各格式装载器拆出）；同步新增 MCP 工具模块化拆分并统一下调/移除 `verify.mjs` 上帝文件基线（59 → 54 条）。
+
+### 分析与建模深度
+
+- **数据库文档**：纳入视图 / 例程 / 触发器 / 序列 / 事件对象；内核 `db_database_docs` 并发读取全部结构；HTML 支持沙箱 iframe 内嵌预览（可切源码）；
+  支持对象备注编辑（本地持久化并并入 Markdown / HTML / DBML 导出）。
+- **字段血缘 AST**：新增 `oxihelm-db::{lineage_ast, lineage_history}`（`sqlparser` AST 解析视图定义与查询历史等值谓词）与 `OxiHelmCore::db_field_lineage`，
+  四档置信度（`foreignKey` / `viewAst` / `historyHint` / `sameName`）在桌面端、`oxh lineage` 与 `oxihelm_field_lineage` 三端同源。
+- **Schema Diff 与 ER**：取消 80 表硬截断；Schema Diff 支持视图与例程对象差异、表/列重命名启发式检测、逆向回滚 SQL 与只读数据行差异（双端 `COUNT(*)`）；
+  ER 图加载全部表与视图。
+- **对象浏览器**：新增批量删除（逐对象 DROP、单对象失败不中断、一次性 L1/L2 风控确认、只读连接禁用）与批量导出 SQL 文件。
+
+### TLS 后端体检
+
+- `cargo tree` 实测发现 `mongodb 3.11` 的 `rustls-tls` 与 `oracle-rs` 默认 `tokio-rustls` 特性会引入 `aws-lc-rs` → `aws-lc-sys` → `cmake`
+  原生构建依赖；已锁定 `mongodb =3.2.5` 并通过 `vendor/oracle-rs` 本地补丁改用 `ring` 后端，实测 `aws-lc-rs` / `aws-lc-sys` / `cmake` 全部消失、
+  仅保留 ring 提供者；`verify:guard` 新增 Cargo.lock TLS 禁用依赖守卫（已用旧锁文件反向验证可拦截 3 项）。
+
 ## [0.2.1] - 2026-12-31
 
 对标开源 DBX 的深度优化版本：产出全量能力差距分析文档（[docs/DBX_GAP_ANALYSIS.md](docs/DBX_GAP_ANALYSIS.md)），补齐 M2.1/M2.2/M1.3 计划与实现落差，并完成 **P0（6 项）→ P1（5 项）→ P2（7 项）** 数据库工作台能力落地。

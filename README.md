@@ -124,6 +124,10 @@ oxh vault import ./backup.oxhvault --mode merge --yes
 oxh audit --limit 20 --json
 
 # 接口调试、高并发压测与自动化断言套件
+oxh sql shop_mysql "SELECT count(*) FROM orders;" --json
+oxh explain shop_mysql "SELECT * FROM orders WHERE user_id = 1" --json
+oxh lineage shop_mysql --json
+oxh docs shop_mysql --json
 oxh http https://example.com/health --json
 oxh bench https://example.com/health -c 10 -n 100 --yes --markdown
 ```
@@ -147,6 +151,7 @@ oxh bench https://example.com/health -c 10 -n 100 --yes --markdown
 ```
 
 > **默认只读安全模式**：`oxihelm-mcp` 默认仅开放 L0 只读工具与 3 个只读资源，拒绝一切变更与破坏性调用，且严禁暴露任何明文密码、SSH 私钥、API Key 或 TOTP 种子。
+> 内置 19 个工具（含表结构、对象元数据、EXPLAIN、数据库文档与四档字段血缘只读工具），并支持 `--scope` 按连接分组/库路径限权与 `--confirm-policy off|high-risk|full` 细粒度确认策略，详见 [docs/CLI_AND_MCP.md](docs/CLI_AND_MCP.md)。
 
 ---
 

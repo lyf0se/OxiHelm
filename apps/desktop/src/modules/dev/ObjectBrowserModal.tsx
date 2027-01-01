@@ -1,21 +1,47 @@
 import { useEffect, useMemo, useState } from "react";
-import { Code2, Copy, FileText, LayoutGrid, List, Search, Table2, X } from "lucide-react";
+import {
+  Code2,
+  Copy,
+  Download,
+  FileText,
+  LayoutGrid,
+  List,
+  Search,
+  Table2,
+  Trash2,
+  X,
+} from "lucide-react";
 import { ModalBackdrop } from "../../components/ModalBackdrop";
-import type { DbDatabaseNode, DbTableStructure } from "../../types/oxihelm";
+import { oxiBridge } from "../../lib/bridge";
+import { supportsSqlExecution } from "../../lib/connectionCapabilities";
+import type {
+  ConnectionSummary,
+  DbDatabaseNode,
+  DbTableStructure,
+  RiskAssessment,
+  RiskAssessInput,
+} from "../../types/oxihelm";
+import { triggerDownload } from "./helpers";
+import { ObjectBrowserDetail } from "./ObjectBrowserDetail";
+import { READ_ONLY_TOOLTIP } from "./readOnly";
 import {
   OBJECT_FILTER_OPTIONS,
+  OBJECT_TYPE_BADGE_CLASS,
   OBJECT_TYPE_LABELS,
   buildBatchCopyText,
   buildBatchDefinitionText,
+  buildBatchSqlExport,
+  buildBatchSqlExportFilename,
   buildObjectInventoryMarkdown,
   buildObjectSummary,
   collectObjects,
   filterObjects,
   objectIdentity,
+  planBatchDrop,
 } from "./objectBrowser";
 import type {
+  BatchDropStatement,
   BrowserObjectItem,
-  BrowserObjectType,
   ObjectSortBy,
   ObjectSortDirection,
   ObjectTypeFilter,
@@ -32,18 +58,15 @@ export interface ObjectBrowserModalProps {
   onClose: () => void;
   onOpenTable?: (name: string) => void;
   onCopyText?: (text: string, label: string) => Promise<void>;
+  /** 当前连接（批量删除 / 导出 SQL 需要；缺省时批量删除按钮禁用）。 */
+  connection?: ConnectionSummary;
+  /** 复用工作台风控确认弹窗（批量删除逐对象执行前一次性评估）。 */
+  onRequestRisk?: (
+    req: RiskAssessInput,
+    assessment: RiskAssessment,
+    run: (phrase?: string) => Promise<void>,
+  ) => void;
 }
-
-const TYPE_BADGE: Record<BrowserObjectType, string> = {
-  TABLE: "bg-sky-500/15 text-sky-300",
-  VIEW: "bg-violet-500/15 text-violet-300",
-  FUNCTION: "bg-emerald-500/15 text-emerald-300",
-  PROCEDURE: "bg-amber-500/15 text-amber-300",
-  TRIGGER: "bg-orange-500/15 text-orange-300",
-  SEQUENCE: "bg-teal-500/15 text-teal-300",
-  EVENT: "bg-pink-500/15 text-pink-300",
-  OTHER: "bg-slate-700/60 text-slate-300",
-};
 
 const SORT_OPTIONS: ReadonlyArray<{
   value: string;
@@ -83,6 +106,8 @@ export function ObjectBrowserModal({
   onClose,
   onOpenTable,
   onCopyText,
+  connection,
+  onRequestRisk,
 }: ObjectBrowserModalProps) {
   const dbName = database.trim() || schema.name;
   const [viewMode, setViewMode] = useState<ObjectViewMode>("list");
@@ -92,6 +117,8 @@ export function ObjectBrowserModal({
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+  const [hiddenKeys, setHiddenKeys] = useState<Set<string>>(() => new Set());
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -101,7 +128,11 @@ export function ObjectBrowserModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
 
-  const items = useMemo(() => collectObjects(schema, structures), [schema, structures]);
+  const items = useMemo(
+    () =>
+      collectObjects(schema, structures).filter((item) => !hiddenKeys.has(objectIdentity(item))),
+    [schema, structures, hiddenKeys],
+  );
   const summary = useMemo(() => buildObjectSummary(items), [items]);
   const activeSort = SORT_OPTIONS.find((option) => option.value === sortKey) ?? SORT_OPTIONS[0];
   const visibleItems = useMemo(
@@ -170,6 +201,94 @@ export function ObjectBrowserModal({
     if (isOpenable(item)) onOpenTable?.(item.name);
   };
 
+  const sqlCapable = connection ? supportsSqlExecution(connection.kind) : false;
+  const readOnly = Boolean(connection?.readOnly);
+  const canBatchDelete = Boolean(connection && onRequestRisk && sqlCapable);
+
+  const handleExportSql = () => {
+    const targets = selectedItems.length > 0 ? selectedItems : visibleItems;
+    if (targets.length === 0) {
+      setStatus("当前没有可导出的对象");
+      return;
+    }
+    const filename = buildBatchSqlExportFilename(connName, dbName);
+    triggerDownload(filename, buildBatchSqlExport(targets), "text/plain;charset=utf-8");
+    setStatus(`已导出 SQL 文件：${filename}（${targets.length} 个对象）`);
+  };
+
+  const handleBatchDelete = async () => {
+    if (!connection || !onRequestRisk || deleting) return;
+    if (readOnly) {
+      setStatus("当前连接已开启只读模式，禁止批量删除对象");
+      return;
+    }
+    if (selectedItems.length === 0) {
+      setStatus("请先勾选需要删除的对象");
+      return;
+    }
+    const plan = planBatchDrop(connection.kind, dbName, selectedItems);
+    if (plan.statements.length === 0) {
+      setStatus(plan.skipped.map((item) => `${item.name}：${item.reason}`).join("；"));
+      return;
+    }
+    const combinedSql = plan.statements.map((stmt) => stmt.sql).join("\n");
+    const req: RiskAssessInput = {
+      domain: "sql",
+      command: combinedSql,
+      env: connection.env,
+      targetName: connection.name,
+    };
+
+    const runDeletes = async (confirmed: boolean, phrase?: string) => {
+      setDeleting(true);
+      setStatus(null);
+      const succeeded: BatchDropStatement[] = [];
+      const failed: string[] = [];
+      // 逐对象执行：单个对象失败仅记录并继续，不中断其余对象删除
+      for (const stmt of plan.statements) {
+        try {
+          await oxiBridge.dbExecuteQuery({
+            connectionId: connection.id,
+            database: dbName || null,
+            sql: stmt.sql,
+            confirmed,
+            confirmPhrase: phrase ?? null,
+          });
+          succeeded.push(stmt);
+        } catch (err) {
+          failed.push(`${stmt.name}（${err instanceof Error ? err.message : String(err)}）`);
+        }
+      }
+      setHiddenKeys((prev) => {
+        const next = new Set(prev);
+        for (const stmt of succeeded) next.add(stmt.key);
+        return next;
+      });
+      setSelected((prev) => {
+        const next = new Set(prev);
+        for (const stmt of succeeded) next.delete(stmt.key);
+        return next;
+      });
+      setDeleting(false);
+      const skippedText = plan.skipped.length > 0 ? `，跳过 ${plan.skipped.length} 个不支持对象` : "";
+      const failText = failed.length > 0 ? `（失败：${failed.join("；")}）` : "";
+      setStatus(
+        `批量删除完成：成功 ${succeeded.length}，失败 ${failed.length}${skippedText}${failText}`,
+      );
+    };
+
+    try {
+      const assessment = await oxiBridge.assessCommandRisk(req);
+      if (assessment.requiresConfirmation) {
+        onRequestRisk(req, assessment, (phrase) => runDeletes(true, phrase));
+      } else {
+        await runDeletes(false);
+      }
+    } catch (err) {
+      setStatus(`批量删除失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
   const renderObject = (item: BrowserObjectItem, mode: ObjectViewMode) => {
     const key = objectIdentity(item);
     const isSelected = selected.has(key);
@@ -177,7 +296,7 @@ export function ObjectBrowserModal({
     const interactiveClass = `cursor-pointer transition-colors ${isActive ? "bg-accent-soft/70" : "hover:bg-elevated/60"}`;
     const badge = (
       <span
-        className={`shrink-0 rounded px-1.5 py-0.5 text-2xs font-semibold ${TYPE_BADGE[item.objectType]}`}
+        className={`shrink-0 rounded px-1.5 py-0.5 text-2xs font-semibold ${OBJECT_TYPE_BADGE_CLASS[item.objectType]}`}
       >
         {OBJECT_TYPE_LABELS[item.objectType]}
       </span>
@@ -390,13 +509,49 @@ export function ObjectBrowserModal({
                 <FileText className="h-3 w-3" />
                 导出 Markdown 清单
               </button>
+              <button
+                type="button"
+                disabled={visibleItems.length === 0 && selectedItems.length === 0}
+                onClick={handleExportSql}
+                className={TOOL_BAR_BUTTON}
+              >
+                <Download className="h-3 w-3" />
+                导出 SQL 文件
+              </button>
+              {connection && (
+                <button
+                  type="button"
+                  disabled={
+                    selectedItems.length === 0 ||
+                    deleting ||
+                    readOnly ||
+                    !canBatchDelete
+                  }
+                  title={
+                    readOnly
+                      ? READ_ONLY_TOOLTIP
+                      : !sqlCapable
+                        ? "当前引擎不支持 SQL 删除对象"
+                        : "按对象逐个 DROP；单个失败不中断其余对象（需经 L1/L2 风控确认）"
+                  }
+                  onClick={() => void handleBatchDelete()}
+                  className="flex items-center gap-1 rounded-md border border-red-500/45 bg-red-500/10 px-2 py-1 text-2xs font-medium text-red-300 transition-colors hover:border-red-400 hover:bg-red-500/20 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  删除选中对象
+                </button>
+              )}
             </div>
           </div>
-          {status && (
+          {deleting ? (
+            <div role="status" className="text-2xs text-amber-300">
+              正在逐个删除选中对象（单对象失败不中断其余对象）...
+            </div>
+          ) : status ? (
             <div role="status" className="text-2xs text-accent">
               {status}
             </div>
-          )}
+          ) : null}
           {structureErrors.length > 0 && (
             <div
               role="alert"
@@ -430,167 +585,13 @@ export function ObjectBrowserModal({
             )}
           </div>
 
-          <aside className="w-80 shrink-0 overflow-auto border-l border-slate-800 bg-panel/30">
-            {activeItem ? (
-              <div className="space-y-4 p-4">
-                <div className="flex items-start gap-2">
-                  <span
-                    className={`shrink-0 rounded px-1.5 py-0.5 text-2xs font-semibold ${TYPE_BADGE[activeItem.objectType]}`}
-                  >
-                    {OBJECT_TYPE_LABELS[activeItem.objectType]}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="break-all font-mono text-sm font-semibold text-slate-100">
-                      {activeItem.name}
-                    </div>
-                    <div className="mt-0.5 text-2xs text-slate-500">
-                      {activeItem.objectType}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 text-2xs">
-                  <div className="rounded-lg border border-slate-800 bg-panel px-2.5 py-2">
-                    <div className="text-slate-500">预估行数</div>
-                    <div className="mt-0.5 font-mono text-slate-200">
-                      {activeItem.rowEstimate ?? "—"}
-                    </div>
-                  </div>
-                  <div className="rounded-lg border border-slate-800 bg-panel px-2.5 py-2">
-                    <div className="text-slate-500">字段数</div>
-                    <div className="mt-0.5 font-mono text-slate-200">
-                      {activeItem.columns?.length ?? "—"}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="text-xs">
-                  <div className="text-slate-500">注释</div>
-                  <div className="mt-1 text-slate-300">{activeItem.comment?.trim() || "暂无注释"}</div>
-                </div>
-
-                {isOpenable(activeItem) && onOpenTable && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenTable(activeItem.name)}
-                    className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-accent/50 bg-accent-soft px-3 py-1.5 text-2xs font-medium text-accent transition-colors hover:border-accent"
-                  >
-                    <Table2 className="h-3.5 w-3.5" />
-                    打开表 / 视图
-                  </button>
-                )}
-
-                {activeItem.columns && activeItem.columns.length > 0 && (
-                  <section className="space-y-1.5">
-                    <h4 className="text-2xs font-semibold text-slate-400">
-                      字段 ({activeItem.columns.length})
-                    </h4>
-                    <div className="overflow-hidden rounded-lg border border-slate-800">
-                      <table className="w-full text-left text-2xs">
-                        <thead className="bg-elevated/60 text-slate-500">
-                          <tr>
-                            <th className="px-2 py-1 font-medium">名称</th>
-                            <th className="px-2 py-1 font-medium">类型</th>
-                            <th className="px-2 py-1 font-medium">约束</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-800 text-slate-300">
-                          {activeItem.columns.map((column) => (
-                            <tr key={column.name}>
-                              <td className="px-2 py-1 font-mono">{column.name}</td>
-                              <td className="px-2 py-1 font-mono text-slate-400">
-                                {column.dataType}
-                              </td>
-                              <td className="px-2 py-1 text-slate-500">
-                                {column.isPrimaryKey ? "PK" : column.nullable ? "NULL" : "NOT NULL"}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </section>
-                )}
-
-                {activeItem.indexes && activeItem.indexes.length > 0 && (
-                  <section className="space-y-1.5">
-                    <h4 className="text-2xs font-semibold text-slate-400">
-                      索引 ({activeItem.indexes.length})
-                    </h4>
-                    <ul className="space-y-1">
-                      {activeItem.indexes.map((index) => (
-                        <li
-                          key={index.name}
-                          className="rounded-lg border border-slate-800 bg-panel px-2.5 py-1.5 text-2xs"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="truncate font-mono text-slate-200">{index.name}</span>
-                            <span className="shrink-0 text-slate-500">
-                              {index.isPrimary ? "PRIMARY" : index.isUnique ? "UNIQUE" : "INDEX"}
-                            </span>
-                          </div>
-                          <div className="mt-0.5 font-mono text-slate-500">
-                            {index.columns.join(", ")}
-                          </div>
-                        </li>
-                      ))}
-                    </ul>
-                  </section>
-                )}
-
-                {activeItem.foreignKeys && activeItem.foreignKeys.length > 0 && (
-                  <section className="space-y-1.5">
-                    <h4 className="text-2xs font-semibold text-slate-400">
-                      外键 ({activeItem.foreignKeys.length})
-                    </h4>
-                    <ul className="space-y-1">
-                      {activeItem.foreignKeys.map((fk) => (
-                        <li
-                          key={fk.name}
-                          className="rounded-lg border border-slate-800 bg-panel px-2.5 py-1.5 font-mono text-2xs text-slate-300"
-                        >
-                          <div className="truncate">{fk.name}</div>
-                          <div className="mt-0.5 text-slate-500">
-                            {fk.columns.join(", ")} → {fk.referencedTable}(
-                            {fk.referencedColumns.join(", ")})
-                          </div>
-                        </li>
-                      ))}
-                    </ul>
-                  </section>
-                )}
-
-                <section className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <h4 className="text-2xs font-semibold text-slate-400">DDL / 定义摘要</h4>
-                    {activeItem.ddl?.trim() && (
-                      <button
-                        type="button"
-                        onClick={() => void copyToClipboard(activeItem.ddl ?? "", `「${activeItem.name}」定义`)}
-                        className="flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs text-slate-300 transition-colors hover:border-accent/60 hover:text-accent"
-                      >
-                        <Copy className="h-3 w-3" />
-                        复制定义
-                      </button>
-                    )}
-                  </div>
-                  {activeItem.ddl?.trim() ? (
-                    <pre className="max-h-64 overflow-auto rounded-lg border border-slate-800 bg-panel p-2.5 font-mono text-2xs leading-relaxed text-slate-200 whitespace-pre-wrap">
-                      <code>{activeItem.ddl}</code>
-                    </pre>
-                  ) : (
-                    <div className="rounded-lg border border-slate-800 bg-panel px-2.5 py-6 text-center text-2xs text-slate-500">
-                      暂无定义文本
-                    </div>
-                  )}
-                </section>
-              </div>
-            ) : (
-              <div className="flex h-full items-center justify-center px-6 text-center text-xs text-slate-500">
-                单击左侧对象查看详情
-              </div>
-            )}
-          </aside>
+          <ObjectBrowserDetail
+            activeItem={activeItem}
+            onOpenTable={onOpenTable}
+            onCopyDefinition={(item) =>
+              void copyToClipboard(item.ddl ?? "", `「${item.name}」定义`)
+            }
+          />
         </div>
       </div>
     </ModalBackdrop>

@@ -99,7 +99,11 @@ async fn sqlite_field_lineage_distinguishes_fk_view_ast_history_hint_and_same_na
     assert_eq!(result.view_ast_parsed, 1);
     assert_eq!(result.history_queries_parsed, 1);
 
-    let find = |confidence: &str, source_table: &str, source_col: &str, target_table: &str, target_col: &str| {
+    let find = |confidence: &str,
+                source_table: &str,
+                source_col: &str,
+                target_table: &str,
+                target_col: &str| {
         result.relations.iter().find(|r| {
             r.confidence == confidence
                 && r.source_table == source_table
@@ -117,11 +121,26 @@ async fn sqlite_field_lineage_distinguishes_fk_view_ast_history_hint_and_same_na
     assert!(fk.evidence.contains("外键约束"));
 
     // 2) 视图 AST：v_order_summary.customer_email ← users.email
-    let view_ast = find("viewAst", "v_order_summary", "customer_email", "users", "email")
-        .unwrap_or_else(|| panic!("缺少视图 AST 血缘: {:?}", result.relations));
+    let view_ast = find(
+        "viewAst",
+        "v_order_summary",
+        "customer_email",
+        "users",
+        "email",
+    )
+    .unwrap_or_else(|| panic!("缺少视图 AST 血缘: {:?}", result.relations));
     assert_eq!(view_ast.evidence_source, "viewAst");
-    assert!(view_ast.evidence.contains("视图 v_order_summary 定义 AST 解析"));
-    assert!(find("viewAst", "v_order_summary", "order_total", "orders", "total").is_some());
+    assert!(view_ast
+        .evidence
+        .contains("视图 v_order_summary 定义 AST 解析"));
+    assert!(find(
+        "viewAst",
+        "v_order_summary",
+        "order_total",
+        "orders",
+        "total"
+    )
+    .is_some());
 
     // 3) 历史推测：orders.product_id = products.id
     let hist = find("historyHint", "orders", "product_id", "products", "id")
@@ -212,11 +231,23 @@ async fn sqlite_database_docs_returns_tables_views_objects_concurrently() {
     assert_eq!(docs.database, "main");
     assert!(docs.failed.is_empty());
     let names: Vec<&str> = docs.tables.iter().map(|t| t.table.as_str()).collect();
-    assert_eq!(names, vec!["users", "v_users"], "应按对象树顺序返回表与视图");
+    assert_eq!(
+        names,
+        vec!["users", "v_users"],
+        "应按对象树顺序返回表与视图"
+    );
     let view = docs.tables.iter().find(|t| t.table == "v_users").unwrap();
+    assert_eq!(docs.views, vec!["v_users".to_string()]);
     assert_eq!(view.columns.len(), 2);
-    assert!(view.ddl.as_deref().unwrap_or("").contains("CREATE VIEW v_users"));
-    assert!(docs.objects.iter().any(|o| o.name == "trg_users" && o.object_type == "TRIGGER"));
+    assert!(view
+        .ddl
+        .as_deref()
+        .unwrap_or("")
+        .contains("CREATE VIEW v_users"));
+    assert!(docs
+        .objects
+        .iter()
+        .any(|o| o.name == "trg_users" && o.object_type == "TRIGGER"));
 
     let without_objects = core
         .db_database_docs(oxihelm_types::DbDatabaseDocsInput {

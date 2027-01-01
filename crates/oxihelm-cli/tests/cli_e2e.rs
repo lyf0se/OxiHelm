@@ -493,17 +493,33 @@ fn cli_conn_add_readonly_ssl_tunnel_flags_and_capability_validation() {
         .args(["vault", "init", "--json"])
         .output()
         .unwrap();
-    assert!(out.status.success(), "vault init 失败: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "vault init 失败: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 
     // 准备跳板机 SSH 连接与 CA PEM 文件
     let out = oxh_cmd(&dir)
         .env("OXIHELM_VAULT_PASSWORD", pw)
         .args([
-            "conn", "add", "--name", "跳板机", "--kind", "ssh", "--host", "127.0.0.1", "--json",
+            "conn",
+            "add",
+            "--name",
+            "跳板机",
+            "--kind",
+            "ssh",
+            "--host",
+            "127.0.0.1",
+            "--json",
         ])
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let ssh = parse_stdout_json(&out);
     let ssh_id = ssh["id"].as_str().unwrap().to_string();
 
@@ -518,12 +534,24 @@ fn cli_conn_add_readonly_ssl_tunnel_flags_and_capability_validation() {
     let out = oxh_cmd(&dir)
         .env("OXIHELM_VAULT_PASSWORD", pw)
         .args([
-            "conn", "add", "--name", "本地只读", "--kind", "sqlite", "--host", "local.db",
-            "--read-only", "--json",
+            "conn",
+            "add",
+            "--name",
+            "本地只读",
+            "--kind",
+            "sqlite",
+            "--host",
+            "local.db",
+            "--read-only",
+            "--json",
         ])
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let sqlite = parse_stdout_json(&out);
     assert_eq!(sqlite["readOnly"], true);
 
@@ -531,38 +559,80 @@ fn cli_conn_add_readonly_ssl_tunnel_flags_and_capability_validation() {
     let out = oxh_cmd(&dir)
         .env("OXIHELM_VAULT_PASSWORD", pw)
         .args([
-            "conn", "add", "--name", "加密MySQL", "--kind", "mysql", "--host", "10.0.0.8",
-            "--port", "3306", "--user", "app", "--db", "shop", "--read-only",
-            "--ssl-mode", "verify-ca", "--ssl-ca", &pem_path.to_string_lossy(),
-            "--ssh-tunnel", "跳板机", "--json",
+            "conn",
+            "add",
+            "--name",
+            "加密MySQL",
+            "--kind",
+            "mysql",
+            "--host",
+            "10.0.0.8",
+            "--port",
+            "3306",
+            "--user",
+            "app",
+            "--db",
+            "shop",
+            "--read-only",
+            "--ssl-mode",
+            "verify-ca",
+            "--ssl-ca",
+            &pem_path.to_string_lossy(),
+            "--ssh-tunnel",
+            "跳板机",
+            "--json",
         ])
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let mysql = parse_stdout_json(&out);
     assert_eq!(mysql["readOnly"], true);
     assert_eq!(mysql["sslMode"], "verify_ca");
     assert_eq!(mysql["sshTunnelConnectionId"], ssh_id.as_str());
     let ca = mysql["sslCaPem"].as_str().unwrap_or("");
-    assert!(ca.contains("BEGIN CERTIFICATE"), "sslCaPem 应保存 PEM 文本: {ca}");
+    assert!(
+        ca.contains("BEGIN CERTIFICATE"),
+        "sslCaPem 应保存 PEM 文本: {ca}"
+    );
     assert_eq!(mysql["port"], 3306);
 
     // 内联 PEM + mTLS（PostgreSQL 支持 --ssl-cert / --ssl-key）
     let out = oxh_cmd(&dir)
         .env("OXIHELM_VAULT_PASSWORD", pw)
         .args([
-            "conn", "add", "--name", "mTLS-PG", "--kind", "postgres", "--host", "10.0.0.9",
-            "--ssl-mode", "required",
-            "--ssl-cert", "-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----",
-            "--ssl-key", "-----BEGIN PRIVATE KEY-----\nKEY\n-----END PRIVATE KEY-----",
+            "conn",
+            "add",
+            "--name",
+            "mTLS-PG",
+            "--kind",
+            "postgres",
+            "--host",
+            "10.0.0.9",
+            "--ssl-mode",
+            "required",
+            "--ssl-cert",
+            "-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----",
+            "--ssl-key",
+            "-----BEGIN PRIVATE KEY-----\nKEY\n-----END PRIVATE KEY-----",
             "--json",
         ])
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let pg = parse_stdout_json(&out);
     assert_eq!(pg["sslMode"], "required");
-    assert!(pg["sslCertPem"].as_str().unwrap_or("").contains("BEGIN CERTIFICATE"));
+    assert!(pg["sslCertPem"]
+        .as_str()
+        .unwrap_or("")
+        .contains("BEGIN CERTIFICATE"));
     assert!(
         pg.get("sslKeyPem").is_none(),
         "ConnectionSummary 序列化必须跳过 mTLS 私钥: {pg}"
@@ -571,27 +641,93 @@ fn cli_conn_add_readonly_ssl_tunnel_flags_and_capability_validation() {
     // 校验不支持的引擎参数必须显式拒绝（不静默忽略）
     let cases: Vec<(Vec<&str>, &str)> = vec![
         (
-            vec!["conn", "add", "--name", "bad1", "--kind", "sqlite", "--host", "x.db", "--ssl-mode", "required"],
+            vec![
+                "conn",
+                "add",
+                "--name",
+                "bad1",
+                "--kind",
+                "sqlite",
+                "--host",
+                "x.db",
+                "--ssl-mode",
+                "required",
+            ],
             "不支持 --ssl-mode",
         ),
         (
-            vec!["conn", "add", "--name", "bad2", "--kind", "sqlserver", "--host", "1.2.3.4", "--ssl-ca", "ca.pem"],
+            vec![
+                "conn",
+                "add",
+                "--name",
+                "bad2",
+                "--kind",
+                "sqlserver",
+                "--host",
+                "1.2.3.4",
+                "--ssl-ca",
+                "ca.pem",
+            ],
             "不读取自定义 CA",
         ),
         (
-            vec!["conn", "add", "--name", "bad3", "--kind", "postgres", "--host", "1.2.3.4", "--ssl-cert", "-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----"],
+            vec![
+                "conn",
+                "add",
+                "--name",
+                "bad3",
+                "--kind",
+                "postgres",
+                "--host",
+                "1.2.3.4",
+                "--ssl-cert",
+                "-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----",
+            ],
             "必须同时提供 --ssl-cert 与 --ssl-key",
         ),
         (
-            vec!["conn", "add", "--name", "bad4", "--kind", "sqlite", "--host", "x.db", "--ssh-tunnel", "跳板机"],
+            vec![
+                "conn",
+                "add",
+                "--name",
+                "bad4",
+                "--kind",
+                "sqlite",
+                "--host",
+                "x.db",
+                "--ssh-tunnel",
+                "跳板机",
+            ],
             "不支持 --ssh-tunnel",
         ),
         (
-            vec!["conn", "add", "--name", "bad5", "--kind", "mysql", "--host", "1.2.3.4", "--ssh-tunnel", "本地只读"],
+            vec![
+                "conn",
+                "add",
+                "--name",
+                "bad5",
+                "--kind",
+                "mysql",
+                "--host",
+                "1.2.3.4",
+                "--ssh-tunnel",
+                "本地只读",
+            ],
             "不是 SSH",
         ),
         (
-            vec!["conn", "add", "--name", "bad6", "--kind", "mysql", "--host", "1.2.3.4", "--ssl-ca", "no-such-file.pem"],
+            vec![
+                "conn",
+                "add",
+                "--name",
+                "bad6",
+                "--kind",
+                "mysql",
+                "--host",
+                "1.2.3.4",
+                "--ssl-ca",
+                "no-such-file.pem",
+            ],
             "读取 --ssl-ca 指定的 PEM 文件",
         ),
     ];
@@ -603,7 +739,10 @@ fn cli_conn_add_readonly_ssl_tunnel_flags_and_capability_validation() {
             .unwrap();
         assert_eq!(out.status.code(), Some(1), "应拒绝非法参数组合: {expected}");
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stderr.contains(expected), "期望错误含 `{expected}`，实际: {stderr}");
+        assert!(
+            stderr.contains(expected),
+            "期望错误含 `{expected}`，实际: {stderr}"
+        );
     }
 
     // 数据导入能力校验：无效 PEM 文件内容应拒绝
@@ -612,8 +751,16 @@ fn cli_conn_add_readonly_ssl_tunnel_flags_and_capability_validation() {
     let out = oxh_cmd(&dir)
         .env("OXIHELM_VAULT_PASSWORD", pw)
         .args([
-            "conn", "add", "--name", "bad7", "--kind", "mysql", "--host", "1.2.3.4",
-            "--ssl-ca", &bad_pem.to_string_lossy(),
+            "conn",
+            "add",
+            "--name",
+            "bad7",
+            "--kind",
+            "mysql",
+            "--host",
+            "1.2.3.4",
+            "--ssl-ca",
+            &bad_pem.to_string_lossy(),
         ])
         .output()
         .unwrap();
@@ -628,25 +775,36 @@ fn cli_explain_lineage_docs_subcommands_on_sqlite() {
     let dir = make_temp_dir("analysis_cmds");
     let db_path = dir.join("analysis.sqlite");
     let pw = "CliVaultPass#2026";
-    for args in [
-        vec!["vault", "init", "--json"],
-    ] {
-        let out = oxh_cmd(&dir)
-            .env("OXIHELM_VAULT_PASSWORD", pw)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    }
+    let out = oxh_cmd(&dir)
+        .env("OXIHELM_VAULT_PASSWORD", pw)
+        .args(["vault", "init", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let out = oxh_cmd(&dir)
         .env("OXIHELM_VAULT_PASSWORD", pw)
         .args([
-            "conn", "add", "--name", "分析库", "--kind", "sqlite", "--host",
-            &db_path.to_string_lossy(), "--json",
+            "conn",
+            "add",
+            "--name",
+            "分析库",
+            "--kind",
+            "sqlite",
+            "--host",
+            &db_path.to_string_lossy(),
+            "--json",
         ])
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let setup_sql = "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL);
         CREATE TABLE products (id INTEGER PRIMARY KEY, sku TEXT, price REAL);
         CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), product_id INTEGER, total REAL);
@@ -657,15 +815,28 @@ fn cli_explain_lineage_docs_subcommands_on_sqlite() {
         .args(["sql", "分析库", setup_sql, "--yes", "--json"])
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 
     // explain（JSON 与文本摘要）
     let out = oxh_cmd(&dir)
         .env("OXIHELM_VAULT_PASSWORD", pw)
-        .args(["explain", "分析库", "SELECT * FROM orders WHERE user_id = 1", "--json"])
+        .args([
+            "explain",
+            "分析库",
+            "SELECT * FROM orders WHERE user_id = 1",
+            "--json",
+        ])
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let explain = parse_stdout_json(&out);
     assert_eq!(explain["engine"], "sqlite");
     assert!(!explain["executedSql"].as_str().unwrap_or("").is_empty());
@@ -675,9 +846,16 @@ fn cli_explain_lineage_docs_subcommands_on_sqlite() {
         .args(["explain", "分析库", "SELECT * FROM orders"])
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("引擎：sqlite") && stdout.contains("执行语句："), "{stdout}");
+    assert!(
+        stdout.contains("引擎：sqlite") && stdout.contains("执行语句："),
+        "{stdout}"
+    );
 
     // lineage（JSON 四档证据 + 历史文件推测）
     let history_file = dir.join("history.sql");
@@ -689,11 +867,19 @@ fn cli_explain_lineage_docs_subcommands_on_sqlite() {
     let out = oxh_cmd(&dir)
         .env("OXIHELM_VAULT_PASSWORD", pw)
         .args([
-            "lineage", "分析库", "--history-file", &history_file.to_string_lossy(), "--json",
+            "lineage",
+            "分析库",
+            "--history-file",
+            &history_file.to_string_lossy(),
+            "--json",
         ])
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let lineage = parse_stdout_json(&out);
     let relations = lineage["relations"].as_array().unwrap();
     for confidence in ["foreignKey", "viewAst", "historyHint"] {
@@ -704,16 +890,31 @@ fn cli_explain_lineage_docs_subcommands_on_sqlite() {
     }
     assert_eq!(lineage["viewAstParsed"], 1);
     assert_eq!(lineage["historyQueriesParsed"], 1);
-    assert_eq!(lineage["nodes"].as_array().unwrap().iter().filter(|n| n["kind"] == "view").count(), 1);
+    assert_eq!(
+        lineage["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| n["kind"] == "view")
+            .count(),
+        1
+    );
 
     let out = oxh_cmd(&dir)
         .env("OXIHELM_VAULT_PASSWORD", pw)
         .args(["lineage", "分析库"])
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("视图 AST") && stdout.contains("v_order_summary.customer_email"), "{stdout}");
+    assert!(
+        stdout.contains("视图 AST") && stdout.contains("v_order_summary.customer_email"),
+        "{stdout}"
+    );
 
     // docs（结构化表/视图/对象；--no-objects 过滤对象）
     let out = oxh_cmd(&dir)
@@ -721,7 +922,11 @@ fn cli_explain_lineage_docs_subcommands_on_sqlite() {
         .args(["docs", "分析库", "--json"])
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let docs = parse_stdout_json(&out);
     assert_eq!(docs["database"], "main");
     let table_names: Vec<&str> = docs["tables"]
@@ -730,8 +935,15 @@ fn cli_explain_lineage_docs_subcommands_on_sqlite() {
         .iter()
         .filter_map(|t| t["table"].as_str())
         .collect();
-    assert!(table_names.contains(&"orders") && table_names.contains(&"v_order_summary"), "{table_names:?}");
-    assert!(docs["objects"].as_array().unwrap().iter().any(|o| o["name"] == "trg_users_audit"));
+    assert!(
+        table_names.contains(&"orders") && table_names.contains(&"v_order_summary"),
+        "{table_names:?}"
+    );
+    assert!(docs["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|o| o["name"] == "trg_users_audit"));
     assert!(docs["failed"].as_array().unwrap().is_empty());
 
     let out = oxh_cmd(&dir)
@@ -739,27 +951,53 @@ fn cli_explain_lineage_docs_subcommands_on_sqlite() {
         .args(["docs", "分析库", "--no-objects", "--json"])
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(parse_stdout_json(&out)["objects"].as_array().unwrap().is_empty());
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(parse_stdout_json(&out)["objects"]
+        .as_array()
+        .unwrap()
+        .is_empty());
 
     let out = oxh_cmd(&dir)
         .env("OXIHELM_VAULT_PASSWORD", pw)
         .args(["docs", "分析库"])
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("数据库：main") && stdout.contains("TRIGGER"), "{stdout}");
+    assert!(
+        stdout.contains("数据库：main") && stdout.contains("TRIGGER"),
+        "{stdout}"
+    );
 
     // 不支持 EXPLAIN 的引擎明确报错（不需要真实连接）
     let out = oxh_cmd(&dir)
         .env("OXIHELM_VAULT_PASSWORD", pw)
         .args([
-            "conn", "add", "--name", "mssql占位", "--kind", "sqlserver", "--host", "127.0.0.1", "--json",
+            "conn",
+            "add",
+            "--name",
+            "mssql占位",
+            "--kind",
+            "sqlserver",
+            "--host",
+            "127.0.0.1",
+            "--json",
         ])
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let out = oxh_cmd(&dir)
         .env("OXIHELM_VAULT_PASSWORD", pw)
         .args(["explain", "mssql占位", "SELECT 1"])

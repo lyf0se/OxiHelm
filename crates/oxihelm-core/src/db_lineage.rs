@@ -45,8 +45,8 @@ fn data_type_family(raw: &str) -> Option<&'static str> {
         .unwrap_or("")
         .to_string();
     let family = match base.as_str() {
-        "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" | "serial"
-        | "int1" | "int2" | "int3" | "int4" | "int8" | "bool" | "boolean" => "integer",
+        "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" | "serial" | "int1"
+        | "int2" | "int3" | "int4" | "int8" | "bool" | "boolean" => "integer",
         "decimal" | "dec" | "numeric" | "fixed" | "float" | "double" | "real" | "money"
         | "smallmoney" => "decimal",
         "char" | "nchar" | "varchar" | "nvarchar" | "varchar2" | "nvarchar2" | "bpchar"
@@ -124,12 +124,7 @@ impl LineageIndex {
             .iter()
             .enumerate()
             .filter(|(_, n)| {
-                n.table
-                    .rsplit('.')
-                    .next()
-                    .map(str::to_lowercase)
-                    .as_deref()
-                    == Some(short.as_str())
+                n.table.rsplit('.').next().map(str::to_lowercase).as_deref() == Some(short.as_str())
             })
             .map(|(idx, _)| idx)
             .collect();
@@ -168,7 +163,13 @@ impl RelationCollector {
         }
     }
 
-    fn has_existing(&self, source_table: &str, source_column: &str, target_table: &str, target_column: &str) -> bool {
+    fn has_existing(
+        &self,
+        source_table: &str,
+        source_column: &str,
+        target_table: &str,
+        target_column: &str,
+    ) -> bool {
         let a = relation_key(source_table, source_column, target_table, target_column);
         let b = relation_key(target_table, target_column, source_table, source_column);
         self.existing_pairs.contains(&a) || self.existing_pairs.contains(&b)
@@ -337,7 +338,12 @@ fn collect_view_ast(
         let Some(structure) = index.structures[idx].as_ref() else {
             continue;
         };
-        let Some(ddl) = structure.ddl.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(ddl) = structure
+            .ddl
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
             continue;
         };
         match extract_view_lineage(kind, ddl, &table_names, &table_columns) {
@@ -368,7 +374,11 @@ fn collect_view_ast(
                             "viewAst",
                             format!(
                                 "视图 {} 定义 AST 解析：{}.{} ← {}.{}",
-                                node.table, node.table, view_col.name, target_table, target_col.name
+                                node.table,
+                                node.table,
+                                view_col.name,
+                                target_table,
+                                target_col.name
                             ),
                         );
                         collector.push(relation);
@@ -412,7 +422,8 @@ fn collect_history_hints(
                     let Some((left_idx, left_col)) = resolve_column_ref(index, &hint.left) else {
                         continue;
                     };
-                    let Some((right_idx, right_col)) = resolve_column_ref(index, &hint.right) else {
+                    let Some((right_idx, right_col)) = resolve_column_ref(index, &hint.right)
+                    else {
                         continue;
                     };
                     if left_idx == right_idx {
@@ -470,12 +481,7 @@ fn collect_same_name(index: &LineageIndex, collector: &mut RelationCollector) {
                 if !are_column_types_compatible(&from_col.data_type, &to_col.data_type) {
                     continue;
                 }
-                if collector.has_existing(
-                    &from.table,
-                    &from_col.name,
-                    &to.table,
-                    &to_col.name,
-                ) {
+                if collector.has_existing(&from.table, &from_col.name, &to.table, &to_col.name) {
                     continue;
                 }
                 let relation = make_relation(
@@ -495,7 +501,6 @@ fn collect_same_name(index: &LineageIndex, collector: &mut RelationCollector) {
     }
 }
 
-
 /// 合并四档证据并生成最终字段血缘结果。
 pub(crate) fn build_lineage_graph(
     kind: ConnectionKind,
@@ -509,13 +514,8 @@ pub(crate) fn build_lineage_graph(
     collect_foreign_keys(&index, &mut collector);
     let (view_count, view_ast_parsed) =
         collect_view_ast(&index, kind, &mut collector, &mut warnings);
-    let history_queries_parsed = collect_history_hints(
-        &index,
-        kind,
-        history_sql,
-        &mut collector,
-        &mut warnings,
-    );
+    let history_queries_parsed =
+        collect_history_hints(&index, kind, history_sql, &mut collector, &mut warnings);
     collect_same_name(&index, &mut collector);
     DbFieldLineageResult {
         nodes: index.nodes,
@@ -535,8 +535,14 @@ mod tests {
     fn type_families_match_frontend_compatibility() {
         assert!(are_column_types_compatible("BIGINT", "INTEGER"));
         assert!(are_column_types_compatible("varchar(32)", "TEXT"));
-        assert!(are_column_types_compatible("DECIMAL(10,2)", "double precision"));
-        assert!(are_column_types_compatible("timestamp with time zone", "datetime"));
+        assert!(are_column_types_compatible(
+            "DECIMAL(10,2)",
+            "double precision"
+        ));
+        assert!(are_column_types_compatible(
+            "timestamp with time zone",
+            "datetime"
+        ));
         assert!(!are_column_types_compatible("VARCHAR(32)", "BIGINT"));
         assert!(!are_column_types_compatible("jsonb", "integer"));
         assert!(are_column_types_compatible("GEOMETRY", "geometry"));

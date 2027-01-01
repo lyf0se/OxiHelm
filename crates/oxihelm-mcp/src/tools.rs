@@ -16,10 +16,10 @@
 mod tools_common;
 #[path = "tools_db.rs"]
 mod tools_db;
-#[path = "tools_rest.rs"]
-mod tools_rest;
 #[path = "tools_defs.rs"]
 mod tools_defs;
+#[path = "tools_rest.rs"]
+mod tools_rest;
 
 use oxihelm_core::OxiHelmCore;
 use serde_json::{json, Value};
@@ -34,12 +34,7 @@ pub fn list_tools() -> Vec<Value> {
 }
 
 /// 分发执行指定 MCP 工具调用（先做作用域与确认策略校验，再调用共享内核）。
-pub async fn call_tool(
-    core: &OxiHelmCore,
-    name: &str,
-    args: &Value,
-    policy: &McpPolicy,
-) -> Value {
+pub async fn call_tool(core: &OxiHelmCore, name: &str, args: &Value, policy: &McpPolicy) -> Value {
     if let Some(resp) = tools_db::dispatch(core, name, args, policy).await {
         return resp;
     }
