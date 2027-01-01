@@ -317,6 +317,7 @@ export interface ColumnChangeFlags {
   nullableChanged: boolean;
   defaultChanged: boolean;
   commentChanged: boolean;
+  autoIncrementChanged?: boolean;
 }
 
 /** 按方言生成原地修改列的 ALTER 语句；不支持项统一输出阻断警告，禁止静默空语句。 */
@@ -400,12 +401,26 @@ export function buildModifyColumnStatements(
 
   if (kind === "oracle") {
     const out: string[] = [];
+    if (flags.autoIncrementChanged) {
+      warnings.push(
+        blockingWarning(
+          `Oracle 不支持通过 ALTER TABLE 修改列「${nextName}」的自增/IDENTITY 属性，请在 SQL 编辑器中重建该列。`,
+        ),
+      );
+      return out;
+    }
     if (flags.typeChanged || flags.nullableChanged || flags.defaultChanged) {
       const parts = [qCol, col.dataType.trim() || DEFAULT_COLUMN_TYPES.oracle];
-      if (flags.defaultChanged && col.defaultValue.trim()) {
-        parts.push(`DEFAULT ${col.defaultValue.trim()}`);
+      if (flags.defaultChanged) {
+        // 清空默认值必须显式 DEFAULT NULL，否则 Oracle 保留旧默认值导致变更静默失效
+        parts.push(
+          col.defaultValue.trim() ? `DEFAULT ${col.defaultValue.trim()}` : "DEFAULT NULL",
+        );
       }
-      parts.push(col.nullable ? "NULL" : "NOT NULL");
+      // 仅在可空性确实变化时输出 NULL / NOT NULL，避免 ORA-01442 / ORA-01451
+      if (flags.nullableChanged) {
+        parts.push(col.nullable ? "NULL" : "NOT NULL");
+      }
       out.push(`ALTER TABLE ${qTable} MODIFY (${parts.join(" ")});`);
     }
     if (flags.commentChanged) {

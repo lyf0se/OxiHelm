@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, Copy, Loader2, RefreshCw, Trash2 } from "lucide-react";
 import { oxiBridge } from "../../lib/bridge";
 import { buildDropTriggerSql, supportsTriggerDrop } from "./triggerUi";
+import { isReadOnlyConnection, READ_ONLY_TOOLTIP } from "./readOnly";
 import type { ConnectionSummary } from "../../types/oxihelm";
 import type { DbTriggerMeta } from "../../types/dbTriggers";
 
@@ -39,6 +40,7 @@ export function TableDesignerTriggersTab({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busyName, setBusyName] = useState<string | null>(null);
+  const readOnly = isReadOnlyConnection(conn);
   const canLoad = mode === "alter" && Boolean(table.trim());
 
   const load = useCallback(async () => {
@@ -73,7 +75,7 @@ export function TableDesignerTriggersTab({
 
   const handleDrop = async (trigger: DbTriggerMeta) => {
     const sql = buildDropTriggerSql(conn.kind, database, table, trigger.name);
-    if (!sql) return;
+    if (!sql || readOnly) return;
     setBusyName(trigger.name);
     setError(null);
     try {
@@ -151,9 +153,10 @@ export function TableDesignerTriggersTab({
                   {dropSupported && (
                     <button
                       type="button"
-                      disabled={busyName !== null}
+                      disabled={busyName !== null || readOnly}
+                      title={readOnly ? READ_ONLY_TOOLTIP : undefined}
                       onClick={() => void handleDrop(trigger)}
-                      className="inline-flex items-center gap-1 rounded-md border border-red-500/40 bg-red-500/10 px-2 py-0.5 text-2xs text-red-300 hover:bg-red-500/20 disabled:opacity-40"
+                      className="inline-flex items-center gap-1 rounded-md border border-red-500/40 bg-red-500/10 px-2 py-0.5 text-2xs text-red-300 hover:bg-red-500/20 disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       {busyName === trigger.name ? (
                         <Loader2 className="h-3 w-3 animate-spin" />

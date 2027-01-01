@@ -5,16 +5,17 @@
 
 use oxihelm_types::{ConnectionKind, ConnectionSummary, DbTriggerMeta, OxiError, OxiResult};
 
-/// 校验点分标识符路径（库/schema + 表名），拒绝引号与空白等注入字符。
+/// 校验点分标识符路径（库/schema + 表名）：仅拒绝空值、NUL/控制字符与首尾点号，
+/// 允许连字符、中文等合法标识符字符（后续 SQL 均通过引用/字面量转义或绑定参数下发）。
 fn validate_ident_path(raw: &str, label: &str) -> OxiResult<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(OxiError::Validation(format!("{label}不能为空")));
     }
-    let ok = trimmed
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '#' | '.'));
-    if !ok || trimmed.starts_with('.') || trimmed.ends_with('.') {
+    if trimmed.starts_with('.')
+        || trimmed.ends_with('.')
+        || trimmed.chars().any(|c| c == '\0' || c.is_control())
+    {
         return Err(OxiError::Validation(format!(
             "非法的{label}标识符：{trimmed}"
         )));
@@ -119,11 +120,8 @@ async fn list_mysql(
                 .filter(|s| !s.is_empty())
         });
     let (table_schema, table_name) = match raw_table.split_once('.') {
-        Some((s, t)) => (Some(s.to_ascii_lowercase()), t.to_owned()),
-        None => (
-            explicit_schema.map(|s| s.to_ascii_lowercase()),
-            raw_table.clone(),
-        ),
+        Some((s, t)) => (Some(s.to_owned()), t.to_owned()),
+        None => (explicit_schema.map(str::to_owned), raw_table.clone()),
     };
     let schema_expr = match &table_schema {
         Some(schema) => sql_string_literal(schema),
@@ -240,7 +238,7 @@ async fn list_sqlserver(
     )
     .replace('\'', "''");
     let sql = format!(
-        "SELECT tr.name, te.type_desc, te.is_instead_of_trigger, OBJECT_DEFINITION(tr.object_id) \
+        "SELECT tr.name, te.type_desc, tr.is_instead_of_trigger, OBJECT_DEFINITION(tr.object_id) \
          FROM sys.triggers tr \
          JOIN sys.trigger_events te ON te.object_id = tr.object_id \
          WHERE tr.parent_id = OBJECT_ID(N'{object_name}') \
@@ -287,6 +285,27 @@ async fn list_sqlserver(
         }
     }
     Ok(out)
+}
+
+/// 解析 Oracle `ALL_TRIGGERS.TRIGGER_TYPE`（如 `BEFORE EACH ROW` / `AFTER STATEMENT` / `INSTEAD OF EACH ROW`）
+/// 为 `(timing, per_row)`，避免把整段 `TRIGGER_TYPE` 直接拼进 `CREATE TRIGGER` 造成非法 DDL。
+pub fn oracle_trigger_timing(trigger_type: &str) -> (String, bool) {
+    let upper = trigger_type.to_ascii_uppercase();
+    let per_row = upper.contains("EACH ROW");
+    let timing = if upper.contains("INSTEAD OF") {
+        "INSTEAD OF"
+    } else if upper.contains("BEFORE") {
+        "BEFORE"
+    } else if upper.contains("AFTER") {
+        "AFTER"
+    } else {
+        upper
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_end_matches(',')
+    };
+    (timing.to_string(), per_row)
 }
 
 async fn list_oracle(
@@ -337,21 +356,24 @@ async fn list_oracle(
         let trigger_type = cell(1);
         let event = cell(2);
         let body = cell(3);
-        let timing = trigger_type
-            .split(" EACH ROW")
-            .next()
-            .unwrap_or(&trigger_type)
-            .trim()
-            .to_owned();
-        let owner = owner_opt.clone().unwrap_or_else(|| "CURRENT_USER".into());
+        let (timing, per_row) = oracle_trigger_timing(&trigger_type);
+        let qualified_table = match owner_opt.as_deref() {
+            Some(owner) => format!("\"{owner}\".\"{table_name}\""),
+            None => format!("\"{table_name}\""),
+        };
+        let row_clause = if per_row { " FOR EACH ROW" } else { "" };
         let definition = format!(
-            "CREATE OR REPLACE TRIGGER \"{name}\" {trigger_type} {event} ON \"{owner}\".\"{table_name}\"\n{body}"
+            "CREATE OR REPLACE TRIGGER \"{name}\" {timing} {event} ON {qualified_table}{row_clause}\n{body}"
         );
+        let table_display = match owner_opt.as_deref() {
+            Some(owner) => format!("{owner}.{table_name}"),
+            None => table_name.clone(),
+        };
         out.push(DbTriggerMeta {
             name,
             timing,
             event,
-            table: format!("{owner}.{table_name}"),
+            table: table_display,
             definition,
         });
     }

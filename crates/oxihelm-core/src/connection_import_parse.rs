@@ -257,7 +257,76 @@ pub(super) fn parse_connection_url(raw: &str) -> ParsedUrl {
     out
 }
 
-pub(super) fn fill_native_uri(out: &mut ParsedUrl, rest: &str, default_port_value: u16) {
+/// 对连接详情 / URL 强制脱敏：剥离 `scheme://user:password@host` 中的整个 userinfo，
+/// 并把 query（`?`/`&`）与分号段（SQL Server JDBC `;password=...`）中的凭据参数值替换为 `***`。
+/// 确保外部配置文件中的明文密码绝不会透传到前端预览或日志。
+pub(super) fn redact_connection_detail(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let mut out = trimmed.to_owned();
+    if let Some(scheme_end) = out.find("://") {
+        let auth_start = scheme_end + 3;
+        let auth_end = out[auth_start..]
+            .find(['/', '?', ';', '#'])
+            .map(|pos| auth_start + pos)
+            .unwrap_or(out.len());
+        if let Some(at_rel) = out[auth_start..auth_end].rfind('@') {
+            let at = auth_start + at_rel;
+            // 整体移除 user:password@，仅保留 scheme://host 起点的无凭据目标
+            out.replace_range(auth_start..=at, "");
+        }
+    } else if let Some(at) = out.find('@') {
+        // Oracle thin 风格 `jdbc:oracle:thin:user/password@host`（无 `://`）：保留用户名并遮蔽 password 段
+        if let Some(colon) = out[..at].rfind(':') {
+            let creds = out[colon + 1..at].to_owned();
+            if let Some(slash) = creds.find('/') {
+                out.replace_range(colon + 1..at, &format!("{}/***", &creds[..slash]));
+            } else if !creds.is_empty() {
+                out.replace_range(colon + 1..at, "***");
+            }
+        }
+    }
+    redact_secret_params(&out)
+}
+
+fn redact_secret_params(input: &str) -> String {
+    const SECRET_KEYS: [&str; 4] = ["password", "pwd", "passwd", "pass"];
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while !rest.is_empty() {
+        let Some(next_delim) = rest.find(['?', '&', ';']) else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..=next_delim]);
+        rest = &rest[next_delim + 1..];
+        let key_end = rest.find(['=', '&', ';', '?']).unwrap_or(rest.len());
+        let key = &rest[..key_end];
+        out.push_str(key);
+        if key_end < rest.len() && rest[key_end..].starts_with('=') {
+            out.push('=');
+            let value_start = key_end + 1;
+            let value_end = rest[value_start..]
+                .find(['&', ';', '?'])
+                .map(|pos| value_start + pos)
+                .unwrap_or(rest.len());
+            let key_lower = key.trim().to_ascii_lowercase();
+            if SECRET_KEYS.contains(&key_lower.as_str()) {
+                out.push_str("***");
+            } else {
+                out.push_str(&rest[value_start..value_end]);
+            }
+            rest = &rest[value_end..];
+        } else {
+            rest = &rest[key_end..];
+        }
+    }
+    out
+}
+
+fn fill_native_uri(out: &mut ParsedUrl, rest: &str, default_port_value: u16) {
     let (without_fragment, query) = match rest.split_once('?') {
         Some((left, q)) => (left, Some(q)),
         None => (rest, None),

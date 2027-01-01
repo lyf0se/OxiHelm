@@ -81,6 +81,18 @@ impl<'a> TlsMaterial<'a> {
         })
     }
 
+    /// 按 SSL 模式加载材料：`Disabled` 时忽略全部 PEM（不校验半对身份），与 Mongo / Oracle 语义一致。
+    pub(crate) fn load_for_mode(conn: &'a ConnectionSummary, mode: DbSslMode) -> OxiResult<Self> {
+        if mode == DbSslMode::Disabled {
+            Ok(Self {
+                ca: None,
+                identity: None,
+            })
+        } else {
+            Self::load(conn)
+        }
+    }
+
     /// 是否配置了任意自定义 PEM（CA 或客户端身份）。
     pub(crate) fn has_custom_pem(&self) -> bool {
         self.ca.is_some() || self.identity.is_some()
@@ -164,5 +176,14 @@ mod tests {
         assert_eq!(material.identity, Some(("CERT", "KEY")));
         // 仅 mTLS 无自定义 CA：沿用原有 CA 判定语义（不因 mTLS 放宽或收紧服务端校验）
         assert!(!TlsMaterial::load(&conn()).unwrap().has_custom_pem());
+
+        // Disabled 模式忽略全部自定义 PEM（半对客户端身份也不报错），与 Mongo / Oracle 语义一致
+        let mut half = conn();
+        half.ssl_cert_pem = Some("CERT".into());
+        let disabled = TlsMaterial::load_for_mode(&half, DbSslMode::Disabled).unwrap();
+        assert!(!disabled.has_custom_pem());
+        assert!(disabled.plan(Some(DbSslMode::Disabled)) == SslPlan::Plaintext);
+        // 启用 TLS 的模式仍严格校验成对身份
+        assert!(TlsMaterial::load_for_mode(&half, DbSslMode::Required).is_err());
     }
 }

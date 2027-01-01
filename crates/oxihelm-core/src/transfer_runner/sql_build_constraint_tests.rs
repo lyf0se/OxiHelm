@@ -265,6 +265,24 @@ fn pg_fk_references_are_normalized_for_self_refs_and_other_dialects() {
         "public.users",
         "不同 schema 的同名表不是自引用"
     );
+    // Oracle 显式目标 Schema 时保留 / 补齐 OWNER. 限定，避免指向当前用户 Schema
+    assert_eq!(
+        normalize_fk_ref_table(ConnectionKind::Oracle, "HR.USERS", "ORGS"),
+        "HR.ORGS"
+    );
+    assert_eq!(
+        normalize_fk_ref_table(ConnectionKind::Oracle, "HR.USERS", "OTHER.ORGS"),
+        "OTHER.ORGS"
+    );
+    assert_eq!(
+        normalize_fk_ref_table(ConnectionKind::Oracle, "HR.USERS", "USERS"),
+        "HR.USERS"
+    );
+    assert_eq!(
+        normalize_fk_ref_table(ConnectionKind::Oracle, "USERS", "ORGS"),
+        "ORGS",
+        "未指定目标 Schema 时保持未限定引用"
+    );
 
     use oxihelm_types::{DbForeignKeyMeta, DbIndexMeta};
     let src = DbTableStructure {

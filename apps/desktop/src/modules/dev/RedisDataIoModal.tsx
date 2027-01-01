@@ -80,12 +80,19 @@ export function RedisDataIoModal({
 
   const targetConn =
     redisConnections.find((c) => c.id === targetConnId) ?? connection;
-  const readOnlyTarget = isReadOnlyConnection(targetConn);
+  // 还原写入当前 connection，迁移才写入 targetConn；只读保护与风控语境必须按实际写入连接判定
+  const activeWriteConn = tab === "restore" ? connection : targetConn;
+  const readOnlyTarget = isReadOnlyConnection(activeWriteConn);
+  const readOnlySourceBlocked =
+    tab === "transfer" && deleteSource && isReadOnlyConnection(connection);
   const effectivePattern = pattern.trim() || "*";
   const sameDbTarget =
     tab === "transfer" && targetConn.id === connection.id && targetDb === activeDb;
 
   const riskContext = useMemo(() => {
+    if (tab === "restore") {
+      return { env: connection.env, name: connection.name };
+    }
     if (tab === "transfer" && deleteSource && connection.env === "prod") {
       return { env: connection.env, name: connection.name };
     }
@@ -195,6 +202,10 @@ export function RedisDataIoModal({
     }
     if (readOnlyTarget) {
       setError(READ_ONLY_TOOLTIP);
+      return;
+    }
+    if (readOnlySourceBlocked) {
+      setError(`源连接为只读，无法执行「迁移后删除源键」：${READ_ONLY_TOOLTIP}`);
       return;
     }
     setError(null);
@@ -388,6 +399,11 @@ export function RedisDataIoModal({
                     源与目标为同一连接的同一逻辑库，请选择其他目标逻辑库或连接。
                   </div>
                 )}
+                {readOnlySourceBlocked && (
+                  <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-2xs text-amber-300">
+                    源连接为只读，无法勾选「迁移成功后删除源键」；请取消勾选或关闭源连接只读模式。
+                  </div>
+                )}
               </>
             )}
 
@@ -544,7 +560,11 @@ export function RedisDataIoModal({
               ) : (
                 <button
                   type="button"
-                  disabled={busy || (tab === "transfer" && (sameDbTarget || readOnlyTarget)) || (tab === "restore" && readOnlyTarget)}
+                  disabled={
+                    busy ||
+                    readOnlyTarget ||
+                    (tab === "transfer" && (sameDbTarget || readOnlySourceBlocked))
+                  }
                   onClick={() => void startWrite(tab)}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-1.5 font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-45"
                 >

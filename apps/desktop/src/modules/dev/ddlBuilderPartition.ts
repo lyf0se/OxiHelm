@@ -87,14 +87,23 @@ export function buildPartitionTableClause(
     if (dialect === "postgres") {
       const extraStatements: string[] = [];
       for (let i = 0; i < count; i += 1) {
+        const childQTable = ddlTableIdent(dialect, database, `${tableName.trim()}_p${i}`);
         extraStatements.push(
-          `CREATE TABLE ${qTable}_p${i} PARTITION OF ${qTable} FOR VALUES WITH (MODULUS ${count}, REMAINDER ${i});`,
+          `CREATE TABLE ${childQTable} PARTITION OF ${qTable} FOR VALUES WITH (MODULUS ${count}, REMAINDER ${i});`,
         );
       }
       return { clause: ` PARTITION BY HASH (${qCol})`, extraStatements };
     }
     const keyword = partition.strategy === "key" ? "KEY" : "HASH";
     return { clause: ` PARTITION BY ${keyword} (${qCol}) PARTITIONS ${count}`, extraStatements: [] };
+  }
+  if (dialect === "postgres") {
+    // PostgreSQL RANGE / LIST 分区父表不内联分区定义（子分区由独立 CREATE TABLE ... PARTITION OF 语句创建）
+    const clause = ` PARTITION BY ${partition.strategy.toUpperCase()} (${qCol})`;
+    warnings.push(
+      `PostgreSQL ${partition.strategy.toUpperCase()} 分区已创建父表；请按需手动创建子分区（CREATE TABLE ... PARTITION OF ... FOR VALUES ...）。`,
+    );
+    return { clause, extraStatements: [] };
   }
   const defs = partition.definitions
     .split(/\r?\n/)
@@ -112,10 +121,5 @@ export function buildPartitionTableClause(
     ` PARTITION BY ${partition.strategy.toUpperCase()} (${qCol}) (` +
     defs.map((line) => `PARTITION ${line}`).join(", ") +
     ")";
-  if (dialect === "postgres") {
-    warnings.push(
-      `PostgreSQL ${partition.strategy.toUpperCase()} 分区已创建父表；请按需手动创建子分区（CREATE TABLE ... PARTITION OF ... FOR VALUES ...）。`,
-    );
-  }
   return { clause, extraStatements: [] };
 }

@@ -57,17 +57,14 @@ export function ResultCompareLauncher({ entries }: ResultCompareLauncherProps) {
     if (!open || !leftEntry || !rightEntry) return null;
     return compareResultSets(leftEntry.result, rightEntry.result, {
       keyColumn: effectiveKey,
+      onlyDiff,
       maxRows: 2000,
     });
-  }, [open, leftEntry, rightEntry, effectiveKey]);
+  }, [open, leftEntry, rightEntry, effectiveKey, onlyDiff]);
 
   if (entries.length < 2) return null;
 
-  const displayRows: CompareRow[] = diff
-    ? onlyDiff
-      ? diff.rows.filter((r) => r.status !== "same")
-      : diff.rows
-    : [];
+  const displayRows: CompareRow[] = diff?.rows ?? [];
 
   const openModal = () => {
     setLeftId(entries[0]?.id ?? "");
@@ -215,16 +212,16 @@ export function ResultCompareLauncher({ entries }: ResultCompareLauncherProps) {
             </div>
 
             <div className="flex shrink-0 flex-wrap items-center gap-2 px-5 py-2 text-2xs">
-              <span className="rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-emerald-300">
+              <span className="rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-emerald-300 tabular-nums">
                 相同行 {diff.summary.sameRows}
               </span>
-              <span className="rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-amber-300">
+              <span className="rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-amber-300 tabular-nums">
                 变更行 {diff.summary.changedRows}（{diff.summary.changedCells} 单元格）
               </span>
-              <span className="rounded-full border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-sky-300">
+              <span className="rounded-full border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-sky-300 tabular-nums">
                 右侧新增行 {diff.summary.addedRows}
               </span>
-              <span className="rounded-full border border-red-500/35 bg-red-500/10 px-2 py-0.5 text-red-300">
+              <span className="rounded-full border border-red-500/35 bg-red-500/10 px-2 py-0.5 text-red-300 tabular-nums">
                 左侧删除行 {diff.summary.removedRows}
               </span>
               {diff.summary.addedColumns.length > 0 && (
@@ -238,8 +235,8 @@ export function ResultCompareLauncher({ entries }: ResultCompareLauncherProps) {
                 </span>
               )}
               {diff.truncated && (
-                <span className="text-amber-400">
-                  仅展示前 {diff.rows.length} 行（汇总统计基于全部 {Math.max(diff.summary.leftRows, diff.summary.rightRows)} 行）
+                <span className="text-amber-400 tabular-nums">
+                  仅展示前 {diff.rows.length} 行（共 {diff.totalRows} 行，汇总统计基于全部行）
                 </span>
               )}
             </div>

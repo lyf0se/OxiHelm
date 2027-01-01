@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use oxihelm_types::{ConnectionSummary, OxiError, OxiResult};
+use oxihelm_types::{ConnectionSummary, DbSslMode, OxiError, OxiResult};
 use redis::aio::MultiplexedConnection;
 use redis::{Client, ConnectionAddr, ConnectionInfo, IntoConnectionInfo, RedisConnectionInfo};
 
@@ -131,8 +131,9 @@ pub(crate) async fn connect_redis_fresh(
         rci = rci.set_password(pass);
     }
 
-    // 成对校验客户端证书/私钥（只填一半直接报错，不静默忽略）
-    let material = TlsMaterial::load(conn_info)?;
+    // 成对校验客户端证书/私钥（只填一半直接报错）；Disabled 模式忽略自定义 PEM
+    let mode = conn_info.ssl_mode.unwrap_or(DbSslMode::Preferred);
+    let material = TlsMaterial::load_for_mode(conn_info, mode)?;
     let client_tls: Option<(Vec<u8>, Vec<u8>)> = material
         .identity
         .map(|(cert, key)| (cert.as_bytes().to_vec(), key.as_bytes().to_vec()));
@@ -250,10 +251,12 @@ mod tests {
         let err = connect_redis_fresh(&c, None, 0).await.unwrap_err();
         assert!(err.to_string().contains("sslKeyPem"), "{err}");
 
-        // 明文模式忽略自定义 PEM，但仍必须成对校验
+        // 明文模式忽略自定义 PEM（不校验半对身份），与 Mongo / Oracle 语义一致
         let mut plain = conn(DbSslMode::Disabled);
         plain.ssl_key_pem = Some("KEY".into());
-        assert!(connect_redis_fresh(&plain, None, 0).await.is_err());
+        let material = TlsMaterial::load_for_mode(&plain, DbSslMode::Disabled).unwrap();
+        assert!(material.identity.is_none() && material.ca.is_none());
+        assert!(TlsMaterial::load_for_mode(&plain, DbSslMode::Preferred).is_err());
     }
 
     #[test]

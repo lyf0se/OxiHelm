@@ -385,7 +385,14 @@ where
         Ok((processed, skipped))
     }
     .await;
+    let flush_result = writer
+        .flush()
+        .map_err(|e| OxiError::Execution(format!("刷新 Redis 备份文件失败: {e}")));
     drop(writer);
+    let run = match (run, flush_result) {
+        (Ok(pair), Ok(())) => Ok(pair),
+        (Err(e), _) | (Ok(_), Err(e)) => Err(e),
+    };
     match run {
         Ok((processed, skipped)) => {
             if let Err(e) = fs::rename(&part_path, path) {

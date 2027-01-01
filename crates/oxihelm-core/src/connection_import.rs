@@ -59,7 +59,11 @@ pub fn preview_external_connection_file(file_path: &str) -> OxiResult<ExternalIm
         .and_then(|n| n.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let lower = text[..text.len().min(2048)].to_ascii_lowercase();
+    let mut head_end = text.len().min(2048);
+    while head_end > 0 && !text.is_char_boundary(head_end) {
+        head_end -= 1;
+    }
+    let lower = text[..head_end].to_ascii_lowercase();
     let (format, parsed) = if text.starts_with('{') || text.starts_with('[') {
         ("dbeaver", parse_dbeaver(text)?)
     } else if text.starts_with('<') {

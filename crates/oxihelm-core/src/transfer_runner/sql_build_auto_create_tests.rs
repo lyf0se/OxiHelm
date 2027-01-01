@@ -331,7 +331,7 @@ fn oracle_auto_create_maps_types_bounded_keys_and_ddl_guard() {
         "{create}"
     );
     assert!(
-        create.contains("REFERENCES \"ORGS\" (\"ID\") ON DELETE CASCADE"),
+        create.contains("REFERENCES \"HR\".\"ORGS\" (\"ID\") ON DELETE CASCADE"),
         "{create}"
     );
     // 索引名受 Oracle 30 字节上限保护，仍按目标表作用域拼接
@@ -350,6 +350,107 @@ fn oracle_auto_create_maps_types_bounded_keys_and_ddl_guard() {
     )
     .unwrap();
     assert_eq!(pk_only[0].data_type, "VARCHAR2(255)");
+}
+
+#[test]
+fn oracle_fk_actions_omit_unsupported_and_qualify_schema() {
+    use oxihelm_types::{DbForeignKeyMeta, DbIndexMeta};
+    let src = DbTableStructure {
+        database: "HR".into(),
+        table: "HR.USERS".into(),
+        columns: vec![
+            col("ID", "INTEGER", false, true),
+            col("DEPT_ID", "INTEGER", true, false),
+            col("TEAM_ID", "INTEGER", true, false),
+            col("PARENT_ID", "INTEGER", true, false),
+        ],
+        indexes: Vec::<DbIndexMeta>::new(),
+        foreign_keys: vec![
+            DbForeignKeyMeta {
+                name: "FK_DEPT".into(),
+                columns: vec!["DEPT_ID".into()],
+                referenced_table: "DEPTS".into(),
+                referenced_columns: vec!["ID".into()],
+                on_update: Some("CASCADE".into()),
+                on_delete: Some("RESTRICT".into()),
+            },
+            DbForeignKeyMeta {
+                name: "FK_TEAM".into(),
+                columns: vec!["TEAM_ID".into()],
+                referenced_table: "OTHER.TEAMS".into(),
+                referenced_columns: vec!["ID".into()],
+                on_update: None,
+                on_delete: Some("NO ACTION".into()),
+            },
+            DbForeignKeyMeta {
+                name: "FK_PARENT".into(),
+                columns: vec!["PARENT_ID".into()],
+                referenced_table: "USERS".into(),
+                referenced_columns: vec!["ID".into()],
+                on_update: None,
+                on_delete: Some("SET NULL".into()),
+            },
+        ],
+        ddl: None,
+    };
+    let mapped = map_structure_for_target(ConnectionKind::Oracle, &src).unwrap();
+    let statements = build_auto_create_statements(
+        ConnectionKind::Oracle,
+        Some("HR"),
+        "HR.USERS",
+        &mapped,
+        &src.indexes,
+        &src.foreign_keys,
+        &|_| true,
+    )
+    .unwrap();
+    let create = &statements[0];
+    // Oracle 不支持 ON UPDATE / RESTRICT / NO ACTION：省略这些动作，仅保留 CASCADE / SET NULL
+    assert!(
+        create.contains("REFERENCES \"HR\".\"DEPTS\" (\"ID\")"),
+        "{create}"
+    );
+    assert!(!create.contains("ON UPDATE"), "{create}");
+    assert!(!create.contains("RESTRICT"), "{create}");
+    assert!(!create.contains("NO ACTION"), "{create}");
+    assert!(
+        create.contains("REFERENCES \"OTHER\".\"TEAMS\" (\"ID\")"),
+        "{create}"
+    );
+    // 自引用沿用目标表 Schema 限定，并保留 SET NULL
+    assert!(
+        create.contains("REFERENCES \"HR\".\"USERS\" (\"ID\") ON DELETE SET NULL"),
+        "{create}"
+    );
+    // 非主键索引携带 OWNER 前缀（目标表已限定 HR.USERS）
+    let with_index = DbTableStructure {
+        indexes: vec![DbIndexMeta {
+            name: "IX_USERS_DEPT".into(),
+            columns: vec!["DEPT_ID".into()],
+            is_unique: false,
+            is_primary: false,
+            index_type: None,
+            include_columns: Vec::new(),
+            filter: None,
+        }],
+        ..src.clone()
+    };
+    let stmts = build_auto_create_statements(
+        ConnectionKind::Oracle,
+        Some("HR"),
+        "HR.USERS",
+        &mapped,
+        &with_index.indexes,
+        &[],
+        &|_| true,
+    )
+    .unwrap();
+    assert!(
+        stmts
+            .iter()
+            .any(|s| s.contains("ON \"HR\".\"USERS\" (\"DEPT_ID\")")),
+        "{stmts:?}"
+    );
 }
 
 #[path = "sql_build_constraint_tests.rs"]

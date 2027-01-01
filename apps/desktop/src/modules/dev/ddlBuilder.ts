@@ -355,7 +355,7 @@ export function buildAlterTableDdl(
           col,
           nextName,
           orig,
-          { typeChanged, nullableChanged, defaultChanged, commentChanged },
+          { typeChanged, nullableChanged, defaultChanged, commentChanged, autoIncrementChanged },
           warnings,
         ),
       );

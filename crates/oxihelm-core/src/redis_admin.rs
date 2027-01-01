@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use oxihelm_types::{
-    ActionDomain, ConnectionSummary, DbSqlIoProgress, OxiError, OxiResult, RedisBackupInput,
-    RedisBatchDeleteInput, RedisDataIoResult, RedisRestoreInput, RedisScanInput, RedisScanPage,
-    RedisSetTtlInput, RedisTransferInput,
+    ActionDomain, ConnectionKind, ConnectionSummary, DbSqlIoProgress, OxiError, OxiResult,
+    RedisBackupInput, RedisBatchDeleteInput, RedisDataIoResult, RedisRestoreInput, RedisScanInput,
+    RedisScanPage, RedisSetTtlInput, RedisTransferInput,
 };
 
 use crate::OxiHelmCore;
@@ -177,6 +177,18 @@ impl OxiHelmCore {
         false
     }
 
+    /// 校验连接类型为 Redis（避免将 SQL/Mongo 连接误用于 Redis 管理操作）。
+    fn ensure_redis_kind(conn: &ConnectionSummary, label: &str) -> OxiResult<()> {
+        if conn.kind == ConnectionKind::Redis {
+            Ok(())
+        } else {
+            Err(OxiError::Validation(format!(
+                "{label}必须选择 Redis 连接（当前类型：{:?}）",
+                conn.kind
+            )))
+        }
+    }
+
     /// 备份 Redis 匹配 `pattern` 的键到本地文件（`DUMP` 原样保真，`.part` 原子落盘）。
     pub async fn redis_backup_to_file<F>(
         &self,
@@ -188,6 +200,7 @@ impl OxiHelmCore {
         F: FnMut(DbSqlIoProgress) + Send,
     {
         let (mut raw_conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        Self::ensure_redis_kind(&raw_conn, "备份源连接")?;
         if let Some(db) = input.db {
             raw_conn.database = Some(db.max(0).to_string());
         }
@@ -234,6 +247,7 @@ impl OxiHelmCore {
         F: FnMut(DbSqlIoProgress) + Send,
     {
         let (mut raw_conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        Self::ensure_redis_kind(&raw_conn, "还原目标连接")?;
         if let Some(db) = input.db {
             raw_conn.database = Some(db.max(0).to_string());
         }
@@ -285,6 +299,8 @@ impl OxiHelmCore {
             self.load_conn_with_secret(&input.source_connection_id)?;
         let (mut target_raw, target_secret) =
             self.load_conn_with_secret(&input.target_connection_id)?;
+        Self::ensure_redis_kind(&source_raw, "迁移源连接")?;
+        Self::ensure_redis_kind(&target_raw, "迁移目标连接")?;
         if let Some(db) = input.source_db {
             source_raw.database = Some(db.max(0).to_string());
         }
@@ -319,6 +335,12 @@ impl OxiHelmCore {
         } else {
             &target_raw
         };
+        // 无论风控语境落在源端还是目标端，写入目标连接都必须可写（只读目标禁止穿透写入/覆盖）；
+        // delete_source 时源连接同样必须可写。两项校验先于风控与网络 I/O。
+        self.ensure_connection_writable(&target_raw.id)?;
+        if input.delete_source {
+            self.ensure_connection_writable(&source_raw.id)?;
+        }
         self.enforce_risk_guard(
             ActionDomain::Redis,
             &pseudo_cmd,
@@ -328,9 +350,6 @@ impl OxiHelmCore {
             input.confirmed,
             input.confirm_phrase.as_deref(),
         )?;
-        if input.delete_source {
-            self.ensure_connection_writable(&source_raw.id)?;
-        }
         let source_conn = self.resolve_tunneled_db_conn(source_raw).await?;
         let target_conn = self.resolve_tunneled_db_conn(target_raw).await?;
         let cancel = self.register_redis_cancel(&task_id);

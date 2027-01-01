@@ -182,11 +182,19 @@ fn test_mysql_preferred_fallback_only_on_tls_unsupported_without_ca() {
     // 服务端明确不支持 SSL 且未配置 CA：允许降级明文
     assert!(should_fallback_to_plaintext(
         no_ca,
+        false,
         "Client asked for SSL but server does not have this capability"
     ));
     assert!(should_fallback_to_plaintext(
         no_ca,
+        false,
         "Server does not support TLS"
+    ));
+    // 仅配置 mTLS 客户端证书（无自定义 CA）也不得降级明文
+    assert!(!should_fallback_to_plaintext(
+        no_ca,
+        true,
+        "Client asked for SSL but server does not have this capability"
     ));
     // 证书/主机名/认证/握手/超时类错误绝不降级明文重发密码
     for err in [
@@ -198,20 +206,26 @@ fn test_mysql_preferred_fallback_only_on_tls_unsupported_without_ca() {
         "server does not support ssl: certificate verify error",
         "error communicating with server: timed out",
     ] {
-        assert!(!should_fallback_to_plaintext(no_ca, err), "不得降级: {err}");
+        assert!(
+            !should_fallback_to_plaintext(no_ca, false, err),
+            "不得降级: {err}"
+        );
     }
     // 配置自定义 CA：即便服务端不支持 SSL 也不得降级（避免绕过严格 CA 校验）
     assert!(!should_fallback_to_plaintext(
         with_ca,
+        true,
         "Client asked for SSL but server does not have this capability"
     ));
     // 强制 TLS 模式永不降级
     assert!(!should_fallback_to_plaintext(
         effective_ssl_plan(Some(DbSslMode::Required), false),
+        false,
         "server does not support tls"
     ));
     assert!(!should_fallback_to_plaintext(
         effective_ssl_plan(Some(DbSslMode::VerifyCa), false),
+        false,
         "server does not support tls"
     ));
 }

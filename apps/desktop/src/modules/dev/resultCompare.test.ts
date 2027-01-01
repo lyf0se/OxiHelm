@@ -120,4 +120,26 @@ describe("多结果集对比纯函数", () => {
     expect(formatCompareValue(42)).toBe("42");
     expect(formatCompareValue({ a: 1 })).toBe('{"a":1}');
   });
+
+  it("onlyDiff 在截断前过滤：差异行位于 2000 行之后也能展示，且 totalRows 记录对齐总行数", () => {
+    const left = { columns: ["id"], rows: [[1], [2], [3], [4]] };
+    const right = { columns: ["id"], rows: [[1], [2], [3], [99]] };
+    const diff = compareResultSets(left, right, { maxRows: 1, onlyDiff: true });
+    expect(diff.rows).toHaveLength(1);
+    expect(diff.rows[0].status).toBe("changed");
+    expect(diff.rows[0].key).toBe("第 4 行");
+    expect(diff.summary.changedRows).toBe(1);
+    expect(diff.summary.sameRows).toBe(3);
+    expect(diff.totalRows).toBe(4);
+    expect(diff.truncated).toBe(false);
+
+    const allChanged = compareResultSets(
+      { columns: ["id"], rows: [[1], [2], [3]] },
+      { columns: ["id"], rows: [[10], [20], [30]] },
+      { maxRows: 1, onlyDiff: true },
+    );
+    expect(allChanged.rows).toHaveLength(1);
+    expect(allChanged.truncated).toBe(true);
+    expect(allChanged.totalRows).toBe(3);
+  });
 });

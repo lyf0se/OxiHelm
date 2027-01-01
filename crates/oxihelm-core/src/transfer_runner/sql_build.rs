@@ -348,6 +348,26 @@ pub(crate) fn build_batch_insert_cells_sql(
     Ok(format!("{prefix}{}{suffix};", tuples.join(", ")))
 }
 
+/// Oracle 目标端批量写入：逐行生成单条 `INSERT ... VALUES (...);` 语句列表。
+///
+/// Oracle 11g–21c 不支持多行 `VALUES (...), (...)`（23ai 才支持），因此批量写入由
+/// `execute_sql_batch_tx` 在同一连接/事务内顺序执行全部单行语句并统一 `COMMIT`。
+pub(crate) fn build_single_row_insert_cells_sql(
+    spec: &InsertSqlSpec<'_>,
+    rows: &[Vec<ExportCell>],
+) -> OxiResult<Vec<String>> {
+    if rows.is_empty() {
+        return Err(OxiError::Validation("没有可写入的数据行".into()));
+    }
+    let (prefix, suffix) = insert_statement_parts(spec)?;
+    let mut statements = Vec::with_capacity(rows.len());
+    for (row_idx, row) in rows.iter().enumerate() {
+        let tuple = format_insert_tuple(spec, row, row_idx)?;
+        statements.push(format!("{prefix}{tuple}{suffix};"));
+    }
+    Ok(statements)
+}
+
 /// MySQL/MariaDB 单趟按字节上限切批：逐行格式化一次并累加已序列化字节，超限前落盘当前批，
 /// 避免“先拼整条超限 SQL 再二分重算”造成的 O(N log N) 重复格式化与瞬时内存翻倍。
 pub(crate) fn build_mysql_insert_chunks(

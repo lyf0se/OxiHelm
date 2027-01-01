@@ -13,7 +13,7 @@ use serde_json::Value as JsonValue;
 
 use super::sql_build::{
     build_batch_insert_cells_sql, build_mysql_insert_chunks, build_pg_copy_sql,
-    encode_pg_copy_batch, InsertSqlSpec, TransferMode,
+    build_single_row_insert_cells_sql, encode_pg_copy_batch, InsertSqlSpec, TransferMode,
 };
 use super::{TablePlan, TransferProgress};
 
@@ -27,6 +27,8 @@ const MYSQL_MAX_INSERT_BYTES: usize = 1_000_000;
 /// 写入线程批次载荷：普通 SQL 事务或 PostgreSQL COPY 文本流。
 pub(super) enum BatchPayload {
     Sql(String),
+    /// 同一事务内顺序执行的多条单行 SQL（Oracle 不支持多行 VALUES）。
+    SqlBatch(Vec<String>),
     PgCopy(String),
 }
 
@@ -146,6 +148,16 @@ pub(super) async fn stream_table_copy(args: StreamTableArgs<'_>) -> OxiResult<Co
                             )
                             .await
                             .map(|_| row_count),
+                            BatchPayload::SqlBatch(statements) => {
+                                oxihelm_db::execute_sql_batch_tx(
+                                    &target_conn,
+                                    target_secret.as_deref(),
+                                    target_db.as_deref(),
+                                    &statements,
+                                )
+                                .await
+                                .map(|_| row_count)
+                            }
                             BatchPayload::PgCopy(payload) => {
                                 if pg_writer.is_none() {
                                     match oxihelm_db::bulk_write::PgCopyWriter::connect(
@@ -428,6 +440,11 @@ impl TransferSink<'_> {
                 self.send_message(BatchPayload::Sql(sql), chunk_rows as u64)?;
             }
             return Ok(());
+        }
+        if self.target_kind == ConnectionKind::Oracle {
+            let statements = build_single_row_insert_cells_sql(&spec, &rows)?;
+            let row_count = rows.len() as u64;
+            return self.send_message(BatchPayload::SqlBatch(statements), row_count);
         }
         let sql = build_batch_insert_cells_sql(&spec, &rows)?;
         let row_count = rows.len() as u64;

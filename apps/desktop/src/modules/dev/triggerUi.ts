@@ -27,6 +27,20 @@ export function buildDropTriggerSql(
   if (kind === "postgres") {
     return `DROP TRIGGER ${qName} ON ${quoteTableIdent(kind, database, table.trim())};`;
   }
+  if (kind === "mysql" || kind === "mariadb") {
+    const db = database.trim();
+    return db ? `DROP TRIGGER ${quoteColumnIdent(kind, db)}.${qName};` : `DROP TRIGGER ${qName};`;
+  }
+  if (kind === "sqlserver") {
+    const schema = table.trim().includes(".") ? table.trim().split(".")[0].trim() : "dbo";
+    return `DROP TRIGGER ${quoteColumnIdent(kind, schema)}.${qName};`;
+  }
+  if (kind === "oracle") {
+    const owner = database.trim();
+    return owner
+      ? `DROP TRIGGER ${quoteColumnIdent(kind, owner)}.${qName};`
+      : `DROP TRIGGER ${qName};`;
+  }
   return `DROP TRIGGER ${qName};`;
 }
 

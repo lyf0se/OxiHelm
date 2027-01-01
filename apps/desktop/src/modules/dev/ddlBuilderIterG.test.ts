@@ -94,9 +94,10 @@ describe("迭代 G 表设计器：索引 INCLUDE / WHERE 过滤 / 分区 / 触�
     expect(pgHash.statements[0]).toContain("PARTITION BY HASH (\"tenant_id\");");
     expect(pgHash.statements).toHaveLength(4);
     expect(pgHash.statements[3]).toBe(
-      'CREATE TABLE "orders"_p2 PARTITION OF "orders" FOR VALUES WITH (MODULUS 3, REMAINDER 2);',
+      'CREATE TABLE "orders_p2" PARTITION OF "orders" FOR VALUES WITH (MODULUS 3, REMAINDER 2);',
     );
 
+    // PostgreSQL RANGE/LIST 父表不内联 MySQL/Oracle 风格分区定义，也不强制要求 definitions
     const pgRange = buildCreateTableDdl(
       "postgres",
       "app",
@@ -106,9 +107,21 @@ describe("迭代 G 表设计器：索引 INCLUDE / WHERE 过滤 / 分区 / 触�
       [],
       partition({ strategy: "range", definitions: "p0 VALUES LESS THAN (100)" }),
     );
-    expect(pgRange.statements[0]).toContain("PARTITION BY RANGE (\"tenant_id\") (PARTITION p0 VALUES LESS THAN (100));");
+    expect(pgRange.statements[0]).toContain("PARTITION BY RANGE (\"tenant_id\");");
+    expect(pgRange.statements[0]).not.toContain("(PARTITION");
     expect(pgRange.warnings.some((w) => w.includes("手动创建子分区"))).toBe(true);
     expect(hasBlockingDdlWarning(pgRange.warnings)).toBe(false);
+    const pgListNoDefs = buildCreateTableDdl(
+      "postgres",
+      "app",
+      "orders",
+      columns,
+      [],
+      [],
+      partition({ strategy: "list", definitions: "" }),
+    );
+    expect(pgListNoDefs.statements[0]).toContain("PARTITION BY LIST (\"tenant_id\");");
+    expect(hasBlockingDdlWarning(pgListNoDefs.warnings)).toBe(false);
 
     const oracleHash = buildCreateTableDdl("oracle", "HR", "ORDERS", columns, [], [], partition({ count: 2 }));
     expect(oracleHash.statements[0]).toContain("PARTITION BY HASH (\"tenant_id\") PARTITIONS 2;");
@@ -217,12 +230,23 @@ describe("迭代 G 表设计器：索引 INCLUDE / WHERE 过滤 / 分区 / 触�
       'DROP TRIGGER "trg_audit" ON "orders";',
     );
     expect(buildDropTriggerSql("mysql", "shop", "orders", "trg_audit")).toBe(
+      "DROP TRIGGER `shop`.`trg_audit`;",
+    );
+    expect(buildDropTriggerSql("mysql", "", "orders", "trg_audit")).toBe(
       "DROP TRIGGER `trg_audit`;",
     );
-    expect(buildDropTriggerSql("sqlserver", "dbo", "orders", "trg_audit")).toBe(
-      "DROP TRIGGER [trg_audit];",
+    expect(buildDropTriggerSql("sqlserver", "app", "orders", "trg_audit")).toBe(
+      "DROP TRIGGER [dbo].[trg_audit];",
     );
-    expect(buildDropTriggerSql("oracle", "", "ORDERS", "TRG_AUDIT")).toBe('DROP TRIGGER "TRG_AUDIT";');
+    expect(buildDropTriggerSql("sqlserver", "app", "sales.orders", "trg_audit")).toBe(
+      "DROP TRIGGER [sales].[trg_audit];",
+    );
+    expect(buildDropTriggerSql("oracle", "HR", "ORDERS", "TRG_AUDIT")).toBe(
+      'DROP TRIGGER "HR"."TRG_AUDIT";',
+    );
+    expect(buildDropTriggerSql("oracle", "", "ORDERS", "TRG_AUDIT")).toBe(
+      'DROP TRIGGER "TRG_AUDIT";',
+    );
     expect(buildDropTriggerSql("clickhouse", "", "t", "trg")).toBeNull();
     expect(supportsTriggerDrop("sqlite")).toBe(true);
     expect(supportsTriggerDrop("mongodb")).toBe(false);
@@ -230,5 +254,71 @@ describe("迭代 G 表设计器：索引 INCLUDE / WHERE 过滤 / 分区 / 触�
     expect(partitionStrategiesFor("postgres")).toEqual(["hash", "range", "list"]);
     expect(partitionStrategiesFor("oracle")).toEqual(["hash", "range", "list"]);
     expect(partitionStrategiesFor("sqlserver")).toEqual([]);
+  });
+
+  it("Oracle 修改列仅在可空性变化时输出 NULL/NOT NULL，清空默认值输出 DEFAULT NULL，自增变更阻断", () => {
+    const structure = {
+      database: "",
+      table: "EMP",
+      columns: [
+        { name: "NAME", dataType: "VARCHAR2(255)", nullable: true, isPrimaryKey: false, defaultValue: "'x'" },
+      ],
+      indexes: [],
+      foreignKeys: [],
+      ddl: null,
+    };
+    const baseCol: DesignerColumnDraft = {
+      id: "c1",
+      originalName: "NAME",
+      name: "NAME",
+      dataType: "VARCHAR2(255)",
+      nullable: true,
+      isPrimaryKey: false,
+      autoIncrement: false,
+      defaultValue: "'x'",
+      comment: "",
+    };
+    const typeOnly = buildAlterTableDdl("oracle", "", "EMP", structure, [
+      { ...baseCol, dataType: "VARCHAR2(100)" },
+    ], [], []);
+    expect(typeOnly.statements).toEqual(['ALTER TABLE "EMP" MODIFY ("NAME" VARCHAR2(100));']);
+    expect(typeOnly.statements[0]).not.toContain("NULL");
+
+    const clearDefault = buildAlterTableDdl("oracle", "", "EMP", structure, [
+      { ...baseCol, defaultValue: "" },
+    ], [], []);
+    expect(clearDefault.statements).toEqual([
+      'ALTER TABLE "EMP" MODIFY ("NAME" VARCHAR2(255) DEFAULT NULL);',
+    ]);
+
+    const nullableOnly = buildAlterTableDdl("oracle", "", "EMP", structure, [
+      { ...baseCol, nullable: false },
+    ], [], []);
+    expect(nullableOnly.statements).toEqual(['ALTER TABLE "EMP" MODIFY ("NAME" VARCHAR2(255) NOT NULL);']);
+
+    const autoInc = buildAlterTableDdl("oracle", "", "EMP", structure, [
+      { ...baseCol, autoIncrement: true },
+    ], [], []);
+    expect(autoInc.statements).toEqual([]);
+    expect(hasBlockingDdlWarning(autoInc.warnings)).toBe(true);
+    expect(autoInc.warnings[0]).toContain("IDENTITY");
+
+    const fkBase = {
+      id: "f1",
+      name: "FK_EMP_DEPT",
+      columns: ["DEPT_ID"],
+      referencedTable: "DEPT",
+      referencedColumns: ["ID"],
+      onDelete: "RESTRICT",
+      onUpdate: "",
+    };
+    const restrict = buildForeignKeyDdl("oracle", "", "EMP", fkBase);
+    expect(hasBlockingDdlWarning(restrict.warnings)).toBe(true);
+    expect(restrict.warnings[0]).toContain("ON DELETE RESTRICT");
+    const noAction = buildForeignKeyDdl("oracle", "", "EMP", { ...fkBase, onDelete: "NO ACTION" });
+    expect(hasBlockingDdlWarning(noAction.warnings)).toBe(true);
+    const cascade = buildForeignKeyDdl("oracle", "", "EMP", { ...fkBase, onDelete: "CASCADE" });
+    expect(hasBlockingDdlWarning(cascade.warnings)).toBe(false);
+    expect(cascade.statements[0]).toContain("ON DELETE CASCADE");
   });
 });

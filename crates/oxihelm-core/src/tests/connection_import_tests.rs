@@ -234,3 +234,106 @@ fn import_external_connections_creates_passwordless_connections_with_unique_name
     assert_eq!(listed.len(), 2);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn urls_in_source_detail_are_redacted_and_utf8_probe_boundary_is_safe() {
+    // DBeaver URL 携带 user:password@ 与 query password：
+    let json = r#"{
+      "connections": {
+        "c1": {
+          "name": "Secret URL",
+          "configuration": {
+            "url": "jdbc:mysql://alice:password@db.internal:3306/app?user=alice&password=QuerySecret&ssl=true"
+          }
+        }
+      }
+    }"#;
+    let path = temp_file("redact_dbeaver", "json", json);
+    let preview = preview_external_connection_file(&path.to_string_lossy()).unwrap();
+    assert_eq!(preview.candidates.len(), 1);
+    let c = &preview.candidates[0];
+    assert_eq!(c.host, "db.internal");
+    assert_eq!(c.port, 3306);
+    assert_eq!(c.username.as_deref(), Some("alice"));
+    let detail = c.source_detail.as_deref().unwrap_or("");
+    assert!(detail.contains("db.internal"), "{detail}");
+    let serialized = serde_json::to_string(&preview).unwrap();
+    assert!(!serialized.contains("password@"));
+    assert!(!serialized.contains("QuerySecret"));
+    assert!(serialized.contains("password=***"), "{serialized}");
+    let _ = std::fs::remove_file(path);
+
+    // DataGrip SQL Server 分号参数中的 password 必须脱敏：
+    let xml = r#"<component name="DataSourceManagerImpl">
+      <data-source source="LOCAL" name="mssql">
+        <driver-ref>mssql.jdbc</driver-ref>
+        <jdbc-url>jdbc:sqlserver://sql.internal:1433;databaseName=erp;password=SemiSecret;encrypt=true</jdbc-url>
+        <user-name>sa</user-name>
+      </data-source>
+    </component>"#;
+    let path = temp_file("redact_datagrip", "xml", xml);
+    let preview = preview_external_connection_file(&path.to_string_lossy()).unwrap();
+    let serialized = serde_json::to_string(&preview).unwrap();
+    assert!(!serialized.contains("SemiSecret"), "{serialized}");
+    assert!(
+        preview.candidates[0]
+            .source_detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("password=***"),
+        "{serialized}"
+    );
+    let _ = std::fs::remove_file(path);
+
+    // 超过 2048 字节且 2048 落在多字节 UTF-8 字符中间的 XML 不得 panic
+    let prefix = "<ConnectionList><Connection Name=\"中文\" ConnType=\"MySQL\"><Connections><Connection Host=\"h\" Port=\"3306\"/></Connections></Connection><!--";
+    let mut xml = prefix.to_owned();
+    while xml.len() < 2048 && (2048 - xml.len()).is_multiple_of(3) {
+        xml.push('a');
+    }
+    xml.push_str(&"测".repeat(1000));
+    xml.push_str("--></ConnectionList>");
+    assert!(xml.len() > 2048);
+    assert!(
+        !xml.is_char_boundary(2048),
+        "夹具必须让 2048 落在多字节字符中间"
+    );
+    let path = temp_file("utf8_boundary", "ncx", &xml);
+    let preview = preview_external_connection_file(&path.to_string_lossy()).unwrap();
+    assert_eq!(preview.format, "navicat");
+    assert_eq!(preview.candidates.len(), 1);
+    assert_eq!(preview.candidates[0].kind, ConnectionKind::Mysql);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn navicat_prefers_inner_connection_name_conntype_and_ignores_ssh_subtags() {
+    let xml = r#"<ConnectionList>
+      <Connection Name="Outer Folder" Type="MySQL">
+        <Connections>
+          <Connection ConnectionName="真实连接名" ConnType="PostgreSQL" Host="pg.real" Port="5433" UserName="app" Database="sales">
+            <SSH Host="ssh.bastion" Port="22" UserName="jump"/>
+          </Connection>
+        </Connections>
+      </Connection>
+      <Connection Name="Flat Conn" ConnType="MySQL">
+        <Host>flat.db</Host><Port>3307</Port><UserName>u</UserName><Database>d</Database>
+        <SSH Host="ssh.should-not-be-used" Port="22"/>
+      </Connection>
+    </ConnectionList>"#;
+    let path = temp_file("navicat_fields", "ncx", xml);
+    let preview = preview_external_connection_file(&path.to_string_lossy()).unwrap();
+    assert_eq!(preview.candidates.len(), 2);
+    let nested = &preview.candidates[0];
+    assert_eq!(nested.name, "真实连接名");
+    assert_eq!(nested.kind, ConnectionKind::Postgres);
+    assert_eq!(nested.host, "pg.real");
+    assert_eq!(nested.port, 5433);
+    let flat = &preview.candidates[1];
+    assert_eq!(flat.name, "Flat Conn");
+    assert_eq!(flat.kind, ConnectionKind::Mysql);
+    assert_eq!(flat.host, "flat.db");
+    assert_eq!(flat.port, 3307);
+    assert_ne!(flat.host, "ssh.should-not-be-used");
+    let _ = std::fs::remove_file(path);
+}

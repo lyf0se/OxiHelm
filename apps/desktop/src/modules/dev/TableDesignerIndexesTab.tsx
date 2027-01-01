@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { RotateCcw, Trash2 } from "lucide-react";
 import type { DesignerIndexDraft, DdlDialect } from "./ddlBuilder";
 
@@ -7,6 +8,52 @@ export interface TableDesignerIndexesTabProps {
   activeColNames: string[];
   onUpdate: (id: string, patch: Partial<DesignerIndexDraft>) => void;
   onRemoveOrToggle: (idx: DesignerIndexDraft) => void;
+}
+
+
+function IncludeColumnsInput({
+  value,
+  disabled,
+  ariaLabel,
+  onChange,
+}: {
+  value: string[];
+  disabled: boolean;
+  ariaLabel: string;
+  onChange: (next: string[]) => void;
+}) {
+  const [text, setText] = useState(value.join(", "));
+  const propKey = value.join("\u0000");
+  const parsedKey = text
+    .split(",")
+    .map((c) => c.trim())
+    .filter(Boolean)
+    .join("\u0000");
+  useEffect(() => {
+    // 外部值变化（切换表/撤销/重置）时同步文本；输入过程中的中间态（如末尾逗号）parsedKey === propKey 不重置
+    if (propKey !== parsedKey) setText(value.join(", "));
+  }, [propKey, parsedKey, value]);
+  return (
+    <input
+      type="text"
+      aria-label={ariaLabel}
+      disabled={disabled}
+      value={text}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setText(raw);
+        onChange(
+          raw
+            .split(",")
+            .map((c) => c.trim())
+            .filter(Boolean),
+        );
+      }}
+      onBlur={() => setText(value.join(", "))}
+      placeholder="逗号分隔，如 created_at, updated_at"
+      className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-surface px-2 py-1 font-mono text-2xs text-slate-100 outline-none focus:border-accent"
+    />
+  );
 }
 
 /** 表设计器「索引」页签：索引名称/唯一/列 + INCLUDE 包含列与 WHERE 过滤条件（方言门控）。 */
@@ -99,21 +146,11 @@ export function TableDesignerIndexesTab({
               {supportsInclude && (
                 <label className="flex min-w-48 flex-1 items-center gap-1.5 text-2xs text-slate-400">
                   <span className="shrink-0">INCLUDE 包含列</span>
-                  <input
-                    type="text"
-                    aria-label={`索引 ${i + 1} INCLUDE 包含列`}
-                    disabled={idxItem.deleted}
-                    value={(idxItem.includeColumns ?? []).join(", ")}
-                    onChange={(e) =>
-                      onUpdate(idxItem.id, {
-                        includeColumns: e.target.value
-                          .split(",")
-                          .map((c) => c.trim())
-                          .filter(Boolean),
-                      })
-                    }
-                    placeholder="逗号分隔，如 created_at, updated_at"
-                    className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-surface px-2 py-1 font-mono text-2xs text-slate-100 outline-none focus:border-accent"
+                  <IncludeColumnsInput
+                    value={idxItem.includeColumns ?? []}
+                    disabled={Boolean(idxItem.deleted)}
+                    ariaLabel={`索引 ${i + 1} INCLUDE 包含列`}
+                    onChange={(includeColumns) => onUpdate(idxItem.id, { includeColumns })}
                   />
                 </label>
               )}

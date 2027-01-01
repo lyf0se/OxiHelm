@@ -1,6 +1,7 @@
 //! 本文件由原模块内联测试拆出（`#[path]` 挂回原模块），避免大文件继续膨胀。
 
 use super::*;
+use crate::mongo_restore::read_next_bson_doc;
 
 #[test]
 fn validates_mongo_database_and_collection_names() {

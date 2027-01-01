@@ -233,3 +233,27 @@
 3. 本地 Docker 实库回归（`cargo test -p oxihelm-core --test live_env_suite --offline -- --ignored --test-threads=1`）：
    `live_redis_backup_restore_transfer_flow`（Redis 8.10）、`live_mongo_crud_and_bson_restore_flow`（MongoDB 8.0）、`live_mysql_mtls_pem_handshake`（MySQL 8.4 `REQUIRE X509`）均 **ok**。
 
+### 7.4 复审修复回执（Neno Request Changes：8 P1 + 7 P2 + 4 P3，2027-01-02）
+
+**P1 阻断**
+1. **Redis 迁移只读目标绕过**：`redis_transfer_keys` 在风控前无条件 `ensure_connection_writable(target)`，`delete_source` 时同时校验源连接；补 PROD 源 + 只读目标 / 只读源删除 / 只读还原回归测试 `(实测)`。
+2. **外部导入 URL 凭据泄漏**：`source_detail` 统一经 `redact_connection_detail` 脱敏（整体移除 `scheme://user:password@` userinfo，遮蔽 query `?`/`&` 与 SQL Server `;` 参数中的 `password`/pwd/passwd/pass），补 DBeaver/DataGrip 不泄漏断言 `(实测)`。
+3. **UTF-8 探测边界 panic**：2048 字节切片先回退至 `is_char_boundary`，补 2048 落在中文字符中间的 Navicat XML 夹具测试 `(实测)`。
+4. **Oracle 目标多行 VALUES**：新增 `build_single_row_insert_cells_sql` 逐行生成单条 INSERT，经 `BatchPayload::SqlBatch` 交给 `execute_sql_batch_tx` 同事务顺序执行并单次 COMMIT；补单行语句纯函数测试 `(实测)`。
+5. **Oracle autoCreate 外键 / Schema 限定**：Oracle 外键省略 `ON UPDATE` 与 `RESTRICT`/`NO ACTION`（仅保留 `CASCADE`/`SET NULL`）；`normalize_fk_ref_table` 在显式目标 Schema 时保留 / 补齐 `OWNER.` 前缀（外键引用与自引用），补 Oracle 自动建表与外键/索引限定测试 `(实测)`。
+6. **PostgreSQL 分区 DDL**：HASH 子表名先拼 `${table}_p${i}` 再 `ddlTableIdent` 引用（`orders_p0`）；抽取 `partitionStrategiesFor` 支持矩阵与 DDL 单测 `(实测)`。
+7. **触发器元数据**：SQL Server 改用 `tr.is_instead_of_trigger`；Oracle 按 `oracle_trigger_timing` 拆出 timing / `FOR EACH ROW`，无 owner 时不再伪造 `CURRENT_USER`；MySQL 保留 schema 大小写，标识符校验放行连字符/中文（仅拒绝空值、控制字符与首尾点号）；补 timing/白名单/SQLite 真库测试 `(实测)`。
+8. **Oracle 修改列 DDL**：仅 `nullableChanged` 时输出 `NULL`/`NOT NULL`；清空默认值输出 `DEFAULT NULL`；`autoIncrementChanged` 输出阻断警告；补四类变更 Vitest `(实测)`。
+
+**P2 建议**
+1. MySQL Preferred 配置 mTLS（无 CA）时 `should_fallback_to_plaintext` 以 `has_custom_pem` 阻断明文降级 `(实测)`。
+2. Redis 备份在重命名前显式 `BufWriter::flush()` 并上抛刷盘错误、清理 `.part` `(实测：Redis 8.10 实库回归)`。
+3. Navicat 解析支持 `ConnType` / `ConnectionName`，嵌套连接优先真实内层名称，隔离 `<Connections>` / `<SSH>` 子块避免误读 `Host` `(实测)`。
+4. `RedisDataIoModal` 按页签区分实际写入连接：还原使用当前 `connection` 的只读状态与风控语境，迁移 `deleteSource` 校验源连接只读并禁用提交；补组件回归测试 `(实测)`。
+5. 表设计器 INCLUDE 包含列输入改为本地文本草稿（敲逗号不丢），续写解析为列数组；补组件测试 `(实测)`。
+6. `compareResultSets` 新增 `onlyDiff` 在截断前过滤并返回 `totalRows`；对比弹窗截断提示改用准确总行数并补 `tabular-nums`，补纯函数测试 `(实测)`。
+7. 表设计器 Oracle 外键 `ON DELETE RESTRICT` / `NO ACTION` 显式阻断；`DROP TRIGGER` 对 MySQL 限定库、SQL Server 限定 Schema、Oracle 限定 Owner `(实测：Vitest)`。
+
+**P3 顺手**
+- 新增 Redis / MongoDB 核心方法连接类型校验（补测试）；BSON 恢复文件读取/gzip 解压移入阻塞线程池、空文件 `dropBefore` 删除错误不再吞掉并拆出 `mongo_restore.rs`（保 600 行门禁）；MySQL/HTTP/Redis/SQL Server 在 `Disabled` 模式统一忽略半对 PEM（`TlsMaterial::load_for_mode`）；Oracle 批量事务回滚路径补齐 `conn.close().await`；对比弹窗总行数/tabular-nums；触发器页签对只读连接禁用删除按钮。
+

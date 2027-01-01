@@ -21,6 +21,7 @@ pub mod local_file_query;
 pub(crate) mod managed_pools;
 pub mod mongo_admin;
 pub mod mongo_crud;
+pub mod mongo_restore;
 pub(crate) mod mongo_tls;
 pub mod mongodb_driver;
 pub mod multi_query;

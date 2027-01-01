@@ -3,7 +3,10 @@
 use oxihelm_types::{ConnectionKind, DbSslMode, ExternalConnectionCandidate, OxiError, OxiResult};
 use serde_json::Value as JsonValue;
 
-use super::parse::{default_port, kind_from_label, parse_connection_url, supported_import_kind};
+use super::parse::{
+    default_port, kind_from_label, parse_connection_url, redact_connection_detail,
+    supported_import_kind,
+};
 
 pub(super) fn xml_unescape(text: &str) -> String {
     text.replace("&lt;", "<")
@@ -248,7 +251,9 @@ pub(super) fn push_candidate(
         database: database.filter(|s| !s.trim().is_empty()),
         ssl_mode,
         source_format: format.to_owned(),
-        source_detail: detail.filter(|s| !s.trim().is_empty()),
+        source_detail: detail
+            .map(|s| redact_connection_detail(&s))
+            .filter(|s| !s.trim().is_empty()),
         notices,
     });
 }
@@ -422,6 +427,26 @@ pub(super) fn pick_field(open_tag: &str, block: &str, names: &[&str]) -> Option<
     attr_value(open_tag, names).or_else(|| child_text(block, names))
 }
 
+fn strip_nested_sections(block: &str) -> String {
+    let mut current = block.to_owned();
+    for tag in ["connections", "ssh"] {
+        loop {
+            let blocks = extract_blocks(&current, tag);
+            if blocks.is_empty() {
+                break;
+            }
+            let before = current.len();
+            for nested in blocks {
+                current = current.replacen(&nested, "", 1);
+            }
+            if current.len() == before {
+                break;
+            }
+        }
+    }
+    current
+}
+
 pub(super) fn parse_navicat(
     text: &str,
 ) -> OxiResult<(Vec<ExternalConnectionCandidate>, Vec<String>)> {
@@ -435,27 +460,48 @@ pub(super) fn parse_navicat(
     let mut warnings = Vec::new();
     for outer in outer_blocks {
         let outer_open = &outer[..outer.find('>').map(|i| i + 1).unwrap_or(outer.len())];
-        let outer_name =
-            attr_value(outer_open, &["name"]).or_else(|| child_text(&outer, &["name"]));
-        let outer_type = attr_value(outer_open, &["type", "dbtype", "serverversion"])
-            .or_else(|| child_text(&outer, &["type", "dbtype"]));
+        let outer_direct = strip_nested_sections(&outer);
+        let outer_name = attr_value(outer_open, &["name", "connectionname"])
+            .or_else(|| child_text(&outer_direct, &["name", "connectionname"]));
+        let outer_type = attr_value(
+            outer_open,
+            &[
+                "type",
+                "conntype",
+                "connectiontype",
+                "dbtype",
+                "serverversion",
+            ],
+        )
+        .or_else(|| {
+            child_text(
+                &outer_direct,
+                &["type", "conntype", "connectiontype", "dbtype"],
+            )
+        });
         let inner_region = inner_content(&outer, "connection");
         let inner_blocks = extract_blocks(inner_region, "connection");
-        let targets: Vec<(&str, &str)> = if inner_blocks.is_empty() {
-            vec![(outer.as_str(), outer.as_str())]
+        let targets: Vec<(String, String)> = if inner_blocks.is_empty() {
+            vec![(outer_open.to_owned(), outer_direct)]
         } else {
             inner_blocks
                 .iter()
                 .map(|inner| {
                     let inner_open =
                         &inner[..inner.find('>').map(|i| i + 1).unwrap_or(inner.len())];
-                    (inner_open, inner.as_str())
+                    (inner_open.to_owned(), strip_nested_sections(inner))
                 })
                 .collect()
         };
         for (idx, (open_tag, block)) in targets.iter().enumerate() {
-            let kind_label = pick_field(open_tag, block, &["type", "dbtype", "engine"])
-                .or_else(|| outer_type.clone());
+            let open_tag = open_tag.as_str();
+            let block = block.as_str();
+            let kind_label = pick_field(
+                open_tag,
+                block,
+                &["type", "conntype", "connectiontype", "dbtype", "engine"],
+            )
+            .or_else(|| outer_type.clone());
             let kind = kind_label.as_deref().and_then(kind_from_label);
             let mut host = pick_field(open_tag, block, &["host", "hostname", "server"]);
             let database = pick_field(
@@ -484,9 +530,9 @@ pub(super) fn parse_navicat(
                         None
                     }
                 });
-            let base_name = outer_name
-                .clone()
-                .or_else(|| pick_field(open_tag, block, &["name"]));
+            // 嵌套分支优先使用子连接自己的 ConnectionName / Name，缺省才回落外层名称
+            let base_name = pick_field(open_tag, block, &["connectionname", "name"])
+                .or_else(|| outer_name.clone());
             let name = match (base_name, targets.len() > 1) {
                 (Some(base), true) => Some(format!("{base} #{}", idx + 1)),
                 (Some(base), false) => Some(base),

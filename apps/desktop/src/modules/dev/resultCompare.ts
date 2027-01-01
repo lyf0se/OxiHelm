@@ -42,6 +42,8 @@ export interface CompareResult {
   rows: CompareRow[];
   summary: CompareSummary;
   truncated: boolean;
+  /** 对齐后的总行数（截断/仅差异过滤前），用于准确展示截断提示。 */
+  totalRows: number;
 }
 
 export interface CompareOptions {
@@ -49,6 +51,8 @@ export interface CompareOptions {
   keyColumn?: string | null;
   /** 最多返回的对比行数（默认 2000，仅影响 `rows`，汇总统计始终基于全部行）。 */
   maxRows?: number;
+  /** 仅保留差异行（在截断前过滤，避免差异行位于截断窗口之外时被误判为空）。 */
+  onlyDiff?: boolean;
 }
 
 function stableNormalize(value: unknown): unknown {
@@ -188,12 +192,15 @@ export function compareResultSets(
     if (status === "changed") summary.changedCells += changedCells;
     rows.push({ key: pair.label, status, cells });
   }
-  const truncated = rows.length > maxRows;
+  const totalRows = rows.length;
+  const filtered = options.onlyDiff ? rows.filter((r) => r.status !== "same") : rows;
+  const truncated = filtered.length > maxRows;
   return {
     columns,
-    rows: truncated ? rows.slice(0, maxRows) : rows,
+    rows: truncated ? filtered.slice(0, maxRows) : filtered,
     summary,
     truncated,
+    totalRows,
   };
 }
 

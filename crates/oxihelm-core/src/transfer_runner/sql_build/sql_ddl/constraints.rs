@@ -62,9 +62,18 @@ pub(crate) fn normalize_fk_ref_table(kind: ConnectionKind, table: &str, ref_tabl
     };
     let is_self =
         !ref_base.is_empty() && ref_base.eq_ignore_ascii_case(target_base) && schemas_compatible;
-    if kind == ConnectionKind::Postgres {
+    if matches!(kind, ConnectionKind::Postgres | ConnectionKind::Oracle) {
         if is_self {
             return String::from(table);
+        }
+        if kind == ConnectionKind::Oracle && !raw.contains('.') {
+            // Oracle 显式目标 Schema（HR.ORDERS）时，未限定引用表沿用同一 OWNER 前缀，避免指向当前用户 Schema
+            if let Some((target_schema, _)) = table.rsplit_once('.') {
+                let schema = target_schema.trim();
+                if !schema.is_empty() {
+                    return format!("{schema}.{raw}");
+                }
+            }
         }
         return String::from(raw);
     }
@@ -170,7 +179,19 @@ fn normalize_fk_action(raw: Option<&str>) -> Result<Option<&'static str>, ()> {
     }
 }
 
-fn fk_actions_sql(fk: &DbForeignKeyMeta) -> Option<String> {
+fn fk_actions_sql(kind: ConnectionKind, fk: &DbForeignKeyMeta) -> Option<String> {
+    if kind == ConnectionKind::Oracle {
+        // Oracle 外键不支持 ON UPDATE，ON DELETE 仅支持 CASCADE / SET NULL；
+        // RESTRICT / NO ACTION 按 Oracle 默认 NO ACTION 省略，其余不可移植动作放弃该外键。
+        let on_delete = normalize_fk_action(fk.on_delete.as_deref()).ok()?;
+        let mut sql = String::new();
+        if let Some(action) = on_delete {
+            if matches!(action, "CASCADE" | "SET NULL") {
+                sql.push_str(&format!(" ON DELETE {action}"));
+            }
+        }
+        return Some(sql);
+    }
     let on_update = normalize_fk_action(fk.on_update.as_deref()).ok()?;
     let on_delete = normalize_fk_action(fk.on_delete.as_deref()).ok()?;
     let mut sql = String::new();
@@ -226,7 +247,7 @@ fn inline_foreign_keys(
         {
             continue;
         }
-        let Some(actions) = fk_actions_sql(fk) else {
+        let Some(actions) = fk_actions_sql(kind, fk) else {
             continue;
         };
         let raw_name = fk.name.trim();

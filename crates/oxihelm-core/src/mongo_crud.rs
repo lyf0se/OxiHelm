@@ -7,10 +7,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use oxihelm_types::{
-    ActionDomain, DbSqlIoProgress, MongoBulkDeleteInput, MongoBulkInsertInput,
-    MongoBulkMutationResult, MongoBulkUpdateInput, MongoCreateCollectionInput,
-    MongoDropCollectionInput, MongoRenameCollectionInput, MongoRestoreBsonInput, OxiError,
-    OxiResult,
+    ActionDomain, ConnectionKind, ConnectionSummary, DbSqlIoProgress, MongoBulkDeleteInput,
+    MongoBulkInsertInput, MongoBulkMutationResult, MongoBulkUpdateInput,
+    MongoCreateCollectionInput, MongoDropCollectionInput, MongoRenameCollectionInput,
+    MongoRestoreBsonInput, OxiError, OxiResult,
 };
 
 use crate::OxiHelmCore;
@@ -61,6 +61,17 @@ pub(crate) fn build_mongo_restore_risk_sql(
 }
 
 impl OxiHelmCore {
+    fn ensure_mongo_kind(conn: &ConnectionSummary) -> OxiResult<()> {
+        if conn.kind == ConnectionKind::Mongodb {
+            Ok(())
+        } else {
+            Err(OxiError::Validation(format!(
+                "仅 MongoDB 连接支持该操作（当前类型：{:?}）",
+                conn.kind
+            )))
+        }
+    }
+
     fn validate_mongo_target(database: &str, collection: &str) -> OxiResult<()> {
         oxihelm_db::mongo_crud::validate_db_name(database)?;
         oxihelm_db::mongo_crud::validate_collection_name(collection)?;
@@ -103,6 +114,7 @@ impl OxiHelmCore {
     ) -> OxiResult<MongoBulkMutationResult> {
         Self::validate_mongo_target(&input.database, &input.collection)?;
         let (raw_conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        Self::ensure_mongo_kind(&raw_conn)?;
         let risk_sql = build_mongo_create_collection_risk_sql(&input.database, &input.collection);
         self.enforce_risk_guard(
             ActionDomain::Sql,
@@ -130,6 +142,7 @@ impl OxiHelmCore {
     ) -> OxiResult<MongoBulkMutationResult> {
         Self::validate_mongo_target(&input.database, &input.collection)?;
         let (raw_conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        Self::ensure_mongo_kind(&raw_conn)?;
         let risk_sql = build_mongo_drop_collection_risk_sql(&input.database, &input.collection);
         self.enforce_risk_guard(
             ActionDomain::Sql,
@@ -158,6 +171,7 @@ impl OxiHelmCore {
         Self::validate_mongo_target(&input.database, &input.collection)?;
         oxihelm_db::mongo_crud::validate_collection_name(&input.new_name)?;
         let (raw_conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        Self::ensure_mongo_kind(&raw_conn)?;
         let risk_sql = build_mongo_rename_collection_risk_sql(
             &input.database,
             &input.collection,
@@ -194,6 +208,7 @@ impl OxiHelmCore {
         // 在风控前先校验文档数组形状与数量上限，避免无效请求进入审计
         oxihelm_db::mongo_crud::parse_json_array_to_bson_docs(&input.documents_json)?;
         let (raw_conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        Self::ensure_mongo_kind(&raw_conn)?;
         let risk_sql = oxihelm_db::mongodb_driver::build_mongo_risk_command(
             "insert",
             &input.database,
@@ -229,6 +244,7 @@ impl OxiHelmCore {
         Self::validate_mongo_target(&input.database, &input.collection)?;
         oxihelm_db::mongo_crud::parse_non_empty_filter(&input.filter_json)?;
         let (raw_conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        Self::ensure_mongo_kind(&raw_conn)?;
         let risk_sql = oxihelm_db::mongodb_driver::build_mongo_risk_command(
             "update",
             &input.database,
@@ -264,6 +280,7 @@ impl OxiHelmCore {
         Self::validate_mongo_target(&input.database, &input.collection)?;
         oxihelm_db::mongo_crud::parse_non_empty_filter(&input.filter_json)?;
         let (raw_conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        Self::ensure_mongo_kind(&raw_conn)?;
         let risk_sql = oxihelm_db::mongodb_driver::build_mongo_risk_command(
             "delete",
             &input.database,
@@ -305,6 +322,7 @@ impl OxiHelmCore {
             return Err(OxiError::Validation("BSON 文件路径不能为空".into()));
         }
         let (raw_conn, secret) = self.load_conn_with_secret(&input.connection_id)?;
+        Self::ensure_mongo_kind(&raw_conn)?;
         let risk_sql =
             build_mongo_restore_risk_sql(&input.database, &input.collection, input.drop_before);
         self.enforce_risk_guard(
@@ -409,5 +427,35 @@ mod tests {
                 EnvironmentTag::Dev
             ) >= RiskLevel::L1WriteChange
         );
+    }
+
+    #[test]
+    fn mongo_kind_guard_rejects_non_mongodb_connections() {
+        let conn = ConnectionSummary {
+            id: "mysql-1".into(),
+            name: "mysql".into(),
+            kind: ConnectionKind::Mysql,
+            env: EnvironmentTag::Dev,
+            host: "127.0.0.1".into(),
+            port: 3306,
+            username: None,
+            database: None,
+            color: None,
+            notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
+            has_secret: false,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        };
+        let err = OxiHelmCore::ensure_mongo_kind(&conn).unwrap_err();
+        assert!(format!("{err}").contains("仅 MongoDB 连接"), "{err}");
+        let mut ok = conn;
+        ok.kind = ConnectionKind::Mongodb;
+        assert!(OxiHelmCore::ensure_mongo_kind(&ok).is_ok());
     }
 }

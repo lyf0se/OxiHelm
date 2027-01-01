@@ -128,7 +128,7 @@ fn batch_insert_builders_cover_append_replace_upsert_dialects() {
         col("name", "TEXT", true, false),
     ];
     let cols = vec!["id".to_string(), "name".to_string()];
-    let rows = vec![vec![json!(1), json!("Alice")], vec![json!(2), json!(null)]];
+    let rows = [vec![json!(1), json!("Alice")], vec![json!(2), json!(null)]];
     let append = insert_sql!(
         ConnectionKind::Postgres,
         Some("app"),
@@ -200,6 +200,49 @@ fn batch_insert_builders_cover_append_replace_upsert_dialects() {
     )
     .unwrap_err();
     assert!(no_pk_err.to_string().contains("需要目标表具有主键"));
+}
+
+#[test]
+fn oracle_batch_insert_uses_single_row_statements_for_11g_to_21c() {
+    let metas = vec![
+        col("ID", "NUMBER(19)", false, true),
+        col("NAME", "VARCHAR2(255)", true, false),
+    ];
+    let cols = vec!["ID".to_owned(), "NAME".to_owned()];
+    let rows = [vec![json!(1), json!("Alice")], vec![json!(2), json!(null)]];
+    let spec = InsertSqlSpec {
+        kind: ConnectionKind::Oracle,
+        database: None,
+        table: "USERS",
+        target_cols: &cols,
+        target_metas: &metas,
+        pk_cols: &["ID".to_owned()],
+        mode: TransferMode::Append,
+    };
+    let cells: Vec<Vec<oxihelm_db::query_export::ExportCell>> = rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .cloned()
+                .map(oxihelm_db::query_export::ExportCell::Json)
+                .collect()
+        })
+        .collect();
+    let statements = build_single_row_insert_cells_sql(&spec, &cells).unwrap();
+    assert_eq!(statements.len(), 2, "{statements:?}");
+    assert_eq!(
+        statements[0],
+        "INSERT INTO \"USERS\" (\"ID\", \"NAME\") VALUES (1, 'Alice');"
+    );
+    assert_eq!(
+        statements[1],
+        "INSERT INTO \"USERS\" (\"ID\", \"NAME\") VALUES (2, NULL);"
+    );
+    // 每条语句只含一个元组，不出现 Oracle 11g-21c 不支持的多行 VALUES (...), (...)
+    for stmt in &statements {
+        assert_eq!(stmt.matches("VALUES (").count(), 1, "{stmt}");
+        assert!(!stmt.contains("), ("), "{stmt}");
+    }
 }
 
 #[test]

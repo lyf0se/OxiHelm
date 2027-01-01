@@ -26,11 +26,11 @@ fn validate_ca_pem(ca_pem: &str) -> OxiResult<()> {
 /// 依据连接配置设置 `tiberius::Config` 的加密等级、CA 校验与 mTLS 身份。
 pub(crate) fn apply_tds_tls(conn_info: &ConnectionSummary, config: &mut Config) -> OxiResult<()> {
     let ssl_mode = conn_info.ssl_mode.unwrap_or(DbSslMode::Preferred);
-    let material = TlsMaterial::load(conn_info)?;
     if ssl_mode == DbSslMode::Disabled {
         config.encryption(EncryptionLevel::NotSupported);
         return Ok(());
     }
+    let material = TlsMaterial::load_for_mode(conn_info, ssl_mode)?;
     if let Some(ca_pem) = material.ca {
         validate_ca_pem(ca_pem)?;
     }

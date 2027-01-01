@@ -30,6 +30,13 @@
 - 大文件拆解：内联测试外移至 `src/tests/`（mysql / sqlserver / mongodb_driver / oracle_driver / mongo_crud / redis_backup）；新增 `tls_policy.rs` / `postgres_meta.rs` / `redis_transfer.rs` / `triggers.rs` / `vault_admin.rs` / `connection_import*.rs` / `db_structure.rs` / `db_triggers.rs` 与表设计器拆分子组件；
   `TableDesignerModal.tsx` 757 → 442、`oxihelm-types/src/db.rs` 616 → 565 退出基线，`ErDiagramModal.tsx`（579）移出基线，上帝文件基线条目 53 → 50，并下调 `postgres.rs` / `sqlserver.rs` / `mysql.rs` / `mongodb_driver.rs` / `oxihelm-core/src/lib.rs` 锁定上限。
 
+#### 复审修复（Neno Request Changes：8 P1 + 7 P2 + 4 P3）
+- Redis 跨库迁移无条件校验目标连接只读（`delete_source` 同步校验源连接）；外部导入 `sourceDetail` 强制脱敏 URL 内凭据并修复 2048 字节 UTF-8 边界 panic；
+  Oracle 目标端改逐行单条 INSERT 同事务批执行、autoCreate 外键省略 Oracle 不支持的动作并保留 OWNER 限定、修改列 DDL 修正 `NULL`/`DEFAULT NULL`/IDENTITY 阻断；
+  PostgreSQL 分区子表命名与 RANGE/LIST 语法修正；触发器元数据修正 SQL Server 列名、Oracle DDL 合成、MySQL 大小写与标识符白名单；
+  MySQL Preferred 配 mTLS 不降级明文、Redis 备份显式 flush、Navicat `ConnType`/`ConnectionName` 与 SSH 子块隔离、Redis 还原弹窗按当前连接判定只读与风控语境、
+  索引 INCLUDE 逗号输入、多结果集对比截断前过滤差异行、Oracle 外键动作阻断与 `DROP TRIGGER` 库/Schema 限定；补齐 Redis/Mongo 连接类型校验、BSON 阻塞读拆分与 `Disabled` PEM 语义统一。
+
 ### 迭代 F：第二轮对比评估报告 3.2 中优先级补齐（2027-01-01）
 
 #### 引擎能力代差（3.2-4）

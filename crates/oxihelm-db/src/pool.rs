@@ -187,7 +187,8 @@ pub(crate) async fn acquire_mysql_conn(
     let db_scope = effective_db.unwrap_or("");
     let cache_key = format!("{}::{db_scope}", conn_info.id);
     let fingerprint = compute_conn_fingerprint(conn_info, password, db_scope);
-    let material = TlsMaterial::load(conn_info)?;
+    let mode = conn_info.ssl_mode.unwrap_or(DbSslMode::Preferred);
+    let material = TlsMaterial::load_for_mode(conn_info, mode)?;
     let plan = material.plan(conn_info.ssl_mode);
 
     let (pool, was_cached) = {
@@ -296,7 +297,7 @@ pub(crate) async fn acquire_mysql_conn(
     // Preferred 降级仅限「未配置自定义 CA 且错误明确为服务端不支持 SSL」：
     // 证书校验失败、主机名不匹配、认证失败、超时一律不得降级明文重发密码。
     if let Some(err_text) = last_error.as_deref() {
-        if should_fallback_to_plaintext(plan, err_text) {
+        if should_fallback_to_plaintext(plan, material.has_custom_pem(), err_text) {
             let plain_pool = build_mysql_pool(
                 conn_info,
                 password,
@@ -316,8 +317,16 @@ pub(crate) async fn acquire_mysql_conn(
         None => Err(timeout_err()),
     }
 }
-/// Preferred 模式是否允许降级明文：仅限未配置自定义 CA 且服务端明确不支持 SSL 能力。
-pub(crate) fn should_fallback_to_plaintext(plan: SslPlan, error_text: &str) -> bool {
+/// Preferred 模式是否允许降级明文：仅限未配置任何自定义 PEM（CA 或 mTLS 客户端身份）
+/// 且服务端明确不支持 SSL 能力。
+pub(crate) fn should_fallback_to_plaintext(
+    plan: SslPlan,
+    has_custom_pem: bool,
+    error_text: &str,
+) -> bool {
+    if has_custom_pem {
+        return false;
+    }
     let SslPlan::Opportunistic {
         use_custom_ca: false,
     } = plan

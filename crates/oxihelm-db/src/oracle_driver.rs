@@ -467,6 +467,7 @@ pub async fn execute_batch_tx(
             Ok(clean) => clean,
             Err(e) => {
                 let _ = conn.execute("ROLLBACK", &[]).await;
+                let _ = conn.close().await;
                 return Err(e);
             }
         };

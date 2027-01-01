@@ -20,7 +20,7 @@ pub(crate) fn build_reqwest_tls_client(
     is_https: bool,
     ssl_mode: DbSslMode,
 ) -> OxiResult<reqwest::Client> {
-    let material = TlsMaterial::load(conn_info)?;
+    let material = TlsMaterial::load_for_mode(conn_info, ssl_mode)?;
     let plan = effective_ssl_plan(Some(ssl_mode), material.ca.is_some());
     let mut builder = reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)

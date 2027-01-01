@@ -89,6 +89,14 @@ export function formatForeignKeyClause(
     );
     return null;
   }
+  if (kind === "oracle" && (onDelete === "RESTRICT" || onDelete === "NO ACTION")) {
+    warnings.push(
+      blockingWarning(
+        `Oracle 不支持外键 ON DELETE ${onDelete} 动作（外键「${name}」），请将 ON DELETE 留空或改用 CASCADE / SET NULL。`,
+      ),
+    );
+    return null;
+  }
   const colList = cols.map((c) => quoteColumnIdent(kind, c)).join(", ");
   const refColList = refCols.length
     ? ` (${refCols.map((c) => quoteColumnIdent(kind, c)).join(", ")})`
