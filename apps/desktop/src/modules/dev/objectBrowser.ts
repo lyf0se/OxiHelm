@@ -71,6 +71,8 @@ export interface BrowserObjectItem {
   name: string;
   objectType: BrowserObjectType;
   comment?: string | null;
+  /** 触发器所属表（PostgreSQL `DROP TRIGGER ... ON <表>` 必需）。 */
+  parentTable?: string | null;
   rowEstimate?: number | null;
   columns?: DbColumnMeta[];
   indexes?: DbIndexMeta[];
@@ -175,6 +177,7 @@ export function collectObjects(
       name: object.name,
       objectType: normalizeObjectType(object.objectType),
       comment: object.comment ?? null,
+      parentTable: object.parentTable ?? null,
       ddl: object.definition?.trim() ? object.definition : null,
     });
   }
@@ -316,7 +319,7 @@ const DROP_SUPPORTED_KINDS: Record<string, readonly ConnectionKind[]> = {
 export function buildDropObjectSql(
   kind: ConnectionKind,
   database: string,
-  item: Pick<BrowserObjectItem, "name" | "objectType">,
+  item: Pick<BrowserObjectItem, "name" | "objectType"> & { parentTable?: string | null },
 ): string | null {
   if (!supportsSqlExecution(kind)) return null;
   const quoted = quoteTableIdent(kind, database ?? "", item.name);
@@ -324,6 +327,12 @@ export function buildDropObjectSql(
   if (item.objectType === "VIEW") return `DROP VIEW ${quoted};`;
   const supported = DROP_SUPPORTED_KINDS[item.objectType];
   if (!supported || !supported.includes(kind)) return null;
+  if (item.objectType === "TRIGGER" && kind === "postgres") {
+    // PostgreSQL 必须使用 DROP TRIGGER <name> ON <parent_table>，缺少所属表时显式拒绝生成
+    const parent = item.parentTable?.trim();
+    if (!parent) return null;
+    return `DROP TRIGGER ${quoted} ON ${quoteTableIdent(kind, database ?? "", parent)};`;
+  }
   return `DROP ${item.objectType} ${quoted};`;
 }
 
@@ -340,6 +349,12 @@ export function planBatchDrop(
     const sql = buildDropObjectSql(kind, database, item);
     if (sql) {
       statements.push({ key, name: item.name, objectType: item.objectType, sql });
+    } else if (kind === "postgres" && item.objectType === "TRIGGER" && !item.parentTable?.trim()) {
+      skipped.push({
+        key,
+        name: item.name,
+        reason: "缺少触发器所属表（parentTable），无法生成 PostgreSQL DROP TRIGGER ... ON <表> 语句",
+      });
     } else {
       skipped.push({
         key,

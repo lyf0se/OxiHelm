@@ -291,3 +291,24 @@ flowchart LR
 - **统一 TLS 抽象评估**：`SslCaPem` 能力声明已收敛进驱动能力清单（`sslCaPem` / `sslClientCertPem`，ConnectionModal 与 `oxh conn add` 共用）；
   运行时连接器目前仍为 `pg_tls.rs`（PostgreSQL 建连与 CancelToken 共用）、`http_tls.rs`（ClickHouse/reqwest 共用）与 `pool.rs`（MySQL/Redis 共用）三处适配器，
   三者语义（自定义 CA、mTLS、危险校验降级）尚未合并为单一 native-tls 构建器；后续可抽出公共 `native_tls_profile.rs` 统一，当前行为已有各自单测覆盖，未在本轮强行合并 `(推断：收益主要是减少重复代码，不影响现有 TLS 能力)`。
+
+### 迭代 D 审查修复记录（2026-01-01，Codex 复审 P1/P2/P3 逐条闭环）
+
+- **P1 阻断修复**
+  1. **MCP 库路径作用域 SQL 跨库绕过**：新增 `oxihelm-mcp/src/sql_scope_guard.rs` + `sql_scope_ast.rs`，库路径受限时用 `sqlparser` AST 校验所有引用的关系名（MySQL/ClickHouse `db.table`、SQL Server 三段式且拒绝四段式链接服务器、Oracle `owner.table`、SQLite 仅 `main`/`temp`），SQLite 额外禁用 `ATTACH`/`DETACH`/`VACUUM INTO`，ClickHouse 禁用 `remote/url/file/s3` 等外部表函数，解析失败 fail-closed；`db_explain` 同样受检；回归测试覆盖 ATTACH 写入绕过与显式 `main.` 放行。
+  2. **MCP Resource 绕过作用域**：`read_resource` 接收 `McpPolicy`，`oxihelm://connections` 按 `connection_allowed` 过滤，E2E 验证域外连接不再泄露。
+  3. **Schema 树 / Oracle 表结构越界**：`oxihelm_db_schema` 新增可选 `database`，响应按 `scope_allows` 过滤库节点；Oracle `resolve_table_structure` 在指定 database（OWNER）时拒绝 `table=DENIED.USERS` 跨 Schema 覆盖，MCP 侧 `validate_scoped_table_name` 同步校验限定符。
+  4. **PostgreSQL 触发器 DROP**：对象浏览器与 Schema Diff 均携带 `parentTable`，生成 `DROP TRIGGER <name> ON <parent>;`；缺少所属表时显式跳过不生成非法 SQL。
+  5. **缺少目标定义不再生成不可逆 DROP**：视图/例程对象仅在源与目标双方定义文本齐全（且 DROP 语法可用）时才 `DROP + CREATE`；否则仅输出人工处理注释并告警，回滚同样不生成破坏性语句。
+  6. **迁移依赖排序与回滚顺序**：正向权重 建表(1) → 列变更(2–4) → 索引(5) → 对象(6，序列→函数→过程→事件→触发器) → 外键(7) → 视图(8) → 删除类(9–13)；回滚严格按正向执行序列整体倒序（含同权重项反序）。
+  7. **列重命名误判**：移除「唯一一对增删列绕过名称相似度」分支，统一要求名称相似度 ≥ 0.35，`created_at`/`amount` 判定为独立增删列。
+  8. **结构读取失败被忽略**：`db_database_docs` 的 `failed` 透传至 Schema Diff（`sourceFailedNames`/`targetFailedNames`，失败对象跳过对比且绝不生成 DROP/变更，并在弹窗顶部告警）与 ER 图（`failures` 返回并在图中告警）。
+  9. **旧 Schema Diff 报告可执行到新目标**：切换源/目标连接、库名或互换方向均清空旧报告、选中项与失败告警，杜绝旧报告 SQL 被误执行到新目标。
+- **P2 重要修复**
+  - MCP 确认预评估新增 `ConfirmRequest.connection_kind`，经 `OxiHelmCore::assess_risk_for_kind` 按连接驱动方言评估（SQL Server `[id] FROM [dbo].[users]` 与 `oxh` 同判 L0）。
+  - Manifest 单一真相补齐：`backup_table_restore` 改用清单 `tableRestore`；`SqlEditorPanel` 按 `supportsExplain`/`supportsTransactions`/`supportsMultiResult` 展示；`SqlTabBar` 数据库选择器覆盖 Oracle、会话监控改用 `supportsSessions`；`SchemaContextMenu` 对不支持引擎隐藏可视化建表/设计结构与数据导入。
+  - 方言单一实现：`sqlite.rs`、`dump_meta/sqlite.rs` 的 SQLite 标识符拼接改用 `dialect::quote_ident`，`table_restore/parse.rs::requote_like` 委托 `dialect::quote_ident_like`；`verify.mjs` 方言守卫扩展为函数名含 `ident`/`table` 的任意 `quote*/escape*/requote*` 与内联 `.replace('`', "``")` 等拼接模式（探针反证可拦截 `quote_ch_ident_local` 与内联拼接）。
+  - Schema 定义比较：`normalizeDefinition` 仅统一换行/首尾空白/末尾分号，保留大小写与字符串字面量内部空白，`'A'`/`'a'`、`'a  b'`/`'a b'` 正确判为变更。
+  - 血缘去重与 CTE：`RelationCollector` 改为按无向列对保留最高置信度证据（FK 与反向 historyHint 不再重复输出）；`lineage_ast`/`lineage_expr`/`lineage_names` 新增 `WITH` CTE 环境（支持嵌套 CTE、显式列别名、`SELECT *` 穿透与多表消歧），查询历史 JOIN/WHERE 谓词可穿透 CTE 解析到底层表列；`viewAstParsed`/`historyQueriesParsed` 计数与 CTE 解析结果一致（SQLite 真实库 E2E 验证）。
+  - 跨引擎缺口：PostgreSQL 表重命名新名去除 schema 前缀（`ALTER TABLE "audit"."clients" RENAME TO "customers"`）；SQL Server 实现 `list_database_objects`（`sys.objects` + `OBJECT_DEFINITION` 读取函数/过程/触发器（附所属表）/序列），驱动能力清单 `sqlserver.objects` 更新为 `true`（无真实 SQL Server 实例，仅解析逻辑单测）。
+- **P3 次要修复**：删除 `mysql.rs` 失效注释；文档备注改为分类复合键（`table:<name>` / `view:<name>` / `<TYPE>:<name>`，兼容旧纯键读取）避免同名对象串备注；清理 `databaseDocsHtml.ts`、`schemaDiffTables.ts` 文件尾空行（`git diff --check` 干净）。

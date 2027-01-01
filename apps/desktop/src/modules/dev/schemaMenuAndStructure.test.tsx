@@ -210,4 +210,46 @@ describe("M2.1 表索引/外键结构视图与对象树右键菜单", () => {
       "DROP TABLE `shop`.`orders`;",
     );
   });
+
+  it("Oracle 连接不开放可视化建表/设计结构与数据导入入口（MySQL 对照仍开放）", () => {
+    const oracleConn: ConnectionSummary = {
+      ...sampleMysql,
+      id: "oracle-1",
+      name: "测试 Oracle",
+      kind: "oracle",
+      port: 1521,
+      database: "ORCL",
+    };
+    const renderMenu = (conn: ConnectionSummary) =>
+      render(
+        <SchemaContextMenu
+          menu={{
+            x: 100,
+            y: 120,
+            conn,
+            target: { kind: "table", database: "SCOTT", tableName: "EMP", tableType: "TABLE" },
+          }}
+          setMenu={vi.fn()}
+          onOpenTableViewer={vi.fn()}
+          onRefreshDatabase={vi.fn().mockResolvedValue(undefined)}
+          onNewQueryInDatabase={vi.fn()}
+          onOpenSqlIo={vi.fn()}
+          onRunDangerSql={vi.fn().mockResolvedValue(undefined)}
+          onCopyText={vi.fn().mockResolvedValue(undefined)}
+          onCreateTable={vi.fn()}
+          onDesignTable={vi.fn().mockResolvedValue(undefined)}
+          onOpenDataImport={vi.fn()}
+          onOpenErDiagram={vi.fn()}
+          onOpenSchemaDiff={vi.fn()}
+        />,
+      );
+    const { unmount } = renderMenu(oracleConn);
+    expect(screen.queryByRole("menuitem", { name: "设计表结构（修改列/索引）" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "导入 CSV / JSON 数据" })).not.toBeInTheDocument();
+    unmount();
+    renderMenu(sampleMysql);
+    expect(screen.getByRole("menuitem", { name: "设计表结构（修改列/索引）" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "导入 CSV / JSON 数据" })).toBeInTheDocument();
+  });
+
 });

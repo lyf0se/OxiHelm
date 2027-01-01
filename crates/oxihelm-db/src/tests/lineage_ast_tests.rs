@@ -139,6 +139,73 @@ fn history_hints_extract_join_on_where_and_using() {
 }
 
 #[test]
+fn view_ast_resolves_cte_columns_and_nested_cte_joins() {
+    let (names, cols) = tables();
+    let ddl = "CREATE VIEW v_recent_orders AS WITH recent AS (SELECT o.id AS order_id, o.user_id FROM orders o WHERE o.total > 100), enriched AS (SELECT r.order_id, u.email FROM recent r JOIN users u ON r.user_id = u.id) SELECT order_id, email FROM enriched";
+    let mappings = extract_view_lineage(ConnectionKind::Postgres, ddl, &names, &cols).unwrap();
+    let find = |name: &str| {
+        mappings
+            .iter()
+            .find(|m| m.view_column == name)
+            .unwrap_or_else(|| panic!("缺少 CTE 视图列映射 {name}: {mappings:?}"))
+    };
+    assert_eq!(
+        find("order_id").sources,
+        vec![ColumnRef {
+            table: "orders".into(),
+            column: "id".into()
+        }]
+    );
+    assert_eq!(
+        find("email").sources,
+        vec![ColumnRef {
+            table: "users".into(),
+            column: "email".into()
+        }]
+    );
+
+    // CTE 显式列别名 + SELECT * 穿过 CTE
+    let star_ddl = "CREATE VIEW v_cte_star AS WITH recent (uid, amount) AS (SELECT user_id, total FROM orders) SELECT * FROM recent";
+    let star = extract_view_lineage(ConnectionKind::Sqlite, star_ddl, &names, &cols).unwrap();
+    let names_out: Vec<&str> = star.iter().map(|m| m.view_column.as_str()).collect();
+    assert_eq!(names_out, vec!["uid", "amount"]);
+    assert_eq!(star[0].sources[0].column, "user_id");
+    assert_eq!(star[1].sources[0].column, "total");
+}
+
+#[test]
+fn history_hints_resolve_through_cte_aliases() {
+    let (names, cols) = tables();
+    let sql = "WITH recent AS (SELECT id, user_id FROM orders WHERE total > 10) SELECT r.id, u.email FROM recent r JOIN users u ON r.user_id = u.id WHERE u.email = r.id";
+    let hints = extract_history_hints(ConnectionKind::Postgres, sql, &names, &cols).unwrap();
+    assert!(
+        hints.iter().any(|hint| {
+            hint.left.table == "orders"
+                && hint.left.column == "user_id"
+                && hint.right.table == "users"
+                && hint.right.column == "id"
+        }),
+        "CTE JOIN ON 应穿透到基础表列: {hints:?}"
+    );
+    assert!(
+        hints.iter().any(|hint| {
+            (hint.left.table == "users"
+                && hint.left.column == "email"
+                && hint.right.table == "orders"
+                && hint.right.column == "id")
+                || (hint.left.table == "orders"
+                    && hint.left.column == "id"
+                    && hint.right.table == "users"
+                    && hint.right.column == "email")
+        }),
+        "CTE WHERE 等值谓词应穿透到基础表列: {hints:?}"
+    );
+    assert!(hints
+        .iter()
+        .all(|hint| hint.left.table != "recent" && hint.right.table != "recent"));
+}
+
+#[test]
 fn invalid_or_non_select_sql_returns_empty_or_error() {
     let (names, cols) = tables();
     assert!(extract_history_hints(ConnectionKind::Postgres, "", &names, &cols).is_err());

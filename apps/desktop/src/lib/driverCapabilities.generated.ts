@@ -158,7 +158,7 @@ export const DRIVER_CAPABILITIES: Record<ConnectionKind, DriverCapability> = {
     category: "relational",
     sql: true,
     schemaTree: true,
-    objects: false,
+    objects: true,
     explain: false,
     sessions: true,
     killSession: true,

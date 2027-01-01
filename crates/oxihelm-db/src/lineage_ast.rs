@@ -1,24 +1,25 @@
 //! 基于 `sqlparser` AST 的字段血缘提取（视图定义 + 本地查询历史）。
 //!
-//! - [`extract_view_lineage`]：解析 `CREATE VIEW ... AS SELECT ...`，把每个视图输出列映射到
+//! - [`extract_view_lineage`]：解析 `CREATE VIEW ... AS SELECT ...`（含 `WITH` CTE），把每个视图输出列映射到
 //!   基础表列（`viewAst` 级证据）；
 //! - [`extract_history_hints`]：解析查询历史中的 `JOIN ... ON a.x = b.y` 与 `WHERE a.x = b.y`
 //!   等值谓词，提取跨表列关联（`historyHint` 级推测）。
 //!
-//! 解析失败或方言不支持时返回空结果或错误字符串，由调用方降级，不阻断血缘分析。
+//! 表达式遍历位于子模块 [`crate::lineage_expr`]，本文件保持查询级分析精简。
 
 use std::collections::BTreeMap;
 
 use oxihelm_types::ConnectionKind;
 use sqlparser::ast::{
-    Expr, FunctionArg, FunctionArgExpr, FunctionArguments, Ident, ObjectName, Query, Select,
-    SelectItem, SetExpr, Statement, TableFactor,
+    Ident, ObjectName, Query, Select, SelectItem, SetExpr, Statement, TableFactor,
 };
 use sqlparser::dialect::{
     ClickHouseDialect, Dialect, GenericDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect,
     SQLiteDialect,
 };
 use sqlparser::parser::Parser;
+
+use crate::lineage_expr::{collect_expr_columns, expr_output_name};
 
 /// 解析得到的一列引用（表名为元数据中的规范名称）。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -33,6 +34,16 @@ pub struct ViewColumnMapping {
     pub view_column: String,
     pub sources: Vec<ColumnRef>,
 }
+
+/// CTE 输出列（保持 SELECT 顺序，name 为输出列名，sources 为底层基础列引用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CteColumn {
+    pub name: String,
+    pub sources: Vec<ColumnRef>,
+}
+
+/// CTE 环境：CTE 名称（小写）→ 有序输出列清单。
+pub(crate) type CteEnvironment = BTreeMap<String, Vec<CteColumn>>;
 
 /// 按连接类型选择 `sqlparser` 方言。
 fn dialect_for(kind: ConnectionKind) -> Box<dyn Dialect> {
@@ -51,87 +62,80 @@ pub(crate) fn parse_statements(kind: ConnectionKind, sql: &str) -> Result<Vec<St
     Parser::parse_sql(dialect.as_ref(), sql).map_err(|e| e.to_string())
 }
 
-fn last_ident(name: &ObjectName) -> String {
-    name.0.last().map(|id| id.value.clone()).unwrap_or_default()
-}
-
-fn full_name_lower(name: &ObjectName) -> String {
-    name.0
-        .iter()
-        .map(|id| id.value.to_lowercase())
-        .collect::<Vec<_>>()
-        .join(".")
-}
-
-fn lower_ident(id: &Ident) -> String {
-    id.value.to_lowercase()
-}
-
-/// 表名查找索引：规范表名（小写）→ 元数据原始表名；最后一段短名（小写）→ 唯一表名（重复则移除）。
-pub type TableLookup = BTreeMap<String, String>;
-
-/// 由元数据表名列表构建查找索引。
-pub fn build_table_lookup<'a>(table_names: impl IntoIterator<Item = &'a str>) -> TableLookup {
-    let names: Vec<&str> = table_names.into_iter().collect();
-    let mut lookup = TableLookup::new();
-    for name in &names {
-        lookup.insert(name.trim().to_lowercase(), (*name).to_string());
-    }
-    for name in &names {
-        let lower = name.trim().to_lowercase();
-        let short = lower
-            .rsplit('.')
-            .next()
-            .unwrap_or(lower.as_str())
-            .to_string();
-        match lookup.get(&short) {
-            Some(existing) if existing == name => {}
-            Some(_) => {
-                // 短名冲突（例如 public.orders 与 sales.orders 并存）时移除歧义项
-                lookup.remove(&short);
-            }
-            None => {
-                lookup.insert(short, (*name).to_string());
-            }
-        }
-    }
-    lookup
-}
-
-pub(crate) fn resolve_table_name(name: &ObjectName, lookup: &TableLookup) -> String {
-    let full = full_name_lower(name);
-    if let Some(canonical) = lookup.get(&full) {
-        return canonical.clone();
-    }
-    let short = last_ident(name).to_lowercase();
-    if let Some(canonical) = lookup.get(&short) {
-        return canonical.clone();
-    }
-    last_ident(name)
-}
+pub use crate::lineage_names::build_table_lookup;
+pub(crate) use crate::lineage_names::{
+    full_name_lower, last_ident, lower_ident, resolve_table_name, TableLookup,
+};
 
 pub(crate) struct QueryContext<'a> {
     /// 别名 / 表名（小写）→ 规范表名。
     alias_map: BTreeMap<String, String>,
-    /// FROM / JOIN 中出现的规范表名（保持顺序，去重）。
+    /// FROM / JOIN 中出现的真实规范表名（保持顺序，去重）。
     pub(crate) from_tables: Vec<String>,
+    /// FROM / JOIN 中引用的 CTE 键（保持顺序，去重）。
+    pub(crate) from_ctes: Vec<String>,
+    /// 别名 / CTE 名称（小写）→ CTE 键。
+    cte_aliases: BTreeMap<String, String>,
     pub(crate) lookup: &'a TableLookup,
     /// 规范表名 → 已知列名（原始大小写）。
     table_columns: &'a BTreeMap<String, Vec<String>>,
+    cte_env: &'a CteEnvironment,
 }
 
 impl<'a> QueryContext<'a> {
-    fn table_columns_ci(&self, table: &str) -> Option<&Vec<String>> {
+    pub(crate) fn table_columns_of(&self, table: &str) -> Option<&Vec<String>> {
         self.table_columns.get(table)
     }
 
-    pub(crate) fn resolve_parts(&self, parts: &[Ident]) -> Option<ColumnRef> {
+    /// 依据限定符解析真实表名（别名优先，其次表名短名）。
+    pub(crate) fn table_for_qualifier(&self, qualifier: &str) -> Option<&str> {
+        self.alias_map
+            .get(qualifier)
+            .map(String::as_str)
+            .or_else(|| self.lookup.get(qualifier).map(String::as_str))
+    }
+
+    /// 依据限定符解析 CTE 列映射（别名或 CTE 名）。
+    pub(crate) fn cte_columns_for_qualifier(&self, qualifier: &str) -> Option<&[CteColumn]> {
+        let key = self.cte_aliases.get(qualifier).cloned().or_else(|| {
+            self.cte_env
+                .contains_key(qualifier)
+                .then(|| qualifier.to_string())
+        })?;
+        self.cte_env.get(&key).map(Vec::as_slice)
+    }
+
+    pub(crate) fn cte_columns_by_key(&self, key: &str) -> Option<&[CteColumn]> {
+        self.cte_env.get(key).map(Vec::as_slice)
+    }
+
+    fn cte_sources(&self, cte_key: &str, col_lower: &str) -> Vec<ColumnRef> {
+        self.cte_env
+            .get(cte_key)
+            .and_then(|cols| {
+                cols.iter()
+                    .find(|col| col.name.to_lowercase() == col_lower)
+                    .map(|col| col.sources.clone())
+            })
+            .unwrap_or_default()
+    }
+
+    /// 解析列引用为底层基础列引用列表（支持真实表别名与 CTE 穿透）。
+    pub(crate) fn resolve_column_refs(&self, parts: &[Ident]) -> Vec<ColumnRef> {
         if parts.is_empty() {
-            return None;
+            return Vec::new();
         }
         let column = parts[parts.len() - 1].value.clone();
+        let col_lower = column.to_lowercase();
         if parts.len() >= 2 {
             let qualifier = lower_ident(&parts[parts.len() - 2]);
+            if let Some(cte_cols) = self.cte_columns_for_qualifier(&qualifier) {
+                return cte_cols
+                    .iter()
+                    .find(|col| col.name.to_lowercase() == col_lower)
+                    .map(|col| col.sources.clone())
+                    .unwrap_or_default();
+            }
             let table = if let Some(canonical) = self.alias_map.get(&qualifier) {
                 canonical.clone()
             } else if let Some(canonical) = self.lookup.get(&qualifier) {
@@ -139,35 +143,61 @@ impl<'a> QueryContext<'a> {
             } else {
                 parts[parts.len() - 2].value.clone()
             };
-            return Some(ColumnRef { table, column });
+            return vec![ColumnRef { table, column }];
         }
-        // 非限定列：仅一张 FROM 表直接归属；多表时按列目录消歧（唯一命中才采纳）
-        if self.from_tables.len() == 1 {
-            return Some(ColumnRef {
-                table: self.from_tables[0].clone(),
-                column,
-            });
-        }
-        let col_lower = column.to_lowercase();
-        let mut matched: Option<&str> = None;
+        // 非限定列：在真实表与 CTE 列中唯一消歧；单真实表（无 CTE）沿用原直接归属行为
+        let mut candidates: Vec<ColumnRef> = Vec::new();
         for table in &self.from_tables {
-            if let Some(cols) = self.table_columns_ci(table) {
+            if let Some(cols) = self.table_columns.get(table) {
                 if cols.iter().any(|c| c.to_lowercase() == col_lower) {
-                    if matched.is_some() {
-                        return None;
-                    }
-                    matched = Some(table.as_str());
+                    candidates.push(ColumnRef {
+                        table: table.clone(),
+                        column: column.clone(),
+                    });
                 }
             }
         }
-        matched.map(|table| ColumnRef {
-            table: table.to_string(),
-            column,
-        })
+        for cte_key in &self.from_ctes {
+            let sources = self.cte_sources(cte_key, &col_lower);
+            candidates.extend(sources);
+        }
+        candidates.sort();
+        candidates.dedup();
+        if candidates.len() == 1 {
+            return candidates;
+        }
+        if candidates.is_empty() && self.from_tables.len() == 1 && self.from_ctes.is_empty() {
+            return vec![ColumnRef {
+                table: self.from_tables[0].clone(),
+                column,
+            }];
+        }
+        Vec::new()
+    }
+
+    fn resolve_cte_key(&self, name: &ObjectName) -> Option<String> {
+        let full = full_name_lower(name);
+        if self.cte_env.contains_key(&full) {
+            return Some(full);
+        }
+        let short = last_ident(name).to_lowercase();
+        self.cte_env.contains_key(&short).then_some(short)
     }
 
     fn register_table_factor(&mut self, factor: &TableFactor) {
         if let TableFactor::Table { name, alias, .. } = factor {
+            if let Some(cte_key) = self.resolve_cte_key(name) {
+                if !self.from_ctes.contains(&cte_key) {
+                    self.from_ctes.push(cte_key.clone());
+                }
+                if let Some(alias) = alias {
+                    self.cte_aliases
+                        .insert(lower_ident(&alias.name), cte_key.clone());
+                }
+                let short = last_ident(name).to_lowercase();
+                self.cte_aliases.entry(short).or_insert(cte_key);
+                return;
+            }
             let canonical = resolve_table_name(name, self.lookup);
             if !self.from_tables.contains(&canonical) {
                 self.from_tables.push(canonical.clone());
@@ -191,12 +221,16 @@ pub(crate) fn build_context<'a>(
     select: &Select,
     lookup: &'a TableLookup,
     table_columns: &'a BTreeMap<String, Vec<String>>,
+    cte_env: &'a CteEnvironment,
 ) -> QueryContext<'a> {
     let mut ctx = QueryContext {
         alias_map: BTreeMap::new(),
         from_tables: Vec::new(),
+        from_ctes: Vec::new(),
+        cte_aliases: BTreeMap::new(),
         lookup,
         table_columns,
+        cte_env,
     };
     for twj in &select.from {
         ctx.register_table_factor(&twj.relation);
@@ -205,156 +239,6 @@ pub(crate) fn build_context<'a>(
         }
     }
     ctx
-}
-
-fn recurse_function_args(args: &FunctionArguments, ctx: &QueryContext, out: &mut Vec<ColumnRef>) {
-    if let FunctionArguments::List(list) = args {
-        for arg in &list.args {
-            let arg_expr = match arg {
-                FunctionArg::Named { arg, .. } => arg,
-                FunctionArg::ExprNamed { arg, .. } => arg,
-                FunctionArg::Unnamed(arg) => arg,
-            };
-            match arg_expr {
-                FunctionArgExpr::Expr(expr) => collect_expr_columns(expr, ctx, out),
-                FunctionArgExpr::QualifiedWildcard(name) => {
-                    if let Some(table) = ctx.alias_map.get(&last_ident(name).to_lowercase()) {
-                        if let Some(cols) = ctx.table_columns_ci(table) {
-                            for col in cols {
-                                out.push(ColumnRef {
-                                    table: table.clone(),
-                                    column: col.clone(),
-                                });
-                            }
-                        }
-                    }
-                }
-                FunctionArgExpr::Wildcard => {}
-            }
-        }
-    }
-}
-
-/// 递归收集表达式内引用的列（无法归属的列自动跳过）。
-fn collect_expr_columns(expr: &Expr, ctx: &QueryContext, out: &mut Vec<ColumnRef>) {
-    match expr {
-        Expr::Identifier(id) => {
-            if let Some(col) = ctx.resolve_parts(std::slice::from_ref(id)) {
-                out.push(col);
-            }
-        }
-        Expr::CompoundIdentifier(parts) => {
-            if let Some(col) = ctx.resolve_parts(parts) {
-                out.push(col);
-            }
-        }
-        Expr::BinaryOp { left, right, .. } => {
-            collect_expr_columns(left, ctx, out);
-            collect_expr_columns(right, ctx, out);
-        }
-        Expr::UnaryOp { expr, .. } | Expr::Nested(expr) | Expr::Cast { expr, .. } => {
-            collect_expr_columns(expr, ctx, out);
-        }
-        Expr::IsNull(e)
-        | Expr::IsNotNull(e)
-        | Expr::IsTrue(e)
-        | Expr::IsNotTrue(e)
-        | Expr::IsFalse(e)
-        | Expr::IsNotFalse(e)
-        | Expr::IsUnknown(e)
-        | Expr::IsNotUnknown(e) => collect_expr_columns(e, ctx, out),
-        Expr::IsDistinctFrom(a, b) | Expr::IsNotDistinctFrom(a, b) => {
-            collect_expr_columns(a, ctx, out);
-            collect_expr_columns(b, ctx, out);
-        }
-        Expr::Case {
-            operand,
-            conditions,
-            results,
-            else_result,
-        } => {
-            if let Some(op) = operand {
-                collect_expr_columns(op, ctx, out);
-            }
-            for e in conditions {
-                collect_expr_columns(e, ctx, out);
-            }
-            for e in results {
-                collect_expr_columns(e, ctx, out);
-            }
-            if let Some(e) = else_result {
-                collect_expr_columns(e, ctx, out);
-            }
-        }
-        Expr::Function(func) => {
-            recurse_function_args(&func.args, ctx, out);
-            if let Some(filter) = &func.filter {
-                collect_expr_columns(filter, ctx, out);
-            }
-        }
-        Expr::Between {
-            expr, low, high, ..
-        } => {
-            collect_expr_columns(expr, ctx, out);
-            collect_expr_columns(low, ctx, out);
-            collect_expr_columns(high, ctx, out);
-        }
-        Expr::InList { expr, list, .. } => {
-            collect_expr_columns(expr, ctx, out);
-            for item in list {
-                collect_expr_columns(item, ctx, out);
-            }
-        }
-        Expr::InSubquery { expr, .. } => collect_expr_columns(expr, ctx, out),
-        Expr::Like { expr, pattern, .. }
-        | Expr::ILike { expr, pattern, .. }
-        | Expr::SimilarTo { expr, pattern, .. } => {
-            collect_expr_columns(expr, ctx, out);
-            collect_expr_columns(pattern, ctx, out);
-        }
-        Expr::RLike { expr, pattern, .. } => {
-            collect_expr_columns(expr, ctx, out);
-            collect_expr_columns(pattern, ctx, out);
-        }
-        Expr::Tuple(items) => {
-            for item in items {
-                collect_expr_columns(item, ctx, out);
-            }
-        }
-        Expr::Array(array) => {
-            for item in &array.elem {
-                collect_expr_columns(item, ctx, out);
-            }
-        }
-        Expr::Trim {
-            expr,
-            trim_what,
-            trim_characters,
-            ..
-        } => {
-            collect_expr_columns(expr, ctx, out);
-            if let Some(what) = trim_what {
-                collect_expr_columns(what, ctx, out);
-            }
-            if let Some(chars) = trim_characters {
-                for c in chars {
-                    collect_expr_columns(c, ctx, out);
-                }
-            }
-        }
-        Expr::Convert { expr, .. } => collect_expr_columns(expr, ctx, out),
-        _ => {}
-    }
-}
-
-fn expr_output_name(expr: &Expr) -> Option<String> {
-    match expr {
-        Expr::Identifier(id) => Some(id.value.clone()),
-        Expr::CompoundIdentifier(parts) => parts.last().map(|id| id.value.clone()),
-        Expr::Nested(inner) => expr_output_name(inner),
-        Expr::Cast { expr, .. } => expr_output_name(expr),
-        _ => None,
-    }
 }
 
 fn push_mapping(target: &mut Vec<ViewColumnMapping>, mapping: ViewColumnMapping) {
@@ -375,16 +259,63 @@ fn push_mapping(target: &mut Vec<ViewColumnMapping>, mapping: ViewColumnMapping)
     target.push(mapping);
 }
 
+/// 构建查询级 CTE 环境（按定义顺序支持后续 CTE 引用前序 CTE；递归自引用部分安全忽略）。
+pub(crate) fn build_cte_environment(
+    query: &Query,
+    lookup: &TableLookup,
+    table_columns: &BTreeMap<String, Vec<String>>,
+    parent: &CteEnvironment,
+) -> CteEnvironment {
+    let mut env = parent.clone();
+    if let Some(with) = &query.with {
+        for cte in &with.cte_tables {
+            let alias_cols: Vec<String> = cte
+                .alias
+                .columns
+                .iter()
+                .map(|c| c.name.value.clone())
+                .collect();
+            let mut mappings = Vec::new();
+            analyze_query(
+                &cte.query,
+                &alias_cols,
+                lookup,
+                table_columns,
+                &env,
+                &mut mappings,
+            );
+            let cols: Vec<CteColumn> = mappings
+                .into_iter()
+                .map(|m| CteColumn {
+                    name: m.view_column,
+                    sources: m.sources,
+                })
+                .collect();
+            env.insert(lower_ident(&cte.alias.name), cols);
+        }
+    }
+    env
+}
+
 fn analyze_query(
     query: &Query,
     view_columns: &[String],
     lookup: &TableLookup,
     table_columns: &BTreeMap<String, Vec<String>>,
+    cte_env: &CteEnvironment,
     out: &mut Vec<ViewColumnMapping>,
 ) {
+    let local_ctes = build_cte_environment(query, lookup, table_columns, cte_env);
     match query.body.as_ref() {
         SetExpr::Select(select) => {
-            analyze_select(select, view_columns, lookup, table_columns, out);
+            analyze_select(
+                select,
+                view_columns,
+                lookup,
+                table_columns,
+                &local_ctes,
+                out,
+            );
         }
         SetExpr::SetOperation { left, right, .. } => {
             let mut left_mappings = Vec::new();
@@ -394,6 +325,7 @@ fn analyze_query(
                 view_columns,
                 lookup,
                 table_columns,
+                &local_ctes,
                 &mut left_mappings,
             );
             analyze_set_expr(
@@ -401,13 +333,16 @@ fn analyze_query(
                 view_columns,
                 lookup,
                 table_columns,
+                &local_ctes,
                 &mut right_mappings,
             );
             for mapping in left_mappings.into_iter().chain(right_mappings) {
                 push_mapping(out, mapping);
             }
         }
-        SetExpr::Query(inner) => analyze_query(inner, view_columns, lookup, table_columns, out),
+        SetExpr::Query(inner) => {
+            analyze_query(inner, view_columns, lookup, table_columns, &local_ctes, out)
+        }
         _ => {}
     }
 }
@@ -417,14 +352,19 @@ fn analyze_set_expr(
     view_columns: &[String],
     lookup: &TableLookup,
     table_columns: &BTreeMap<String, Vec<String>>,
+    cte_env: &CteEnvironment,
     out: &mut Vec<ViewColumnMapping>,
 ) {
     match body {
-        SetExpr::Select(select) => analyze_select(select, view_columns, lookup, table_columns, out),
-        SetExpr::Query(inner) => analyze_query(inner, view_columns, lookup, table_columns, out),
+        SetExpr::Select(select) => {
+            analyze_select(select, view_columns, lookup, table_columns, cte_env, out)
+        }
+        SetExpr::Query(inner) => {
+            analyze_query(inner, view_columns, lookup, table_columns, cte_env, out)
+        }
         SetExpr::SetOperation { left, right, .. } => {
-            analyze_set_expr(left, view_columns, lookup, table_columns, out);
-            analyze_set_expr(right, view_columns, lookup, table_columns, out);
+            analyze_set_expr(left, view_columns, lookup, table_columns, cte_env, out);
+            analyze_set_expr(right, view_columns, lookup, table_columns, cte_env, out);
         }
         _ => {}
     }
@@ -435,15 +375,16 @@ fn analyze_select(
     view_columns: &[String],
     lookup: &TableLookup,
     table_columns: &BTreeMap<String, Vec<String>>,
+    cte_env: &CteEnvironment,
     out: &mut Vec<ViewColumnMapping>,
 ) {
-    let ctx = build_context(select, lookup, table_columns);
+    let ctx = build_context(select, lookup, table_columns, cte_env);
     for (idx, item) in select.projection.iter().enumerate() {
         let explicit_name = view_columns.get(idx).cloned();
         match item {
             SelectItem::Wildcard(_) => {
                 for table in &ctx.from_tables {
-                    if let Some(cols) = ctx.table_columns_ci(table) {
+                    if let Some(cols) = ctx.table_columns_of(table) {
                         for col in cols {
                             push_mapping(
                                 out,
@@ -458,16 +399,35 @@ fn analyze_select(
                         }
                     }
                 }
+                for cte_key in &ctx.from_ctes {
+                    if let Some(cols) = ctx.cte_columns_by_key(cte_key) {
+                        for col in cols {
+                            push_mapping(
+                                out,
+                                ViewColumnMapping {
+                                    view_column: col.name.clone(),
+                                    sources: col.sources.clone(),
+                                },
+                            );
+                        }
+                    }
+                }
             }
             SelectItem::QualifiedWildcard(name, _) => {
                 let qualifier = last_ident(name).to_lowercase();
-                let table = ctx
-                    .alias_map
-                    .get(&qualifier)
-                    .cloned()
-                    .or_else(|| lookup.get(&qualifier).cloned());
-                if let Some(table) = table {
-                    if let Some(cols) = table_columns.get(&table) {
+                if let Some(cols) = ctx.cte_columns_for_qualifier(&qualifier) {
+                    for col in cols {
+                        push_mapping(
+                            out,
+                            ViewColumnMapping {
+                                view_column: col.name.clone(),
+                                sources: col.sources.clone(),
+                            },
+                        );
+                    }
+                } else if let Some(table) = ctx.table_for_qualifier(&qualifier).map(str::to_string)
+                {
+                    if let Some(cols) = ctx.table_columns_of(&table) {
                         for col in cols {
                             push_mapping(
                                 out,
@@ -517,7 +477,7 @@ fn analyze_select(
     }
 }
 
-/// 解析视图定义 DDL 并提取视图列 → 基础表列映射。
+/// 解析视图定义 DDL 并提取视图列 → 基础表列映射（支持 `WITH` CTE）。
 ///
 /// `table_names` 为当前库已知表/视图名（用于把别名解析回规范表名与列目录）。
 pub fn extract_view_lineage(
@@ -559,7 +519,15 @@ pub fn extract_view_lineage(
         return Err("无法从视图定义中解析 CREATE VIEW 语句".to_string());
     };
     let mut mappings = Vec::new();
-    analyze_query(&query, &view_columns, &lookup, table_columns, &mut mappings);
+    let cte_env = CteEnvironment::new();
+    analyze_query(
+        &query,
+        &view_columns,
+        &lookup,
+        table_columns,
+        &cte_env,
+        &mut mappings,
+    );
     Ok(mappings)
 }
 

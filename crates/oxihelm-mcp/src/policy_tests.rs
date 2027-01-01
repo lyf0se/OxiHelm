@@ -168,3 +168,87 @@ fn scope_spec_aliases_parse() {
     assert!(parse_scope_rule("postgresql").is_ok());
     assert!(parse_scope_rule("mssql").is_ok());
 }
+
+#[test]
+fn sqlserver_bracket_select_assessed_with_connection_dialect() {
+    let dir = std::env::temp_dir().join(format!(
+        "oxihelm_mcp_policy_dialect_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let core = oxihelm_core::OxiHelmCore::open_at(&dir).unwrap();
+    let policy = McpPolicy::parse(false, ConfirmPolicy::HighRisk, &[]).unwrap();
+    let sql = "SELECT [id] FROM [dbo].[users]";
+    // 带 SQL Server 方言：方括号标识符应判为 L0 只读，默认只读模式直接放行
+    let with_kind = policy.enforce_confirmation(
+        &core,
+        ConfirmRequest {
+            domain: ActionDomain::Sql,
+            command: sql,
+            env: EnvironmentTag::Dev,
+            target_name: "mssql",
+            connection_kind: Some(ConnectionKind::Sqlserver),
+            confirmed: false,
+            confirm_phrase: None,
+        },
+    );
+    assert!(
+        with_kind.is_ok(),
+        "SQL Server 方括号只读查询应按方言判 L0 放行: {:?}",
+        with_kind.err()
+    );
+    // 无方言（Generic）预评估与核心 enforce_risk_guard 的方言口径不同；此处确认显式方言确实改变了评估结果
+    let generic = core.assess_risk(RiskAssessInput::new(
+        ActionDomain::Sql,
+        sql,
+        EnvironmentTag::Dev,
+        "mssql",
+    ));
+    let dialect = core.assess_risk_for_kind(
+        RiskAssessInput::new(ActionDomain::Sql, sql, EnvironmentTag::Dev, "mssql"),
+        ConnectionKind::Sqlserver,
+    );
+    assert_eq!(dialect.level, RiskLevel::L0ReadOnly);
+    assert_ne!(
+        generic.level, dialect.level,
+        "测试需覆盖 Generic 误判场景（当前 Generic 结果：{:?}）",
+        generic.level
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn filter_database_names_keeps_only_scoped_databases() {
+    let conn = conn(
+        "mysql-1",
+        ConnectionKind::Mysql,
+        EnvironmentTag::Dev,
+        Some("shop_a"),
+    );
+    let policy = McpPolicy::parse(
+        false,
+        ConfirmPolicy::HighRisk,
+        &["name:mysql-1/shop_*".into()],
+    )
+    .unwrap();
+    assert!(policy.db_path_restricted(&conn));
+    let kept = policy.filter_database_names(
+        &conn,
+        vec![
+            "shop_a".to_string(),
+            "shop_b".to_string(),
+            "billing".to_string(),
+            "information_schema".to_string(),
+        ],
+    );
+    assert_eq!(kept, vec!["shop_a", "shop_b"]);
+    // 无库路径限制的规则视为不受限
+    let unrestricted =
+        McpPolicy::parse(false, ConfirmPolicy::HighRisk, &["name:mysql-1".into()]).unwrap();
+    assert!(!unrestricted.db_path_restricted(&conn));
+    assert!(unrestricted.has_unrestricted_rule_for(&conn));
+}

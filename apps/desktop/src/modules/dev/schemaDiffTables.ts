@@ -119,6 +119,8 @@ interface RenamedColumnPair {
 }
 
 /** 表内列重命名启发式：同类型/可空/默认值/注释，且（唯一候选 或 名称相似度 >= 0.5）。 */
+const MIN_COLUMN_RENAME_SIMILARITY = 0.35;
+
 function detectColumnRenames(
   addedColumns: DbColumnMeta[],
   removedColumns: DbColumnMeta[],
@@ -128,8 +130,8 @@ function detectColumnRenames(
     for (const target of removedColumns) {
       if (!columnsRenameCompatible(source, target)) continue;
       const score = columnNameSimilarity(source.name, target.name);
-      const onlyPair = addedColumns.length === 1 && removedColumns.length === 1;
-      if (onlyPair || score >= 0.5) {
+      // 不再对「唯一一对增删列」绕过名称相似度，避免 created_at → amount 等无关列被默认误判为重命名
+      if (score >= MIN_COLUMN_RENAME_SIMILARITY) {
         candidates.push({ source, target, score });
       }
     }
@@ -362,4 +364,3 @@ export function compareTableContent(
 
   return { items, renamedCount };
 }
-

@@ -4267,6 +4267,7 @@ dependencies = [
  "oxihelm-types",
  "serde",
  "serde_json",
+ "sqlparser",
  "tokio",
 ]
 

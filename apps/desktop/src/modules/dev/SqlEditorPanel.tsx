@@ -4,6 +4,11 @@ import type { SQLNamespace } from "@codemirror/lang-sql";
 import { oxiBridge } from "../../lib/bridge";
 import { splitSqlStatements } from "../../lib/sqlSplit";
 import { simpleFormatSql } from "./helpers";
+import {
+  supportsExplain,
+  supportsMultiResult,
+  supportsTransactions,
+} from "../../lib/connectionCapabilities";
 import { isReadOnlyConnection, READ_ONLY_TOOLTIP } from "./readOnly";
 import { SqlCodeMirror } from "./SqlCodeMirror";
 import {
@@ -86,6 +91,9 @@ export function SqlEditorPanel({
 }: SqlEditorPanelProps) {
   const statementCount = useMemo(() => splitSqlStatements(sqlText).length, [sqlText]);
   const readOnly = isReadOnlyConnection(connection);
+  const canExplain = supportsExplain(connection.kind);
+  const canUseTransactionWorkspace =
+    supportsTransactions(connection.kind) && supportsMultiResult(connection.kind);
   const multiWorkspaceOpen = useMultiResultWorkspaceOpen();
 
   return (
@@ -135,7 +143,7 @@ export function SqlEditorPanel({
             </button>
           )}
 
-          {handleExplainSql && (
+          {handleExplainSql && canExplain && (
             <button
               type="button"
               disabled={runningSql || explainingSql}
@@ -148,20 +156,22 @@ export function SqlEditorPanel({
             </button>
           )}
 
-          <button
-            type="button"
-            aria-pressed={multiWorkspaceOpen}
-            title="打开/收起原生多结果集与手动事务（BEGIN / COMMIT / ROLLBACK）工作区，结果统一展示在下方的多结果标签页"
-            onClick={() => setMultiResultWorkspaceOpen(!multiWorkspaceOpen)}
-            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
-              multiWorkspaceOpen
-                ? "border-accent/50 bg-accent-soft text-accent"
-                : "border-slate-700 bg-panel text-slate-200 hover:bg-elevated hover:text-accent"
-            }`}
-          >
-            <Layers className="h-3.5 w-3.5 text-accent" />
-            <span>事务 / 多结果</span>
-          </button>
+          {canUseTransactionWorkspace && (
+            <button
+              type="button"
+              aria-pressed={multiWorkspaceOpen}
+              title="打开/收起原生多结果集与手动事务（BEGIN / COMMIT / ROLLBACK）工作区，结果统一展示在下方的多结果标签页"
+              onClick={() => setMultiResultWorkspaceOpen(!multiWorkspaceOpen)}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                multiWorkspaceOpen
+                  ? "border-accent/50 bg-accent-soft text-accent"
+                  : "border-slate-700 bg-panel text-slate-200 hover:bg-elevated hover:text-accent"
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5 text-accent" />
+              <span>事务 / 多结果</span>
+            </button>
+          )}
 
           <button
             type="button"

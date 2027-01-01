@@ -192,12 +192,7 @@ pub(super) fn strip_phrase<'a>(s: &'a str, words: &[&str]) -> &'a str {
 
 /// 用输入目标的原始引号风格改写标识符最后一段的值（用于暂存表改名）。
 pub(super) fn requote_like(raw_seg: &str, new_name: &str) -> String {
-    match raw_seg.chars().next() {
-        Some('`') => format!("`{}`", new_name.replace('`', "``")),
-        Some('"') => format!("\"{}\"", new_name.replace('"', "\"\"")),
-        Some('[') => format!("[{}]", new_name.replace(']', "]]")),
-        _ => new_name.to_string(),
-    }
+    crate::dialect::quote_ident_like(raw_seg, new_name)
 }
 
 pub(super) fn offset_in(base: &str, sub: &str) -> usize {

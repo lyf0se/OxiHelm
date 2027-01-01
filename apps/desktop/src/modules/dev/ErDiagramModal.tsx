@@ -1,20 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
-  Download,
   ExternalLink,
   Loader2,
-  Maximize2,
   Network,
-  RefreshCw,
-  RotateCcw,
-  Search,
   X,
-  ZoomIn,
-  ZoomOut,
 } from "lucide-react";
 import { ModalBackdrop } from "../../components/ModalBackdrop";
 import { fetchErDiagramStructures } from "./erDiagramLoader";
+import { ErDiagramToolbarControls } from "./ErDiagramToolbarControls";
 import { triggerDownload } from "./helpers";
 import {
   ER_CARD_HEADER_H,
@@ -46,6 +40,7 @@ export function ErDiagramModal({
   onLocateTable,
 }: ErDiagramModalProps) {
   const [structures, setStructures] = useState<DbTableStructure[]>([]);
+  const [loadFailures, setLoadFailures] = useState<{ name: string; error: string }[]>([]);
   const [loading, setLoading] = useState(true);
   const [progress, setProgress] = useState<{ done: number; total: number }>({ done: 0, total: 0 });
   const [error, setError] = useState<string | null>(null);
@@ -73,11 +68,15 @@ export function ErDiagramModal({
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setLoadFailures([]);
     try {
-      const list = await fetchErDiagramStructures(connection.id, effectiveDb, (done, total) =>
-        setProgress({ done, total }),
+      const { structures: list, failures } = await fetchErDiagramStructures(
+        connection.id,
+        effectiveDb,
+        (done, total) => setProgress({ done, total }),
       );
       setStructures(list);
+      setLoadFailures(failures);
       setCustomPositions({});
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -219,91 +218,24 @@ export function ErDiagramModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 text-2xs">
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-slate-500" />
-              <input
-                type="text"
-                aria-label="筛选 ER 图表名或字段"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="筛选表名或字段..."
-                className="w-40 rounded-lg border border-slate-700 bg-panel py-1 pl-6 pr-2 text-2xs text-slate-200 outline-none focus:border-accent"
-              />
-            </div>
-
-            <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-700/80 bg-panel px-2 py-1 text-slate-300">
-              <input
-                type="checkbox"
-                checked={hideIsolated}
-                onChange={(e) => setHideIsolated(e.target.checked)}
-                className="accent-accent"
-              />
-              仅看关联表
-            </label>
-
-            <div className="inline-flex items-center overflow-hidden rounded-lg border border-slate-700 bg-panel">
-              <button
-                type="button"
-                aria-label="缩小画布"
-                onClick={() => setScale((s) => Math.max(0.25, Number((s - 0.15).toFixed(2))))}
-                className="px-2 py-1 text-slate-300 hover:bg-elevated"
-              >
-                <ZoomOut className="h-3.5 w-3.5" />
-              </button>
-              <span className="border-x border-slate-700 px-2 py-1 font-mono text-slate-300">
-                {Math.round(scale * 100)}%
-              </span>
-              <button
-                type="button"
-                aria-label="放大画布"
-                onClick={() => setScale((s) => Math.min(2, Number((s + 0.15).toFixed(2))))}
-                className="px-2 py-1 text-slate-300 hover:bg-elevated"
-              >
-                <ZoomIn className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                title="自适应画布"
-                onClick={handleFitView}
-                className="border-l border-slate-700 px-2 py-1 text-slate-300 hover:bg-elevated"
-              >
-                <Maximize2 className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            <button
-              type="button"
-              title="恢复自动拓扑布局"
-              onClick={() => {
+            <ErDiagramToolbarControls
+              search={search}
+              onSearchChange={setSearch}
+              hideIsolated={hideIsolated}
+              onHideIsolatedChange={setHideIsolated}
+              scale={scale}
+              onScaleChange={setScale}
+              onFitView={handleFitView}
+              onResetLayout={() => {
                 setCustomPositions({});
                 setPan({ x: 24, y: 24 });
                 setScale(0.92);
               }}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-slate-300 hover:bg-elevated"
-            >
-              <RotateCcw className="h-3 w-3" />
-              重置布局
-            </button>
-
-            <button
-              type="button"
-              disabled={loading}
-              onClick={() => void loadAll()}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-slate-300 hover:bg-elevated disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
-              刷新
-            </button>
-
-            <button
-              type="button"
-              disabled={filteredLayout.nodes.length === 0}
-              onClick={handleExportSvg}
-              className="inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-50"
-            >
-              <Download className="h-3.5 w-3.5" />
-              导出 SVG
-            </button>
+              loading={loading}
+              onRefresh={() => void loadAll()}
+              canExport={filteredLayout.nodes.length > 0}
+              onExportSvg={handleExportSvg}
+            />
 
             <button
               type="button"
@@ -315,6 +247,20 @@ export function ErDiagramModal({
             </button>
           </div>
         </div>
+
+        {loadFailures.length > 0 && (
+          <div
+            role="alert"
+            className="flex shrink-0 items-start gap-2 border-b border-amber-500/35 bg-amber-500/10 px-4 py-2 text-2xs text-amber-300"
+          >
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>
+              {loadFailures.length} 个对象结构读取失败，未纳入 ER 关系图：
+              {loadFailures.slice(0, 8).map((item) => item.name).join("、")}
+              {loadFailures.length > 8 ? " 等" : ""}（{loadFailures[0]?.error}）
+            </span>
+          </div>
+        )}
 
         {/* 主画布区 */}
         <div

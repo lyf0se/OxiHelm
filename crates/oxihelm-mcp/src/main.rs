@@ -6,6 +6,8 @@
 //! - 默认运行于只读安全模式，除非显式传入 `--allow-write`。
 
 mod policy;
+mod sql_scope_ast;
+mod sql_scope_guard;
 mod tools;
 
 use std::path::PathBuf;
@@ -216,7 +218,7 @@ async fn main() -> ExitCode {
             },
             "resources/list" => rpc_ok(req_id, json!({ "resources": tools::list_resources() })),
             "resources/read" => match params.get("uri").and_then(Value::as_str) {
-                Some(uri) => match tools::read_resource(&core, uri).await {
+                Some(uri) => match tools::read_resource(&core, uri, &policy).await {
                     Ok(res) => rpc_ok(req_id, res),
                     Err((code, msg)) => rpc_err(req_id, code, msg),
                 },

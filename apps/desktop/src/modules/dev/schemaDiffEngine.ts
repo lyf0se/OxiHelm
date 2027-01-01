@@ -30,6 +30,8 @@ export interface SchemaDiffItem {
   id: string;
   table: string;
   kind: SchemaDiffKind;
+  /** 例程对象类型（FUNCTION / PROCEDURE / TRIGGER / SEQUENCE / EVENT，用于迁移依赖排序）。 */
+  objectType?: string;
   objectName: string;
   summary: string;
   sourceDetail?: string;
@@ -65,6 +67,8 @@ export interface SchemaDiffReport {
   renamedCount: number;
   totalChanges: number;
   destructiveCount: number;
+  /** 因源/目标结构读取失败而跳过对比的对象名（绝不据此生成 DROP/变更）。 */
+  skippedDueToFailures: string[];
   groups: TableDiffGroup[];
 }
 
@@ -79,6 +83,10 @@ export interface SchemaDiffOptions {
   sourceViewNames?: string[];
   /** 目标库视图名称清单。 */
   targetViewNames?: string[];
+  /** 源端结构读取失败的对象名（表/视图）；失败项跳过对比，避免误判为多余对象生成 DROP。 */
+  sourceFailedNames?: string[];
+  /** 目标端结构读取失败的对象名（表/视图）。 */
+  targetFailedNames?: string[];
 }
 
 /**
@@ -106,7 +114,21 @@ export function computeSchemaDiff(
 
   const srcMap = new Map(sourceBase.map((s) => [s.table.toLowerCase(), s]));
   const tgtMap = new Map(targetBase.map((t) => [t.table.toLowerCase(), t]));
-  const renamePairs = detectRenames ? detectTableRenames(sourceBase, targetBase) : [];
+  const sourceFailed = new Set(
+    (options.sourceFailedNames ?? []).map((n) => n.trim().toLowerCase()).filter(Boolean),
+  );
+  const targetFailed = new Set(
+    (options.targetFailedNames ?? []).map((n) => n.trim().toLowerCase()).filter(Boolean),
+  );
+  const skippedDueToFailures: string[] = [];
+  // 重命名检测仅使用两侧均未读取失败的表，避免失败表被配对为重命名
+  const renameSafeSource = sourceBase.filter(
+    (s) => !sourceFailed.has(s.table.toLowerCase()) && !targetFailed.has(s.table.toLowerCase()),
+  );
+  const renameSafeTarget = targetBase.filter(
+    (t) => !targetFailed.has(t.table.toLowerCase()) && !sourceFailed.has(t.table.toLowerCase()),
+  );
+  const renamePairs = detectRenames ? detectTableRenames(renameSafeSource, renameSafeTarget) : [];
   const renamedSrcKeys = new Set(renamePairs.map((p) => p.source.table.toLowerCase()));
   const renamedTgtKeys = new Set(renamePairs.map((p) => p.target.table.toLowerCase()));
   const renameBySrcKey = new Map(renamePairs.map((p) => [p.source.table.toLowerCase(), p.target]));
@@ -130,6 +152,12 @@ export function computeSchemaDiff(
     const src = srcMap.get(key);
     const renamedTarget = renameBySrcKey.get(key);
     const tgt = renamedTarget ?? tgtMap.get(key);
+
+    // 任一侧结构读取失败：跳过该表对比（绝不把读取失败误判为多余表/新增表或生成 DROP）
+    if (sourceFailed.has(key) || targetFailed.has(key)) {
+      skippedDueToFailures.push(src?.table ?? tgt?.table ?? key);
+      continue;
+    }
 
     if (src && !tgt) {
       tablesAdded += 1;
@@ -213,19 +241,31 @@ export function computeSchemaDiff(
     }
   }
 
-  // 视图与例程对象差异
-  const viewDiff = computeViewDiffGroups(sourceViews, targetViews, targetKind, targetDatabase);
+  // 视图与例程对象差异（同样跳过读取失败对象）
+  const diffSkipOptions = {
+    sourceFailed: options.sourceFailedNames,
+    targetFailed: options.targetFailedNames,
+  };
+  const viewDiff = computeViewDiffGroups(
+    sourceViews,
+    targetViews,
+    targetKind,
+    targetDatabase,
+    diffSkipOptions,
+  );
   const objectDiff = computeObjectDiffGroups(
     options.sourceObjects ?? [],
     options.targetObjects ?? [],
     targetKind,
     targetDatabase,
+    diffSkipOptions,
   );
   for (const group of [...viewDiff.groups, ...objectDiff.groups]) {
     totalChanges += group.items.length;
     destructiveCount += group.items.filter((i) => i.isDestructive).length;
     groups.push(group);
   }
+  skippedDueToFailures.push(...viewDiff.skipped, ...objectDiff.skipped);
 
   return {
     tablesAdded,
@@ -241,30 +281,67 @@ export function computeSchemaDiff(
     renamedCount,
     totalChanges,
     destructiveCount,
+    skippedDueToFailures: Array.from(new Set(skippedDueToFailures)),
     groups,
   };
 }
 
 const FORWARD_ORDER: Record<SchemaDiffKind, number> = {
   table_renamed: 0,
-  view_added: 1,
-  object_added: 1,
   table_added: 1,
   column_renamed: 2,
-  column_added: 2,
-  column_modified: 3,
-  index_added: 4,
+  column_added: 3,
+  column_modified: 4,
+  index_added: 5,
   index_modified: 5,
-  fk_added: 6,
-  view_modified: 6,
+  object_added: 6,
   object_modified: 6,
-  fk_removed: 7,
-  index_removed: 8,
-  column_removed: 9,
-  view_removed: 9,
-  object_removed: 9,
-  table_removed: 10,
+  fk_added: 7,
+  view_added: 8,
+  view_modified: 8,
+  fk_removed: 9,
+  index_removed: 10,
+  column_removed: 11,
+  object_removed: 12,
+  view_removed: 12,
+  table_removed: 13,
 };
+
+/** 同权重对象创建顺序：序列 → 函数 → 存储过程 → 事件 → 触发器（触发器最后，可引用前序对象）。 */
+function objectTypeOrder(item: SchemaDiffItem): number {
+  if (!item.kind.startsWith("object_")) return 0;
+  switch ((item.objectType ?? "").toUpperCase()) {
+    case "SEQUENCE":
+      return 1;
+    case "FUNCTION":
+      return 2;
+    case "PROCEDURE":
+      return 3;
+    case "EVENT":
+      return 4;
+    case "TRIGGER":
+      return 5;
+    default:
+      return 4;
+  }
+}
+
+function compareForward(a: SchemaDiffItem, b: SchemaDiffItem): number {
+  return (
+    FORWARD_ORDER[a.kind] - FORWARD_ORDER[b.kind] ||
+    objectTypeOrder(a) - objectTypeOrder(b) ||
+    a.table.localeCompare(b.table) ||
+    a.id.localeCompare(b.id)
+  );
+}
+
+/** 正向迁移顺序：建表 → 列变更 → 索引 → 对象（序列/函数/过程/事件→触发器）→ 外键 → 视图 → 删除类操作。 */
+function orderedSelectedItems(report: SchemaDiffReport, selectedIds: Set<string>): SchemaDiffItem[] {
+  return report.groups
+    .flatMap((g) => g.items)
+    .filter((item) => selectedIds.has(item.id))
+    .sort(compareForward);
+}
 
 function buildScript(
   report: SchemaDiffReport,
@@ -272,14 +349,9 @@ function buildScript(
   pick: (item: SchemaDiffItem) => string[],
   reverse: boolean,
 ): { script: string; executableStatements: string[] } {
-  const selectedItems = report.groups
-    .flatMap((g) => g.items)
-    .filter((item) => selectedIds.has(item.id))
-    .sort((a, b) => {
-      const weightA = FORWARD_ORDER[a.kind] * (reverse ? -1 : 1);
-      const weightB = FORWARD_ORDER[b.kind] * (reverse ? -1 : 1);
-      return weightA - weightB || a.table.localeCompare(b.table);
-    });
+  const forward = orderedSelectedItems(report, selectedIds);
+  // 回滚严格按迁移执行顺序整体倒序（含同权重项逆序），保证依赖安全撤销
+  const selectedItems = reverse ? [...forward].reverse() : forward;
   const lines: string[] = [];
   const executableStatements: string[] = [];
   for (const item of selectedItems) {

@@ -5,8 +5,9 @@
 use std::time::Instant;
 
 use oxihelm_types::{
-    DbBatchTxResult, DbColumnMeta, DbDatabaseNode, DbForeignKeyMeta, DbIndexMeta, DbObjectNode,
-    DbQueryResult, DbSchemaTree, DbTableNode, DbTableStructure, DbTestResult, OxiError, OxiResult,
+    ConnectionKind, DbBatchTxResult, DbColumnMeta, DbDatabaseNode, DbForeignKeyMeta, DbIndexMeta,
+    DbObjectNode, DbQueryResult, DbSchemaTree, DbTableNode, DbTableStructure, DbTestResult,
+    OxiError, OxiResult,
 };
 use rusqlite::types::ValueRef;
 use rusqlite::Connection;
@@ -154,8 +155,8 @@ pub async fn fetch_table_structure(
         let conn = Connection::open(&path)
             .map_err(|e| OxiError::Execution(format!("打开 SQLite 文件失败 ({path}): {e}")))?;
 
-        let escaped = table_name.replace('"', "\"\"");
-        let pragma_sql = format!("PRAGMA table_info(\"{escaped}\")");
+        let quoted_table = crate::dialect::quote_ident(ConnectionKind::Sqlite, &table_name);
+        let pragma_sql = format!("PRAGMA table_info({quoted_table})");
         let mut stmt = conn
             .prepare(&pragma_sql)
             .map_err(|e| OxiError::Execution(format!("读取 SQLite 表结构失败: {e}")))?;
@@ -199,7 +200,7 @@ pub async fn fetch_table_structure(
 
         // 读取索引元数据（PRAGMA index_list + index_info）
         let mut indexes: Vec<DbIndexMeta> = Vec::new();
-        if let Ok(mut idx_stmt) = conn.prepare(&format!("PRAGMA index_list(\"{escaped}\")")) {
+        if let Ok(mut idx_stmt) = conn.prepare(&format!("PRAGMA index_list({quoted_table})")) {
             let idx_entries: Vec<(String, bool, String)> = idx_stmt
                 .query_map([], |row| {
                     let name: String = row.get(1)?;
@@ -211,9 +212,11 @@ pub async fn fetch_table_structure(
                 .unwrap_or_default();
 
             for (idx_name, is_unique, origin) in idx_entries {
-                let esc_idx = idx_name.replace('"', "\"\"");
                 let cols: Vec<String> = conn
-                    .prepare(&format!("PRAGMA index_info(\"{esc_idx}\")"))
+                    .prepare(&format!(
+                        "PRAGMA index_info({})",
+                        crate::dialect::quote_ident(ConnectionKind::Sqlite, &idx_name)
+                    ))
                     .and_then(|mut s| {
                         let mapped = s.query_map([], |r| r.get::<_, String>(2))?;
                         Ok(mapped.filter_map(Result::ok).collect())
@@ -232,7 +235,7 @@ pub async fn fetch_table_structure(
         // 读取外键约束元数据（PRAGMA foreign_key_list，按 id 聚合多列外键）
         let mut fk_map: std::collections::BTreeMap<i64, DbForeignKeyMeta> =
             std::collections::BTreeMap::new();
-        if let Ok(mut fk_stmt) = conn.prepare(&format!("PRAGMA foreign_key_list(\"{escaped}\")")) {
+        if let Ok(mut fk_stmt) = conn.prepare(&format!("PRAGMA foreign_key_list({quoted_table})")) {
             if let Ok(rows) = fk_stmt.query_map([], |row| {
                 Ok((
                     row.get::<_, i64>(0)?,

@@ -97,7 +97,7 @@ oxh docs shop_mysql --json
 
 ### 3. 内置能力范围
 - 提供 **19 个工具**（12 个非数据库工具 + 7 个数据库工具）：
-  - 数据库工具：`oxihelm_db_schema`（对象树）、`oxihelm_db_query`（SQL，已放开 MySQL / MariaDB / PostgreSQL / SQLite / ClickHouse / SQL Server / Oracle）、
+  - 数据库工具：`oxihelm_db_schema`（对象树；可选 `database` 仅返回指定库，受 `--scope` 过滤）、`oxihelm_db_query`（SQL，已放开 MySQL / MariaDB / PostgreSQL / SQLite / ClickHouse / SQL Server / Oracle）、
     `oxihelm_db_table_structure`（表/视图字段·索引·外键·DDL）、`oxihelm_db_objects`（例程/触发器/序列/事件元数据）、
     `oxihelm_db_explain`（只读 EXPLAIN）、`oxihelm_db_docs`（结构化数据库文档数据：表/视图结构 + 对象元数据）、
     `oxihelm_field_lineage`（四档字段血缘：确定外键 / 视图 AST / 历史推测 / 同名推测）。
@@ -122,6 +122,8 @@ oxihelm-mcp --allow-write --confirm-policy full --scope "group:sql/dev_*"
 > `env:<环境列表>`、`group:<分组列表>`（`relational` / `embedded` / `analytics` / `cache` / `document` / `ssh` / `remote` / `sql` / `db` / `network`）
 > 或精确连接名/ID。`--scope` 可重复传入多条规则；`kind:` / `env:` / `group:` 的逗号属于同一条规则内的列表分隔符（不会被拆成多条规则）。
 > 省略 `--scope` 时保持全部连接可用（向后兼容）。
+> 库路径受限时，MCP 同时对 SQL 做 AST 级跨库守卫（MySQL/ClickHouse `db.table`、SQL Server 三段式名、Oracle `owner.table`、SQLite 禁用 `ATTACH`/`DETACH`/`VACUUM INTO` 且仅允许 `main`/`temp`），
+> `oxihelm://connections` 资源与 `oxihelm_db_schema` 库树同样按作用域过滤，越界请求返回「超出 MCP 作用域限权」。
 
 ### 4. 故障排查
 - **提示保险库未解锁**：检查 `OXIHELM_VAULT_PASSWORD` 是否正确，并确认 `--data-dir` 与桌面端使用的数据目录一致（便携模式下指向 `oxihelm-data`）。

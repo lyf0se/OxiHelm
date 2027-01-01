@@ -68,17 +68,24 @@ pub fn list_resources() -> Vec<Value> {
     ]
 }
 
-/// 读取指定 URI 的只读 MCP Resource。
-pub async fn read_resource(core: &OxiHelmCore, uri: &str) -> Result<Value, (i32, String)> {
+/// 读取指定 URI 的只读 MCP Resource（`oxihelm://connections` 同样受 `--scope` 作用域过滤）。
+pub async fn read_resource(
+    core: &OxiHelmCore,
+    uri: &str,
+    policy: &McpPolicy,
+) -> Result<Value, (i32, String)> {
     let payload = match uri {
         "oxihelm://overview" => {
             let ov = core.overview().map_err(|e| (-32000, e.to_string()))?;
             serde_json::to_value(ov).unwrap_or(Value::Null)
         }
         "oxihelm://connections" => {
-            let conns = core
+            let conns: Vec<_> = core
                 .list_connections()
-                .map_err(|e| (-32000, e.to_string()))?;
+                .map_err(|e| (-32000, e.to_string()))?
+                .into_iter()
+                .filter(|c| policy.connection_allowed(c))
+                .collect();
             serde_json::to_value(conns).unwrap_or(Value::Null)
         }
         "oxihelm://runtime/environments" => {

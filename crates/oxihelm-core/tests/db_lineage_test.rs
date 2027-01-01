@@ -62,7 +62,11 @@ async fn sqlite_field_lineage_distinguishes_fk_view_ast_history_hint_and_same_na
               );
               CREATE VIEW v_order_summary AS
                   SELECT o.id AS order_id, u.email AS customer_email, o.total AS order_total
-                  FROM orders o JOIN users u ON o.user_id = u.id;"
+                  FROM orders o JOIN users u ON o.user_id = u.id;
+              CREATE VIEW v_order_emails AS
+                  WITH recent AS (SELECT o.id AS order_id, o.user_id FROM orders o WHERE o.total > 1)
+                  SELECT r.order_id AS order_id, u.email AS customer_email
+                  FROM recent r JOIN users u ON r.user_id = u.id;"
             .into(),
         confirmed: true,
         confirm_phrase: None,
@@ -77,6 +81,9 @@ async fn sqlite_field_lineage_distinguishes_fk_view_ast_history_hint_and_same_na
             history_sql: vec![
                 // 跨表等值谓词（orders.product_id = products.id，无外键约束）→ historyHint
                 "SELECT o.id, p.sku FROM orders o JOIN products p ON o.product_id = p.id WHERE o.total > 10"
+                    .into(),
+                // CTE 查询历史：JOIN 谓词应穿透 CTE 解析到底层表列
+                "WITH recent AS (SELECT id, product_id FROM orders) SELECT r.id, p.sku FROM recent r JOIN products p ON r.product_id = p.id"
                     .into(),
                 // 非 SELECT 语句应被静默忽略
                 "INSERT INTO users (email) VALUES ('x@example.com')".into(),
@@ -95,9 +102,9 @@ async fn sqlite_field_lineage_distinguishes_fk_view_ast_history_hint_and_same_na
         .find(|n| n.table == "v_order_summary")
         .expect("视图节点应存在");
     assert_eq!(view_node.kind, "view");
-    assert_eq!(result.view_count, 1);
-    assert_eq!(result.view_ast_parsed, 1);
-    assert_eq!(result.history_queries_parsed, 1);
+    assert_eq!(result.view_count, 2);
+    assert_eq!(result.view_ast_parsed, 2);
+    assert_eq!(result.history_queries_parsed, 2);
 
     let find = |confidence: &str,
                 source_table: &str,
@@ -141,6 +148,18 @@ async fn sqlite_field_lineage_distinguishes_fk_view_ast_history_hint_and_same_na
         "total"
     )
     .is_some());
+
+    // 2b) CTE 视图 AST：v_order_emails.customer_email ← users.email、order_id ← orders.id
+    let cte_view = find(
+        "viewAst",
+        "v_order_emails",
+        "customer_email",
+        "users",
+        "email",
+    )
+    .unwrap_or_else(|| panic!("缺少 CTE 视图 AST 血缘: {:?}", result.relations));
+    assert!(cte_view.evidence.contains("v_order_emails"));
+    assert!(find("viewAst", "v_order_emails", "order_id", "orders", "id").is_some());
 
     // 3) 历史推测：orders.product_id = products.id
     let hist = find("historyHint", "orders", "product_id", "products", "id")

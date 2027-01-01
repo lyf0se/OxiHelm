@@ -760,6 +760,79 @@ fn mcp_scope_limits_connections_and_database_paths() {
     );
     sess.close();
 
+    // 场景 B1：Resource 读取同样受作用域过滤（oxihelm://connections 不泄露域外连接）
+    let mut res_scoped =
+        McpSession::spawn_with(&dir, Some(pw), false, &["--scope", "name:允许*/main"]);
+    init_session(&mut res_scoped);
+    let res = res_scoped.call(&json!({
+        "jsonrpc": "2.0", "id": 2, "method": "resources/read",
+        "params": { "uri": "oxihelm://connections" }
+    }));
+    let text = res["result"]["contents"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    let listed: Value = serde_json::from_str(text).unwrap();
+    let names: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["name"].as_str())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["允许库"],
+        "connections 资源必须按 --scope 过滤: {names:?}"
+    );
+    assert!(!text.contains("禁止库") && !text.contains("远端MySQL"));
+
+    // 场景 B1b：库路径作用域下 ATTACH 跨库写入与跨库限定名必须被拦截（即使 --allow-write + off 策略）
+    res_scoped.close();
+    let mut attach_sess = McpSession::spawn_with(
+        &dir,
+        Some(pw),
+        true,
+        &["--confirm-policy", "off", "--scope", "name:允许*/main"],
+    );
+    init_session(&mut attach_sess);
+    let denied_path = db_b.to_string_lossy().to_string().replace('\\', "/");
+    let attach_sql =
+        format!("ATTACH DATABASE '{denied_path}' AS x; INSERT INTO x.t (v) VALUES ('bypass');");
+    let res = attach_sess.call(&json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": { "name": "oxihelm_db_query", "arguments": { "target": "允许库", "sql": attach_sql } }
+    }));
+    assert_eq!(res["result"]["isError"], true);
+    let text = parse_tool_text(&res);
+    assert!(
+        text.contains("超出 MCP 作用域限权"),
+        "ATTACH 跨库绕过应被作用域守卫拦截: {text}"
+    );
+    assert!(text.contains("ATTACH"), "错误应说明拦截原因: {text}");
+    // 跨库限定名同样被拒绝
+    let res = attach_sess.call(&json!({
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": { "name": "oxihelm_db_query", "arguments": { "target": "允许库", "sql": "SELECT * FROM other.t;" } }
+    }));
+    assert_eq!(res["result"]["isError"], true);
+    assert!(
+        parse_tool_text(&res).contains("超出 MCP 作用域限权"),
+        "{}",
+        parse_tool_text(&res)
+    );
+    // 作用域内的显式 main 限定查询正常放行
+    let res = attach_sess.call(&json!({
+        "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+        "params": { "name": "oxihelm_db_query", "arguments": { "target": "允许库", "sql": "SELECT v FROM main.t;" } }
+    }));
+    assert_eq!(res["result"]["isError"], false, "{}", parse_tool_text(&res));
+    // 禁止库文件未被 ATTACH 写入：重新扫描允许库仍可读，且禁止库连接仍被作用域拒绝
+    let res = attach_sess.call(&json!({
+        "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+        "params": { "name": "oxihelm_db_query", "arguments": { "target": "禁止库", "sql": "SELECT count(*) FROM t;" } }
+    }));
+    assert_eq!(res["result"]["isError"], true);
+    attach_sess.close();
+
     // 场景 B2：逗号列表属于同一条 --scope 规则，不得被拆成多条规则
     let mut grouped = McpSession::spawn_with(
         &dir,

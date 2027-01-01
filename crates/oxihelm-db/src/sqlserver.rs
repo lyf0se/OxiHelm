@@ -329,18 +329,13 @@ pub async fn fetch_schema_tree(
     Ok(DbSchemaTree { databases })
 }
 
-/// 按库懒加载指定 SQL Server 数据库的表列表（暂无额外对象元数据）。
+/// 按库懒加载指定 SQL Server 数据库的表/视图与例程/触发器/序列对象元数据。
 pub async fn list_database_objects(
     conn_info: &ConnectionSummary,
     password: Option<&str>,
     database: &str,
 ) -> OxiResult<DbDatabaseNode> {
-    let tables = list_database_tables(conn_info, password, database).await?;
-    Ok(DbDatabaseNode {
-        name: database.trim().into(),
-        tables,
-        objects: vec![],
-    })
+    crate::sqlserver_objects::list_database_objects(conn_info, password, database).await
 }
 
 /// 按库懒加载指定 SQL Server 数据库的表与视图列表。

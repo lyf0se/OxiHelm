@@ -20,8 +20,10 @@ import {
   buildDbmlDocs,
   buildHtmlDocs,
   buildMarkdownDocs,
+  docNoteKey,
   downloadDocFile,
   isViewStructure,
+  objectTypeLabel,
 } from "./databaseDocs";
 import type { DatabaseDocFormat } from "./databaseDocs";
 import {
@@ -137,10 +139,24 @@ export function DatabaseDocsModal({
       .length;
   }, [structures, viewNames]);
   const tableCount = structures.length - viewCount;
-  const editableNames = useMemo(
-    () => [...structures.map((s) => s.table), ...objects.map((o) => o.name)],
-    [structures, objects],
-  );
+  const noteTargets = useMemo(() => {
+    const namedViews = new Set(viewNames.map((name) => name.toLowerCase()));
+    const targets: Array<{ key: string; label: string }> = [];
+    for (const structure of structures) {
+      const isView = isViewStructure(structure) || namedViews.has(structure.table.toLowerCase());
+      targets.push({
+        key: docNoteKey(isView ? "view" : "table", structure.table),
+        label: isView ? `视图 ${structure.table}` : structure.table,
+      });
+    }
+    for (const object of objects) {
+      targets.push({
+        key: docNoteKey("object", object.name, object.objectType),
+        label: `${objectTypeLabel(object.objectType)} ${object.name}`,
+      });
+    }
+    return targets;
+  }, [structures, objects, viewNames]);
   const filename = buildDatabaseDocFilename(connection.name, effectiveDb, format);
 
   const handleDownload = () => {
@@ -160,10 +176,11 @@ export function DatabaseDocsModal({
     }
   };
 
-  const handleNoteChange = (objectName: string, note: string) => {
-    const next = saveDatabaseDocNote(connection.id, effectiveDb, objectName, note);
+  const handleNoteChange = (noteKey: string, note: string) => {
+    const next = saveDatabaseDocNote(connection.id, effectiveDb, noteKey, note);
     setNotes({ ...next });
-    onNotify(note.trim() ? `已保存「${objectName}」备注` : `已清空「${objectName}」备注`);
+    const label = noteTargets.find((target) => target.key === noteKey)?.label ?? noteKey;
+    onNotify(note.trim() ? `已保存「${label}」备注` : `已清空「${label}」备注`);
   };
 
   const showHtmlPreview = format === "html" && !htmlSourceView;
@@ -396,7 +413,7 @@ export function DatabaseDocsModal({
 
           {notesOpen && !loading && !error && (
             <DatabaseDocsNotesPanel
-              names={editableNames}
+              targets={noteTargets}
               notes={notes}
               onChange={handleNoteChange}
               onClose={() => setNotesOpen(false)}

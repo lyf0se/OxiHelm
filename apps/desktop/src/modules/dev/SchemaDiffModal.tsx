@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
-  CheckCircle2,
   Code2,
   Copy,
   FilePlus2,
@@ -16,13 +15,14 @@ import { ModalBackdrop } from "../../components/ModalBackdrop";
 import { READ_ONLY_TOOLTIP } from "./readOnly";
 import { isViewStructure } from "./databaseDocs";
 import { SchemaDiffConnectionBar } from "./SchemaDiffConnectionBar";
+import { SchemaDiffList } from "./SchemaDiffList";
 import { SchemaDiffRowsPanel } from "./SchemaDiffRowsPanel";
 import {
   computeSchemaDiff,
   generateMigrationSql,
   generateRollbackSql,
 } from "./schemaDiffEngine";
-import type { SchemaDiffItem, SchemaDiffReport } from "./schemaDiffEngine";
+import type { SchemaDiffReport } from "./schemaDiffEngine";
 import type { ConnectionSummary, RiskAssessInput, RiskAssessment } from "../../types/oxihelm";
 
 async function loadDbDocs(connId: string, database: string, onProgress: (label: string) => void) {
@@ -91,6 +91,7 @@ export function SchemaDiffModal({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [activeTab, setActiveTab] = useState<"diff" | "sql" | "rollback" | "rows">("diff");
   const [comparedTableNames, setComparedTableNames] = useState<string[]>([]);
+  const [loadFailures, setLoadFailures] = useState<string[]>([]);
   const [statusFilter, setStatusFilter] = useState<"all" | "changes" | "added" | "modified" | "removed">("changes");
   const [executing, setExecuting] = useState(false);
 
@@ -166,6 +167,7 @@ export function SchemaDiffModal({
     setComparing(true);
     setError(null);
     setReport(null);
+    setLoadFailures([]);
     try {
       setProgressText(`读取源库 ${sourceConn.name}.${sDb}（并发加载表/视图/对象）...`);
       const srcDocs = await loadDbDocs(sourceConn.id, sDb, (p) =>
@@ -179,7 +181,10 @@ export function SchemaDiffModal({
       const diff = computeSchemaDiff(srcDocs.tables, tgtDocs.tables, targetConn.kind, tDb, {
         sourceObjects: srcDocs.objects, targetObjects: tgtDocs.objects,
         sourceViewNames: srcDocs.views, targetViewNames: tgtDocs.views,
+        sourceFailedNames: (srcDocs.failed ?? []).map((f) => f.name),
+        targetFailedNames: (tgtDocs.failed ?? []).map((f) => f.name),
       });
+      setLoadFailures(diff.skippedDueToFailures);
       const targetNames = new Set(
         tgtDocs.tables.filter((t) => !isViewStructure(t)).map((t) => t.table.toLowerCase()),
       );
@@ -222,16 +227,28 @@ export function SchemaDiffModal({
     return generateRollbackSql(report, selectedIds);
   }, [report, selectedIds]);
 
+  // 源/目标连接、库名或方向变化后必须清空旧报告，防止旧报告 SQL 被误执行到新目标
+  const resetComparison = () => {
+    setReport(null);
+    setSelectedIds(new Set());
+    setComparedTableNames([]);
+    setLoadFailures([]);
+    setError(null);
+    setActiveTab("diff");
+  };
+
   const handleSourceConnChange = (nextId: string) => {
     setSourceConnId(nextId);
     const nextConn = sqlConns.find((c) => c.id === nextId);
     setSourceDb(nextConn?.database ?? (nextConn?.kind === "sqlite" ? "main" : ""));
+    resetComparison();
   };
 
   const handleTargetConnChange = (nextId: string) => {
     setTargetConnId(nextId);
     const nextConn = sqlConns.find((c) => c.id === nextId);
     setTargetDb(nextConn?.database ?? (nextConn?.kind === "sqlite" ? "main" : ""));
+    resetComparison();
   };
 
   const visibleGroups = useMemo(() => {
@@ -297,28 +314,6 @@ export function SchemaDiffModal({
     await runExec(false);
   };
 
-  const renderBadge = (item: SchemaDiffItem) => {
-    if (item.kind.endsWith("_added")) {
-      return (
-        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
-          新增
-        </span>
-      );
-    }
-    if (item.kind.endsWith("_removed")) {
-      return (
-        <span className="rounded bg-red-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-red-300">
-          删除
-        </span>
-      );
-    }
-    return (
-      <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
-        变更
-      </span>
-    );
-  };
-
   return (
     <ModalBackdrop
       onClose={onClose}
@@ -357,14 +352,21 @@ export function SchemaDiffModal({
           loadingDbsFor={loadingDbsFor}
           comparing={comparing}
           onSourceConnChange={handleSourceConnChange}
-          onSourceDbChange={setSourceDb}
+          onSourceDbChange={(db) => {
+            setSourceDb(db);
+            resetComparison();
+          }}
           onTargetConnChange={handleTargetConnChange}
-          onTargetDbChange={setTargetDb}
+          onTargetDbChange={(db) => {
+            setTargetDb(db);
+            resetComparison();
+          }}
           onSwap={() => {
             setSourceConnId(targetConnId);
             setSourceDb(targetDb);
             setTargetConnId(sourceConnId);
             setTargetDb(sourceDb);
+            resetComparison();
           }}
           onCompare={() => void handleRunCompare()}
         />
@@ -401,6 +403,19 @@ export function SchemaDiffModal({
           </div>
         ) : (
           <>
+            {loadFailures.length > 0 && (
+              <div
+                role="alert"
+                className="flex shrink-0 items-start gap-2 border-b border-amber-500/35 bg-amber-500/10 px-4 py-2 text-2xs text-amber-300"
+              >
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>
+                  以下 {loadFailures.length} 个对象在源库或目标库读取结构失败，已跳过对比且不会生成 DROP/变更语句：
+                  {loadFailures.slice(0, 10).join("、")}
+                  {loadFailures.length > 10 ? " 等" : ""}
+                </span>
+              </div>
+            )}
             {/* 统计摘要 + 视图切换条 */}
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-elevated/35 px-4 py-2 text-2xs">
               <div className="flex flex-wrap items-center gap-1.5">
@@ -508,78 +523,12 @@ export function SchemaDiffModal({
 
             {/* 差异列表或迁移 SQL */}
             {activeTab === "diff" ? (
-              <div className="flex-1 space-y-2.5 overflow-auto p-4">
-                {report.totalChanges === 0 ? (
-                  <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/[0.06] p-8 text-xs text-emerald-300">
-                    <CheckCircle2 className="h-7 w-7" />
-                    <span className="font-semibold">
-                      源库与目标库的表/视图/对象结构完全一致
-                    </span>
-                  </div>
-                ) : visibleGroups.length === 0 ? (
-                  <div className="rounded-xl border border-slate-800 p-6 text-center text-xs text-slate-500">
-                    当前筛选条件下暂无表
-                  </div>
-                ) : (
-                  visibleGroups.map((g) => (
-                    <div
-                      key={g.table}
-                      className="overflow-hidden rounded-xl border border-slate-800 bg-elevated/30"
-                    >
-                      <div className="flex items-center justify-between border-b border-slate-800/80 bg-elevated/55 px-3.5 py-2 text-xs">
-                        <span className="font-mono font-semibold text-slate-100">{g.objectLabel ?? g.table}</span>
-                        <span className="font-mono text-2xs text-slate-400">
-                          {g.status === "identical"
-                            ? "结构一致"
-                            : `${g.items.length} 项变更`}
-                        </span>
-                      </div>
-                      {g.items.length > 0 && (
-                        <div className="divide-y divide-slate-800/70">
-                          {g.items.map((item) => (
-                            <label
-                              key={item.id}
-                              className={`flex cursor-pointer items-start gap-2.5 px-3.5 py-2 text-2xs transition hover:bg-elevated/60 ${
-                                item.isDestructive ? "bg-red-500/[0.04]" : ""
-                              }`}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={selectedIds.has(item.id)}
-                                onChange={() => toggleItem(item.id)}
-                                className="mt-0.5 accent-accent"
-                              />
-                              <div className="min-w-0 flex-1 space-y-1">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  {renderBadge(item)}
-                                  <span className="font-medium text-slate-100">{item.summary}</span>
-                                  {item.isDestructive && (
-                                    <span className="rounded bg-red-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-red-300">
-                                      高危变更
-                                    </span>
-                                  )}
-                                </div>
-                                {(item.targetDetail || item.sourceDetail) && (
-                                  <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-400">
-                                    <span>目标: {item.targetDetail ?? "-"}</span>
-                                    <span className="text-slate-600">→</span>
-                                    <span className="text-emerald-300">
-                                      源基准: {item.sourceDetail ?? "-"}
-                                    </span>
-                                  </div>
-                                )}
-                                {item.warning && (
-                                  <div className="text-amber-300">⚠ {item.warning}</div>
-                                )}
-                              </div>
-                            </label>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  ))
-                )}
-              </div>
+              <SchemaDiffList
+                visibleGroups={visibleGroups}
+                totalChanges={report.totalChanges}
+                selectedIds={selectedIds}
+                onToggleItem={toggleItem}
+              />
             ) : activeTab === "rows" ? (
               <SchemaDiffRowsPanel
                 sourceConn={sourceConn}

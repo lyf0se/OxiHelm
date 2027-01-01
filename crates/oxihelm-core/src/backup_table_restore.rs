@@ -144,15 +144,13 @@ impl OxiHelmCore {
         }
         let (raw_conn, _secret) = self.load_conn_with_secret(&input.connection_id)?;
         let kind = raw_conn.kind;
-        if !matches!(
-            kind,
-            ConnectionKind::Mysql
-                | ConnectionKind::Mariadb
-                | ConnectionKind::Postgres
-                | ConnectionKind::Sqlite
-        ) {
+        if !oxihelm_types::driver_capability(kind)
+            .map(|cap| cap.table_restore)
+            .unwrap_or(false)
+        {
             return Err(OxiError::NotImplemented(
-                "按表恢复暂仅支持 MySQL / MariaDB / PostgreSQL / SQLite".into(),
+                "按表恢复暂仅支持 MySQL / MariaDB / PostgreSQL / SQLite（驱动能力清单 tableRestore）"
+                    .into(),
             ));
         }
         let canonical = fs::canonicalize(&file).map_err(|e| {

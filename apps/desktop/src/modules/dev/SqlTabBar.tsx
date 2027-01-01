@@ -1,4 +1,5 @@
 import { Activity, Code2, GitCompare, Network, PlugZap, Plus, RefreshCw, Square, Table2, X } from "lucide-react";
+import { supportsSessions, supportsSqlExecution } from "../../lib/connectionCapabilities";
 import { formatCompactServerVersion } from "./helpers";
 import type { DevTab } from "./helpers";
 import type { ConnectionSummary, DbSchemaTree, DbTestResult } from "../../types/oxihelm";
@@ -136,11 +137,8 @@ export function SqlTabBar({
             {formatCompactServerVersion(testInfo.serverVersion)}
           </span>
         )}
-        {(connection.kind === "mysql" ||
-          connection.kind === "mariadb" ||
-          connection.kind === "postgres" ||
-          connection.kind === "clickhouse" ||
-          connection.kind === "sqlserver") &&
+        {supportsSqlExecution(connection.kind) &&
+          connection.kind !== "sqlite" &&
           (currentSchema && currentSchema.databases.length > 0 ? (
             <select
               value={activeDatabase}
@@ -196,12 +194,7 @@ export function SqlTabBar({
             <span>结构对比</span>
           </button>
         )}
-        {onOpenSessionMonitor &&
-          (connection.kind === "mysql" ||
-            connection.kind === "mariadb" ||
-            connection.kind === "postgres" ||
-            connection.kind === "clickhouse" ||
-            connection.kind === "sqlserver") && (
+        {onOpenSessionMonitor && supportsSessions(connection.kind) && (
             <button
               type="button"
               title="打开数据库活跃会话监控与慢查询管理抽屉"

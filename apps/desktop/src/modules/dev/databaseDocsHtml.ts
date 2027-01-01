@@ -6,7 +6,7 @@ import {
   escapeHtml,
   indexAttributes,
   isViewStructure,
-  noteText,
+  lookupDocNote,
   objectDefinition,
   objectTypeLabel,
 } from "./databaseDocs";
@@ -16,10 +16,11 @@ function structureHtmlCard(
   idx: number,
   idPrefix: string,
   notes: Record<string, string> | undefined,
+  kind: "table" | "view",
 ): string {
   const indexes = tbl.indexes ?? [];
   const foreignKeys = tbl.foreignKeys ?? [];
-  const note = noteText(notes, tbl.table);
+  const note = lookupDocNote(notes, kind, tbl.table);
   const columnRows = tbl.columns
     .map(
       (col) => `            <tr>
@@ -110,7 +111,7 @@ function objectsHtmlSection(objects: DbObjectNode[], notes: Record<string, strin
                 <td><code>${escapeHtml(object.name)}</code></td>
                 <td><code>${escapeHtml(dashOr(object.parentTable))}</code></td>
                 <td>${escapeHtml(dashOr(object.comment))}</td>
-                <td>${escapeHtml(noteText(notes, object.name) || "-")}</td>
+                <td>${escapeHtml(lookupDocNote(notes, "object", object.name, object.objectType) || "-")}</td>
               </tr>`,
     )
     .join("\n");
@@ -167,8 +168,8 @@ export function buildHtmlDocs(
     tocLines.push(`      <li><a href="#objects">例程 / 对象</a><span>${objects.length}</span></li>`);
   }
   const toc = tocLines.join("\n");
-  const tableCards = baseTables.map((tbl, idx) => structureHtmlCard(tbl, idx, "table", notes));
-  const viewCards = views.map((view, idx) => structureHtmlCard(view, idx, "view", notes));
+  const tableCards = baseTables.map((tbl, idx) => structureHtmlCard(tbl, idx, "table", notes, "table"));
+  const viewCards = views.map((view, idx) => structureHtmlCard(view, idx, "view", notes, "view"));
   const cards = [...tableCards, ...viewCards].join("\n");
   const objectsSection = objectsHtmlSection(objects, notes);
   const tocTitle = views.length > 0 ? `目录（${baseTables.length} 表 · ${views.length} 视图）` : `目录（${baseTables.length} 表）`;
@@ -235,4 +236,3 @@ ${objectsSection}
 </html>
 `;
 }
-

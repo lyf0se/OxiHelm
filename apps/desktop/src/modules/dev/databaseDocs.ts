@@ -183,6 +183,28 @@ export function isViewStructure(structure: DbTableStructure): boolean {
   return VIEW_DDL_PATTERN.test(structure.ddl ?? "");
 }
 
+/** 备注键分类：表 / 视图 / 例程对象（避免同名表与视图/对象备注互相串用）。 */
+export type DocNoteKind = "table" | "view" | "object";
+
+/** 生成备注复合键：`table:<name>` / `view:<name>` / `<OBJECT_TYPE>:<name>`。 */
+export function docNoteKey(kind: DocNoteKind, name: string, objectType?: string): string {
+  const prefix = kind === "object" ? objectType?.trim().toUpperCase() || "OBJECT" : kind;
+  return `${prefix}:${name}`;
+}
+
+/** 按分类读取备注（兼容旧版仅按对象名存储的纯键）。 */
+export function lookupDocNote(
+  notes: Record<string, string> | undefined,
+  kind: DocNoteKind,
+  name: string,
+  objectType?: string,
+): string {
+  if (!notes) return "";
+  const typed = notes[docNoteKey(kind, name, objectType)];
+  if (typed !== undefined) return cleanText(typed);
+  return cleanText(notes[name]);
+}
+
 export function noteText(notes: Record<string, string> | undefined, name: string): string {
   return cleanText(notes?.[name]);
 }
@@ -204,30 +226,39 @@ export function objectTypeLabel(objectType: string): string {
 }
 
 function collectNamedNotes(
-  tables: DbTableStructure[],
+  baseTables: DbTableStructure[],
+  views: DbTableStructure[],
   objects: DbObjectNode[],
   notes: Record<string, string> | undefined,
 ): Array<{ name: string; note: string }> {
   if (!notes) return [];
-  const known = new Set<string>([
-    ...tables.map((t) => t.table),
-    ...objects.map((o) => o.name),
-  ]);
-  return Object.entries(notes)
-    .map(([name, note]) => ({ name, note: cleanText(note) }))
-    .filter((entry) => entry.note.length > 0 && known.has(entry.name));
+  const entries: Array<{ name: string; note: string }> = [];
+  for (const tbl of baseTables) {
+    const note = lookupDocNote(notes, "table", tbl.table);
+    if (note) entries.push({ name: tbl.table, note });
+  }
+  for (const view of views) {
+    const note = lookupDocNote(notes, "view", view.table);
+    if (note) entries.push({ name: view.table, note });
+  }
+  for (const object of objects) {
+    const note = lookupDocNote(notes, "object", object.name, object.objectType);
+    if (note) entries.push({ name: object.name, note });
+  }
+  return entries;
 }
 
 function structureMarkdownDetail(
   tbl: DbTableStructure,
   idx: number,
   notes: Record<string, string> | undefined,
+  kind: "table" | "view",
 ): string[] {
   const lines: string[] = [];
   const indexes = tbl.indexes ?? [];
   const foreignKeys = tbl.foreignKeys ?? [];
   lines.push("", `### ${idx + 1}. \`${escapeMarkdownInline(tbl.table)}\``, "");
-  const note = noteText(notes, tbl.table);
+  const note = lookupDocNote(notes, kind, tbl.table);
   if (note) {
     lines.push(`> **备注**：${escapeMarkdownInline(note)}`, "");
   }
@@ -319,7 +350,7 @@ export function buildMarkdownDocs(
     lines.push("", "## 视图清单", "", "| 序号 | 视图名 | 字段数 | 备注 |", "| --- | --- | --- | --- |");
     views.forEach((view, idx) => {
       lines.push(
-        `| ${idx + 1} | \`${escapeMarkdownCell(view.table)}\` | ${view.columns.length} | ${escapeMarkdownCell(noteText(notes, view.table) || "-")} |`,
+        `| ${idx + 1} | \`${escapeMarkdownCell(view.table)}\` | ${view.columns.length} | ${escapeMarkdownCell(lookupDocNote(notes, "view", view.table) || "-")} |`,
       );
     });
   }
@@ -334,14 +365,14 @@ export function buildMarkdownDocs(
     lines.push("", "_当前数据库暂无基础表_");
   } else {
     baseTables.forEach((tbl, idx) => {
-      lines.push(...structureMarkdownDetail(tbl, idx, notes));
+      lines.push(...structureMarkdownDetail(tbl, idx, notes, "table"));
     });
   }
 
   if (views.length > 0) {
     lines.push("", "## 视图详情");
     views.forEach((view, idx) => {
-      lines.push(...structureMarkdownDetail(view, idx, notes));
+      lines.push(...structureMarkdownDetail(view, idx, notes, "view"));
     });
   }
 
@@ -355,7 +386,7 @@ export function buildMarkdownDocs(
     );
     objects.forEach((object, idx) => {
       lines.push(
-        `| ${idx + 1} | ${escapeMarkdownCell(objectTypeLabel(object.objectType))} | \`${escapeMarkdownCell(object.name)}\` | ${escapeMarkdownCell(dashOr(object.parentTable))} | ${escapeMarkdownCell(dashOr(object.comment))} | ${escapeMarkdownCell(noteText(notes, object.name) || "-")} |`,
+        `| ${idx + 1} | ${escapeMarkdownCell(objectTypeLabel(object.objectType))} | \`${escapeMarkdownCell(object.name)}\` | ${escapeMarkdownCell(dashOr(object.parentTable))} | ${escapeMarkdownCell(dashOr(object.comment))} | ${escapeMarkdownCell(lookupDocNote(notes, "object", object.name, object.objectType) || "-")} |`,
       );
     });
     const withDefs = objects.filter((object) => objectDefinition(object).length > 0);
@@ -376,7 +407,7 @@ export function buildMarkdownDocs(
     }
   }
 
-  const namedNotes = collectNamedNotes(tables, objects, notes);
+  const namedNotes = collectNamedNotes(baseTables, views, objects, notes);
   if (namedNotes.length > 0) {
     lines.push("", "## 备注", "", "| 对象 | 备注 |", "| --- | --- |");
     for (const entry of namedNotes) {
@@ -419,7 +450,7 @@ export function buildDbmlDocs(
         `  ${quoteDbmlIdent(col.name)} ${quoteDbmlType(col.dataType)}${columnSettings(col)}`,
       );
     }
-    const note = noteText(notes, tbl.table);
+    const note = lookupDocNote(notes, isViewStructure(tbl) || dbmlViewSet.has(tbl.table.toLowerCase()) ? "view" : "table", tbl.table);
     if (note) {
       lines.push(`  Note: ${quoteDbmlNote(note)}`);
     }
@@ -435,7 +466,7 @@ export function buildDbmlDocs(
     lines.push("// Objects");
     for (const object of objects) {
       const parent = cleanText(object.parentTable);
-      const note = noteText(notes, object.name);
+      const note = lookupDocNote(notes, "object", object.name, object.objectType);
       lines.push(
         `// ${objectTypeLabel(object.objectType)} ${quoteDbmlIdent(object.name)}${parent ? ` ON ${quoteDbmlIdent(parent)}` : ""}${note ? ` — ${note.replace(/\r?\n/g, " ")}` : ""}`,
       );

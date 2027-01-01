@@ -381,6 +381,34 @@ describe("P2-3 对象浏览器批量删除与 SQL 文件导出", () => {
     updatedAt: "2026-12-31T00:00:00Z",
   };
 
+  it("PostgreSQL 触发器 DROP 携带 ON 所属表；缺少 parentTable 时显式跳过", () => {
+    const schema: DbDatabaseNode = {
+      name: "public",
+      tables: [],
+      objects: [
+        {
+          name: "trg_audit",
+          objectType: "TRIGGER",
+          parentTable: "public.orders",
+          definition: "CREATE TRIGGER trg_audit AFTER INSERT ON orders FOR EACH ROW EXECUTE FUNCTION fn();",
+        },
+        { name: "trg_orphan", objectType: "TRIGGER", definition: "CREATE TRIGGER trg_orphan ..." },
+      ],
+    };
+    const items = collectObjects(schema);
+    const trigger = items.find((item) => item.name === "trg_audit");
+    expect(trigger?.parentTable).toBe("public.orders");
+    expect(trigger && buildDropObjectSql("postgres", "public", trigger)).toBe(
+      'DROP TRIGGER "trg_audit" ON "public"."orders";',
+    );
+    const orphan = items.find((item) => item.name === "trg_orphan");
+    expect(orphan && buildDropObjectSql("postgres", "public", orphan)).toBeNull();
+    const plan = planBatchDrop("postgres", "public", orphan ? [orphan] : []);
+    expect(plan.statements).toHaveLength(0);
+    expect(plan.skipped[0].reason).toContain("所属表");
+    expect(plan.skipped[0].reason).toContain("DROP TRIGGER");
+  });
+
   it("buildDropObjectSql 按方言与对象类型生成 DROP，不支持项显式返回 null", () => {
     expect(buildDropObjectSql("mysql", "shop", { name: "orders", objectType: "TABLE" })).toBe(
       "DROP TABLE `shop`.`orders`;",

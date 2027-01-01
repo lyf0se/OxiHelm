@@ -4,6 +4,18 @@
 
 ## [Unreleased] - 迭代 D（P2 1–4：长期演进与三端同源） - 2027-01-01
 
+### 审查修复（Codex 迭代 D 复审 P1/P2/P3 闭环）
+
+- **P1 阻断**：MCP 库路径作用域增加 SQL AST 跨库守卫（阻断 SQLite `ATTACH`/跨库限定名、MySQL/ClickHouse/SQL Server/Oracle 跨库引用，解析失败 fail-closed）；
+  `oxihelm://connections` 资源与 `oxihelm_db_schema` 库树按作用域过滤；Oracle 表结构禁止限定符越权覆盖 database 作用域；
+  PostgreSQL 触发器 DROP 携带 `ON <parentTable>`（缺所属表显式跳过）；视图/对象缺少目标定义时不再生成不可逆 DROP；
+  Schema Diff 迁移按依赖排序（建表→列→索引→对象→外键→视图→删除）、回滚严格逆序、列重命名要求名称相似度（不再误判无关列）；
+  源/目标结构读取失败对象跳过对比并告警（Schema Diff 与 ER 图）；切换源/目标连接/库/方向即清空旧报告。
+- **P2 重要**：MCP 确认预评估按连接方言（SQL Server 方括号只读查询不再误判 L1）；按表恢复/编辑器 EXPLAIN·事务/标签栏 Oracle·会话监控/右键菜单设计器·导入
+  全部改由驱动能力清单驱动；SQLite 标识符拼接与 `requote_like` 收敛到 `dialect.rs`，方言守卫覆盖任意 `quote*/escape*` 与内联 `.replace` 拼接；
+  视图/对象定义比较保留大小写与字面量空白；血缘去重改为无向列对且支持 `WITH` CTE 穿透；PG 表重命名新名去 schema；SQL Server 实现对象元数据读取。
+- **P3 次要**：清理失效注释、文档备注改分类复合键（表/视图/对象互不串用）、清理文件尾空行。
+
 ### 三端同源（CLI / MCP）
 
 - **`oxh` CLI**：`sql` 引擎门槛统一走驱动能力清单并放开 ClickHouse / SQL Server / Oracle；`conn add` 新增 `--read-only`、`--ssl-mode`、

@@ -9,8 +9,10 @@ import {
   buildDbmlDocs,
   buildHtmlDocs,
   buildMarkdownDocs,
+  docNoteKey,
   downloadDocFile,
   escapeHtml,
+  lookupDocNote,
   quoteDbmlIdent,
 } from "./databaseDocs";
 import type { ConnectionSummary, DbObjectNode, DbTableStructure } from "../../types/oxihelm";
@@ -287,6 +289,23 @@ describe("P1 数据库文档 / 数据字典生成器", () => {
     expect(dbml).toContain("// View: v_stats");
   });
 
+  it("备注复合键区分同名表 / 视图 / 对象，避免互相串用", () => {
+    const notes = {
+      "table:orders": "表备注",
+      "view:orders": "视图备注",
+      "TRIGGER:trg_orders": "触发器备注",
+    };
+    expect(lookupDocNote(notes, "table", "orders")).toBe("表备注");
+    expect(lookupDocNote(notes, "view", "orders")).toBe("视图备注");
+    expect(lookupDocNote(notes, "object", "trg_orders", "TRIGGER")).toBe("触发器备注");
+    // 兼容旧版仅按对象名存储的备注
+    expect(lookupDocNote({ orders: "旧备注" }, "table", "orders")).toBe("旧备注");
+    expect(docNoteKey("table", "orders")).toBe("table:orders");
+    expect(docNoteKey("view", "orders")).toBe("view:orders");
+    expect(docNoteKey("object", "trg", "trigger")).toBe("TRIGGER:trg");
+    expect(docNoteKey("table", "orders")).not.toBe(docNoteKey("view", "orders"));
+  });
+
   it("downloadDocFile 通过 Blob 与 <a download> 触发下载", () => {
     const createObjectURL = vi.fn((_blob: Blob) => "blob:doc-mock");
     const revokeObjectURL = vi.fn();
@@ -444,7 +463,7 @@ describe("DatabaseDocsModal 弹窗交互", () => {
     fireEvent.change(screen.getByLabelText("对象备注内容"), { target: { value: "订单主表" } });
     fireEvent.click(screen.getByRole("button", { name: "保存备注" }));
     expect(notify).toHaveBeenCalledWith("已保存「orders」备注");
-    expect(loadDatabaseDocNotes("conn-dev", "shop")).toEqual({ orders: "订单主表" });
+    expect(loadDatabaseDocNotes("conn-dev", "shop")).toEqual({ "table:orders": "订单主表" });
     expect(screen.getByLabelText("文档预览")).toHaveTextContent("Note: '订单主表'");
     fireEvent.click(screen.getByRole("tab", { name: "Markdown" }));
     expect(screen.getByLabelText("文档预览")).toHaveTextContent("> **备注**：订单主表");

@@ -57,9 +57,9 @@ const GOD_FILE_BASELINE = Object.freeze({
   "apps/desktop/src/modules/toolbox/TotpPanel.tsx": 1036,
   "crates/oxihelm-test/src/mitm.rs": 1015,
   "crates/oxihelm-db/src/clickhouse.rs": 970,
-  "crates/oxihelm-db/src/sqlserver.rs": 947,
+  "crates/oxihelm-db/src/sqlserver.rs": 942,
   "apps/desktop/src/modules/DockerPanel.tsx": 980,
-  "crates/oxihelm-db/src/mysql.rs": 975,
+  "crates/oxihelm-db/src/mysql.rs": 974,
   "apps/desktop/src/modules/dev/TableDataGrid.tsx": 721,
   "apps/desktop/src/modules/dev/DataImportModal.tsx": 951,
   "apps/desktop/src/modules/LoadTestPanel.tsx": 920,
@@ -78,8 +78,8 @@ const GOD_FILE_BASELINE = Object.freeze({
   "crates/oxihelm-types/src/db.rs": 616,
   "crates/oxihelm-db/src/mongodb_driver.rs": 735,
   "apps/desktop/src/modules/dev/ExplainPlanPanel.tsx": 712,
-  "apps/desktop/src/modules/dev/SchemaDiffModal.tsx": 681,
-  "apps/desktop/src/modules/dev/ErDiagramModal.tsx": 633,
+  "apps/desktop/src/modules/dev/SchemaDiffModal.tsx": 630,
+  "apps/desktop/src/modules/dev/ErDiagramModal.tsx": 579,
   "apps/desktop/src/modules/devSqlMutation.ts": 652,
   "apps/desktop/src/components/TableRowEditorModal.tsx": 646,
   "apps/desktop/src/modules/dev/SessionMonitorDrawer.tsx": 615,
@@ -829,7 +829,10 @@ function checkDialectSingleSource() {
   const files = walkFiles(root).filter(
     ({ relPath }) => relPath.endsWith(".rs") && !isTestOrGeneratedFile(relPath),
   );
-  const duplicateFn = /\bfn\s+(quote_ident|quote_table|quote_[a-z0-9_]+_ident)\s*\(/g;
+  // 覆盖历史命名（如 quote_ch_ident_local / quote_pg_ident / quote_table）与任意 *ident* 变体
+  const duplicateFn = /\bfn\s+(?:quote|escape|requote)_[a-z0-9_]*(?:ident|table)[a-z0-9_]*\s*\(/gi;
+  // 内联拼接式转义（.replace('`', "``") / .replace(']', "]]") / .replace('"', "\"\"")）同样禁止
+  const inlineEscape = /\.replace\(\s*'(?:"|`|\])'\s*,\s*"(?:\\"|``|\]\]|"")/;
   let scannedCount = 0;
   for (const { absPath, relPath } of files) {
     if (relPath.endsWith("/dialect.rs")) continue;
@@ -843,7 +846,18 @@ function checkDialectSingleSource() {
           line: i + 1,
           match: match[0],
           message: `检测到重复方言标识符转义实现：\`${match[0].trim()}（应统一调用 crates/oxihelm-db/src/dialect.rs）\``,
-          action: "删除本地 quote_* 实现，改为 `crate::dialect::quote_ident` / `quote_table`。",
+          action: "删除本地 quote_* 实现，改为 `crate::dialect::quote_ident` / `quote_table` / `quote_ident_like`。",
+        });
+      }
+      const inlineMatch = lines[i].match(inlineEscape);
+      if (inlineMatch) {
+        issues.push({
+          severity: "fail",
+          file: relPath,
+          line: i + 1,
+          match: inlineMatch[0],
+          message: `检测到内联拼接式标识符转义：\`${inlineMatch[0]}（应统一调用 crates/oxihelm-db/src/dialect.rs）\``,
+          action: "改为调用 `crate::dialect::quote_ident` / `quote_ident_like`，禁止在业务模块内联拼接引号。",
         });
       }
     }

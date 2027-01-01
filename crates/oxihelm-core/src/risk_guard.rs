@@ -38,6 +38,16 @@ impl OxiHelmCore {
         Ok(())
     }
 
+    /// 按连接驱动方言预评估命令风险（MCP 等接入层与核心 `enforce_risk_guard` 保持同一方言口径）。
+    pub fn assess_risk_for_kind(
+        &self,
+        input: RiskAssessInput,
+        kind: ConnectionKind,
+    ) -> RiskAssessment {
+        let dialect = dialect_hint_for_kind(kind);
+        self.assess_risk_input(input.with_dialect(dialect))
+    }
+
     /// 服务端强制风控守卫：绝不信任前端单方面放行，确保 L1/L2 未授权无法穿透执行。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn enforce_risk_guard(

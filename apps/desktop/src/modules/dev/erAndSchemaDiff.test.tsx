@@ -5,6 +5,7 @@ import { buildExportableErSvg, computeErDiagramLayout } from "./erDiagramLayout"
 import { ErDiagramModal } from "./ErDiagramModal";
 import { fetchErDiagramStructures } from "./erDiagramLoader";
 import { computeSchemaDiff, generateMigrationSql, generateRollbackSql } from "./schemaDiffEngine";
+import { buildDropNamedObjectSql, buildRenameTableSql } from "./schemaDiffSql";
 import { SchemaDiffModal } from "./SchemaDiffModal";
 import type { ConnectionSummary, DbObjectNode, DbTableStructure } from "../../types/oxihelm";
 
@@ -436,8 +437,9 @@ describe("M3.2 ER 关系图（SVG）与 Schema Diff 结构对比", () => {
       failed: [],
     }));
     const loaded = await fetchErDiagramStructures("conn-dev", "shop_dev");
-    expect(loaded).toHaveLength(85);
-    expect(loaded[84].table).toBe("t_84");
+    expect(loaded.structures).toHaveLength(85);
+    expect(loaded.structures[84].table).toBe("t_84");
+    expect(loaded.failures).toEqual([]);
 
     render(
       <SchemaDiffModal
@@ -500,6 +502,260 @@ describe("M3.2 ER 关系图（SVG）与 Schema Diff 结构对比", () => {
     expect(item?.statements[0]).toContain("缺少定义文本");
     expect(item?.warning).toContain("已跳过 DROP");
     expect(item?.rollbackStatements.join("\n")).not.toContain("DROP VIEW");
+  });
+
+
+  it("迁移依赖排序：建表先于函数/触发器/视图，回滚严格逆序（含同权重项与 PG 触发器 ON 表）", () => {
+    const parent: DbTableStructure = {
+      database: "public",
+      table: "z_parent",
+      columns: [{ name: "id", dataType: "int", nullable: false, isPrimaryKey: true }],
+      indexes: [],
+      foreignKeys: [],
+      ddl: "CREATE TABLE z_parent (id int primary key);",
+    };
+    const view: DbTableStructure = {
+      database: "public",
+      table: "a_view",
+      columns: [{ name: "id", dataType: "int", nullable: false, isPrimaryKey: false }],
+      indexes: [],
+      foreignKeys: [],
+      ddl: "CREATE VIEW a_view AS SELECT id FROM z_parent;",
+    };
+    const fnA: DbObjectNode = { name: "fn_a", objectType: "FUNCTION", definition: "CREATE FUNCTION fn_a() RETURNS int RETURN 1" };
+    const fnZ: DbObjectNode = { name: "fn_z", objectType: "FUNCTION", definition: "CREATE FUNCTION fn_z() RETURNS int RETURN 2" };
+    const trg: DbObjectNode = {
+      name: "trg_z",
+      objectType: "TRIGGER",
+      definition: "CREATE TRIGGER trg_z AFTER INSERT ON z_parent FOR EACH ROW EXECUTE FUNCTION fn_a()",
+      parentTable: "z_parent",
+    };
+    const report = computeSchemaDiff([parent, view], [], "postgres", "public", {
+      sourceObjects: [trg, fnA, fnZ],
+      targetObjects: [],
+      sourceViewNames: ["a_view"],
+      targetViewNames: [],
+    });
+    const allIds = new Set(report.groups.flatMap((g) => g.items.map((i) => i.id)));
+    const forward = generateMigrationSql(report, allIds).executableStatements;
+    const idx = (needle: string) => forward.findIndex((stmt) => stmt.includes(needle));
+    expect(idx("CREATE TABLE z_parent")).toBeGreaterThanOrEqual(0);
+    expect(idx("CREATE TABLE z_parent")).toBeLessThan(idx("CREATE FUNCTION fn_a"));
+    expect(idx("CREATE FUNCTION fn_a")).toBeLessThan(idx("CREATE TRIGGER trg_z"));
+    expect(idx("CREATE TRIGGER trg_z")).toBeLessThan(idx("CREATE VIEW a_view"));
+    // 同权重函数按名称稳定排序
+    expect(idx("CREATE FUNCTION fn_a")).toBeLessThan(idx("CREATE FUNCTION fn_z"));
+
+    const rollback = generateRollbackSql(report, allIds).executableStatements;
+    const ridx = (needle: string) => rollback.findIndex((stmt) => stmt.includes(needle));
+    // 回滚严格逆序：视图 → 触发器（含 ON 表）→ 函数（同权重反序 fn_z 在 fn_a 前）→ 表
+    expect(ridx('DROP VIEW "a_view"')).toBeGreaterThanOrEqual(0);
+    expect(ridx('DROP VIEW "a_view"')).toBeLessThan(ridx('DROP TRIGGER "trg_z"'));
+    expect(ridx('DROP TRIGGER "trg_z" ON "z_parent"')).toBeGreaterThanOrEqual(0);
+    expect(ridx('DROP TRIGGER "trg_z"')).toBeLessThan(ridx('DROP FUNCTION "fn_z"'));
+    expect(ridx('DROP FUNCTION "fn_z"')).toBeLessThan(ridx('DROP FUNCTION "fn_a"'));
+    expect(ridx('DROP FUNCTION "fn_a"')).toBeLessThan(ridx('DROP TABLE "z_parent"'));
+  });
+
+  it("无关列不再因唯一增删对被误判为重命名；PG 表重命名新名去除 schema 前缀", () => {
+    const src: DbTableStructure = {
+      database: "shop",
+      table: "ledger",
+      columns: [
+        { name: "id", dataType: "bigint", nullable: false, isPrimaryKey: true },
+        { name: "amount", dataType: "bigint", nullable: false, isPrimaryKey: false },
+      ],
+      indexes: [],
+      foreignKeys: [],
+      ddl: null,
+    };
+    const tgt: DbTableStructure = {
+      ...src,
+      columns: [
+        { name: "id", dataType: "bigint", nullable: false, isPrimaryKey: true },
+        { name: "created_at", dataType: "bigint", nullable: false, isPrimaryKey: false },
+      ],
+    };
+    const report = computeSchemaDiff([src], [tgt], "mysql", "shop_prod");
+    expect(report.renamedCount).toBe(0);
+    const items = report.groups.flatMap((g) => g.items);
+    expect(items.some((i) => i.kind === "column_renamed")).toBe(false);
+    expect(items.some((i) => i.kind === "column_added" && i.objectName === "amount")).toBe(true);
+    expect(items.some((i) => i.kind === "column_removed" && i.objectName === "created_at")).toBe(true);
+
+    expect(buildRenameTableSql("postgres", "audit", "audit.clients", "audit.customers")).toBe(
+      'ALTER TABLE "audit"."clients" RENAME TO "customers";',
+    );
+    expect(buildRenameTableSql("sqlserver", "dbo", "audit.clients", "audit.customers")).toBe(
+      "EXEC sp_rename N'audit.clients', N'customers';",
+    );
+    // PostgreSQL 触发器 DROP 必须带 ON <所属表>
+    expect(
+      buildDropNamedObjectSql("postgres", "public", "TRIGGER", "trg_audit", "public.orders"),
+    ).toBe('DROP TRIGGER "trg_audit" ON "public"."orders";');
+    expect(buildDropNamedObjectSql("postgres", "public", "TRIGGER", "trg_audit", null)).toBeNull();
+  });
+
+  it("缺少目标定义时不生成不可逆 DROP；定义比较区分大小写与字面量空白", () => {
+    const srcView: DbTableStructure = {
+      database: "shop",
+      table: "v_flag",
+      columns: [{ name: "flag", dataType: "text", nullable: true, isPrimaryKey: false }],
+      indexes: [],
+      foreignKeys: [],
+      ddl: "CREATE VIEW v_flag AS SELECT 'A' AS flag;",
+    };
+    const tgtViewNoDdl: DbTableStructure = { ...srcView, ddl: null };
+    const missingTarget = computeSchemaDiff([srcView], [tgtViewNoDdl], "postgres", "public", {
+      sourceViewNames: ["v_flag"],
+      targetViewNames: ["v_flag"],
+    });
+    expect(missingTarget.viewsModified).toBe(1);
+    const viewItem = missingTarget.groups.flatMap((g) => g.items).find((i) => i.kind === "view_modified");
+    expect(viewItem?.statements.join("\n")).not.toContain("DROP VIEW");
+    expect(viewItem?.rollbackStatements.join("\n")).not.toContain("DROP VIEW");
+    expect(viewItem?.warning).toContain("已跳过 DROP");
+
+    const srcFn: DbObjectNode = { name: "fn_flag", objectType: "FUNCTION", definition: "CREATE FUNCTION fn_flag() RETURNS text RETURN 'a  b'" };
+    const tgtFnNoDef: DbObjectNode = { name: "fn_flag", objectType: "FUNCTION", definition: null };
+    const fnMissing = computeSchemaDiff([], [], "postgres", "public", {
+      sourceObjects: [srcFn],
+      targetObjects: [tgtFnNoDef],
+    });
+    const fnItem = fnMissing.groups.flatMap((g) => g.items).find((i) => i.kind === "object_modified");
+    expect(fnItem?.statements.join("\n")).not.toContain("DROP FUNCTION");
+    expect(fnItem?.statements[0].startsWith("--")).toBe(true);
+    expect(fnItem?.warning).toContain("已跳过");
+
+    // 定义比较保留大小写与字符串字面量内部空白（A/a、'a  b'/'a b' 均应判为变更）
+    const caseView: DbTableStructure = { ...srcView, ddl: "CREATE VIEW v_flag AS SELECT 'a' AS flag;" };
+    expect(computeSchemaDiff([srcView], [caseView], "postgres", "public").viewsModified).toBe(1);
+    const tgtFnSpaced: DbObjectNode = { ...srcFn, definition: "CREATE FUNCTION fn_flag() RETURNS text RETURN 'a b'" };
+    expect(
+      computeSchemaDiff([], [], "postgres", "public", { sourceObjects: [srcFn], targetObjects: [tgtFnSpaced] }).objectsModified,
+    ).toBe(1);
+  });
+
+  it("结构读取失败的对象跳过对比，绝不生成误删 DROP", () => {
+    const legacy: DbTableStructure = {
+      database: "shop_prod",
+      table: "legacy_tmp",
+      columns: [{ name: "id", dataType: "int", nullable: false, isPrimaryKey: true }],
+      indexes: [],
+      foreignKeys: [],
+      ddl: null,
+    };
+    // 源库 users 读取失败、目标库存在 users → 不得判为多余表生成 DROP
+    const failedSource = computeSchemaDiff([], [usersTable, legacy], "mysql", "shop_prod", {
+      sourceFailedNames: ["users"],
+    });
+    expect(failedSource.skippedDueToFailures).toContain("users");
+    const failedItems = failedSource.groups.flatMap((g) => g.items);
+    expect(failedItems.some((i) => i.table === "users")).toBe(false);
+    expect(failedSource.tablesRemoved).toBe(1); // 仅 legacy_tmp
+    expect(generateMigrationSql(failedSource, new Set(failedItems.map((i) => i.id))).script).not.toContain(
+      "DROP TABLE `shop_prod`.`users`",
+    );
+
+    // 目标库 legacy 读取失败 → 不得判为新增表
+    const failedTarget = computeSchemaDiff([usersTable, legacy], [usersTable], "mysql", "shop_prod", {
+      targetFailedNames: ["legacy_tmp"],
+    });
+    expect(failedTarget.skippedDueToFailures).toContain("legacy_tmp");
+    expect(failedTarget.tablesAdded).toBe(0);
+
+    // 共有表任一侧失败：跳过列对比
+    const tgtModified: DbTableStructure = {
+      ...ordersTable,
+      columns: [...ordersTable.columns, { name: "extra_col", dataType: "int", nullable: true, isPrimaryKey: false }],
+    };
+    const sharedFailed = computeSchemaDiff([ordersTable], [tgtModified], "mysql", "shop_prod", {
+      sourceFailedNames: ["orders"],
+    });
+    expect(sharedFailed.totalChanges).toBe(0);
+    expect(sharedFailed.skippedDueToFailures).toEqual(["orders"]);
+  });
+
+  it("SchemaDiffModal 展示结构读取失败告警并跳过失败对象；切换目标库/互换后清空旧报告", async () => {
+    vi.spyOn(oxiBridge, "dbSchemaTree").mockImplementation(async (cid) => ({
+      databases: [
+        { name: cid === "conn-dev" ? "shop_dev" : "shop_prod", tables: [] },
+        ...(cid === "conn-prod" ? [{ name: "shop_other", tables: [] }] : []),
+      ],
+    }));
+    vi.spyOn(oxiBridge, "dbDatabaseDocs").mockImplementation(async ({ database }) => ({
+      database: database ?? "",
+      tables: database === "shop_dev" ? [usersTable] : database === "shop_prod" ? [usersTable, ordersTable] : [],
+      objects: [],
+      failed: database === "shop_dev" ? [{ name: "orders", error: "permission denied" }] : [],
+    }));
+    const executeSpy = vi.spyOn(oxiBridge, "dbExecuteBatchTx");
+
+    render(
+      <SchemaDiffModal
+        connections={[devMysqlConn, prodMysqlConn]}
+        initialSourceConn={devMysqlConn}
+        initialSourceDb="shop_dev"
+        onClose={vi.fn()}
+        onNotify={vi.fn()}
+        onCopyText={vi.fn().mockResolvedValue(undefined)}
+        onOpenSqlInNewTab={vi.fn()}
+        onRequestRisk={vi.fn()}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText("目标数据库连接"), { target: { value: "conn-prod" } });
+    await waitFor(() => {
+      expect((screen.getByLabelText("目标数据库名") as HTMLSelectElement).value).toBe("shop_prod");
+    });
+    fireEvent.click(screen.getByRole("button", { name: /开始对比/ }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("orders");
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("已跳过对比且不会生成 DROP/变更语句");
+    // 失败的 orders 不得作为多余表进入差异清单 / 迁移 SQL
+    expect(screen.queryByText(/目标库多余表/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /迁移 SQL/ }));
+    expect(screen.queryByText(/DROP TABLE `shop_prod`\.`orders`/)).not.toBeInTheDocument();
+
+    // 切回差异页并重新对比后切换目标库：旧报告必须清空，防止旧 SQL 执行到新目标
+    fireEvent.click(screen.getByRole("button", { name: /差异清单/ }));
+    fireEvent.change(screen.getByLabelText("目标数据库名"), { target: { value: "shop_other" } });
+    expect(screen.queryByRole("button", { name: /迁移 SQL/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /开始对比/ })).toBeInTheDocument();
+
+    // 重新对比后互换源/目标：报告同样清空
+    fireEvent.change(screen.getByLabelText("目标数据库名"), { target: { value: "shop_prod" } });
+    fireEvent.click(screen.getByRole("button", { name: /开始对比/ }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /迁移 SQL/ })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTitle("互换源库与目标库"));
+    expect(screen.queryByRole("button", { name: /迁移 SQL/ })).not.toBeInTheDocument();
+    expect(executeSpy).not.toHaveBeenCalled();
+  });
+
+  it("ErDiagramModal 展示结构读取失败告警", async () => {
+    vi.spyOn(oxiBridge, "dbDatabaseDocs").mockResolvedValue({
+      database: "shop",
+      tables: [usersTable, ordersTable],
+      objects: [],
+      views: [],
+      failed: [{ name: "broken_table", error: "timeout" }],
+    });
+    render(
+      <ErDiagramModal
+        connection={devMysqlConn}
+        database="shop"
+        onClose={vi.fn()}
+        onNotify={vi.fn()}
+        onLocateTable={vi.fn()}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("1 个对象结构读取失败");
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("broken_table");
+    expect(screen.getByRole("alert")).toHaveTextContent("timeout");
   });
 
 });

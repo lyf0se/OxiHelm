@@ -11,7 +11,9 @@ pub mod excel_io;
 pub mod http_tls;
 pub mod java_ser;
 pub mod lineage_ast;
+pub mod lineage_expr;
 pub mod lineage_history;
+pub(crate) mod lineage_names;
 pub mod local_file_query;
 pub(crate) mod managed_pools;
 pub mod mongo_admin;
@@ -53,6 +55,7 @@ pub mod sqlite;
 pub mod sqlserver;
 pub(crate) mod sqlserver_batch;
 pub(crate) mod sqlserver_lex;
+pub(crate) mod sqlserver_objects;
 pub(crate) mod sqlserver_result;
 #[cfg(test)]
 #[path = "tests/sqlserver_result_tests.rs"]

@@ -1,6 +1,8 @@
 //! SQLite 转储会话内的表结构读取（复用转储连接的事务快照视图）。
 
-use oxihelm_types::{DbColumnMeta, DbIndexMeta, DbTableStructure, OxiError, OxiResult};
+use oxihelm_types::{
+    ConnectionKind, DbColumnMeta, DbIndexMeta, DbTableStructure, OxiError, OxiResult,
+};
 
 pub(super) fn sqlite_structure(
     conn: &rusqlite::Connection,
@@ -11,9 +13,9 @@ pub(super) fn sqlite_structure(
     if table_name.is_empty() {
         return Err(OxiError::Validation("表名不能为空".into()));
     }
-    let escaped = table_name.replace('"', "\"\"");
+    let quoted_table = crate::dialect::quote_ident(ConnectionKind::Sqlite, table_name);
     let mut stmt = conn
-        .prepare(&format!("PRAGMA table_info(\"{escaped}\")"))
+        .prepare(&format!("PRAGMA table_info({quoted_table})"))
         .map_err(|e| OxiError::Execution(format!("读取 SQLite 表结构失败: {e}")))?;
     let rows = stmt
         .query_map([], |row| {
@@ -50,7 +52,7 @@ pub(super) fn sqlite_structure(
         )
         .ok();
     let mut indexes: Vec<DbIndexMeta> = Vec::new();
-    if let Ok(mut idx_stmt) = conn.prepare(&format!("PRAGMA index_list(\"{escaped}\")")) {
+    if let Ok(mut idx_stmt) = conn.prepare(&format!("PRAGMA index_list({quoted_table})")) {
         let idx_entries: Vec<(String, bool, String)> = idx_stmt
             .query_map([], |row| {
                 let name: String = row.get(1)?;
@@ -61,9 +63,11 @@ pub(super) fn sqlite_structure(
             .map(|rows| rows.filter_map(Result::ok).collect())
             .unwrap_or_default();
         for (idx_name, is_unique, origin) in idx_entries {
-            let esc_idx = idx_name.replace('"', "\"\"");
             let cols: Vec<String> = conn
-                .prepare(&format!("PRAGMA index_info(\"{esc_idx}\")"))
+                .prepare(&format!(
+                    "PRAGMA index_info({})",
+                    crate::dialect::quote_ident(ConnectionKind::Sqlite, &idx_name)
+                ))
                 .and_then(|mut s| {
                     let mapped = s.query_map([], |r| r.get::<_, String>(2))?;
                     Ok(mapped.filter_map(Result::ok).collect())

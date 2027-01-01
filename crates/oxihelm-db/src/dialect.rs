@@ -73,10 +73,26 @@ pub fn dialect_profile(kind: ConnectionKind) -> DialectProfile {
 
 /// 按方言安全引用单个标识符（列名 / 表名 / 库名 / 索引名）。
 pub fn quote_ident(kind: ConnectionKind, ident: &str) -> String {
-    match dialect_profile(kind).quote_style {
+    quote_ident_with_style(dialect_profile(kind).quote_style, ident)
+}
+
+/// 按指定引用风格安全包裹单个标识符（供重写既有 SQL 中不同引号风格的片段复用）。
+pub fn quote_ident_with_style(style: QuoteStyle, ident: &str) -> String {
+    match style {
         QuoteStyle::Backtick => format!("`{}`", ident.replace('`', "``")),
         QuoteStyle::Bracket => format!("[{}]", ident.replace(']', "]]")),
         QuoteStyle::DoubleQuote => format!("\"{}\"", ident.replace('"', "\"\"")),
+    }
+}
+
+/// 按原片段首字符的引号风格（反引号 / 双引号 / 方括号）改写标识符最后一段的值；
+/// 无引号片段原样返回。
+pub fn quote_ident_like(raw_seg: &str, new_name: &str) -> String {
+    match raw_seg.chars().next() {
+        Some('`') => quote_ident_with_style(QuoteStyle::Backtick, new_name),
+        Some('"') => quote_ident_with_style(QuoteStyle::DoubleQuote, new_name),
+        Some('[') => quote_ident_with_style(QuoteStyle::Bracket, new_name),
+        _ => new_name.to_string(),
     }
 }
 

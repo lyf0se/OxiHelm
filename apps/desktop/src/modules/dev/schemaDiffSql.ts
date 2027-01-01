@@ -197,15 +197,17 @@ export function buildRenameTableSql(
   newName: string,
 ): string {
   const qOld = quoteTableIdent(targetKind, targetDatabase, oldName);
+  // 新表名只能是未限定的最后一段（PostgreSQL `RENAME TO` 不允许带 schema 前缀）
+  const newLeaf = newName.trim().split(".").pop()?.trim() || newName.trim();
   if (targetKind === "mysql" || targetKind === "mariadb" || targetKind === "clickhouse") {
-    const qNew = quoteTableIdent(targetKind, targetDatabase, newName);
+    const qNew = quoteTableIdent(targetKind, targetDatabase, newLeaf);
     return `RENAME TABLE ${qOld} TO ${qNew};`;
   }
   if (targetKind === "sqlserver") {
     const escapeLiteral = (raw: string) => raw.replace(/'/g, "''");
-    return `EXEC sp_rename N'${escapeLiteral(oldName)}', N'${escapeLiteral(newName)}';`;
+    return `EXEC sp_rename N'${escapeLiteral(oldName)}', N'${escapeLiteral(newLeaf)}';`;
   }
-  const qNew = quoteColumnIdent(targetKind, newName);
+  const qNew = quoteColumnIdent(targetKind, newLeaf);
   return `ALTER TABLE ${qOld} RENAME TO ${qNew};`;
 }
 
@@ -231,6 +233,7 @@ export function buildDropNamedObjectSql(
   database: string,
   objectType: string,
   name: string,
+  parentTable?: string | null,
 ): string | null {
   const upper = objectType.trim().toUpperCase();
   const quoted = quoteTableIdent(kind, database, name);
@@ -246,5 +249,10 @@ export function buildDropNamedObjectSql(
   };
   const kinds = supported[upper];
   if (!kinds || !kinds.includes(kind)) return null;
+  if (upper === "TRIGGER" && kind === "postgres") {
+    const parent = parentTable?.trim();
+    if (!parent) return null;
+    return `DROP TRIGGER ${quoted} ON ${quoteTableIdent(kind, database, parent)};`;
+  }
   return `DROP ${upper} ${quoted};`;
 }

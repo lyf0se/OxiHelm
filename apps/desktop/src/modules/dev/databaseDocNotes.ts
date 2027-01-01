@@ -32,7 +32,7 @@ export function loadDatabaseDocNotes(connectionId: string, database: string): Da
   }
 }
 
-/** 保存单个对象备注（空字符串表示删除备注），返回更新后的完整备注表。 */
+/** 保存单个对象备注（`noteKey` 为分类复合键，空字符串表示删除备注），返回更新后的完整备注表。 */
 export function saveDatabaseDocNote(
   connectionId: string,
   database: string,

@@ -297,7 +297,6 @@ fn mysql_row_string(row: &Row, idx: usize) -> Option<String> {
     }
 }
 
-/// 将 MySQL 标识符以反引号包裹并翻倍内部反引号。
 /// 读取 MySQL 指定表的字段结构与建表 DDL。
 pub async fn fetch_table_structure(
     conn_info: &ConnectionSummary,

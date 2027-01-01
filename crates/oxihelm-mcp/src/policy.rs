@@ -287,6 +287,8 @@ pub struct ConfirmRequest<'a> {
     pub command: &'a str,
     pub env: EnvironmentTag,
     pub target_name: &'a str,
+    /// 目标连接驱动类型（用于按方言预评估，避免 SQL Server 方括号标识符等被 GenericDialect 误判）。
+    pub connection_kind: Option<ConnectionKind>,
     pub confirmed: bool,
     pub confirm_phrase: Option<String>,
 }
@@ -341,29 +343,60 @@ impl McpPolicy {
         })
     }
 
+    /// 是否对该连接存在不受库路径约束的匹配规则（空作用域视为不受限）。
+    pub fn has_unrestricted_rule_for(&self, conn: &ConnectionSummary) -> bool {
+        self.scopes.is_empty()
+            || self
+                .scopes
+                .iter()
+                .any(|rule| rule.target.matches(conn) && rule.database.is_none())
+    }
+
+    /// 该连接是否受库路径约束（SQL / schema 树等需要跨库访问防护）。
+    pub fn db_path_restricted(&self, conn: &ConnectionSummary) -> bool {
+        !self.has_unrestricted_rule_for(conn)
+    }
+
+    /// 过滤库名清单：仅保留 `scope_allows` 判定允许的数据库（供 Schema 树、库列表等复用）。
+    pub fn filter_database_names(
+        &self,
+        conn: &ConnectionSummary,
+        names: impl IntoIterator<Item = String>,
+    ) -> Vec<String> {
+        names
+            .into_iter()
+            .filter(|name| self.scope_allows(conn, Some(name)))
+            .collect()
+    }
+
+    /// 生成作用域违规的结构化错误响应（携带全部 `--scope` 规则便于调用方修正）。
+    pub fn scope_violation_response(&self, message: impl Into<String>) -> Value {
+        let scopes: Vec<&str> = self.scopes.iter().map(|r| r.raw.as_str()).collect();
+        json!({
+            "content": [{
+                "type": "text",
+                "text": serde_json::to_string_pretty(&json!({
+                    "error": message.into(),
+                    "scopes": scopes
+                })).unwrap_or_else(|_| "{}".into())
+            }],
+            "isError": true
+        })
+    }
+
     /// 生成作用域拒绝的结构化错误响应。
     pub fn scope_denied_response(
         &self,
         conn: &ConnectionSummary,
         effective_db: Option<&str>,
     ) -> Value {
-        let scopes: Vec<&str> = self.scopes.iter().map(|r| r.raw.as_str()).collect();
-        json!({
-            "content": [{
-                "type": "text",
-                "text": serde_json::to_string_pretty(&json!({
-                    "error": format!(
-                        "超出 MCP 作用域限权：连接「{}」{} 不在 --scope 允许范围内",
-                        conn.name,
-                        effective_db
-                            .map(|db| format!(" / 库「{db}」"))
-                            .unwrap_or_default()
-                    ),
-                    "scopes": scopes
-                })).unwrap_or_else(|_| "{}".into())
-            }],
-            "isError": true
-        })
+        self.scope_violation_response(format!(
+            "超出 MCP 作用域限权：连接「{}」{} 不在 --scope 允许范围内",
+            conn.name,
+            effective_db
+                .map(|db| format!(" / 库「{db}」"))
+                .unwrap_or_default()
+        ))
     }
 
     /// 统一确认策略守卫：返回 `(effective_confirmed, effective_confirm_phrase)`，
@@ -378,10 +411,15 @@ impl McpPolicy {
             command,
             env,
             target_name,
+            connection_kind,
             confirmed,
             confirm_phrase,
         } = req;
-        let assessment = core.assess_risk(RiskAssessInput::new(domain, command, env, target_name));
+        let input = RiskAssessInput::new(domain, command, env, target_name);
+        let assessment = match connection_kind {
+            Some(kind) => core.assess_risk_for_kind(input, kind),
+            None => core.assess_risk(input),
+        };
         if assessment.level == RiskLevel::L0ReadOnly {
             return Ok((confirmed, confirm_phrase));
         }

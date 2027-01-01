@@ -98,6 +98,15 @@ pub fn resolve_table_structure(
     let (schema, table_name) = match raw_table.split_once('.') {
         Some((raw_schema, raw_name)) => {
             let schema = sanitize_owner(raw_schema)?;
+            // 已指定 database（OWNER 作用域）时，表名限定符不得越权指向其他 Schema
+            if let Some(db_owner) = database.map(str::trim).filter(|s| !s.is_empty()) {
+                let expected = sanitize_owner(db_owner)?;
+                if !schema.eq_ignore_ascii_case(&expected) {
+                    return Err(OxiError::Validation(format!(
+                        "表所属 Schema `{schema}` 与指定 database `{expected}` 不一致，拒绝跨 Schema 读取"
+                    )));
+                }
+            }
             let name = sanitize_table(raw_name)?;
             (Some(schema), name)
         }
@@ -292,6 +301,13 @@ mod tests {
         assert!(plan.pk_sql.contains("cons.CONSTRAINT_TYPE = 'P'"));
         assert_eq!(strings(&plan.pk_params), strings(&plan.columns_params));
 
+        // database 限定 OWNER 时，表名限定符不得越权指向其他 Schema
+        assert!(resolve_table_structure(Some("scott"), "scott.emp").is_ok());
+        let mismatch = resolve_table_structure(Some("scott"), "denied.users").unwrap_err();
+        assert!(
+            mismatch.to_string().contains("不一致"),
+            "应拒绝跨 Schema 覆盖: {mismatch}"
+        );
         let dotted = resolve_table_structure(None, "scott.emp").unwrap();
         assert_eq!(dotted.schema.as_deref(), Some("SCOTT"));
         assert_eq!(dotted.table, "EMP");

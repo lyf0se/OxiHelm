@@ -11,6 +11,7 @@ use super::tools_common::{
     resolve_connection,
 };
 use crate::policy::{ConfirmRequest, McpPolicy};
+use crate::sql_scope_guard::{validate_scoped_sql, validate_scoped_table_name};
 
 /// 返回 7 个数据库工具定义（JSON Schema 与 annotations）。
 pub(crate) fn tool_definitions() -> Vec<Value> {
@@ -21,7 +22,8 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "target": { "type": "string", "description": "连接名称或 ID" }
+                    "target": { "type": "string", "description": "连接名称或 ID" },
+                    "database": { "type": "string", "description": "可选：仅返回指定库节点（受 --scope 库路径限制时始终只返回允许库）" }
                 },
                 "required": ["target"]
             },
@@ -147,12 +149,29 @@ async fn handle_db_schema(core: &OxiHelmCore, args: &Value, policy: &McpPolicy) 
         Ok(c) => c,
         Err(e) => return err_text(e.to_string()),
     };
-    let db = effective_db(&conn, None);
+    let requested_db = opt_str(args, "database");
+    let db = effective_db(&conn, requested_db.as_deref());
     if let Err(denied) = require_scope(policy, &conn, db.as_deref()) {
         return denied;
     }
     match core.db_schema_tree(&conn.id).await {
-        Ok(tree) => ok_text(&serde_json::to_value(tree).unwrap_or(Value::Null)),
+        Ok(mut tree) => {
+            // 库路径作用域下仅返回允许访问的库节点，避免通过全量 Schema 树越界枚举其他库；
+            // 显式传入 database 时始终只返回该库节点。
+            let allowed: std::collections::BTreeSet<String> = policy
+                .filter_database_names(&conn, tree.databases.iter().map(|n| n.name.clone()))
+                .into_iter()
+                .collect();
+            tree.databases.retain(|node| {
+                if let Some(filter) = requested_db.as_deref() {
+                    if !node.name.eq_ignore_ascii_case(filter) {
+                        return false;
+                    }
+                }
+                allowed.contains(&node.name)
+            });
+            ok_text(&serde_json::to_value(tree).unwrap_or(Value::Null))
+        }
         Err(e) => err_text(e.to_string()),
     }
 }
@@ -178,6 +197,10 @@ async fn handle_db_query(core: &OxiHelmCore, args: &Value, policy: &McpPolicy) -
     if !oxihelm_types::supports_sql(conn.kind) {
         return err_text(format!("连接 `{}` 不支持 SQL 查询接口", conn.name));
     }
+    // 库路径作用域守卫：防止 ATTACH / db.table / 三段式名等跨库访问绕过入口 database 校验
+    if let Err(denied) = validate_scoped_sql(policy, &conn, db_for_scope.as_deref(), sql) {
+        return denied;
+    }
     let confirmed = args
         .get("confirmed")
         .and_then(Value::as_bool)
@@ -190,6 +213,7 @@ async fn handle_db_query(core: &OxiHelmCore, args: &Value, policy: &McpPolicy) -
             command: sql,
             env: conn.env,
             target_name: &conn.name,
+            connection_kind: Some(conn.kind),
             confirmed,
             confirm_phrase,
         },
@@ -228,6 +252,9 @@ async fn handle_table_structure(core: &OxiHelmCore, args: &Value, policy: &McpPo
     let database = opt_str(args, "database");
     let db_eff = effective_db(&conn, database.as_deref());
     if let Err(denied) = require_scope(policy, &conn, db_eff.as_deref()) {
+        return denied;
+    }
+    if let Err(denied) = validate_scoped_table_name(policy, &conn, table) {
         return denied;
     }
     match core
@@ -276,6 +303,9 @@ async fn handle_db_explain(core: &OxiHelmCore, args: &Value, policy: &McpPolicy)
     };
     let database = effective_db(&conn, opt_str(args, "database").as_deref());
     if let Err(denied) = require_scope(policy, &conn, database.as_deref()) {
+        return denied;
+    }
+    if let Err(denied) = validate_scoped_sql(policy, &conn, database.as_deref(), sql) {
         return denied;
     }
     if !oxihelm_types::supports_explain(conn.kind) {

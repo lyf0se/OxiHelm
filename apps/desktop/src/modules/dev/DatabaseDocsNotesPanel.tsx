@@ -2,24 +2,31 @@ import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import type { DatabaseDocNotes } from "./databaseDocNotes";
 
+export interface DatabaseDocNoteTarget {
+  /** 复合备注键（`table:<name>` / `view:<name>` / `<TYPE>:<name>`），避免同名对象串备注。 */
+  key: string;
+  /** 列表展示标签（表名 / `视图 xxx` / `触发器 xxx`）。 */
+  label: string;
+}
+
 export interface DatabaseDocsNotesPanelProps {
-  /** 可编辑备注的对象名（表 / 视图 / 例程 / 触发器 / 序列 / 事件）。 */
-  names: string[];
+  /** 可编辑备注对象清单（表 / 视图 / 例程 / 触发器 / 序列 / 事件）。 */
+  targets: DatabaseDocNoteTarget[];
   notes: DatabaseDocNotes;
-  onChange: (objectName: string, note: string) => void;
+  onChange: (noteKey: string, note: string) => void;
   onClose: () => void;
 }
 
 /** 数据库文档备注编辑侧栏：选择对象 → 编辑备注 → 保存/清空，实时并入导出内容。 */
 export function DatabaseDocsNotesPanel({
-  names,
+  targets,
   notes,
   onChange,
   onClose,
 }: DatabaseDocsNotesPanelProps) {
   const [selected, setSelected] = useState<string>(() => {
-    const withNote = names.find((name) => notes[name]);
-    return withNote ?? names[0] ?? "";
+    const withNote = targets.find((target) => notes[target.key]);
+    return withNote?.key ?? targets[0]?.key ?? "";
   });
   const [draft, setDraft] = useState<string>(() => (selected ? notes[selected] ?? "" : ""));
 
@@ -45,26 +52,28 @@ export function DatabaseDocsNotesPanel({
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
-      {names.length === 0 ? (
+      {targets.length === 0 ? (
         <div className="p-3 text-2xs text-slate-500">当前库暂无可备注对象</div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="max-h-48 shrink-0 overflow-auto border-b border-slate-800 p-1.5">
-            {names.map((name) => (
+            {targets.map((target) => (
               <button
-                key={name}
+                key={target.key}
                 type="button"
-                aria-label={`编辑 ${name} 备注`}
-                aria-pressed={selected === name}
-                onClick={() => setSelected(name)}
+                aria-label={`编辑 ${target.label} 备注`}
+                aria-pressed={selected === target.key}
+                onClick={() => setSelected(target.key)}
                 className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left font-mono text-2xs ${
-                  selected === name
+                  selected === target.key
                     ? "bg-accent-soft text-accent"
                     : "text-slate-300 hover:bg-elevated"
                 }`}
               >
-                <span className="truncate">{name}</span>
-                {notes[name] ? <span className="shrink-0 text-2xs text-emerald-400">有</span> : null}
+                <span className="truncate">{target.label}</span>
+                {notes[target.key] ? (
+                  <span className="shrink-0 text-2xs text-emerald-400">有</span>
+                ) : null}
               </button>
             ))}
           </div>

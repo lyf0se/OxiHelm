@@ -2,7 +2,7 @@
 //!
 //! 由 [`crate::db_analysis::OxiHelmCore::db_field_lineage`] 调用，独立成模块以保持领域文件精简。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use oxihelm_db::lineage_ast::{
     build_table_lookup, extract_history_hints, extract_view_lineage, ColumnRef,
@@ -148,18 +148,31 @@ impl LineageIndex {
     }
 }
 
-/// 去重收集的结构化关系（同一列对仅保留最高置信度证据）。
+/// 无向列对键（交换 source / target 视为同一列对，避免 FK 与反向历史推测重复输出）。
+fn unordered_relation_key(
+    source_table: &str,
+    source_column: &str,
+    target_table: &str,
+    target_column: &str,
+) -> String {
+    let forward = relation_key(source_table, source_column, target_table, target_column);
+    let reverse = relation_key(target_table, target_column, source_table, source_column);
+    if forward <= reverse {
+        forward
+    } else {
+        reverse
+    }
+}
+
+/// 去重收集的结构化关系（同一无向列对仅保留最高置信度证据及其原始方向）。
 struct RelationCollector {
     best: BTreeMap<String, (u8, DbFieldLineageRelation)>,
-    /// 无向列对集合（用于同名列推测避开已有任何证据的列对）。
-    existing_pairs: BTreeSet<String>,
 }
 
 impl RelationCollector {
     fn new() -> Self {
         Self {
             best: BTreeMap::new(),
-            existing_pairs: BTreeSet::new(),
         }
     }
 
@@ -170,27 +183,22 @@ impl RelationCollector {
         target_table: &str,
         target_column: &str,
     ) -> bool {
-        let a = relation_key(source_table, source_column, target_table, target_column);
-        let b = relation_key(target_table, target_column, source_table, source_column);
-        self.existing_pairs.contains(&a) || self.existing_pairs.contains(&b)
+        self.best.contains_key(&unordered_relation_key(
+            source_table,
+            source_column,
+            target_table,
+            target_column,
+        ))
     }
 
     fn push(&mut self, relation: DbFieldLineageRelation) {
         let rank = confidence_rank(&relation.confidence);
-        let key = relation_key(
+        let key = unordered_relation_key(
             &relation.source_table,
             &relation.source_column,
             &relation.target_table,
             &relation.target_column,
         );
-        let reverse = relation_key(
-            &relation.target_table,
-            &relation.target_column,
-            &relation.source_table,
-            &relation.source_column,
-        );
-        self.existing_pairs.insert(key.clone());
-        self.existing_pairs.insert(reverse);
         match self.best.get(&key) {
             Some((existing_rank, _)) if *existing_rank >= rank => {}
             _ => {
@@ -528,25 +536,5 @@ pub(crate) fn build_lineage_graph(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn type_families_match_frontend_compatibility() {
-        assert!(are_column_types_compatible("BIGINT", "INTEGER"));
-        assert!(are_column_types_compatible("varchar(32)", "TEXT"));
-        assert!(are_column_types_compatible(
-            "DECIMAL(10,2)",
-            "double precision"
-        ));
-        assert!(are_column_types_compatible(
-            "timestamp with time zone",
-            "datetime"
-        ));
-        assert!(!are_column_types_compatible("VARCHAR(32)", "BIGINT"));
-        assert!(!are_column_types_compatible("jsonb", "integer"));
-        assert!(are_column_types_compatible("GEOMETRY", "geometry"));
-        assert!(!are_column_types_compatible("GEOMETRY", "point"));
-        assert!(!are_column_types_compatible("", "TEXT"));
-    }
-}
+#[path = "tests/db_lineage_tests.rs"]
+mod tests;

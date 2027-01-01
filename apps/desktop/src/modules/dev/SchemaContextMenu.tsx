@@ -30,6 +30,10 @@ import { buildDeleteTemplate, buildUpdateTemplate } from "./schemaMenuTemplates"
 import type { ConnectionSummary } from "../../types/oxihelm";
 import type { SchemaContextMenuState } from "./types";
 import type { Dispatch, SetStateAction } from "react";
+import {
+  supportsDataImport,
+  supportsTableDesignerAlter,
+} from "../../lib/connectionCapabilities";
 import { isReadOnlyConnection, READ_ONLY_TOOLTIP } from "./readOnly";
 
 /**
@@ -90,6 +94,8 @@ export function SchemaContextMenu({
   onOpenAnalysis,
 }: SchemaContextMenuProps) {
   const { conn, target } = menu;
+  const canAlterStructure = supportsTableDesignerAlter(conn.kind);
+  const canImportData = supportsDataImport(conn.kind);
   const readOnly = isReadOnlyConnection(conn);
   const writeCls = readOnly ? " cursor-not-allowed opacity-40" : "";
   const dismiss = () => setMenu(null);
@@ -143,7 +149,7 @@ export function SchemaContextMenu({
           <FilePlus2 className="h-3.5 w-3.5 shrink-0 text-accent" />
           <span>在此库新建查询</span>
         </button>
-        {onCreateTable && (
+        {onCreateTable && canAlterStructure && (
           <button
             type="button"
             role="menuitem"
@@ -377,7 +383,7 @@ export function SchemaContextMenu({
         <KeyRound className="h-3.5 w-3.5 shrink-0 text-amber-400" />
         <span>查看表结构 / 索引 / 外键</span>
       </button>
-      {!isView && onDesignTable && (
+      {!isView && onDesignTable && canAlterStructure && (
         <button
           type="button"
           role="menuitem"
@@ -518,7 +524,7 @@ export function SchemaContextMenu({
           <span>导出此表 SQL</span>
         </button>
       )}
-      {!isView && onOpenDataImport && (
+      {!isView && onOpenDataImport && canImportData && (
         <button
           type="button"
           role="menuitem"
