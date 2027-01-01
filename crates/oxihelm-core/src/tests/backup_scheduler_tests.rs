@@ -5,6 +5,15 @@ use crate::OxiHelmCore;
 use chrono::{Duration, Utc};
 use std::fs;
 
+/// 测试临时目录 RAII 清理：即使断言 panic 也会在核心实例 drop 之后释放目录。
+struct TempDirCleanup(std::path::PathBuf);
+
+impl Drop for TempDirCleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn backup_job_dir_name_sanitizes_path_separators() {
     assert_eq!(backup_job_dir_name("job_123-abc"), "job_123-abc");
@@ -880,6 +889,7 @@ async fn legacy_backup_migration_is_serialized_with_concurrent_save_across_insta
     let dir = std::env::temp_dir().join(format!("oxihelm_migrate_lock_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
+    let _cleanup = TempDirCleanup(dir.clone());
     let core1 = OxiHelmCore::open_at(&dir).unwrap();
     core1.vault_initialize("MigrateLock#2026").unwrap();
     let conn = core1
@@ -926,18 +936,27 @@ async fn legacy_backup_migration_is_serialized_with_concurrent_save_across_insta
 
     let core2 = OxiHelmCore::open_at(&dir).unwrap();
     core2.vault_unlock("MigrateLock#2026").unwrap();
+    // 两侧同时起跑：无论谁先拿到清单锁，都不应覆盖对方结果（保存先拿锁会先迁移旧任务并追加新任务）
+    let barrier = std::sync::Barrier::new(3);
     std::thread::scope(|scope| {
         let c1 = &core1;
+        let wait = &barrier;
         scope.spawn(move || {
+            wait.wait();
             // 触发旧版清单迁移（读旧文件 → 写 sealed_configs 的 RMW）
             let migrated = c1.list_backup_jobs().unwrap();
-            assert_eq!(migrated.len(), 1);
-            assert_eq!(migrated[0].id, "job_legacy_only");
+            let migrated_ids: Vec<&str> = migrated.iter().map(|j| j.id.as_str()).collect();
+            assert!(
+                migrated_ids.contains(&"job_legacy_only"),
+                "迁移读取必须包含旧任务: {migrated_ids:?}"
+            );
         });
         let c2 = &core2;
+        let wait = &barrier;
         let conn_id = conn.id.clone();
         let out_dir = dir.join("out").display().to_string().to_string();
         scope.spawn(move || {
+            wait.wait();
             c2.save_backup_job(SaveDbBackupJobInput {
                 id: None,
                 name: "并发新任务".to_string(),
@@ -950,6 +969,7 @@ async fn legacy_backup_migration_is_serialized_with_concurrent_save_across_insta
             })
             .unwrap();
         });
+        barrier.wait();
     });
     let jobs = core1.list_backup_jobs().unwrap();
     let ids: Vec<&str> = jobs.iter().map(|j| j.id.as_str()).collect();
