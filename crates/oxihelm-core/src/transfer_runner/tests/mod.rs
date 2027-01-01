@@ -1065,3 +1065,205 @@ async fn transfer_propagates_non_not_found_target_structure_errors_without_auto_
         "非缺表错误不应继续建表或写入：{events:?}"
     );
 }
+
+#[tokio::test]
+async fn transfer_preserves_sqlite_blob_bytes_and_still_rejects_placeholder_text() {
+    let dir = TempDir::new("blob");
+    let core = setup_core(dir.path());
+    let src = save_sqlite_conn(&core, dir.path(), "二进制源", "blob_src.sqlite", false);
+    let dst = save_sqlite_conn(&core, dir.path(), "二进制目标", "blob_dst.sqlite", false);
+    exec(
+        &core,
+        &src.id,
+        "CREATE TABLE bin_t (id INTEGER PRIMARY KEY, payload BLOB, empty BLOB, note TEXT); \
+         INSERT INTO bin_t (id, payload, empty, note) VALUES \
+           (1, X'00FF10DEADBEEF', X'', 'plain'), \
+           (2, X'010203', NULL, 'second');",
+    )
+    .await;
+
+    // 含二进制列的表可经流式传输直传并逐字节保真（不再因占位文本 fail-closed）
+    let mut events = Vec::new();
+    let result = run_transfer(
+        &core,
+        json!({
+            "sourceConnectionId": src.id,
+            "sourceTables": ["bin_t"],
+            "targetConnectionId": dst.id,
+            "targetTables": ["bin_t"],
+            "mode": "append",
+            "autoCreate": true,
+            "confirmed": true,
+        }),
+        "task-blob",
+        &mut events,
+    )
+    .await
+    .expect("含 BLOB 列的表应可直传");
+    assert_eq!(result["totalRows"], 2, "result={result}");
+
+    let rows = core
+        .db_execute_query(DbQueryInput {
+            connection_id: dst.id.clone(),
+            database: None,
+            sql: "SELECT id, hex(payload), typeof(payload), payload IS NULL, hex(empty), typeof(empty), \
+                  empty IS NULL, note FROM bin_t ORDER BY id"
+                .into(),
+            confirmed: false,
+            confirm_phrase: None,
+        })
+        .await
+        .expect("读取目标表");
+    assert_eq!(rows.rows.len(), 2);
+    assert_eq!(rows.rows[0][1], "00FF10DEADBEEF");
+    assert_eq!(rows.rows[0][2], "blob");
+    assert_eq!(rows.rows[0][4], "");
+    assert_eq!(rows.rows[0][5], "blob");
+    assert_eq!(rows.rows[1][1], "010203");
+    assert_eq!(rows.rows[1][5], "null");
+    assert_eq!(rows.rows[1][6], 1);
+    assert_eq!(rows.rows[0][7], "plain");
+    assert_eq!(rows.rows[1][7], "second");
+
+    // 文本列中形如驱动占位的文本仍按 fail-closed 拒绝，避免把占位符当真实数据写入
+    exec(
+        &core,
+        &src.id,
+        "CREATE TABLE guard_t (id INTEGER PRIMARY KEY, val TEXT); \
+         INSERT INTO guard_t (id, val) VALUES (1, '<BINARY 12 bytes>');",
+    )
+    .await;
+    let mut guard_events = Vec::new();
+    let err = run_transfer(
+        &core,
+        json!({
+            "sourceConnectionId": src.id,
+            "sourceTables": ["guard_t"],
+            "targetConnectionId": dst.id,
+            "targetTables": ["guard_t"],
+            "mode": "append",
+            "autoCreate": true,
+            "confirmed": true,
+        }),
+        "task-placeholder-guard",
+        &mut guard_events,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, OxiError::Validation(_)), "err={err}");
+    assert!(err.to_string().contains("占位文本"), "err={err}");
+}
+
+#[tokio::test]
+async fn transfer_auto_create_copies_defaults_indexes_and_foreign_keys() {
+    let dir = TempDir::new("auto_create_full");
+    let core = setup_core(dir.path());
+    let src = save_sqlite_conn(&core, dir.path(), "结构源", "schema_src.sqlite", false);
+    let dst = save_sqlite_conn(&core, dir.path(), "结构目标", "schema_dst.sqlite", false);
+    exec(
+        &core,
+        &src.id,
+        "CREATE TABLE orgs (id INTEGER PRIMARY KEY, name TEXT NOT NULL); \
+         CREATE TABLE users (\
+           id INTEGER PRIMARY KEY, \
+           org_id INTEGER REFERENCES orgs(id) ON DELETE CASCADE, \
+           status TEXT DEFAULT 'new', \
+           email TEXT); \
+         CREATE INDEX idx_users_status ON users(status); \
+         CREATE UNIQUE INDEX ux_users_email ON users(email); \
+         INSERT INTO orgs VALUES (1, 'Acme'); \
+         INSERT INTO users (id, org_id, email) VALUES (1, 1, 'a@example.com');",
+    )
+    .await;
+
+    // 先复制被引用的父表，再复制带外键/索引/默认值的子表（两次 autoCreate）
+    for (table, task) in [("orgs", "task-ac-orgs"), ("users", "task-ac-users")] {
+        let mut events = Vec::new();
+        run_transfer(
+            &core,
+            json!({
+                "sourceConnectionId": src.id,
+                "sourceTables": [table],
+                "targetConnectionId": dst.id,
+                "targetTables": [table],
+                "mode": "append",
+                "autoCreate": true,
+                "confirmed": true,
+            }),
+            task,
+            &mut events,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("复制 {table} 失败：{e}"));
+    }
+
+    let query = |sql: &'static str| {
+        let core = &core;
+        let dst_id = dst.id.clone();
+        async move {
+            core.db_execute_query(DbQueryInput {
+                connection_id: dst_id,
+                database: None,
+                sql: sql.into(),
+                confirmed: true,
+                confirm_phrase: None,
+            })
+            .await
+            .unwrap_or_else(|e| panic!("查询失败：{e}\nSQL: {sql}"))
+        }
+    };
+
+    // 默认值：status 列保留 `'new'`，向目标表插入缺省行时生效
+    let cols = query("PRAGMA table_info(\"users\")").await;
+    let status_col = cols
+        .rows
+        .iter()
+        .find(|row| row.get(1).and_then(JsonValue::as_str) == Some("status"))
+        .unwrap_or_else(|| panic!("缺少 status 列：{:?}", cols.rows));
+    assert_eq!(
+        status_col[4],
+        json!("'new'"),
+        "默认值应写入建表 DDL: {status_col:?}"
+    );
+
+    // 索引：普通索引与唯一索引均被复制，且唯一约束生效
+    let idx = query("PRAGMA index_list(\"users\")").await;
+    let names: Vec<(String, i64)> = idx
+        .rows
+        .iter()
+        .filter_map(|row| {
+            Some((
+                row.get(1)?.as_str()?.to_string(),
+                row.get(2)?.as_i64().unwrap_or(0),
+            ))
+        })
+        .collect();
+    assert!(
+        names
+            .iter()
+            .any(|(n, u)| n == "idx_users_status" && *u == 0),
+        "{names:?}"
+    );
+    assert!(
+        names.iter().any(|(n, u)| n == "ux_users_email" && *u == 1),
+        "{names:?}"
+    );
+
+    // 外键：orgs 已存在时复制子表外键约束（ON DELETE CASCADE）
+    let fks = query("PRAGMA foreign_key_list(\"users\")").await;
+    assert_eq!(fks.rows.len(), 1, "应复制 1 条外键：{:?}", fks.rows);
+    assert_eq!(fks.rows[0][2], json!("orgs"));
+    assert_eq!(fks.rows[0][3], json!("org_id"));
+    assert_eq!(fks.rows[0][4], json!("id"));
+    assert_eq!(fks.rows[0][6], json!("CASCADE"));
+
+    // 目标表默认值实际生效
+    exec(
+        &core,
+        &dst.id,
+        "INSERT INTO users (id, org_id, email) VALUES (2, 1, 'b@example.com');",
+    )
+    .await;
+    let inserted = query("SELECT status FROM users WHERE id = 2").await;
+    assert_eq!(inserted.rows[0][0], json!("new"));
+}

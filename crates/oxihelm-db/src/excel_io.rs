@@ -395,7 +395,7 @@ impl crate::query_export::ExportSink for XlsxExportSink {
         Ok(())
     }
 
-    fn on_rows(&mut self, rows: &[Vec<JsonValue>]) -> OxiResult<()> {
+    fn on_rows(&mut self, rows: &[Vec<crate::query_export::ExportCell>]) -> OxiResult<()> {
         if !self.started {
             return Err(OxiError::Execution("尚未收到导出列头".into()));
         }
@@ -408,7 +408,16 @@ impl crate::query_export::ExportSink for XlsxExportSink {
         let mut r = start_row;
         for row in rows {
             for (c_idx, cell) in row.iter().enumerate().take(col_count) {
-                write_xlsx_cell(ws, r, c_idx as u16, cell)?;
+                // 二进制单元格在展示通道保持占位文本，避免把原始字节直接写入表格
+                let placeholder;
+                let json_cell = match cell {
+                    crate::query_export::ExportCell::Json(v) => v,
+                    crate::query_export::ExportCell::Bytes(bytes) => {
+                        placeholder = JsonValue::String(format!("<BINARY {} bytes>", bytes.len()));
+                        &placeholder
+                    }
+                };
+                write_xlsx_cell(ws, r, c_idx as u16, json_cell)?;
             }
             r += 1;
         }

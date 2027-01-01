@@ -490,3 +490,6 @@ fn mysql_text_primary_key_uses_bounded_varchar_and_other_engines_stay_valid() {
     assert!(ch_ddl.contains("ENGINE = MergeTree"), "{ch_ddl}");
     assert!(!ch_ddl.contains("Nullable"), "{ch_ddl}");
 }
+
+#[path = "sql_build_auto_create_tests.rs"]
+mod auto_create_tests;

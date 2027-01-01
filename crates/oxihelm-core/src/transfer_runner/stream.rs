@@ -4,21 +4,34 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use oxihelm_db::query_export::{stream_query_export, ExportSink, ExportSummary, MAX_EXPORT_ROWS};
+use oxihelm_db::query_export::{
+    stream_query_export, ExportCell, ExportSink, ExportSummary, MAX_EXPORT_ROWS,
+};
 use oxihelm_db::sql_dump::quote_table;
 use oxihelm_types::{ConnectionKind, ConnectionSummary, DbColumnMeta, OxiError, OxiResult};
 use serde_json::Value as JsonValue;
 
-use super::sql_build::{build_batch_insert_sql, InsertSqlSpec, TransferMode};
+use super::sql_build::{
+    build_batch_insert_cells_sql, build_pg_copy_sql, encode_pg_copy_batch, InsertSqlSpec,
+    TransferMode,
+};
 use super::{TablePlan, TransferProgress};
 
 /// 有界通道容量（批次数）：源端快于目标端时最多积压的已生成 SQL 批次。
 pub(super) const WRITER_QUEUE_CAPACITY: usize = 4;
 /// 进度回调最小间隔，避免百万行时刷屏。
 const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(120);
+/// MySQL/MariaDB 单条多行 INSERT 的安全字节上限（超过即对半拆分，避免 max_allowed_packet 失败）。
+const MYSQL_MAX_INSERT_BYTES: usize = 1_000_000;
+
+/// 写入线程批次载荷：普通 SQL 事务或 PostgreSQL COPY 文本流。
+pub(super) enum BatchPayload {
+    Sql(String),
+    PgCopy(String),
+}
 
 pub(super) struct BatchMessage {
-    pub(super) sql: String,
+    pub(super) payload: BatchPayload,
     pub(super) rows: u64,
 }
 
@@ -75,6 +88,15 @@ pub(super) async fn stream_table_copy(args: StreamTableArgs<'_>) -> OxiResult<Co
         "SELECT * FROM {}",
         quote_table(source_kind, source_db, &plan.source_table)
     );
+    let pg_copy_sql = if target_kind == ConnectionKind::Postgres && mode != TransferMode::Upsert {
+        Some(build_pg_copy_sql(
+            target_db,
+            &plan.target_table,
+            &plan.target_cols,
+        )?)
+    } else {
+        None
+    };
     let (sender, receiver) = mpsc::sync_channel::<BatchMessage>(WRITER_QUEUE_CAPACITY);
     let table_rows_written = Arc::new(AtomicU64::new(0));
     let batches_written = Arc::new(AtomicU64::new(0));
@@ -91,6 +113,7 @@ pub(super) async fn stream_table_copy(args: StreamTableArgs<'_>) -> OxiResult<Co
         let batches_written = Arc::clone(&batches_written);
         let writer_error = Arc::clone(&writer_error);
         let writer_cancelled = Arc::clone(&writer_cancelled);
+        let writer_pg_copy_sql = pg_copy_sql.clone();
         std::thread::Builder::new()
             .name("oxi-transfer-writer".to_string())
             .spawn(move || {
@@ -107,27 +130,63 @@ pub(super) async fn stream_table_copy(args: StreamTableArgs<'_>) -> OxiResult<Co
                     }
                 };
                 runtime.block_on(async move {
+                    let mut pg_writer: Option<oxihelm_db::bulk_write::PgCopyWriter> = None;
                     while let Ok(message) = receiver.recv() {
                         if cancel.load(Ordering::SeqCst) {
                             writer_cancelled.store(true, Ordering::SeqCst);
                             break;
                         }
-                        let sql = message.sql;
-                        let result = oxihelm_db::execute_sql_batch_tx(
-                            &target_conn,
-                            target_secret.as_deref(),
-                            target_db.as_deref(),
-                            std::slice::from_ref(&sql),
-                        )
-                        .await;
+                        let row_count = message.rows;
+                        let result: OxiResult<u64> = match message.payload {
+                            BatchPayload::Sql(sql) => oxihelm_db::execute_sql_batch_tx(
+                                &target_conn,
+                                target_secret.as_deref(),
+                                target_db.as_deref(),
+                                std::slice::from_ref(&sql),
+                            )
+                            .await
+                            .map(|_| row_count),
+                            BatchPayload::PgCopy(payload) => {
+                                if pg_writer.is_none() {
+                                    match oxihelm_db::bulk_write::PgCopyWriter::connect(
+                                        &target_conn,
+                                        target_secret.as_deref(),
+                                        target_db.as_deref(),
+                                    )
+                                    .await
+                                    {
+                                        Ok(writer) => pg_writer = Some(writer),
+                                        Err(e) => {
+                                            if let Ok(mut guard) = writer_error.lock() {
+                                                *guard = Some(format!("{e}"));
+                                            }
+                                            break;
+                                        }
+                                    }
+                                }
+                                match pg_writer
+                                    .as_ref()
+                                    .map(|w| w.copy_text(writer_pg_copy_sql.as_deref().unwrap_or_default(), payload))
+                                {
+                                    Some(fut) => match fut.await {
+                                        Ok(server_rows) if server_rows == row_count => Ok(server_rows),
+                                        Ok(server_rows) => Err(OxiError::Execution(format!(
+                                            "PostgreSQL COPY 返回 {server_rows} 行，与发送的 {row_count} 行不一致"
+                                        ))),
+                                        Err(e) => Err(e),
+                                    },
+                                    None => Err(OxiError::Execution("PostgreSQL 写入通道未初始化".into())),
+                                }
+                            }
+                        };
                         match result {
                             Ok(_) => {
-                                rows_written.fetch_add(message.rows, Ordering::SeqCst);
+                                rows_written.fetch_add(row_count, Ordering::SeqCst);
                                 batches_written.fetch_add(1, Ordering::SeqCst);
                             }
                             Err(e) => {
                                 if let Ok(mut guard) = writer_error.lock() {
-                                    *guard = Some(e.to_string());
+                                    *guard = Some(format!("{e}"));
                                 }
                                 break;
                             }
@@ -240,7 +299,7 @@ struct TransferSink<'a> {
     pk_cols: Vec<String>,
     mode: TransferMode,
     batch_size: usize,
-    pending: Vec<Vec<JsonValue>>,
+    pending: Vec<Vec<ExportCell>>,
     sender: Option<mpsc::SyncSender<BatchMessage>>,
     cancel: Arc<AtomicBool>,
     rows_written: Arc<AtomicU64>,
@@ -335,35 +394,60 @@ impl TransferSink<'_> {
                 return Ok(());
             }
             self.check_interrupt()?;
-            let batch: Vec<Vec<JsonValue>> = self.pending.drain(..take).collect();
-            let spec = InsertSqlSpec {
-                kind: self.target_kind,
-                database: self.target_db.as_deref(),
-                table: &self.target_table,
-                target_cols: &self.target_cols,
-                target_metas: &self.target_metas,
-                pk_cols: &self.pk_cols,
-                mode: self.mode,
-            };
-            let sql = build_batch_insert_sql(&spec, &batch)?;
-            let send_result = self
-                .sender
-                .as_ref()
-                .ok_or_else(|| OxiError::Execution("写入通道已关闭".into()))?
-                .send(BatchMessage {
-                    sql,
-                    rows: take as u64,
-                });
-            if send_result.is_err() {
-                self.check_interrupt()?;
-                return Err(OxiError::Execution(format!(
-                    "写入目标表 {} 的写入线程已中止，当前批次事务已回滚",
-                    self.target_table
-                )));
-            }
+            let batch: Vec<Vec<ExportCell>> = self.pending.drain(..take).collect();
+            self.send_rows(batch)?;
             self.rows_read += take as u64;
             self.emit_copy_progress(false);
         }
+    }
+
+    /// 发送一批行：PostgreSQL append/replace 走 COPY 文本流，其余（含 Upsert）走多行 INSERT；
+    /// MySQL/MariaDB 单条 INSERT 超过安全字节上限时对半拆分，避免触发 max_allowed_packet 失败。
+    fn send_rows(&mut self, rows: Vec<Vec<ExportCell>>) -> OxiResult<()> {
+        if self.target_kind == ConnectionKind::Postgres && self.mode != TransferMode::Upsert {
+            let payload = encode_pg_copy_batch(&rows, &self.target_metas)?;
+            let row_count = rows.len() as u64;
+            return self.send_message(BatchPayload::PgCopy(payload), row_count);
+        }
+        let spec = InsertSqlSpec {
+            kind: self.target_kind,
+            database: self.target_db.as_deref(),
+            table: &self.target_table,
+            target_cols: &self.target_cols,
+            target_metas: &self.target_metas,
+            pk_cols: &self.pk_cols,
+            mode: self.mode,
+        };
+        let sql = build_batch_insert_cells_sql(&spec, &rows)?;
+        if matches!(
+            self.target_kind,
+            ConnectionKind::Mysql | ConnectionKind::Mariadb
+        ) && sql.len() > MYSQL_MAX_INSERT_BYTES
+            && rows.len() > 1
+        {
+            let mut left = rows;
+            let right = left.split_off(left.len() / 2);
+            self.send_rows(left)?;
+            return self.send_rows(right);
+        }
+        let row_count = rows.len() as u64;
+        self.send_message(BatchPayload::Sql(sql), row_count)
+    }
+
+    fn send_message(&mut self, payload: BatchPayload, rows: u64) -> OxiResult<()> {
+        let send_result = self
+            .sender
+            .as_ref()
+            .ok_or_else(|| OxiError::Execution("写入通道已关闭".into()))?
+            .send(BatchMessage { payload, rows });
+        if send_result.is_err() {
+            self.check_interrupt()?;
+            return Err(OxiError::Execution(format!(
+                "写入目标表 {} 的写入线程已中止，当前批次事务已回滚",
+                self.target_table
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -381,7 +465,7 @@ impl ExportSink for TransferSink<'_> {
         Ok(())
     }
 
-    fn on_rows(&mut self, rows: &[Vec<JsonValue>]) -> OxiResult<()> {
+    fn on_rows(&mut self, rows: &[Vec<ExportCell>]) -> OxiResult<()> {
         if !self.columns_checked {
             return Err(OxiError::Execution(
                 "源端未返回结果集列信息，无法校验列映射".into(),
@@ -401,7 +485,11 @@ impl ExportSink for TransferSink<'_> {
             // 按规划阶段确定的源列→目标列显式映射取值（列名大小写差异不影响映射结果）
             let mut mapped_row = Vec::with_capacity(self.source_indices.len());
             for &source_index in &self.source_indices {
-                mapped_row.push(row.get(source_index).cloned().unwrap_or(JsonValue::Null));
+                mapped_row.push(
+                    row.get(source_index)
+                        .cloned()
+                        .unwrap_or(ExportCell::Json(JsonValue::Null)),
+                );
             }
             self.pending.push(mapped_row);
         }

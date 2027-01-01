@@ -4,10 +4,11 @@ use crate::oracle_export::{
     fetched_batch_has_more, initial_batch_has_more, pump_oracle_cursor, OracleBatchFuture,
     OracleCursorBatch, OracleCursorSource, ORACLE_INITIAL_PREFETCH_ROWS,
 };
-use crate::query_export::{stream_query_export, ChStreamEvent, ClickHouseLineStream, ExportSink};
+use crate::query_export::{
+    stream_query_export, ChStreamEvent, ClickHouseLineStream, ExportCell, ExportSink,
+};
 use chrono::Utc;
 use oxihelm_types::{ConnectionKind, ConnectionSummary, OxiResult};
-use serde_json::Value as JsonValue;
 
 fn sqlite_conn(path: &str) -> ConnectionSummary {
     ConnectionSummary {
@@ -37,7 +38,7 @@ fn sqlite_conn(path: &str) -> ConnectionSummary {
 struct CollectSink {
     columns: Vec<String>,
     batches: Vec<usize>,
-    rows: Vec<Vec<JsonValue>>,
+    rows: Vec<Vec<ExportCell>>,
 }
 
 impl ExportSink for CollectSink {
@@ -45,7 +46,7 @@ impl ExportSink for CollectSink {
         self.columns = columns.to_vec();
         Ok(())
     }
-    fn on_rows(&mut self, rows: &[Vec<JsonValue>]) -> OxiResult<()> {
+    fn on_rows(&mut self, rows: &[Vec<ExportCell>]) -> OxiResult<()> {
         self.batches.push(rows.len());
         self.rows.extend(rows.iter().cloned());
         Ok(())
@@ -190,7 +191,9 @@ impl OracleCursorSource for FakeOracleCursor {
 fn oracle_batch(ids: std::ops::Range<i64>, has_more: bool) -> OracleCursorBatch {
     OracleCursorBatch {
         columns: vec!["id".into()],
-        rows: ids.map(|id| vec![serde_json::json!(id)]).collect(),
+        rows: ids
+            .map(|id| vec![ExportCell::Json(serde_json::json!(id))])
+            .collect(),
         has_more,
     }
 }

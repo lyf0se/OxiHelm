@@ -57,6 +57,7 @@ describe("transferRunnerUi 传输计划与代表性风控命令", () => {
     expect(summary).toContain("共 2 张表");
     expect(summary).toContain("Upsert");
     expect(summary).toContain("自动建表");
+    expect(summary).toContain("可移植默认值");
     expect(summary).toContain("不受 2000 行预览限制");
     expect(summary).toContain("每批 ≤200 行");
   });

@@ -9,6 +9,7 @@
 //!
 //! 对外以 JSON 字符串/`serde_json::Value` 暴露，便于 Tauri、`oxh` CLI 与 `oxihelm-mcp` 同源复用。
 
+mod plan;
 mod sql_build;
 mod stream;
 mod validate;
@@ -22,10 +23,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
 use crate::{ActiveBatchTxGuard, OxiHelmCore};
+use plan::plan_auto_create;
 use sql_build::{
-    build_clear_target_sql, build_create_table_sql, build_risk_command, collect_primary_keys,
-    ensure_supported_source_kind, ensure_supported_target_kind, map_structure_for_target,
-    resolve_column_mapping, ColumnMapping, RiskCommandSpec, TransferMode,
+    build_clear_target_sql, build_risk_command, collect_primary_keys, ensure_supported_source_kind,
+    ensure_supported_target_kind, resolve_column_mapping, ColumnMapping, RiskCommandSpec,
+    TransferMode,
 };
 use stream::{stream_table_copy, StreamTableArgs};
 use validate::{
@@ -34,8 +36,6 @@ use validate::{
     TransferEndpoints,
 };
 
-/// 每批多行 INSERT 的默认行数。
-const DEFAULT_BATCH_SIZE: usize = 200;
 /// 单批最大行数（避免构造超长 SQL 语句）。
 const MAX_BATCH_SIZE: usize = 2000;
 
@@ -110,7 +110,7 @@ struct TablePlan {
     target_metas: Vec<DbColumnMeta>,
     pk_cols: Vec<String>,
     created: bool,
-    create_sql: Option<String>,
+    create_statements: Vec<String>,
     will_clear: bool,
     risk_sql: String,
 }
@@ -200,10 +200,6 @@ impl OxiHelmCore {
     ) -> OxiResult<TransferResult> {
         let started = Instant::now();
         let mode = TransferMode::parse(&input.mode)?;
-        let batch_size = input
-            .batch_size
-            .unwrap_or(DEFAULT_BATCH_SIZE)
-            .clamp(1, MAX_BATCH_SIZE);
         let source_tables = normalize_source_tables(&input.source_tables)?;
         let target_tables = resolve_target_tables(&input.target_tables, &source_tables)?;
         let table_total = source_tables.len();
@@ -221,6 +217,11 @@ impl OxiHelmCore {
         let target_db = effective_database(&target_conn, input.target_database.as_deref());
         let source_kind = source_conn.kind;
         let target_kind = target_conn.kind;
+        // 未显式指定时按引擎默认批大小（PostgreSQL COPY / MySQL 字节自适应批采用更大默认批次）
+        let batch_size = input
+            .batch_size
+            .unwrap_or_else(|| sql_build::default_batch_size_for(target_kind))
+            .clamp(1, MAX_BATCH_SIZE);
 
         // 同连接、同数据库作用域内源表与目标表存在交集时直接拒绝：
         // replace/upsert 的前置清空或流式写入会破坏仍在读取的源数据，必须在规划阶段（任何写入之前）失败。
@@ -299,20 +300,22 @@ impl OxiHelmCore {
                 }
             };
 
-            let (mapped_meta, create_sql, created) = if let Some(st) = existing_target {
-                (st.columns, None, false)
+            let (mapped_meta, create_statements, created) = if let Some(st) = existing_target {
+                (st.columns, Vec::new(), false)
             } else if input.auto_create {
-                let mapped = map_structure_for_target(target_kind, &source_struct)?;
-                let ddl = build_create_table_sql(
-                    target_kind,
+                let (mapped, statements) = plan_auto_create(
+                    &target_conn,
+                    target_secret.as_deref(),
                     target_db.as_deref(),
+                    target_kind,
                     target_table,
-                    &mapped,
-                )?;
-                (mapped, Some(ddl), true)
+                    &source_struct,
+                )
+                .await?;
+                (mapped, statements, true)
             } else {
                 return Err(OxiError::Validation(format!(
-                    "目标表 {target_table} 不存在或无法读取结构；如需自动建表请开启 autoCreate（仅复制列与主键，不复制索引/外键/默认值）"
+                    "目标表 {target_table} 不存在或无法读取结构；如需自动建表请开启 autoCreate（复制列、主键、可移植默认值、索引与可用外键）"
                 )));
             };
 
@@ -327,6 +330,12 @@ impl OxiHelmCore {
                 )));
             }
             let will_clear = mode == TransferMode::Replace && !created;
+            let create_risk = (!create_statements.is_empty()).then(|| {
+                create_statements.join(
+                    "
+",
+                )
+            });
             let risk_sql = build_risk_command(&RiskCommandSpec {
                 kind: target_kind,
                 database: target_db.as_deref(),
@@ -335,7 +344,7 @@ impl OxiHelmCore {
                 pk_cols: &pk_cols,
                 mode,
                 will_clear,
-                create_sql: create_sql.as_deref(),
+                create_sql: create_risk.as_deref(),
             })?;
             plans.push(TablePlan {
                 source_table: source_table.clone(),
@@ -346,7 +355,7 @@ impl OxiHelmCore {
                 target_metas,
                 pk_cols,
                 created,
-                create_sql,
+                create_statements,
                 will_clear,
                 risk_sql,
             });
@@ -414,7 +423,7 @@ impl OxiHelmCore {
             }
 
             // 1) 自动建表（仅新建表时执行）
-            if let Some(create_sql) = &plan.create_sql {
+            if !plan.create_statements.is_empty() {
                 ProgressEmitter {
                     on_progress: &mut *on_progress,
                     task_id,
@@ -432,7 +441,7 @@ impl OxiHelmCore {
                     &target_conn,
                     target_secret.as_deref(),
                     target_db.as_deref(),
-                    std::slice::from_ref(create_sql),
+                    &plan.create_statements,
                 )
                 .await
                 .map_err(|e| {

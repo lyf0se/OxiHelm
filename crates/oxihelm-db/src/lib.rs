@@ -1,4 +1,5 @@
 //! OxiHelm 数据库与缓存真实驱动引擎（SQLite / MySQL / PostgreSQL / Redis）。
+pub mod bulk_write;
 pub mod ch_export_stream;
 pub mod clickhouse;
 pub(crate) mod clickhouse_types;
@@ -22,6 +23,7 @@ pub mod multi_query;
 #[cfg(test)]
 mod multi_query_tests;
 pub mod mysql;
+pub mod mysql_export;
 pub(crate) mod mysql_import;
 #[cfg(test)]
 mod mysql_import_splitter_tests;

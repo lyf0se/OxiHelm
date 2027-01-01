@@ -190,6 +190,91 @@ pub fn format_value_literal(
     format_impl(kind, value, col_meta, true)
 }
 
+/// 流式传输保真路径：驱动原始字节渲染为目标方言十六进制字面量
+/// （`X'..'` / `'\x..'::bytea` / `0x..` / `unhex('..')` / `HEXTORAW('..')`），其余单元格沿用
+/// `format_value_literal` 并继续拒绝占位文本。
+pub fn format_export_cell_literal(
+    kind: ConnectionKind,
+    cell: &crate::query_export::ExportCell,
+    col_meta: Option<&DbColumnMeta>,
+) -> OxiResult<String> {
+    match cell {
+        crate::query_export::ExportCell::Bytes(bytes) => {
+            Ok(crate::sql_dump::format_bytes_literal(kind, bytes))
+        }
+        crate::query_export::ExportCell::Json(value) => format_value_literal(kind, value, col_meta),
+    }
+}
+
+/// 转义 PostgreSQL `COPY ... FROM STDIN` 文本格式字段（反斜杠与换行/制表等控制字符）。
+fn escape_pg_copy_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0C}' => out.push_str("\\f"),
+            '\u{0B}' => out.push_str("\\v"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// 将原始字节渲染为 PostgreSQL `COPY` 文本格式的 bytea 字段（`\\x<hex>`）。
+fn pg_copy_hex_bytes(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2 + 4);
+    out.push_str("\\\\x");
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+/// PostgreSQL `COPY ... FROM STDIN` 文本格式单元格编码：
+/// NULL → `\N`；原始字节 → `\\x<hex>`（bytea 十六进制输入）；文本按 COPY 文本规则转义；
+/// 与 `format_export_cell_literal` 同样对驱动占位文本 fail-closed。
+pub fn format_pg_copy_cell(
+    cell: &crate::query_export::ExportCell,
+    col_meta: Option<&DbColumnMeta>,
+) -> OxiResult<String> {
+    let type_lower = col_meta
+        .map(|m| m.data_type.to_ascii_lowercase())
+        .unwrap_or_default();
+    let target_is_numeric = is_numeric_sql_type(&type_lower);
+    let target_is_bool = is_bool_sql_type(&type_lower);
+    match cell {
+        crate::query_export::ExportCell::Bytes(bytes) => Ok(pg_copy_hex_bytes(bytes)),
+        crate::query_export::ExportCell::Json(JsonValue::Null) => Ok(String::from("\\N")),
+        crate::query_export::ExportCell::Json(JsonValue::Bool(flag)) => {
+            Ok(String::from(if *flag { "true" } else { "false" }))
+        }
+        crate::query_export::ExportCell::Json(JsonValue::Number(n)) => Ok(n.to_string()),
+        crate::query_export::ExportCell::Json(JsonValue::String(text)) => {
+            if is_lossy_placeholder(text) {
+                return Err(OxiError::Validation(format!(
+                    "源单元格为驱动占位文本「{}」，流式传输无法保真还原 BLOB / 高精度数值，已中止以避免写入占位文本；请改用 SQL 转储/导入导出该表",
+                    text.trim()
+                )));
+            }
+            let trimmed = text.trim();
+            if target_is_numeric && looks_like_number(trimmed) {
+                Ok(escape_pg_copy_text(trimmed))
+            } else if target_is_bool && (trimmed.eq_ignore_ascii_case("true") || trimmed == "1") {
+                Ok(String::from("true"))
+            } else if target_is_bool && (trimmed.eq_ignore_ascii_case("false") || trimmed == "0") {
+                Ok(String::from("false"))
+            } else {
+                Ok(escape_pg_copy_text(text))
+            }
+        }
+        crate::query_export::ExportCell::Json(other) => Ok(escape_pg_copy_text(&other.to_string())),
+    }
+}
+
 /// 向导导入路径：与 `format_value_literal` 共用同一套方言转义/布尔/数值规则，但把单元格视为用户真实数据
 /// （允许文本内容恰好形如 `<BINARY 4 bytes>`）。
 pub fn format_value_literal_allow_placeholder(
@@ -311,6 +396,113 @@ mod tests {
                 .unwrap(),
             "'<BINARY>'"
         );
+    }
+
+    #[test]
+    fn export_cell_bytes_render_dialect_hex_literals_and_keep_placeholder_guard() {
+        use crate::query_export::ExportCell;
+        let meta = col("payload", "BLOB");
+        let raw = ExportCell::Bytes(vec![0xde, 0xad, 0xbe, 0xef]);
+        assert_eq!(
+            format_export_cell_literal(ConnectionKind::Sqlite, &raw, Some(&meta)).unwrap(),
+            "X'deadbeef'"
+        );
+        assert_eq!(
+            format_export_cell_literal(ConnectionKind::Mysql, &raw, Some(&meta)).unwrap(),
+            "X'deadbeef'"
+        );
+        assert_eq!(
+            format_export_cell_literal(ConnectionKind::Postgres, &raw, Some(&meta)).unwrap(),
+            "'\\xdeadbeef'::bytea"
+        );
+        assert_eq!(
+            format_export_cell_literal(ConnectionKind::Sqlserver, &raw, Some(&meta)).unwrap(),
+            "0xdeadbeef"
+        );
+        assert_eq!(
+            format_export_cell_literal(ConnectionKind::Clickhouse, &raw, Some(&meta)).unwrap(),
+            "unhex('deadbeef')"
+        );
+        // 空字节与非空字节都保留真实长度，不再退化为占位文本
+        assert_eq!(
+            format_export_cell_literal(
+                ConnectionKind::Sqlite,
+                &ExportCell::Bytes(Vec::new()),
+                Some(&meta)
+            )
+            .unwrap(),
+            "X''"
+        );
+        // JSON 分支仍走占位文本 fail-closed 守卫
+        assert!(format_export_cell_literal(
+            ConnectionKind::Sqlite,
+            &ExportCell::Json(json!("<BINARY 3 bytes>")),
+            Some(&meta)
+        )
+        .is_err());
+        assert_eq!(
+            format_export_cell_literal(
+                ConnectionKind::Sqlite,
+                &ExportCell::Json(json!({"k": 1})),
+                Some(&col("doc", "TEXT"))
+            )
+            .unwrap(),
+            "'{\"k\":1}'"
+        );
+    }
+
+    #[test]
+    fn pg_copy_cells_escape_text_bytes_null_and_guard_placeholders() {
+        use crate::query_export::ExportCell;
+        let text_meta = col("note", "TEXT");
+        let num_meta = col("amount", "NUMERIC(10,2)");
+        let bool_meta = col("flag", "BOOLEAN");
+        assert_eq!(
+            format_pg_copy_cell(&ExportCell::Json(json!(null)), Some(&text_meta)).unwrap(),
+            "\\N"
+        );
+        assert_eq!(
+            format_pg_copy_cell(&ExportCell::Bytes(vec![0xde, 0xad]), Some(&text_meta)).unwrap(),
+            "\\\\xdead"
+        );
+        assert_eq!(
+            format_pg_copy_cell(&ExportCell::Json(json!(5)), Some(&num_meta)).unwrap(),
+            "5"
+        );
+        assert_eq!(
+            format_pg_copy_cell(&ExportCell::Json(json!("12.50")), Some(&num_meta)).unwrap(),
+            "12.50"
+        );
+        assert_eq!(
+            format_pg_copy_cell(&ExportCell::Json(json!("1")), Some(&bool_meta)).unwrap(),
+            "true"
+        );
+        assert_eq!(
+            format_pg_copy_cell(&ExportCell::Json(json!(false)), Some(&bool_meta)).unwrap(),
+            "false"
+        );
+        // 制表符/换行/回车/反斜杠按 COPY 文本格式转义
+        assert_eq!(
+            format_pg_copy_cell(&ExportCell::Json(json!("a\tb\nc\rd\\e")), Some(&text_meta))
+                .unwrap(),
+            "a\\tb\\nc\\rd\\\\e"
+        );
+        // JSON 对象按紧凑文本写入 jsonb 列
+        assert_eq!(
+            format_pg_copy_cell(
+                &ExportCell::Json(json!({"k": 1})),
+                Some(&col("doc", "JSONB"))
+            )
+            .unwrap(),
+            "{\"k\":1}"
+        );
+        // 占位文本仍 fail-closed
+        let err = format_pg_copy_cell(
+            &ExportCell::Json(json!("<BINARY 4 bytes>")),
+            Some(&text_meta),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("占位文本"), "{err}");
     }
 
     #[test]

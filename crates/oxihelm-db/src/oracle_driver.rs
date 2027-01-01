@@ -74,6 +74,14 @@ pub(crate) fn oracle_value_to_json(v: &Value) -> JsonValue {
     }
 }
 
+/// 流式导出通道专用：原始字节列保留字节本身（展示层仍是十六进制文本），避免 HEX 文本被当普通字符串二次写入而失真。
+pub(crate) fn oracle_value_to_export_cell(v: &Value) -> crate::query_export::ExportCell {
+    match v {
+        Value::Bytes(b) => crate::query_export::ExportCell::Bytes(b.clone()),
+        other => crate::query_export::ExportCell::Json(oracle_value_to_json(other)),
+    }
+}
+
 pub async fn test_connection(
     conn_info: &ConnectionSummary,
     password: Option<&str>,

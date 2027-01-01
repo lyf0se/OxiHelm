@@ -436,7 +436,7 @@ export function DataTransferModal({ connections, onClose, onNotify, onRequestRis
               <label className="inline-flex cursor-pointer items-center gap-2 text-slate-200">
                 <input type="checkbox" aria-label="自动创建目标表" checked={autoCreate} disabled={running}
                   onChange={(e) => { setAutoCreate(e.target.checked); resetRunState(); }} className="accent-accent" />
-                <span>目标表不存在时自动建表（CREATE TABLE IF NOT EXISTS，仅复制列与主键）</span>
+                <span>目标表不存在时自动建表（CREATE TABLE IF NOT EXISTS，复制列、主键、可移植默认值、索引与可用外键）</span>
               </label>
               {mode === "replace" && (
                 <div role="alert" className="flex items-start gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-2xs text-amber-300">

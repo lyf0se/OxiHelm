@@ -1402,3 +1402,355 @@ async fn live_postgres_full_flow() {
     assert_eq!(remain_res.rows.len(), 0, "临时 schema 清理后仍存在残留！");
     println!("[PG] 临时 schema `{schema}` 已彻底清理，残留验证 0 行");
 }
+
+// ===========================================================================
+// 迭代 E 实库回归：PostgreSQL COPY 传输 / BLOB 保真 / 自动建表结构复制；MySQL 字节自适应批
+// ===========================================================================
+
+#[allow(clippy::too_many_arguments)]
+async fn run_live_transfer(
+    core: &OxiHelmCore,
+    source_id: &str,
+    target_id: &str,
+    source_table: &str,
+    target_table: &str,
+    target_db: Option<&str>,
+    mode: &str,
+    auto_create: bool,
+    phrase: Option<&str>,
+) -> oxihelm_types::OxiResult<serde_json::Value> {
+    let payload = json!({
+        "sourceConnectionId": source_id,
+        "sourceTables": [source_table],
+        "targetConnectionId": target_id,
+        "targetDatabase": target_db,
+        "targetTables": [target_table],
+        "mode": mode,
+        "autoCreate": auto_create,
+        "confirmed": true,
+        "confirmPhrase": phrase,
+    });
+    let task_id = format!("live-xfer-{source_table}-{mode}-{}", unique_suffix());
+    core.db_transfer_data(&payload.to_string(), task_id, |_| {})
+        .await
+}
+
+fn save_live_sqlite(
+    core: &OxiHelmCore,
+    dir: &std::path::Path,
+    file: &str,
+) -> oxihelm_types::ConnectionSummary {
+    let host = dir.join(file).to_string_lossy().into_owned();
+    core.save_connection(SaveConnectionInput {
+        id: None,
+        name: format!("实库传输源-{file}"),
+        kind: ConnectionKind::Sqlite,
+        env: EnvironmentTag::Dev,
+        host,
+        port: 0,
+        username: None,
+        database: None,
+        color: None,
+        notes: None,
+        ssh_tunnel_connection_id: None,
+        ssl_mode: None,
+        read_only: false,
+        ssl_ca_pem: None,
+        ssl_cert_pem: None,
+        ssl_key_pem: None,
+        secret_payload: None,
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "需通过环境变量注入真机 PostgreSQL 连接参数（迭代 E：COPY 传输 / BLOB / 结构复制实库回归）"]
+async fn live_transfer_pg_copy_blob_and_structure_roundtrip() {
+    let host = env_or("OXI_LIVE_PG_HOST", "127.0.0.1");
+    let port: u16 = env_or("OXI_LIVE_PG_PORT", "5432").parse().unwrap_or(5432);
+    let user = env_or("OXI_LIVE_PG_USER", "postgres");
+    let db = env_or("OXI_LIVE_PG_DB", "postgres");
+    let pass = std::env::var("OXI_LIVE_PG_PASS").ok();
+    let suffix = unique_suffix();
+    let parent = format!("oxi_xfer_parent_{suffix}");
+    let child = format!("oxi_xfer_child_{suffix}");
+    let child_idx = format!("idx_{child}_status");
+
+    let dir = unique_temp_dir("live-pg-xfer");
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("LivePgXfer#2026").unwrap();
+
+    let target_name = "真机 PostgreSQL 传输";
+    let pg_conn = core
+        .save_connection(SaveConnectionInput {
+            id: None,
+            name: target_name.into(),
+            kind: ConnectionKind::Postgres,
+            env: EnvironmentTag::Dev,
+            host,
+            port,
+            username: Some(user),
+            database: Some(db.clone()),
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
+            secret_payload: pass,
+            color: None,
+            notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
+        })
+        .unwrap();
+    let src = save_live_sqlite(&core, &dir, "pg_xfer_src.sqlite");
+
+    let setup_sql = format!(
+        "CREATE TABLE \"{parent}\" (id INTEGER PRIMARY KEY, label TEXT); \
+         CREATE TABLE \"{child}\" (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES \"{parent}\"(id) ON DELETE CASCADE, \
+           payload BLOB, note TEXT, amount NUMERIC(12,2) DEFAULT 0.00, status TEXT DEFAULT 'new'); \
+         CREATE INDEX \"{child_idx}\" ON \"{child}\"(status); \
+         INSERT INTO \"{parent}\" VALUES (1, 'p1'), (2, 'p2'); \
+         INSERT INTO \"{child}\" (id, parent_id, payload, note, amount) VALUES \
+           (1, 1, X'00FF10DEADBEEF', 'tab' || char(9) || 'here' || char(10) || 'line2 \\ back', 12.5), \
+           (2, 2, NULL, '中文🚀', 0), \
+           (3, 1, X'', 'plain', 99.99);"
+    );
+    core.db_execute_query(DbQueryInput {
+        connection_id: src.id.clone(),
+        database: None,
+        sql: setup_sql,
+        confirmed: true,
+        confirm_phrase: None,
+    })
+    .await
+    .expect("初始化 SQLite 源表失败");
+
+    let q = |sql: String| {
+        let core = &core;
+        let conn_id = pg_conn.id.clone();
+        let db = db.clone();
+        async move {
+            core.db_execute_query(DbQueryInput {
+                connection_id: conn_id,
+                database: Some(db),
+                sql,
+                confirmed: true,
+                confirm_phrase: None,
+            })
+            .await
+        }
+    };
+
+    let body = async {
+        // 1) 先复制父表，再以 autoCreate 复制子表：建表（含可移植默认值）+ 索引 + 外键
+        let r1 = run_live_transfer(&core, &src.id, &pg_conn.id, &parent, &parent, Some(&db), "append", true, None)
+            .await
+            .map_err(|e| format!("父表 COPY 传输失败: {e}"))?;
+        assert_eq!(r1["totalRows"], json!(2), "{r1}");
+        let r2 = run_live_transfer(&core, &src.id, &pg_conn.id, &child, &child, Some(&db), "append", true, None)
+            .await
+            .map_err(|e| format!("子表 COPY 传输失败: {e}"))?;
+        assert_eq!(r2["totalRows"], json!(3), "{r2}");
+
+        // 2) COPY 文本流保真：BLOB（含空字节串）、NULL、制表/换行/反斜杠文本均无损
+        let rows = q(format!(
+            "SELECT encode(payload, 'hex'), note, status, amount FROM \"{child}\" ORDER BY id"
+        ))
+        .await
+        .map_err(|e| format!("读取子表失败: {e}"))?;
+        assert_eq!(rows.rows.len(), 3, "{:?}", rows.rows);
+        assert_eq!(rows.rows[0][0], json!("00ff10deadbeef"), "{:?}", rows.rows[0]);
+        assert_eq!(rows.rows[0][1], json!("tab\there\nline2 \\ back"), "{:?}", rows.rows[0]);
+        assert_eq!(rows.rows[0][2], json!("new"), "{:?}", rows.rows[0]);
+        assert_eq!(rows.rows[0][3], json!("12.5"), "{:?}", rows.rows[0]);
+        assert_eq!(rows.rows[1][0], serde_json::Value::Null, "{:?}", rows.rows[1]);
+        assert_eq!(rows.rows[1][1], json!("中文🚀"), "{:?}", rows.rows[1]);
+        assert_eq!(rows.rows[2][0], json!(""), "{:?}", rows.rows[2]);
+        assert_eq!(rows.rows[2][3], json!("99.99"), "{:?}", rows.rows[2]);
+
+        // 3) 自动建表结构复制：外键与索引存在，默认值在目标库实际生效
+        let fk = q(format!(
+            "SELECT count(*) FROM information_schema.table_constraints WHERE table_schema = 'public' AND table_name = '{child}' AND constraint_type = 'FOREIGN KEY'"
+        ))
+        .await
+        .map_err(|e| format!("查询外键失败: {e}"))?;
+        assert_eq!(fk.rows[0][0], json!(1), "外键未复制：{:?}", fk.rows);
+        let idx = q(format!(
+            "SELECT count(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = '{child}' AND indexname = '{child_idx}'"
+        ))
+        .await
+        .map_err(|e| format!("查询索引失败: {e}"))?;
+        assert_eq!(idx.rows[0][0], json!(1), "索引未复制：{:?}", idx.rows);
+        q(format!(
+            "INSERT INTO \"{child}\" (id, parent_id) VALUES (99, 1)"
+        ))
+        .await
+        .map_err(|e| format!("写入默认值验证行失败: {e}"))?;
+        let default_row = q(format!("SELECT status, amount FROM \"{child}\" WHERE id = 99"))
+            .await
+            .map_err(|e| format!("查询默认值失败: {e}"))?;
+        assert_eq!(default_row.rows[0][0], json!("new"), "{:?}", default_row.rows);
+        assert_eq!(default_row.rows[0][1], json!("0.00"), "{:?}", default_row.rows);
+
+        // 4) replace 模式：TRUNCATE + COPY 重新写入（L2 口令为目标连接名）
+        let r3 = run_live_transfer(&core, &src.id, &pg_conn.id, &child, &child, Some(&db), "replace", false, Some(target_name))
+            .await
+            .map_err(|e| format!("replace COPY 传输失败: {e}"))?;
+        assert_eq!(r3["totalRows"], json!(3), "{r3}");
+        let count = q(format!("SELECT count(*) FROM \"{child}\"")).await.unwrap();
+        assert_eq!(count.rows[0][0], json!(3), "replace 后行数应为 3：{:?}", count.rows);
+
+        // 5) upsert 模式回落到 INSERT ... ON CONFLICT 路径，仍应正确更新
+        core.db_execute_query(DbQueryInput {
+            connection_id: src.id.clone(),
+            database: None,
+            sql: format!("UPDATE \"{child}\" SET note = 'updated' WHERE id = 1"),
+            confirmed: true,
+            confirm_phrase: None,
+        })
+        .await
+        .map_err(|e| format!("更新 SQLite 源表失败: {e}"))?;
+        let r4 = run_live_transfer(&core, &src.id, &pg_conn.id, &child, &child, Some(&db), "upsert", false, None)
+            .await
+            .map_err(|e| format!("upsert 传输失败: {e}"))?;
+        assert_eq!(r4["totalRows"], json!(3), "{r4}");
+        let note = q(format!("SELECT note FROM \"{child}\" WHERE id = 1")).await.unwrap();
+        assert_eq!(note.rows[0][0], json!("updated"), "upsert 未更新：{:?}", note.rows);
+        println!("[PG-XFER] COPY/BLOB/结构复制/replace/upsert 全链路实库验证通过");
+        Ok::<(), String>(())
+    }
+    .await;
+
+    let cleanup = core
+        .db_execute_query(DbQueryInput {
+            connection_id: pg_conn.id.clone(),
+            database: Some(db.clone()),
+            sql: format!("DROP TABLE IF EXISTS \"{child}\"; DROP TABLE IF EXISTS \"{parent}\";"),
+            confirmed: true,
+            confirm_phrase: Some(target_name.into()),
+        })
+        .await;
+    let _ = cleanup;
+    let _ = std::fs::remove_dir_all(&dir);
+    body.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "需通过环境变量注入真机 MySQL 连接参数（迭代 E：BLOB 传输 / 字节自适应批实库回归）"]
+async fn live_transfer_mysql_blob_and_byte_adaptive_batch() {
+    let host = env_or("OXI_LIVE_MYSQL_HOST", "127.0.0.1");
+    let port: u16 = env_or("OXI_LIVE_MYSQL_PORT", "3306")
+        .parse()
+        .unwrap_or(3306);
+    let user = env_or("OXI_LIVE_MYSQL_USER", "root");
+    let pass = env_required("OXI_LIVE_MYSQL_PASS");
+    let suffix = unique_suffix();
+    let temp_db = format!("oxihelm_xfer_{suffix}");
+
+    let dir = unique_temp_dir("live-mysql-xfer");
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("LiveMyXfer#2026").unwrap();
+
+    let target_name = "真机 MySQL 传输";
+    let my_conn = core
+        .save_connection(SaveConnectionInput {
+            id: None,
+            name: target_name.into(),
+            kind: ConnectionKind::Mysql,
+            env: EnvironmentTag::Dev,
+            host,
+            port,
+            username: Some(user),
+            database: None,
+            color: None,
+            notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
+            secret_payload: Some(pass),
+        })
+        .unwrap();
+    let src = save_live_sqlite(&core, &dir, "mysql_xfer_src.sqlite");
+
+    core.db_execute_query(DbQueryInput {
+        connection_id: src.id.clone(),
+        database: None,
+        sql: "CREATE TABLE wide (id INTEGER PRIMARY KEY, payload BLOB, body TEXT); \
+              WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 10) \
+              INSERT INTO wide (id, payload, body) SELECT x, \
+                CASE WHEN x % 3 = 0 THEN X'00FF10' ELSE NULL END, \
+                substr(hex(zeroblob(100000)), 1, 200000) FROM c;"
+            .into(),
+        confirmed: true,
+        confirm_phrase: None,
+    })
+    .await
+    .expect("初始化 SQLite 源表失败");
+
+    let body = async {
+        core.db_execute_query(DbQueryInput {
+            connection_id: my_conn.id.clone(),
+            database: None,
+            sql: format!("CREATE DATABASE `{temp_db}`"),
+            confirmed: true,
+            confirm_phrase: Some(target_name.into()),
+        })
+        .await
+        .map_err(|e| format!("创建临时库失败: {e}"))?;
+
+        let result = run_live_transfer(
+            &core,
+            &src.id,
+            &my_conn.id,
+            "wide",
+            "wide",
+            Some(&temp_db),
+            "append",
+            true,
+            Some(target_name),
+        )
+        .await
+        .map_err(|e| format!("MySQL 传输失败: {e}"))?;
+        assert_eq!(result["totalRows"], json!(10), "{result}");
+        let batches = result["totalBatches"].as_u64().unwrap_or(0);
+        assert!(
+            batches >= 2,
+            "2MB 宽表批次应被字节上限拆分，实际 batch={batches}：{result}"
+        );
+
+        let stats = core
+            .db_execute_query(DbQueryInput {
+                connection_id: my_conn.id.clone(),
+                database: Some(temp_db.clone()),
+                sql: "SELECT COUNT(*), SUM(CHAR_LENGTH(body)), SUM(payload IS NULL), \
+                      SUM(HEX(payload) = '00FF10') FROM wide"
+                    .into(),
+                confirmed: true,
+                confirm_phrase: None,
+            })
+            .await
+            .map_err(|e| format!("读取 MySQL 目标表失败: {e}"))?;
+        assert_eq!(stats.rows[0][0], json!(10), "{:?}", stats.rows[0]);
+        assert_eq!(stats.rows[0][1], json!("2000000"), "{:?}", stats.rows[0]);
+        assert_eq!(stats.rows[0][2], json!("7"), "{:?}", stats.rows[0]);
+        assert_eq!(stats.rows[0][3], json!("3"), "{:?}", stats.rows[0]);
+        println!("[MySQL-XFER] BLOB 保真 + 字节自适应批（{batches} 批）实库验证通过");
+        Ok::<(), String>(())
+    }
+    .await;
+
+    let _ = core
+        .db_execute_query(DbQueryInput {
+            connection_id: my_conn.id.clone(),
+            database: None,
+            sql: format!("DROP DATABASE IF EXISTS `{temp_db}`"),
+            confirmed: true,
+            confirm_phrase: Some(target_name.into()),
+        })
+        .await;
+    let _ = std::fs::remove_dir_all(&dir);
+    body.unwrap();
+}

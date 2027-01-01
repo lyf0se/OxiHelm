@@ -21,10 +21,25 @@ pub struct ExportSummary {
     pub truncated: bool,
 }
 
+/// 流式导出的单元格：`Bytes` 保留驱动原始字节（供跨库传输按目标方言渲染十六进制字面量，避免 BLOB 失真），
+/// 其余值沿用既有 `JsonValue` 表示；Excel 导出等展示通道把 `Bytes` 渲染为占位文本。
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExportCell {
+    Json(JsonValue),
+    Bytes(Vec<u8>),
+}
+
+impl ExportCell {
+    /// 该单元格是否为 SQL `NULL`。
+    pub fn is_null(&self) -> bool {
+        matches!(self, ExportCell::Json(JsonValue::Null))
+    }
+}
+
 /// 流式导出接收器（列头只回调一次，随后按批次回调行数据）。
 pub trait ExportSink {
     fn on_columns(&mut self, columns: &[String]) -> OxiResult<()>;
-    fn on_rows(&mut self, rows: &[Vec<JsonValue>]) -> OxiResult<()>;
+    fn on_rows(&mut self, rows: &[Vec<ExportCell>]) -> OxiResult<()>;
 }
 
 /// 执行只读查询并将结果分批流式写入 sink，不在内存累积全量结果。
@@ -89,7 +104,7 @@ fn stream_sqlite_export<S: ExportSink>(
         .map_err(|e| OxiError::Execution(format!("SQL 查询执行失败: {e}")))?;
     let mut total = 0u64;
     let mut truncated = false;
-    let mut batch: Vec<Vec<JsonValue>> = Vec::with_capacity(BATCH_SIZE);
+    let mut batch: Vec<Vec<ExportCell>> = Vec::with_capacity(BATCH_SIZE);
     while let Some(row) = cur
         .next()
         .map_err(|e| OxiError::Execution(format!("读取结果行失败: {e}")))?
@@ -104,17 +119,19 @@ fn stream_sqlite_export<S: ExportSink>(
                 .get_ref(i)
                 .map_err(|e| OxiError::Execution(format!("读取列值失败: {e}")))?;
             vals.push(match v {
-                rusqlite::types::ValueRef::Null => JsonValue::Null,
-                rusqlite::types::ValueRef::Integer(n) => JsonValue::Number(n.into()),
-                rusqlite::types::ValueRef::Real(f) => serde_json::Number::from_f64(f)
-                    .map(JsonValue::Number)
-                    .unwrap_or(JsonValue::Null),
-                rusqlite::types::ValueRef::Text(bytes) => {
-                    JsonValue::String(String::from_utf8_lossy(bytes).into_owned())
+                rusqlite::types::ValueRef::Null => ExportCell::Json(JsonValue::Null),
+                rusqlite::types::ValueRef::Integer(n) => {
+                    ExportCell::Json(JsonValue::Number(n.into()))
                 }
-                rusqlite::types::ValueRef::Blob(bytes) => {
-                    JsonValue::String(format!("<BLOB {} bytes>", bytes.len()))
-                }
+                rusqlite::types::ValueRef::Real(f) => ExportCell::Json(
+                    serde_json::Number::from_f64(f)
+                        .map(JsonValue::Number)
+                        .unwrap_or(JsonValue::Null),
+                ),
+                rusqlite::types::ValueRef::Text(bytes) => ExportCell::Json(JsonValue::String(
+                    String::from_utf8_lossy(bytes).into_owned(),
+                )),
+                rusqlite::types::ValueRef::Blob(bytes) => ExportCell::Bytes(bytes.to_vec()),
             });
         }
         total += 1;
@@ -163,7 +180,7 @@ async fn stream_mysql_export<S: ExportSink>(
     sink.on_columns(&columns)?;
     let mut total = 0u64;
     let mut truncated = false;
-    let mut batch: Vec<Vec<JsonValue>> = Vec::with_capacity(BATCH_SIZE);
+    let mut batch: Vec<Vec<ExportCell>> = Vec::with_capacity(BATCH_SIZE);
     while let Some(row) = result
         .next()
         .await
@@ -176,7 +193,9 @@ async fn stream_mysql_export<S: ExportSink>(
         let mut vals = Vec::with_capacity(col_meta.len());
         for (i, (_, col_type, col_flags)) in col_meta.iter().enumerate() {
             let v: mysql_async::Value = row.get(i).unwrap_or(mysql_async::Value::NULL);
-            vals.push(crate::mysql::mysql_val_to_json(v, *col_type, *col_flags));
+            vals.push(crate::mysql_export::mysql_val_to_export_cell(
+                v, *col_type, *col_flags,
+            ));
         }
         total += 1;
         batch.push(vals);
@@ -239,7 +258,7 @@ async fn stream_pg_export<S: ExportSink>(
     futures_util::pin_mut!(stream);
     let mut total = 0u64;
     let mut truncated = false;
-    let mut batch: Vec<Vec<JsonValue>> = Vec::with_capacity(BATCH_SIZE);
+    let mut batch: Vec<Vec<ExportCell>> = Vec::with_capacity(BATCH_SIZE);
     while let Some(row) = stream
         .try_next()
         .await
@@ -249,10 +268,10 @@ async fn stream_pg_export<S: ExportSink>(
             truncated = true;
             break;
         }
-        let vals: Vec<JsonValue> = col_types
+        let vals: Vec<ExportCell> = col_types
             .iter()
             .enumerate()
-            .map(|(i, ty)| crate::postgres::pg_cell_to_json(&row, i, ty))
+            .map(|(i, ty)| crate::postgres::pg_cell_to_export_cell(&row, i, ty))
             .collect();
         total += 1;
         batch.push(vals);
@@ -289,7 +308,7 @@ async fn stream_mssql_export<S: ExportSink>(
     let mut columns_emitted = false;
     let mut total = 0u64;
     let mut truncated = false;
-    let mut batch: Vec<Vec<JsonValue>> = Vec::with_capacity(BATCH_SIZE);
+    let mut batch: Vec<Vec<ExportCell>> = Vec::with_capacity(BATCH_SIZE);
     while let Some(item) = stream
         .try_next()
         .await
@@ -330,7 +349,7 @@ async fn stream_mssql_export<S: ExportSink>(
                     break;
                 }
                 total += 1;
-                batch.push(crate::sqlserver::row_to_json_vec(row));
+                batch.push(crate::sqlserver_result::row_to_export_cells(row));
                 if batch.len() >= BATCH_SIZE {
                     sink.on_rows(&batch)?;
                     batch.clear();
@@ -364,7 +383,7 @@ fn apply_ch_event<S: ExportSink>(
     columns_seen: &mut bool,
     limit: usize,
     total: &mut u64,
-    batch: &mut Vec<Vec<JsonValue>>,
+    batch: &mut Vec<Vec<ExportCell>>,
     truncated: &mut bool,
 ) -> OxiResult<bool> {
     match event {
@@ -383,7 +402,7 @@ fn apply_ch_event<S: ExportSink>(
                 return Ok(false);
             }
             *total += 1;
-            batch.push(cells);
+            batch.push(cells.into_iter().map(ExportCell::Json).collect());
             if batch.len() >= BATCH_SIZE {
                 sink.on_rows(batch)?;
                 batch.clear();
@@ -425,7 +444,7 @@ async fn stream_clickhouse_export<S: ExportSink>(
     let mut columns_seen = false;
     let mut total = 0u64;
     let mut truncated = false;
-    let mut batch: Vec<Vec<JsonValue>> = Vec::with_capacity(BATCH_SIZE);
+    let mut batch: Vec<Vec<ExportCell>> = Vec::with_capacity(BATCH_SIZE);
     while let Some(chunk) = response
         .chunk()
         .await

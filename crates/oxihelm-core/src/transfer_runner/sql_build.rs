@@ -1,12 +1,14 @@
 //! 跨库数据传输的 SQL 构造与类型映射纯函数（不触达任何 I/O，便于单测与风控文案复用）。
 
 use oxihelm_types::{ConnectionKind, DbColumnMeta, OxiError, OxiResult};
-use serde_json::Value as JsonValue;
 
+use oxihelm_db::query_export::ExportCell;
 use oxihelm_db::sql_dump::{quote_ident, quote_table};
 
 mod sql_ddl;
-pub(crate) use sql_ddl::{build_create_table_sql, map_structure_for_target};
+#[cfg(test)]
+pub(crate) use sql_ddl::build_create_table_sql;
+pub(crate) use sql_ddl::{build_auto_create_statements, map_structure_for_target};
 
 /// 传输写入模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,12 +89,22 @@ pub(crate) fn ensure_supported_target_kind(
 /// 按目标字段类型与方言把 JSON 单元格值格式化为安全 SQL 字面量（与 `data_import` 共用同一真相）。
 ///
 /// 遇到二进制/高精度占位文本（`<BINARY N bytes>` 等）直接拒绝，避免把占位文本写入目标库。
+#[cfg(test)]
 pub(crate) fn format_value_literal(
     kind: ConnectionKind,
-    value: &JsonValue,
+    value: &serde_json::Value,
     col_meta: Option<&DbColumnMeta>,
 ) -> OxiResult<String> {
     oxihelm_db::data_io_ext::value_literal::format_value_literal(kind, value, col_meta)
+}
+
+/// 传输保真路径单元格格式化：原始字节按目标方言输出十六进制字面量，其余值沿用占位文本守卫。
+fn format_export_cell_literal(
+    kind: ConnectionKind,
+    cell: &oxihelm_db::query_export::ExportCell,
+    col_meta: Option<&DbColumnMeta>,
+) -> OxiResult<String> {
+    oxihelm_db::data_io_ext::value_literal::format_export_cell_literal(kind, cell, col_meta)
 }
 
 /// 源列 → 目标列的显式映射（规划阶段解析一次；执行阶段按 `source_index` 从 SELECT 结果行取值）。
@@ -244,10 +256,28 @@ pub(crate) struct InsertSqlSpec<'a> {
     pub(crate) mode: TransferMode,
 }
 
-/// 构造一批行的多行 INSERT（含 append/replace/upsert 方言差异）。
+/// 单测兼容入口：把 JSON 行包装为保真单元格后委托同一构造器。
+#[cfg(test)]
 pub(crate) fn build_batch_insert_sql(
     spec: &InsertSqlSpec<'_>,
-    rows: &[Vec<JsonValue>],
+    rows: &[Vec<serde_json::Value>],
+) -> OxiResult<String> {
+    let cells: Vec<Vec<oxihelm_db::query_export::ExportCell>> = rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .cloned()
+                .map(oxihelm_db::query_export::ExportCell::Json)
+                .collect()
+        })
+        .collect();
+    build_batch_insert_cells_sql(spec, &cells)
+}
+
+/// 构造一批行的多行 INSERT（含 append/replace/upsert 方言差异与二进制十六进制字面量）。
+pub(crate) fn build_batch_insert_cells_sql(
+    spec: &InsertSqlSpec<'_>,
+    rows: &[Vec<oxihelm_db::query_export::ExportCell>],
 ) -> OxiResult<String> {
     let InsertSqlSpec {
         kind,
@@ -292,7 +322,7 @@ pub(crate) fn build_batch_insert_sql(
         let mut formatted = Vec::with_capacity(row.len());
         for (idx, value) in row.iter().enumerate() {
             let meta = target_metas.get(idx);
-            formatted.push(format_value_literal(kind, value, meta)?);
+            formatted.push(format_export_cell_literal(kind, value, meta)?);
         }
         tuples.push(format!("({})", formatted.join(", ")));
     }
@@ -306,6 +336,62 @@ pub(crate) fn build_batch_insert_sql(
         "{verb} {q_table} ({cols_sql}) VALUES {}{suffix};",
         tuples.join(", ")
     ))
+}
+
+/// 引擎默认批大小（未显式传入 `batchSize` 时）：PostgreSQL COPY / MySQL 字节自适应批可承受更大批次。
+pub(crate) fn default_batch_size_for(kind: ConnectionKind) -> usize {
+    match kind {
+        ConnectionKind::Postgres | ConnectionKind::Mysql | ConnectionKind::Mariadb => 1000,
+        _ => 200,
+    }
+}
+
+/// 构造 PostgreSQL `COPY ... FROM STDIN` 文本格式语句（列清单显式引用，避免依赖表列顺序）。
+pub(crate) fn build_pg_copy_sql(
+    database: Option<&str>,
+    table: &str,
+    target_cols: &[String],
+) -> OxiResult<String> {
+    if target_cols.is_empty() {
+        return Err(OxiError::Validation("目标表列不能为空".into()));
+    }
+    let q_table = quote_table(ConnectionKind::Postgres, database, table);
+    let cols = target_cols
+        .iter()
+        .map(|c| quote_ident(ConnectionKind::Postgres, c))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Ok(format!("COPY {q_table} ({cols}) FROM STDIN"))
+}
+
+/// 将一批保真单元格编码为 PostgreSQL COPY 文本载荷（每行以 `\n` 结束，字段以 `\t` 分隔）。
+pub(crate) fn encode_pg_copy_batch(
+    rows: &[Vec<ExportCell>],
+    target_metas: &[DbColumnMeta],
+) -> OxiResult<String> {
+    let mut payload = String::new();
+    for row in rows {
+        if row.len() != target_metas.len() {
+            return Err(OxiError::Validation(format!(
+                "源数据行列数 {} 与目标列数 {} 不一致",
+                row.len(),
+                target_metas.len()
+            )));
+        }
+        for (idx, cell) in row.iter().enumerate() {
+            if idx > 0 {
+                payload.push('\t');
+            }
+            payload.push_str(
+                &oxihelm_db::data_io_ext::value_literal::format_pg_copy_cell(
+                    cell,
+                    target_metas.get(idx),
+                )?,
+            );
+        }
+        payload.push('\n');
+    }
+    Ok(payload)
 }
 
 /// 目标表清空语句（SQLite 不支持 TRUNCATE，统一降级为无 WHERE 的 DELETE）。

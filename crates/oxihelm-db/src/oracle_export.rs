@@ -9,9 +9,8 @@ use std::future::Future;
 use std::pin::Pin;
 
 use oxihelm_types::{ConnectionSummary, OxiError, OxiResult};
-use serde_json::Value as JsonValue;
 
-use crate::query_export::{ExportSink, ExportSummary, BATCH_SIZE};
+use crate::query_export::{ExportCell, ExportSink, ExportSummary, BATCH_SIZE};
 
 /// `fetch_more` 每次向 Oracle 请求的行数上限。
 const ORACLE_EXPORT_FETCH_SIZE: usize = 1000;
@@ -52,7 +51,7 @@ fn oracle_cursor_exhausted(err: &oracle_rs::Error) -> bool {
 /// 游标批次抽象（便于离线单测流式截断/顺序语义）。
 pub(crate) struct OracleCursorBatch {
     pub columns: Vec<String>,
-    pub rows: Vec<Vec<JsonValue>>,
+    pub rows: Vec<Vec<ExportCell>>,
     pub has_more: bool,
 }
 
@@ -75,14 +74,14 @@ struct OracleRsCursor<'a> {
 }
 
 impl OracleRsCursor<'_> {
-    fn convert_rows(&self, rows: &[oracle_rs::Row]) -> Vec<Vec<JsonValue>> {
+    fn convert_rows(&self, rows: &[oracle_rs::Row]) -> Vec<Vec<ExportCell>> {
         rows.iter()
             .map(|row| {
                 (0..self.columns.len())
                     .map(|i| {
                         row.get(i)
-                            .map(crate::oracle_driver::oracle_value_to_json)
-                            .unwrap_or(JsonValue::Null)
+                            .map(crate::oracle_driver::oracle_value_to_export_cell)
+                            .unwrap_or(ExportCell::Json(serde_json::Value::Null))
                     })
                     .collect()
             })
@@ -164,7 +163,7 @@ pub(crate) async fn pump_oracle_cursor<S: ExportSink, C: OracleCursorSource>(
     let mut total = 0u64;
     let mut truncated = false;
     let mut columns_emitted = false;
-    let mut batch: Vec<Vec<JsonValue>> = Vec::with_capacity(BATCH_SIZE);
+    let mut batch: Vec<Vec<ExportCell>> = Vec::with_capacity(BATCH_SIZE);
     loop {
         let page = cursor.next_batch(ORACLE_EXPORT_FETCH_SIZE as u32).await?;
         if !page.columns.is_empty() && !columns_emitted {

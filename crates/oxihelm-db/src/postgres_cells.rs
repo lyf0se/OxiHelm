@@ -157,6 +157,22 @@ fn raw_bytes_to_json(raw: &[u8]) -> JsonValue {
     }
 }
 
+/// 流式导出通道专用：`BYTEA` 列保留原始字节（展示层仍使用 `<BINARY N bytes>` 占位），其余列沿用展示语义。
+pub(crate) fn pg_cell_to_export_cell(
+    row: &Row,
+    idx: usize,
+    ty: &Type,
+) -> crate::query_export::ExportCell {
+    if *ty == Type::BYTEA {
+        return match row.try_get::<_, Option<Vec<u8>>>(idx) {
+            Ok(Some(bytes)) => crate::query_export::ExportCell::Bytes(bytes),
+            Ok(None) => crate::query_export::ExportCell::Json(JsonValue::Null),
+            Err(_) => crate::query_export::ExportCell::Json(fallback_raw(row, idx)),
+        };
+    }
+    crate::query_export::ExportCell::Json(pg_cell_to_json(row, idx, ty))
+}
+
 fn decode_raw_cell(
     row: &Row,
     idx: usize,

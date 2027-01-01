@@ -99,7 +99,7 @@ export function buildRunnerPlanSummary(args: {
         ? "Upsert 按主键冲突覆盖（需目标表主键，仅 MySQL/MariaDB/PG/SQLite）"
         : "仅追加（INSERT）";
   const autoCreateNote = args.autoCreate
-    ? "；自动建表 CREATE TABLE IF NOT EXISTS（仅复制列与主键，不复制索引/外键/默认值）"
+    ? "；自动建表 CREATE TABLE IF NOT EXISTS（复制列、主键、可移植默认值、索引与可用外键；PostgreSQL/MySQL 走 COPY/字节自适应批加速）"
     : "";
   return `传输计划：${src} → ${dst}；共 ${args.sourceTables.length} 张表；模式：${modeLabel}${autoCreateNote}；Rust 流式读取不受 2000 行预览限制，每批 ≤${args.batchSize} 行原子事务提交；启动前一次性完成服务端 L1/L2 风控确认。`;
 }

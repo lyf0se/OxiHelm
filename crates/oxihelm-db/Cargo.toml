@@ -31,6 +31,7 @@ chrono.workspace = true
 uuid.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+bytes.workspace = true
 sha2.workspace = true
 # SQL AST 解析（视图定义 / 查询历史血缘，纯 Rust，与 oxihelm-ai 风控共用同一版本）
 sqlparser.workspace = true

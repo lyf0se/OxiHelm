@@ -14,6 +14,9 @@
 use std::collections::VecDeque;
 
 use serde_json::Value as JsonValue;
+use tiberius::{ColumnData, Row};
+
+use crate::sqlserver::tds_column_to_json;
 
 pub(crate) use crate::sqlserver_batch::{analyze_batch, StmtKind};
 
@@ -161,4 +164,16 @@ pub(crate) fn mssql_export_on_metadata(columns_emitted: bool) -> MssqlExportMeta
     } else {
         MssqlExportMetadataAction::ReplaceColumns
     }
+}
+
+/// 流式导出通道专用：`Binary` 列保留原始字节（展示层仍使用 `0x… (N B)` 占位），其余列沿用展示语义。
+pub(crate) fn row_to_export_cells(row: Row) -> Vec<crate::query_export::ExportCell> {
+    row.into_iter()
+        .map(|col| match &col {
+            ColumnData::Binary(Some(bytes)) => {
+                crate::query_export::ExportCell::Bytes(bytes.to_vec())
+            }
+            _ => crate::query_export::ExportCell::Json(tds_column_to_json(&col)),
+        })
+        .collect()
 }

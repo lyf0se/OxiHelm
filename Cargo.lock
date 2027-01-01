@@ -4209,6 +4209,7 @@ dependencies = [
 name = "oxihelm-db"
 version = "0.2.1"
 dependencies = [
+ "bytes",
  "calamine",
  "chrono",
  "encoding_rs",

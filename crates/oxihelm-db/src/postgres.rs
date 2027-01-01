@@ -19,7 +19,7 @@ use tokio_postgres::{Client, SimpleQueryMessage};
 /// 单次查询最大预览行数。
 const MAX_PREVIEW_ROWS: usize = 2000;
 pub(crate) use crate::pg_tls::open_client;
-pub(crate) use crate::postgres_cells::pg_cell_to_json;
+pub(crate) use crate::postgres_cells::{pg_cell_to_export_cell, pg_cell_to_json};
 
 /// 测试 PostgreSQL 连通性并返回服务端版本信息。
 pub async fn test_connection(
@@ -735,7 +735,7 @@ fn format_pg_error_message(
     }
 }
 
-fn format_pg_error(err: &tokio_postgres::Error) -> String {
+pub(crate) fn format_pg_error(err: &tokio_postgres::Error) -> String {
     match err.as_db_error() {
         Some(db_err) => format_pg_error_message(
             db_err.code().code(),
