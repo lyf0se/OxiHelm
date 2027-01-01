@@ -1,0 +1,2 @@
+# 统一 Rust 源码换行风格为 LF（rustfmt newline_style = Unix），避免 Windows core.autocrlf 检出 CRLF 导致 cargo fmt --check 失败
+*.rs text eol=lf
