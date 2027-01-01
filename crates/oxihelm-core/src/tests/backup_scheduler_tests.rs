@@ -683,24 +683,104 @@ async fn two_core_instances_share_job_lock_and_serialize_guard_updates() {
 }
 
 #[tokio::test]
-async fn deleted_job_snapshot_runs_without_reread_or_guard_pollution() {
+async fn delete_backup_job_is_blocked_while_job_inflight_and_no_guard_pollution() {
     let dir = std::env::temp_dir().join(format!("oxihelm_delete_race_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let (core, job) = setup_sqlite_backup_core(&dir, "DeleteRace#2026").await;
-    // 已删除任务再次进入共享链：在校验阶段即被拒绝，不写预写栅栏
-    core.delete_backup_job(&job.id).unwrap();
+    // 任务执行中（持有任务级 in-flight 锁）时，删除被协调拒绝，任务仍存在
+    let guard = core.try_begin_backup_inflight(&job.id).unwrap();
+    let err = core.delete_backup_job(&job.id).unwrap_err();
+    assert!(
+        err.to_string().contains("正在执行中"),
+        "执行中的任务不得被删除: {err}"
+    );
+    assert!(core
+        .list_backup_jobs()
+        .unwrap()
+        .iter()
+        .any(|j| j.id == job.id));
+    drop(guard);
+    assert!(core.delete_backup_job(&job.id).unwrap());
+    // 已删除任务再次进入共享链：直接返回「备份任务不存在」，不写预写栅栏
     let err = core.run_backup_job_now(&job.id).await.unwrap_err();
     assert!(err.to_string().contains("备份任务不存在"));
     assert!(!dir.join("backup_retry_guard.json").exists());
-    // 模拟竞态窗口：任务已加载进内存后被删除，执行链使用同一快照，不会因重读报「任务不存在」
-    let dir2 = dir.join("second");
-    let (core2, job2) = setup_sqlite_backup_core(&dir2, "DeleteRace2#2026").await;
-    let snapshot = core2.load_backup_job(&job2.id).unwrap();
-    core2.delete_backup_job(&job2.id).unwrap();
-    let run = core2.run_backup_job_inner(&snapshot).await;
-    assert!(run.is_ok(), "已加载快照执行不得因任务被删而失败: {run:?}");
-    core2.vault_lock().unwrap();
+    // 防御性兜底：即便任务在窗口内被外部删除，登记成功结果必须失败并清理未登记备份文件
+    let job_dir = std::path::PathBuf::from(&job.output_dir).join(backup_job_dir_name(&job.id));
+    fs::create_dir_all(&job_dir).unwrap();
+    let orphan = job_dir.join("orphan.sql");
+    fs::write(&orphan, "-- dump").unwrap();
+    let err = core
+        .record_success_with_cleanup(&job.id, &orphan, "ok".into(), 1)
+        .unwrap_err();
+    assert!(err.to_string().contains("不存在"));
+    assert!(
+        !orphan.exists(),
+        "已删除任务的未登记备份文件必须被清理，不得继续执行保留策略"
+    );
+    assert!(
+        !dir.join("backup_retry_guard.json").exists(),
+        "已删除任务不得写退避栅栏"
+    );
+    core.vault_lock().unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn concurrent_backup_store_updates_do_not_lose_jobs_across_instances() {
+    let dir = std::env::temp_dir().join(format!("oxihelm_store_rmw_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let (core, first) = setup_sqlite_backup_core(&dir, "StoreRmw#2026").await;
+    let conn_id = first.connection_id.clone();
+    let out_dir = first.output_dir.clone();
+    let mut jobs = vec![first];
+    for i in 1..16 {
+        let job = core
+            .save_backup_job(oxihelm_types::SaveDbBackupJobInput {
+                id: None,
+                name: format!("并发任务-{i}"),
+                connection_id: conn_id.clone(),
+                database: "main".into(),
+                interval_hours: 24,
+                output_dir: out_dir.clone(),
+                retention_count: 3,
+                enabled: true,
+            })
+            .unwrap();
+        jobs.push(job);
+        // 避免同一毫秒内新建任务生成相同时间戳 ID
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let core2 = OxiHelmCore::open_at(&dir).unwrap();
+    core2.vault_unlock("StoreRmw#2026").unwrap();
+    std::thread::scope(|scope| {
+        for (i, job) in jobs.iter().enumerate() {
+            let id = job.id.clone();
+            let target = if i % 2 == 0 { &core } else { &core2 };
+            scope.spawn(move || {
+                target
+                    .record_backup_run(&id, true, format!("并发更新-{i}"), "", i as u64)
+                    .unwrap();
+            });
+        }
+    });
+    let listed = core.list_backup_jobs().unwrap();
+    assert_eq!(listed.len(), 16, "并发保存/更新不得丢失任务");
+    for (i, job) in jobs.iter().enumerate() {
+        let found = listed
+            .iter()
+            .find(|j| j.id == job.id)
+            .unwrap_or_else(|| panic!("任务 {} 丢失", job.id));
+        assert_eq!(found.last_status, "ok", "任务 {i} 状态更新丢失");
+        assert_eq!(
+            found.recent_runs.first().map(|r| r.message.as_str()),
+            Some(format!("并发更新-{i}").as_str()),
+            "任务 {i} 的运行记录被并发覆盖"
+        );
+    }
+    drop(core2);
     drop(core);
     let _ = fs::remove_dir_all(&dir);
 }

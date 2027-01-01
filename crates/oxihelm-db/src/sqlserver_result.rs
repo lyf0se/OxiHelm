@@ -116,13 +116,13 @@ impl MssqlResultTracker {
             self.fail_closed();
             return;
         };
-        let expects_result = matches!(kind, StmtKind::RowQuery | StmtKind::OutputDml);
+        let expects_result = matches!(kind, StmtKind::RowQuery);
         if expects_result != produced_result {
             // 队首期望与事件形态（有无结果集）失配：fail-closed，不再保留部分计数
             self.fail_closed();
             return;
         }
-        if matches!(kind, StmtKind::Write | StmtKind::OutputDml) {
+        if matches!(kind, StmtKind::Write) {
             self.affected_rows = self.affected_rows.saturating_add(rows);
         }
     }
@@ -135,7 +135,11 @@ impl MssqlResultTracker {
     }
 
     /// 产出最终 `(columns, rows, truncated, affected_rows)`。
-    pub(crate) fn finish(self) -> (Vec<String>, Vec<Vec<JsonValue>>, bool, u64) {
+    pub(crate) fn finish(mut self) -> (Vec<String>, Vec<Vec<JsonValue>>, bool, u64) {
+        // 静态队列未被全部 Done 事件消费（如两条写入只收到一个 Done）：fail-closed 清零
+        if !self.dynamic && !self.kinds.is_empty() {
+            self.fail_closed();
+        }
         let (columns, rows, truncated) = self.collector.finish();
         (columns, rows, truncated, self.affected_rows)
     }

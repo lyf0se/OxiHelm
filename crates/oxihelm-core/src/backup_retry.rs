@@ -62,6 +62,24 @@ impl OxiHelmCore {
         Ok(file)
     }
 
+    /// 获取跨实例/跨进程的备份任务清单读改写排他锁（阻塞），保护 SQLite `sealed_configs` 的 RMW。
+    pub(crate) fn acquire_backup_store_lock(&self) -> OxiResult<std::fs::File> {
+        let dir = PathBuf::from(self.vault_status()?.data_dir);
+        fs::create_dir_all(&dir)
+            .map_err(|e| OxiError::Storage(format!("创建备份任务清单锁目录失败: {e}")))?;
+        let path = dir.join("backup_jobs_store.lock");
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .map_err(|e| OxiError::Storage(format!("打开备份任务清单锁文件失败: {e}")))?;
+        file.lock()
+            .map_err(|e| OxiError::Storage(format!("获取备份任务清单文件锁失败: {e}")))?;
+        Ok(file)
+    }
+
     fn retry_store_path(&self) -> OxiResult<PathBuf> {
         Ok(PathBuf::from(self.vault_status()?.data_dir).join("backup_retry_guard.json"))
     }
@@ -236,12 +254,15 @@ impl OxiHelmCore {
         ) {
             Ok(()) => Ok(()),
             Err(err) => {
-                if matches!(err, OxiError::VaultLocked | OxiError::VaultNotInitialized)
-                    && file_path.is_file()
-                {
+                let job_missing =
+                    matches!(&err, OxiError::Validation(msg) if msg.contains("不存在"));
+                let lock_or_missing =
+                    matches!(err, OxiError::VaultLocked | OxiError::VaultNotInitialized)
+                        || job_missing;
+                if lock_or_missing && file_path.is_file() {
                     if let Err(cleanup_err) = fs::remove_file(file_path) {
                         return Err(OxiError::Storage(format!(
-                            "保险库在备份登记前被锁定，且清理未登记备份文件失败（{}）: {cleanup_err}；已保留退避栅栏，请在解锁后手动检查/删除该文件以免重复备份",
+                            "备份登记失败且清理未登记备份文件失败（{}）: {cleanup_err}；已保留退避栅栏，请检查后手动处理以避免重复备份",
                             file_path.display()
                         )));
                     }

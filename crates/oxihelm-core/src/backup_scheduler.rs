@@ -238,8 +238,12 @@ impl OxiHelmCore {
         file_path: &str,
         elapsed_ms: u64,
     ) -> OxiResult<()> {
+        let _store_lock = self.acquire_backup_store_lock()?;
         let mut fresh = self.read_backup_store()?;
-        if let Some(slot) = fresh.jobs.iter_mut().find(|j| j.id == job_id) {
+        let Some(slot) = fresh.jobs.iter_mut().find(|j| j.id == job_id) else {
+            return Err(OxiError::Validation("备份任务已不存在".into()));
+        };
+        {
             let now = Utc::now();
             slot.last_run_at = Some(now.to_rfc3339());
             slot.last_status = if success { "ok".into() } else { "error".into() };
@@ -298,6 +302,7 @@ impl OxiHelmCore {
         let output_dir = canonicalize_dir(&input.output_dir, "备份保存目录")?;
         let interval = input.interval_hours.clamp(1, 24 * 30);
         let retention = input.retention_count.clamp(1, 200);
+        let _store_lock = self.acquire_backup_store_lock()?;
         let mut store = self.read_backup_store()?;
         let next_run = (Utc::now() + Duration::hours(interval as i64)).to_rfc3339();
         let existing = input
@@ -338,6 +343,9 @@ impl OxiHelmCore {
     }
 
     pub fn delete_backup_job(&self, id: &str) -> OxiResult<bool> {
+        // 与执行链共享任务级 in-flight 锁：任务正在转储时禁止删除（避免留下未登记备份/退避污染）
+        let _inflight = self.try_begin_backup_inflight(id)?;
+        let _store_lock = self.acquire_backup_store_lock()?;
         let mut store = self.read_backup_store()?;
         let before = store.jobs.len();
         store.jobs.retain(|j| j.id != id);
@@ -475,9 +483,10 @@ impl OxiHelmCore {
     /// （写失败 fail-closed 不转储），成功后清除栅栏；中途锁库清理成功时清除栅栏并返回错误；
     /// 其它失败持久化退避栅栏后再返回错误。
     async fn run_backup_job_guarded(&self, job_id: &str) -> OxiResult<DbBackupRunResult> {
-        // 只加载一次任务：避免校验后到执行前任务被删除时内层再读触发「任务不存在」而污染退避栅栏
-        let job = self.load_backup_job(job_id)?;
+        // 先拿任务级 in-flight 锁（删除操作也必须拿同一把锁），再加载任务快照：
+        // 执行期间删除被阻塞，且无效任务 ID 在写栅栏前即被拒绝。
         let _inflight = self.try_begin_backup_inflight(job_id)?;
+        let job = self.load_backup_job(job_id)?;
         self.arm_backup_guard(job_id)?;
         match self.run_backup_job_inner(&job).await {
             Ok(result) => {
@@ -489,8 +498,14 @@ impl OxiHelmCore {
                 Err(clear_err.unwrap_or(err))
             }
             Err(err) => {
-                let mark_err = self.mark_backup_failure(job_id).err();
-                Err(mark_err.unwrap_or(err))
+                // 任务已不存在（如被外部清理）时不得为已删除任务写退避条目
+                if self.load_backup_job(job_id).is_ok() {
+                    let mark_err = self.mark_backup_failure(job_id).err();
+                    Err(mark_err.unwrap_or(err))
+                } else {
+                    let _ = self.clear_backup_failure(job_id);
+                    Err(err)
+                }
             }
         }
     }

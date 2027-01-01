@@ -75,7 +75,7 @@ fn export_metadata_boundary_rejects_second_result_set_after_columns_emitted() {
 }
 
 #[test]
-fn minimal_exact_surface_counts_simple_dml_output_and_trailing_select() {
+fn minimal_exact_surface_counts_simple_dml_without_output_and_trailing_select() {
     use StmtKind::*;
 
     // 简单 DML + 末尾纯 SELECT：同时得到 affected 与结果行
@@ -94,94 +94,39 @@ fn minimal_exact_surface_counts_simple_dml_output_and_trailing_select() {
     assert_eq!(affected, 1);
     assert_eq!(rows, vec![vec![json!(42)]]);
 
-    // INSERT ... OUTPUT
-    let sql = "INSERT INTO t OUTPUT inserted.id VALUES (1)";
-    assert_eq!(statement_kinds(sql), vec![OutputDml]);
-    assert!(!analyze_batch(sql).dynamic);
-    let (_, rows, affected) = run_tracker(
-        sql,
-        &[
-            Event::Meta(&["id"]),
-            Event::Row(vec![json!(7)]),
-            Event::Done(1),
-        ],
-    );
-    assert_eq!(affected, 1);
-    assert_eq!(rows, vec![vec![json!(7)]]);
-
-    // CASE ... WHEN ... ELSE ... END 内的 ELSE 不影响简单 UPDATE + OUTPUT 识别
-    let sql_case =
-        "UPDATE t SET a = CASE WHEN 1=1 THEN 2 ELSE 3 END OUTPUT inserted.id WHERE id = 1";
-    assert_eq!(statement_kinds(sql_case), vec![OutputDml]);
+    // CASE ... WHEN ... ELSE ... END 表达式仍属简单 UPDATE（无 OUTPUT）
+    let sql_case = "UPDATE t SET a = CASE WHEN c=1 THEN 2 ELSE 3 END WHERE id = 1";
     assert!(!analyze_batch(sql_case).dynamic);
-    let (_, rows, affected) = run_tracker(
-        sql_case,
-        &[
-            Event::Meta(&["id"]),
-            Event::Row(vec![json!(1)]),
-            Event::Done(1),
-        ],
-    );
+    assert_eq!(statement_kinds(sql_case), vec![Write]);
+    let (_, _, affected) = run_tracker(sql_case, &[Event::Done(1)]);
     assert_eq!(affected, 1);
-    assert_eq!(rows, vec![vec![json!(1)]]);
 
     // 表提示 WITH (...) 仍属简单 UPDATE
-    let sql = "UPDATE t WITH (ROWLOCK) SET a=1 OUTPUT inserted.id WHERE id=1";
-    assert_eq!(statement_kinds(sql), vec![OutputDml]);
+    let sql = "UPDATE t WITH (ROWLOCK) SET a=1 WHERE id=1";
     assert!(!analyze_batch(sql).dynamic);
-    let (_, _, affected) = run_tracker(
-        sql,
-        &[
-            Event::Meta(&["id"]),
-            Event::Row(vec![json!(1)]),
-            Event::Done(1),
-        ],
-    );
+    let (_, _, affected) = run_tracker(sql, &[Event::Done(1)]);
     assert_eq!(affected, 1);
 
-    // OUTPUT ... INTO @log 不返回行：按 Write 统计；末尾 SELECT 行数不计入
-    let sql = "UPDATE t SET a=1 OUTPUT inserted.id INTO @log; SELECT * FROM t";
-    assert_eq!(statement_kinds(sql), vec![Write, RowQuery]);
+    // 列名 output 在括号列清单中（非顶层）仍是简单 INSERT；顶层出现 output 的 UPDATE 归入 OUTPUT 动态批
+    let sql = "INSERT INTO t (output) VALUES (1)";
+    assert_eq!(statement_kinds(sql), vec![Write]);
     assert!(!analyze_batch(sql).dynamic);
-    let (_, rows, affected) = run_tracker(
-        sql,
-        &[
-            Event::Done(3),
-            Event::Meta(&["id"]),
-            Event::Row(vec![json!(1)]),
-            Event::Row(vec![json!(2)]),
-            Event::Row(vec![json!(3)]),
-            Event::Row(vec![json!(4)]),
-            Event::Done(4),
-        ],
-    );
-    assert_eq!(affected, 3);
-    assert_eq!(rows.len(), 4);
+    let (_, _, affected) = run_tracker(sql, &[Event::Done(1)]);
+    assert_eq!(affected, 1);
 
-    // 列名恰好为 output 的简单写入不是 OUTPUT 子句
-    let sql = "INSERT INTO t (output) VALUES (1); UPDATE t SET output = 2 WHERE output IN (1)";
+    // 列名 go / copy 不误判为新语句起始
+    let sql = "UPDATE t SET go = 1, copy = 2 WHERE id = 3";
+    assert!(!analyze_batch(sql).dynamic);
+    assert_eq!(statement_kinds(sql), vec![Write]);
+    let (_, _, affected) = run_tracker(sql, &[Event::Done(1)]);
+    assert_eq!(affected, 1);
+
+    // 多条简单 DML（INSERT ... SELECT 源查询 / DELETE）
+    let sql = "INSERT INTO t SELECT a FROM s; DELETE FROM t WHERE id = 1";
     assert_eq!(statement_kinds(sql), vec![Write, Write]);
     assert!(!analyze_batch(sql).dynamic);
-    let (_, _, affected) = run_tracker(sql, &[Event::Done(1), Event::Done(1)]);
-    assert_eq!(affected, 2);
-
-    // 多条简单 DML（含 INSERT ... SELECT 源查询 / DELETE OUTPUT）累计 affected
-    let sql = "INSERT INTO t SELECT a FROM s; DELETE FROM t OUTPUT deleted.id WHERE id = 1";
-    assert_eq!(statement_kinds(sql), vec![Write, OutputDml]);
-    assert!(!analyze_batch(sql).dynamic);
-    let (_, rows, affected) = run_tracker(
-        sql,
-        &[
-            Event::Done(2),
-            Event::Meta(&["id"]),
-            Event::Row(vec![json!(1)]),
-            Event::Row(vec![json!(2)]),
-            Event::Row(vec![json!(3)]),
-            Event::Done(3),
-        ],
-    );
+    let (_, _, affected) = run_tracker(sql, &[Event::Done(2), Event::Done(3)]);
     assert_eq!(affected, 5);
-    assert_eq!(rows.len(), 3);
 
     let sql = "INSERT INTO t VALUES (1); UPDATE t SET a = a + 1; DELETE FROM t WHERE id = 9";
     assert_eq!(statement_kinds(sql), vec![Write, Write, Write]);
@@ -212,20 +157,50 @@ fn minimal_exact_surface_counts_simple_dml_output_and_trailing_select() {
 }
 
 #[test]
+fn output_batches_are_always_dynamic() {
+    // 审阅列出的 OUTPUT 正反例：一律 dynamic（affected=0），结果集完整保留
+    for sql in [
+        "INSERT INTO t OUTPUT inserted.id VALUES (1)",
+        "INSERT INTO t OUTPUT CASE WHEN c=1 THEN inserted.id ELSE 0 END VALUES (1); INSERT INTO t VALUES (2)",
+        "INSERT INTO t OUTPUT [inserted].[id] VALUES (1); INSERT INTO t VALUES (2)",
+        "UPDATE t SET a=NULL OUTPUT inserted.id WHERE id=1",
+        "UPDATE t SET a = CASE WHEN 1=1 THEN 2 ELSE 3 END OUTPUT inserted.id WHERE id = 1",
+        "UPDATE t WITH (ROWLOCK) SET a=1 OUTPUT inserted.id WHERE id=1",
+        "UPDATE t SET a=1 OUTPUT inserted.id INTO @log; SELECT * FROM t",
+        "DELETE FROM t OUTPUT deleted.id WHERE id=1",
+        "INSERT INTO t SELECT a output FROM s",
+        "UPDATE t SET a=1 FROM t output WHERE id=1",
+        "UPDATE t SET output = 2 WHERE output IN (1)",
+    ] {
+        assert_dynamic(sql);
+        let (_, rows, affected) = run_tracker(
+            sql,
+            &[
+                Event::Done(1),
+                Event::Meta(&["id"]),
+                Event::Row(vec![json!(9)]),
+                Event::Done(1),
+            ],
+        );
+        assert_eq!(affected, 0, "含 OUTPUT 的批不得输出 exact affected: {sql}");
+        assert_eq!(rows, vec![vec![json!(9)]], "结果集必须完整保留: {sql}");
+    }
+}
+
+#[test]
 fn every_non_simple_form_is_dynamic_and_abandons_affected_but_keeps_rows() {
-    // 审阅列出的所有动态/非简单形态：DDL、权限、控制流、EXEC/过程、SET、WAITFOR、无分号多语句、MERGE、CTE 等
     let dynamic_sqls = [
-        "IF 1=0 INSERT INTO t OUTPUT inserted.id VALUES (1) ELSE SELECT 1",
-        "WHILE 1=0 INSERT INTO t VALUES (1); INSERT INTO t OUTPUT inserted.id VALUES (1)",
-        "WHILE @i<2 BEGIN SELECT 1; INSERT INTO t VALUES (@i); SET @i=@i+1; END; INSERT INTO t OUTPUT inserted.id VALUES (1)",
-        "[dbo].[usp_two]; INSERT INTO t OUTPUT inserted.id VALUES (1)",
-        "[dbo].[usp_report]; INSERT INTO t OUTPUT inserted.id VALUES (1)",
+        "IF 1=0 INSERT INTO t VALUES (1) ELSE SELECT 1",
+        "WHILE 1=0 INSERT INTO t VALUES (1); INSERT INTO t VALUES (1)",
+        "WHILE @i<2 BEGIN SELECT 1; INSERT INTO t VALUES (@i); SET @i=@i+1; END; INSERT INTO t VALUES (1)",
+        "[dbo].[usp_two]; INSERT INTO t VALUES (1)",
+        "[dbo].[usp_report]; INSERT INTO t VALUES (1)",
         "EXEC sp_rename 'old','new'; INSERT INTO t VALUES (1)",
         "sp_who",
         "dbo.usp_report",
-        "BEGIN TRY SELECT 1 END TRY BEGIN CATCH SELECT 2 END CATCH; INSERT INTO t OUTPUT inserted.id VALUES (1)",
-        "ALTER TABLE t ALTER COLUMN c INT NULL; INSERT INTO t OUTPUT inserted.id VALUES (1)",
-        "ALTER TABLE t ALTER COLUMN c INT NULL\nINSERT INTO t OUTPUT inserted.id VALUES (1)",
+        "BEGIN TRY SELECT 1 END TRY BEGIN CATCH SELECT 2 END CATCH; INSERT INTO t VALUES (1)",
+        "ALTER TABLE t ALTER COLUMN c INT NULL; INSERT INTO t VALUES (1)",
+        "ALTER TABLE t ALTER COLUMN c INT NULL\nINSERT INTO t VALUES (1)",
         "ALTER TABLE t ADD c INT\nSET NOCOUNT OFF\nINSERT INTO t VALUES (1)",
         "ALTER TABLE t ADD c INT\nWAITFOR DELAY '00:00:01'\nINSERT INTO t VALUES (1)",
         "ALTER TABLE t ADD c INT\nDROP INDEX ix ON t\nINSERT INTO t VALUES (1)",
@@ -252,7 +227,6 @@ fn every_non_simple_form_is_dynamic_and_abandons_affected_but_keeps_rows() {
     ];
     for sql in dynamic_sqls {
         assert_dynamic(sql);
-        // 动态批即使事件里混入写入 Done 与结果集：affected 必须为 0，最后结果集完整保留
         let (_, rows, affected) = run_tracker(
             sql,
             &[
@@ -273,85 +247,6 @@ fn every_non_simple_form_is_dynamic_and_abandons_affected_but_keeps_rows() {
 }
 
 #[test]
-fn output_clause_position_parsing_and_mismatch_fail_closed() {
-    use StmtKind::*;
-
-    // OUTPUT CASE ... END 与 OUTPUT [inserted].[id] 均为合法 OUTPUT 子句表达式
-    let sql = "INSERT INTO t OUTPUT CASE WHEN c=1 THEN inserted.id ELSE 0 END VALUES (1); INSERT INTO t VALUES (2)";
-    assert_eq!(statement_kinds(sql), vec![OutputDml, Write]);
-    assert!(!analyze_batch(sql).dynamic);
-    let (_, rows, affected) = run_tracker(
-        sql,
-        &[
-            Event::Meta(&["id"]),
-            Event::Row(vec![json!(1)]),
-            Event::Done(1),
-            Event::Done(1),
-        ],
-    );
-    assert_eq!(affected, 2);
-    assert_eq!(rows, vec![vec![json!(1)]]);
-
-    let sql = "INSERT INTO t OUTPUT [inserted].[id] VALUES (1); INSERT INTO t VALUES (2)";
-    assert_eq!(statement_kinds(sql), vec![OutputDml, Write]);
-    let (_, _, affected) = run_tracker(
-        sql,
-        &[
-            Event::Meta(&["id"]),
-            Event::Row(vec![json!(1)]),
-            Event::Done(1),
-            Event::Done(1),
-        ],
-    );
-    assert_eq!(affected, 2);
-
-    // OUTPUT ... INTO @log 仍为非客户端结果集（Write），CASE 表达式同样支持
-    let sql =
-        "UPDATE t SET a = 1 OUTPUT CASE WHEN c=1 THEN inserted.id ELSE 0 END INTO @log WHERE id=1; SELECT * FROM t";
-    assert_eq!(statement_kinds(sql), vec![Write, RowQuery]);
-    let (_, _, affected) = run_tracker(
-        sql,
-        &[
-            Event::Done(4),
-            Event::Meta(&["id"]),
-            Event::Row(vec![json!(1)]),
-            Event::Done(1),
-        ],
-    );
-    assert_eq!(affected, 4);
-
-    // 列名 output 出现在 SET/WHERE/表名位置不是 OUTPUT 子句
-    let sql = "UPDATE output SET a = output WHERE output = 1";
-    assert_eq!(statement_kinds(sql), vec![Write]);
-    let (_, _, affected) = run_tracker(sql, &[Event::Done(1)]);
-    assert_eq!(affected, 1);
-
-    // 队首期望与事件形态失配（期望写却来了结果集）：fail-closed 重置已累计值
-    let sql = "INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)";
-    let (_, rows, affected) = run_tracker(
-        sql,
-        &[
-            Event::Done(1),
-            Event::Meta(&["id"]),
-            Event::Row(vec![json!(9)]),
-            Event::Done(1),
-        ],
-    );
-    assert_eq!(affected, 0, "失配后必须清零已累计 affected_rows");
-    assert_eq!(rows, vec![vec![json!(9)]]);
-
-    // 期望结果集事件却收到无结果集 Done：同样 fail-closed
-    let sql = "INSERT INTO t OUTPUT inserted.id VALUES (1); INSERT INTO t VALUES (2)";
-    let (_, _, affected) = run_tracker(sql, &[Event::Done(1), Event::Done(1)]);
-    assert_eq!(affected, 0);
-
-    // 事件数多于静态队列（多余 Done）：fail-closed
-    let sql = "INSERT INTO t VALUES (1)";
-    let (_, _, affected) = run_tracker(sql, &[Event::Done(1), Event::Done(5)]);
-    assert_eq!(affected, 0);
-}
-
-#[test]
 fn non_simple_statement_forms_are_dynamic() {
     for sql in [
         "UPDATE t SET a = 1\nSET NOCOUNT ON",
@@ -360,6 +255,11 @@ fn non_simple_statement_forms_are_dynamic() {
         "UPDATE t SET a = 1\nCLOSE cur",
         "UPDATE t SET a = 1\nDEALLOCATE cur",
         "UPDATE t SET a = 1\nRECEIVE TOP(1) * FROM q",
+        "UPDATE t SET a = 1\nREVERT",
+        "UPDATE t SET a = 1\nSETUSER",
+        "INSERT INTO t VALUES (1); REVERT",
+        "INSERT INTO t VALUES (1); SETUSER",
+        "INSERT INTO t VALUES (1)\nCOPY INTO dst FROM 'file'",
         "INSERT INTO t VALUES (1); FETCH NEXT FROM cur",
         "INSERT INTO t VALUES (1); OPEN cur",
         "INSERT INTO t VALUES (1); CLOSE cur",
@@ -369,6 +269,7 @@ fn non_simple_statement_forms_are_dynamic() {
         "SELECT a INTO new_table FROM t",
         "UPDATE STATISTICS t",
         "UPDATE STATISTICS t WITH FULLSCAN",
+        "COPY INTO dst FROM 'file'",
     ] {
         let analysis = analyze_batch(sql);
         assert!(analysis.dynamic, "应判定为 dynamic: {sql}");
@@ -385,4 +286,36 @@ fn non_simple_statement_forms_are_dynamic() {
     assert_eq!(statement_kinds(sql), vec![StmtKind::Write]);
     let (_, _, affected) = run_tracker(sql, &[Event::Done(1)]);
     assert_eq!(affected, 1);
+}
+
+#[test]
+fn tracker_mismatch_and_missing_events_fail_closed() {
+    // 队首期望与事件形态失配（期望写却来了结果集）：fail-closed 重置已累计值
+    let sql = "INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)";
+    let (_, rows, affected) = run_tracker(
+        sql,
+        &[
+            Event::Done(1),
+            Event::Meta(&["id"]),
+            Event::Row(vec![json!(9)]),
+            Event::Done(1),
+            Event::Done(1),
+        ],
+    );
+    assert_eq!(affected, 0, "失配后必须清零已累计 affected_rows");
+    assert_eq!(rows, vec![vec![json!(9)]]);
+
+    // 事件数多于静态队列（多余 Done）：fail-closed
+    let sql = "INSERT INTO t VALUES (1)";
+    let (_, _, affected) = run_tracker(sql, &[Event::Done(1), Event::Done(5)]);
+    assert_eq!(affected, 0);
+
+    // 两条写入只收到一个 Done：finish() 发现队列未耗尽 → fail-closed 为 0
+    let sql = "INSERT INTO t VALUES (1); INSERT INTO t VALUES (2)";
+    let (_, _, affected) = run_tracker(sql, &[Event::Done(1)]);
+    assert_eq!(affected, 0, "队列未耗尽必须 fail-closed 清零");
+
+    // 一条写入收到 0 个 Done 同样 fail-closed
+    let (_, _, affected) = run_tracker("INSERT INTO t VALUES (1)", &[]);
+    assert_eq!(affected, 0);
 }

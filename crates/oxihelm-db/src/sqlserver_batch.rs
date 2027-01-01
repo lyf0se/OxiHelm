@@ -1,112 +1,19 @@
 //! SQL Server 批次语句类型解析与动态执行路径判定（独立模块，避免撑大 `sqlserver_result.rs`）。
 //!
-//! 极小 exact 面收敛设计：只有「分号分隔的简单 INSERT/UPDATE/DELETE（可带 OUTPUT）+ 可选末尾唯一纯 SELECT」
-//! 才参与精确 affected_rows 累计；凡包含任何 DDL、权限、控制流、EXEC/过程、SET、WAITFOR、无分号多语句、
-//! MERGE、CTE 等语句的批次一律 `dynamic = true`，调用方直接放弃精确 affected_rows（返回 0），
-//! 结果集仍完整保留、不阻塞队列。
+//! 极小 exact 面收敛设计：只有「分号分隔的简单 INSERT/UPDATE/DELETE（**不含 OUTPUT 子句**）+ 可选末尾唯一纯 SELECT」
+//! 才参与精确 affected_rows 累计；凡包含 OUTPUT、任何 DDL、权限、控制流、EXEC/过程、SET、WAITFOR、
+//! 无分号多语句、MERGE、CTE 等语句的批次一律 `dynamic = true`，调用方直接放弃精确 affected_rows（返回 0），
+//! 结果集仍完整保留、不阻塞队列。含 OUTPUT 的批一律 dynamic，避免 OUTPUT 子句与列别名/表名歧义。
 
 use crate::sqlserver_lex::{tokenize, Tok, TokKind};
 
-/// 极小 exact 面内仅允许的三类语句。
+/// 极小 exact 面内仅允许的两类语句。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StmtKind {
     /// 纯 SELECT（仅允许单条或作为简单 DML 序列末尾的唯一一条）：Done 行数不计入 affected。
     RowQuery,
-    /// INSERT/UPDATE/DELETE + 客户端 `OUTPUT` 子句：结果行与受影响行数同时保留。
-    OutputDml,
-    /// 纯 INSERT/UPDATE/DELETE（含 `OUTPUT ... INTO`）：Done 行数计入 affected。
+    /// 不含 OUTPUT 的简单 INSERT/UPDATE/DELETE：Done 行数计入 affected。
     Write,
-}
-
-/// 按子句位置判断顶层 `OUTPUT` 是否为 DML 的 OUTPUT 子句：
-/// 仅当它出现在赋值/目标表之后的下一个子句位置（而非 SET 列名、WHERE 条件、表名等标识符位置）。
-fn is_output_clause(top: &[&Tok], i: usize) -> bool {
-    let Some(prev) = i.checked_sub(1).and_then(|p| top.get(p)) else {
-        return false;
-    };
-    match &prev.kind {
-        TokKind::Other(t)
-            if matches!(
-                t.as_str(),
-                "," | "="
-                    | "."
-                    | "("
-                    | "+"
-                    | "-"
-                    | "*"
-                    | "/"
-                    | "%"
-                    | "<"
-                    | ">"
-                    | "!"
-                    | "&"
-                    | "|"
-                    | "^"
-                    | "~"
-            ) =>
-        {
-            false
-        }
-        TokKind::Word(w)
-            if matches!(
-                w.as_str(),
-                "UPDATE"
-                    | "SET"
-                    | "WHERE"
-                    | "AND"
-                    | "OR"
-                    | "NOT"
-                    | "ON"
-                    | "AS"
-                    | "IN"
-                    | "LIKE"
-                    | "BETWEEN"
-                    | "IS"
-                    | "NULL"
-                    | "CASE"
-                    | "WHEN"
-                    | "THEN"
-                    | "ELSE"
-                    | "SELECT"
-                    | "FROM"
-                    | "JOIN"
-                    | "BY"
-                    | "HAVING"
-                    | "VALUES"
-                    | "INTO"
-                    | "EXEC"
-                    | "EXECUTE"
-                    | "DECLARE"
-                    | "DELETE"
-                    | "INSERT"
-                    | "TOP"
-                    | "DISTINCT"
-            ) =>
-        {
-            false
-        }
-        _ => true,
-    }
-}
-
-/// 判断 OUTPUT 子句是否真正向客户端返回结果集：`OUTPUT ... INTO @表变量` 不返回行（返回 false）。
-/// 扫描到子句结束（VALUES/SELECT/DEFAULT/WHERE/FROM/OPTION/EXEC）或段末为止；OUTPUT 表达式内的
-/// CASE ... END / 方括号标识符 / 函数调用均支持。
-fn output_returns_to_client(top: &[&Tok], i: usize) -> bool {
-    for tok in top.iter().skip(i + 1) {
-        if let Some(w) = word(tok) {
-            if w == "INTO" {
-                return false;
-            }
-            if matches!(
-                w,
-                "VALUES" | "SELECT" | "DEFAULT" | "WHERE" | "FROM" | "OPTION" | "EXEC" | "EXECUTE"
-            ) {
-                return true;
-            }
-        }
-    }
-    true
 }
 
 /// 单条语句解析结果：类别、下一条语句在 top 中的起始下标、是否发现动态/歧义路径。
@@ -186,7 +93,8 @@ fn is_stmt_starter(w: &str) -> bool {
             | "MOVE"
             | "BREAK"
             | "CONTINUE"
-            | "GO"
+            | "REVERT"
+            | "SETUSER"
             | "SAVE"
             | "BACKUP"
             | "RESTORE"
@@ -205,12 +113,23 @@ fn is_stmt_starter(w: &str) -> bool {
     )
 }
 
+/// 顶层 token 是否开启新语句：COPY 仅在 `COPY INTO ...` 形态下视为新语句（避免列名 `copy` 误判）。
+fn starts_new_statement(top: &[&Tok], i: usize) -> bool {
+    let Some(w) = word(top[i]) else {
+        return false;
+    };
+    if is_stmt_starter(w) {
+        return true;
+    }
+    w == "COPY" && top.get(i + 1).and_then(|t| word(t)) == Some("INTO")
+}
+
 fn with_is_table_hint(top: &[&Tok], i: usize) -> bool {
     top.get(i + 1)
         .is_some_and(|tok| matches!(&tok.kind, TokKind::Other(t) if t == "("))
 }
 
-/// 纯 SELECT / VALUES 查询段：UNION 等集合运算符后的 SELECT 属同一语句，其余顶层语句关键字即无分号混排。
+/// 纯 SELECT / VALUES 查询段：UNION 等集合运算符后的 SELECT 属同一语句；OUTPUT/SELECT INTO/其他语句关键字判 dynamic。
 fn scan_select(top: &[&Tok], start: usize) -> Outcome {
     let mut set_op_pending = false;
     let mut case_depth = 0u32;
@@ -243,8 +162,8 @@ fn scan_select(top: &[&Tok], start: usize) -> Outcome {
                 i += 1;
                 continue;
             }
-            // SELECT ... INTO 会建表且不返回结果集，不属于简单纯 SELECT
-            if w == "INTO" || is_stmt_starter(w) {
+            // OUTPUT 作为列别名（SELECT a output FROM s）或 SELECT ... INTO 均不属于简单纯 SELECT
+            if w == "OUTPUT" || w == "INTO" || starts_new_statement(top, i) {
                 return Outcome::dynamic_from(i, Some(StmtKind::RowQuery));
             }
         }
@@ -253,23 +172,15 @@ fn scan_select(top: &[&Tok], start: usize) -> Outcome {
     Outcome::ok(StmtKind::RowQuery, top.len())
 }
 
-/// 简单 INSERT / UPDATE / DELETE：识别客户端 OUTPUT 子句；出现任何额外语句关键字即判 dynamic。
+/// 不含 OUTPUT 的简单 INSERT / UPDATE / DELETE：出现 OUTPUT、额外语句关键字或无 SET 的 UPDATE 等即判 dynamic。
 fn scan_dml(top: &[&Tok], start: usize) -> Outcome {
     let first = word(top[start]).unwrap_or("");
     let is_insert = first == "INSERT";
-    let mut output_seen = false;
     let mut insert_select_source = false;
     let mut insert_saw_values = false;
     let mut set_op_pending = false;
     let mut update_saw_set = false;
     let mut case_depth = 0u32;
-    let kind = |output_seen: bool| {
-        if output_seen {
-            StmtKind::OutputDml
-        } else {
-            StmtKind::Write
-        }
-    };
     let mut i = start + 1;
     while i < top.len() {
         if let Some(w) = word(top[i]) {
@@ -287,11 +198,9 @@ fn scan_dml(top: &[&Tok], start: usize) -> Outcome {
                 continue;
             }
             match w {
+                // 含 OUTPUT 的批一律 dynamic（不做 OUTPUT 子句精确判定，避免列别名/表名歧义）
                 "OUTPUT" => {
-                    if !output_seen && is_output_clause(top, i) && output_returns_to_client(top, i)
-                    {
-                        output_seen = true;
-                    }
+                    return Outcome::dynamic_from(i, Some(StmtKind::Write));
                 }
                 "UNION" | "INTERSECT" | "EXCEPT" => set_op_pending = true,
                 "VALUES" if is_insert => insert_saw_values = true,
@@ -301,7 +210,7 @@ fn scan_dml(top: &[&Tok], start: usize) -> Outcome {
                     } else if is_insert && !insert_saw_values && !insert_select_source {
                         insert_select_source = true;
                     } else {
-                        return Outcome::dynamic_from(i, Some(kind(output_seen)));
+                        return Outcome::dynamic_from(i, Some(StmtKind::Write));
                     }
                 }
                 "WITH" if with_is_table_hint(top, i) => {}
@@ -309,8 +218,8 @@ fn scan_dml(top: &[&Tok], start: usize) -> Outcome {
                 "SET" if first == "UPDATE" && !update_saw_set => {
                     update_saw_set = true;
                 }
-                _ if is_stmt_starter(w) => {
-                    return Outcome::dynamic_from(i, Some(kind(output_seen)));
+                _ if starts_new_statement(top, i) => {
+                    return Outcome::dynamic_from(i, Some(StmtKind::Write));
                 }
                 _ => {}
             }
@@ -319,9 +228,9 @@ fn scan_dml(top: &[&Tok], start: usize) -> Outcome {
     }
     // 合法简单 UPDATE 必须含 SET 子句；UPDATE STATISTICS 等无 SET 的变体一律 dynamic
     if first == "UPDATE" && !update_saw_set {
-        return Outcome::dynamic_from(top.len(), Some(kind(output_seen)));
+        return Outcome::dynamic_from(top.len(), Some(StmtKind::Write));
     }
-    Outcome::ok(kind(output_seen), top.len())
+    Outcome::ok(StmtKind::Write, top.len())
 }
 
 fn scan_one(top: &[&Tok], start: usize) -> Outcome {
@@ -357,7 +266,7 @@ pub(crate) struct BatchAnalysis {
     pub(crate) dynamic: bool,
 }
 
-/// 分析整段 T-SQL 批处理：仅「分号分隔的简单 INSERT/UPDATE/DELETE（可带 OUTPUT）+ 可选末尾唯一纯 SELECT」
+/// 分析整段 T-SQL 批处理：仅「分号分隔的简单 INSERT/UPDATE/DELETE（不含 OUTPUT）+ 可选末尾唯一纯 SELECT」
 /// 视为静态精确批；其他一律 dynamic=true（调用方放弃精确 affected_rows）。
 pub(crate) fn analyze_batch(sql: &str) -> BatchAnalysis {
     let toks = tokenize(sql);
