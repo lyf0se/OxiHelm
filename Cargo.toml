@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-exclude = ["vendor/tiberius"]
+exclude = ["vendor/tiberius", "vendor/oracle-rs"]
 members = [
     "crates/oxihelm-types",
     "crates/oxihelm-vault",
@@ -58,11 +58,13 @@ tokio-postgres = { version = "0.7", features = ["runtime", "with-serde_json-1", 
 postgres-native-tls = "0.5"
 native-tls = "0.2"
 redis = { version = "1", default-features = false, features = ["tokio-comp", "tokio-native-tls-comp"] }
-mongodb = { version = "3.2", default-features = false, features = ["compat-3-0-0", "rustls-tls", "dns-resolver"] }
+# 锁定 3.2.x：3.11+ 的 rustls-tls 特性硬编码 aws-lc-rs（触发 aws-lc-sys/cmake 原生编译），3.2.5 仅启用 rustls/tokio-rustls 依赖并复用工作区 ring 后端
+mongodb = { version = "=3.2.5", default-features = false, features = ["compat-3-0-0", "rustls-tls", "dns-resolver"] }
 tiberius = { version = "0.12", default-features = false, features = ["tds73", "native-tls", "chrono", "rust_decimal"] }
 parquet = { version = "60.3", default-features = false, features = ["snap", "flate2-rust_backend", "lz4"] }
 calamine = { version = "0.41", default-features = false }
 rust_xlsxwriter = { version = "0.107", default-features = false, features = ["constant_memory"] }
+# 本地补丁副本仅改 tokio-rustls 为 ring 后端（见 vendor/oracle-rs/PATCHES.md），避免上游默认特性拉入 aws-lc-rs
 oracle-rs = "0.1.7"
 tokio-util = { version = "0.7", features = ["compat"] }
 # SSH / SFTP 纯 Rust 引擎（显式使用 ring 后端，避免 Windows 下触发 aws-lc-rs/cmake）
@@ -109,3 +111,4 @@ opt-level = "s"
 
 [patch.crates-io]
 tiberius = { path = "vendor/tiberius" }
+oracle-rs = { path = "vendor/oracle-rs" }

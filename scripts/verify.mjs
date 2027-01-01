@@ -821,6 +821,63 @@ function checkCodeHygiene() {
   };
 }
 
+/**
+ * 护栏 ④：纯 Rust 编译链 TLS 依赖锁守卫。
+ * Cargo.lock 中一旦解析出 aws-lc-rs / aws-lc-sys / cmake（如 mongodb 3.11 `rustls-tls` 或
+ * oracle-rs 默认 tokio-rustls 特性被重新引入），Windows 开箱直编即会触发 CMake/NASM 原生构建。
+ */
+const FORBIDDEN_TLS_LOCK_PACKAGES = Object.freeze(["aws-lc-rs", "aws-lc-sys", "cmake"]);
+
+function checkTlsDependencyGuard() {
+  const start = Date.now();
+  const issues = [];
+  const lockPath = path.join(REPO_ROOT, "Cargo.lock");
+  let packageCount = 0;
+  if (!fs.existsSync(lockPath)) {
+    issues.push({
+      severity: "fail",
+      file: "Cargo.lock",
+      line: 0,
+      message: "缺少 Cargo.lock，无法校验 TLS 依赖锁",
+      action: "请提交由 `cargo generate-lockfile` 生成的 Cargo.lock。",
+    });
+  } else {
+    const lines = fs.readFileSync(lockPath, "utf8").split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      const m = lines[i].match(/^name = "(.+)"$/);
+      if (!m) continue;
+      packageCount += 1;
+      if (FORBIDDEN_TLS_LOCK_PACKAGES.includes(m[1])) {
+        issues.push({
+          severity: "fail",
+          file: "Cargo.lock",
+          line: i + 1,
+          package: m[1],
+          message: `Cargo.lock 出现禁用原生 TLS 构建依赖 \`${m[1]}\`（违反纯 Rust 编译链红线）`,
+          action:
+            "请保持 mongodb 锁定 3.2.x（Cargo.toml `=3.2.5`）与 vendor/oracle-rs 的 tokio-rustls ring 补丁，仅启用 rustls ring 后端。",
+        });
+      }
+    }
+  }
+  return {
+    id: "tls-dependency-guard",
+    name: "纯 Rust 编译链 TLS 依赖锁守卫（禁 aws-lc-rs / aws-lc-sys / cmake）",
+    status: issues.length > 0 ? "fail" : "pass",
+    durationMs: Date.now() - start,
+    metrics: {
+      packagesScanned: packageCount,
+      forbidden: FORBIDDEN_TLS_LOCK_PACKAGES,
+      violations: issues.length,
+    },
+    summary:
+      issues.length > 0
+        ? `Cargo.lock 命中禁用 TLS 构建依赖 ${issues.length} 项`
+        : `Cargo.lock 共 ${packageCount} 个包，零 aws-lc-rs / aws-lc-sys / cmake`,
+    issues,
+  };
+}
+
 /** 包装外部命令为标准校验项。 */
 function runCommandCheck({ id, name, bin, args, action }) {
   const res = runExternalCommand(bin, args);
@@ -949,6 +1006,7 @@ function runVerify(mode) {
   checks.push(checkIpcParity());
   checks.push(checkGodFileRatchet());
   checks.push(checkCodeHygiene());
+  checks.push(checkTlsDependencyGuard());
 
   // 2. fast 阶段（前端 lint + typecheck + vitest）
   if (mode === "fast" || mode === "full") {
