@@ -10,7 +10,7 @@
 1. 前往 [GitHub Releases](https://github.com/lyf0se/OxiHelm/releases/tag/v0.2.1) 下载：
    - **个人推荐**：`OxiHelm_0.2.1_x64-setup.exe`（NSIS 安装器，默认安装至当前用户目录，无需管理员权限）。
    - **企业分发**：`OxiHelm_0.2.1_x64_zh-CN.msi`。
-2. （可选）使用 `SHA256SUMS-windows-x64.txt` 校验文件完整性：
+2. （可选）使用发布的 `SHA256SUMS.txt` 校验文件完整性：
    ```powershell
    Get-FileHash .\OxiHelm_0.2.1_x64-setup.exe -Algorithm SHA256
    ```
