@@ -2,8 +2,10 @@ import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from "rea
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import {
+  MSSQL,
   MariaSQL,
   MySQL,
+  PLSQL,
   PostgreSQL,
   SQLite,
   StandardSQL,
@@ -16,8 +18,9 @@ import {
   indentUnit,
   syntaxHighlighting,
 } from "@codemirror/language";
-import { Compartment, EditorState } from "@codemirror/state";
+import { Compartment, EditorState, StateEffect, StateField } from "@codemirror/state";
 import {
+  Decoration,
   EditorView,
   drawSelection,
   highlightActiveLine,
@@ -26,9 +29,12 @@ import {
   lineNumbers,
   placeholder as cmPlaceholder,
 } from "@codemirror/view";
+import type { DecorationSet } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import type { DbPreferences } from "../../lib/theme";
 import type { ConnectionKind } from "../../types/oxihelm";
+import { identifierChainAt, resolveTableRefFromSchema } from "./sqlIdentifierAt";
+import { locateSqlErrorOffset } from "./sqlErrorLocation";
 
 /** SQL 编辑器对外暴露的控制句柄（兼容 CodeMirror 6 与 jsdom 兜底模式）。 */
 export interface SqlEditorHandle {
@@ -48,6 +54,10 @@ export interface SqlCodeMirrorProps {
   onChange: (nextVal: string) => void;
   onRunSelectionOrCurrent: () => void;
   onRunAll: () => void;
+  /** Ctrl/Cmd+Click 命中 Schema 中真实表时回调（跳转表结构）。 */
+  onOpenTableRef?: (database: string | null, table: string) => void;
+  /** 当前 SQL 执行错误文本；可解析出位置时在编辑器内高亮并滚动定位。 */
+  errorMessage?: string | null;
   /** 仅在 jsdom 测试环境或无 layout 引擎时退回原生 textarea。 */
   forceFallback?: boolean;
 }
@@ -63,10 +73,47 @@ export function resolveCodeMirrorDialect(kind: ConnectionKind) {
       return PostgreSQL;
     case "sqlite":
       return SQLite;
+    case "sqlserver":
+      return MSSQL;
+    case "oracle":
+      return PLSQL;
+    case "clickhouse":
+      return StandardSQL;
     default:
       return StandardSQL;
   }
 }
+
+const setSqlErrorRange = StateEffect.define<{ from: number; to: number } | null>();
+
+/** 错误区间高亮状态：行底色 + 记号波浪下划线，随文档变更自动映射/清除。 */
+const sqlErrorRangeField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, tr) {
+    let next = value.map(tr.changes);
+    for (const effect of tr.effects) {
+      if (!effect.is(setSqlErrorRange)) continue;
+      const range = effect.value;
+      const docLen = tr.state.doc.length;
+      if (!range || docLen === 0) {
+        next = Decoration.none;
+        continue;
+      }
+      const from = Math.min(Math.max(0, range.from), docLen - 1);
+      const to = Math.min(Math.max(from + 1, range.to), docLen);
+      const lineFrom = tr.state.doc.lineAt(from).from;
+      next = Decoration.set(
+        [
+          Decoration.line({ class: "oxi-sql-error-line" }).range(lineFrom),
+          Decoration.mark({ class: "oxi-sql-error-mark" }).range(from, to),
+        ],
+        true,
+      );
+    }
+    return next;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
 
 /** 适配 OxiHelm 浅色/暖白/深海/极夜四套主题的 SQL 语法高亮配色。 */
 const oxiSqlHighlightStyle = HighlightStyle.define([
@@ -101,6 +148,8 @@ export const SqlCodeMirror = forwardRef<SqlEditorHandle, SqlCodeMirrorProps>(
       onChange,
       onRunSelectionOrCurrent,
       onRunAll,
+      onOpenTableRef,
+      errorMessage = null,
       forceFallback = false,
     },
     ref,
@@ -111,14 +160,17 @@ export const SqlCodeMirror = forwardRef<SqlEditorHandle, SqlCodeMirrorProps>(
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
     const langCompartment = useRef(new Compartment());
     const prefsCompartment = useRef(new Compartment());
+    const schemaRef = useRef(schema);
+    schemaRef.current = schema;
 
     // 用 ref 保存最新回调，避免重建 EditorView
     const callbacksRef = useRef({
       onChange,
       onRunSelectionOrCurrent,
       onRunAll,
+      onOpenTableRef,
     });
-    callbacksRef.current = { onChange, onRunSelectionOrCurrent, onRunAll };
+    callbacksRef.current = { onChange, onRunSelectionOrCurrent, onRunAll, onOpenTableRef };
 
     useImperativeHandle(
       ref,
@@ -241,6 +293,14 @@ export const SqlCodeMirror = forwardRef<SqlEditorHandle, SqlCodeMirrorProps>(
               fontFamily: "inherit",
               fontSize: "12px",
             },
+            ".oxi-sql-error-line": {
+              backgroundColor: "rgba(248, 113, 113, 0.08)",
+            },
+            ".oxi-sql-error-mark": {
+              textDecoration: "underline wavy #f87171",
+              backgroundColor: "rgba(248, 113, 113, 0.18)",
+              borderRadius: "2px",
+            },
           }),
         ];
         if (dbPrefs.showLineNumbers) {
@@ -298,6 +358,44 @@ export const SqlCodeMirror = forwardRef<SqlEditorHandle, SqlCodeMirrorProps>(
           ]),
           langCompartment.current.of(buildLangExtension()),
           prefsCompartment.current.of(buildPrefsExtension()),
+          sqlErrorRangeField,
+          EditorView.domEventHandlers({
+            mousedown: (event, view) => {
+              if (!(event.ctrlKey || event.metaKey) || event.button !== 0) return false;
+              const pos =
+                view.posAtCoords({ x: event.clientX, y: event.clientY }) ??
+                view.state.selection.main.head;
+              const target = resolveTableRefFromSchema(
+                schemaRef.current,
+                identifierChainAt(view.state.doc.toString(), pos),
+              );
+              if (!target) return false;
+              event.preventDefault();
+              callbacksRef.current.onOpenTableRef?.(target.database, target.table);
+              return true;
+            },
+            dragover: (event) => {
+              if (event.dataTransfer?.types?.includes("text/plain")) {
+                event.preventDefault();
+                return true;
+              }
+              return false;
+            },
+            drop: (event, view) => {
+              const text = (event.dataTransfer?.getData("text/plain") ?? "").trim();
+              if (!text) return false;
+              event.preventDefault();
+              const pos =
+                view.posAtCoords({ x: event.clientX, y: event.clientY }) ??
+                view.state.selection.main.head;
+              view.dispatch({
+                changes: { from: pos, insert: text },
+                selection: { anchor: pos + text.length },
+              });
+              view.focus();
+              return true;
+            },
+          }),
           EditorView.updateListener.of((update) => {
             if (update.docChanged) {
               callbacksRef.current.onChange(update.state.doc.toString());
@@ -330,6 +428,24 @@ export const SqlCodeMirror = forwardRef<SqlEditorHandle, SqlCodeMirrorProps>(
       }
     }, [useFallback, value]);
 
+    // 执行错误定位：从驱动/解析器错误文本解析位置，高亮并滚动到出错记号
+    useEffect(() => {
+      if (useFallback) return;
+      const view = viewRef.current;
+      if (!view) return;
+      const loc = locateSqlErrorOffset(value, errorMessage);
+      if (loc) {
+        view.dispatch({
+          effects: [
+            setSqlErrorRange.of({ from: loc.from, to: loc.to }),
+            EditorView.scrollIntoView(loc.from, { y: "center" }),
+          ],
+        });
+      } else {
+        view.dispatch({ effects: setSqlErrorRange.of(null) });
+      }
+    }, [useFallback, errorMessage, value]);
+
     // 动态更新方言与 Schema 补全表
     useEffect(() => {
       if (useFallback || !viewRef.current) return;
@@ -351,7 +467,34 @@ export const SqlCodeMirror = forwardRef<SqlEditorHandle, SqlCodeMirrorProps>(
         <textarea
           ref={textareaRef}
           value={value}
+          aria-invalid={Boolean(errorMessage)}
+          data-sql-error={errorMessage ? "1" : undefined}
           onChange={(e) => onChange(e.target.value)}
+          onClick={(e) => {
+            if (!(e.ctrlKey || e.metaKey)) return;
+            const pos = e.currentTarget.selectionStart ?? 0;
+            const target = resolveTableRefFromSchema(
+              schemaRef.current,
+              identifierChainAt(value, pos),
+            );
+            if (!target) return;
+            e.preventDefault();
+            callbacksRef.current.onOpenTableRef?.(target.database, target.table);
+          }}
+          onDragOver={(e) => {
+            if (e.dataTransfer?.types?.includes("text/plain")) {
+              e.preventDefault();
+            }
+          }}
+          onDrop={(e) => {
+            const text = (e.dataTransfer?.getData("text/plain") ?? "").trim();
+            if (!text) return;
+            e.preventDefault();
+            const el = e.currentTarget;
+            const start = el.selectionStart ?? value.length;
+            const end = el.selectionEnd ?? start;
+            callbacksRef.current.onChange(value.slice(0, start) + text + value.slice(end));
+          }}
           onKeyDown={(e) => {
             if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === "Enter") {
               e.preventDefault();

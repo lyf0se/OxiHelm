@@ -32,6 +32,8 @@ uuid.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+# 文本编码识别（GBK/GB18030 与 UTF-16 解码）；已作为传递依赖存在于 Cargo.lock（0.8.44），零新增下载
+encoding_rs = "0.8"
 
 [dev-dependencies]
 rcgen.workspace = true

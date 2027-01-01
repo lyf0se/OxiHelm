@@ -69,19 +69,21 @@ impl DumpConn {
             }
             ConnectionKind::Mysql | ConnectionKind::Mariadb => {
                 let mut conn = crate::mysql::open_conn(conn_info, password, db_opt).await?;
-                conn.query_drop("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
+                // 与 sql_dump::snapshot_begin_sql 单一真相：只读一致性快照事务
+                let snapshot_sql = crate::sql_dump::snapshot_begin_sql(conn_info.kind)
+                    .ok_or_else(|| OxiError::Execution("缺少 MySQL 导出快照语句".into()))?;
+                conn.query_drop(snapshot_sql)
                     .await
                     .map_err(|e| OxiError::Execution(format!("开启 MySQL 导出快照失败: {e}")))?;
                 Ok(Self::Mysql(conn))
             }
             ConnectionKind::Postgres => {
                 let client = crate::postgres::open_client(conn_info, password, db_opt).await?;
-                client
-                    .batch_execute("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                    .await
-                    .map_err(|e| {
-                        OxiError::Execution(format!("开启 PostgreSQL 导出快照失败: {e}"))
-                    })?;
+                let snapshot_sql = crate::sql_dump::snapshot_begin_sql(conn_info.kind)
+                    .ok_or_else(|| OxiError::Execution("缺少 PostgreSQL 导出快照语句".into()))?;
+                client.batch_execute(snapshot_sql).await.map_err(|e| {
+                    OxiError::Execution(format!("开启 PostgreSQL 导出快照失败: {e}"))
+                })?;
                 Ok(Self::Pg(client))
             }
             ConnectionKind::Sqlserver => Ok(Self::Mssql(Box::new(

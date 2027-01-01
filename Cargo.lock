@@ -4216,6 +4216,7 @@ version = "0.2.1"
 dependencies = [
  "calamine",
  "chrono",
+ "encoding_rs",
  "futures-util",
  "mongodb",
  "mysql_async",

@@ -5,7 +5,13 @@ import { supportsSqlBackup } from "../../lib/connectionCapabilities";
 import { ModalBackdrop } from "../../components/ModalBackdrop";
 import type {
   DbBackupJob,
+  DbBackupScheduleKind,
 } from "../../types/backup";
+import {
+  BACKUP_WEEKDAY_LABELS,
+  describeBackupSchedule,
+  validateBackupScheduleInput,
+} from "./backupScheduleUi";
 import type { ConnectionSummary, RiskAssessInput, RiskAssessment } from "../../types/oxihelm";
 
 export interface DbBackupModalProps {
@@ -37,6 +43,10 @@ export function DbBackupModal({
   const [connId, setConnId] = useState(initialConnId);
   const [database, setDatabase] = useState("");
   const [intervalHours, setIntervalHours] = useState(24);
+  const [scheduleKind, setScheduleKind] = useState<DbBackupScheduleKind>("interval");
+  const [timeOfDay, setTimeOfDay] = useState("02:00");
+  const [weekday, setWeekday] = useState(1);
+  const [timezone, setTimezone] = useState("UTC");
   const [outputDir, setOutputDir] = useState("");
   const [retention, setRetention] = useState(7);
   const [runningId, setRunningId] = useState<string | null>(null);
@@ -76,12 +86,26 @@ export function DbBackupModal({
       setError("请填写备份文件保存目录（可点右侧按钮选择目录）");
       return;
     }
+    const scheduleError = validateBackupScheduleInput({
+      scheduleKind,
+      timeOfDay,
+      weekday,
+      timezone,
+    });
+    if (scheduleError) {
+      setError(scheduleError);
+      return;
+    }
     try {
       await oxiBridge.dbSaveBackupJob({
         name: name.trim(),
         connectionId: connId,
         database: database.trim(),
         intervalHours,
+        scheduleKind,
+        timeOfDay: scheduleKind === "daily" || scheduleKind === "weekly" ? timeOfDay : null,
+        weekday: scheduleKind === "weekly" ? weekday : null,
+        timezone: timezone.trim() || "UTC",
         outputDir: outputDir.trim(),
         retentionCount: retention,
         enabled: true,
@@ -250,17 +274,61 @@ export function DbBackupModal({
                 className="rounded-lg border border-slate-700 bg-elevated px-2.5 py-1.5 font-mono text-slate-100 outline-none focus:border-accent"
               />
               <select
-                aria-label="备份间隔"
-                value={intervalHours}
-                onChange={(e) => setIntervalHours(Number(e.target.value))}
+                aria-label="调度方式"
+                value={scheduleKind}
+                onChange={(e) => setScheduleKind(e.target.value as DbBackupScheduleKind)}
                 className="rounded-lg border border-slate-700 bg-elevated px-2.5 py-1.5 text-slate-100"
               >
-                <option value={1}>每 1 小时</option>
-                <option value={6}>每 6 小时</option>
-                <option value={12}>每 12 小时</option>
-                <option value={24}>每天一次（24h）</option>
-                <option value={168}>每周一次（168h）</option>
+                <option value="interval">按间隔（小时）</option>
+                <option value="hourly">每小时整点</option>
+                <option value="daily">每天定时</option>
+                <option value="weekly">每周定时</option>
               </select>
+              {scheduleKind === "interval" ? (
+                <select
+                  aria-label="备份间隔"
+                  value={intervalHours}
+                  onChange={(e) => setIntervalHours(Number(e.target.value))}
+                  className="rounded-lg border border-slate-700 bg-elevated px-2.5 py-1.5 text-slate-100"
+                >
+                  <option value={1}>每 1 小时</option>
+                  <option value={6}>每 6 小时</option>
+                  <option value={12}>每 12 小时</option>
+                  <option value={24}>每天一次（24h）</option>
+                  <option value={168}>每周一次（168h）</option>
+                </select>
+              ) : scheduleKind === "hourly" ? null : (
+                <input
+                  aria-label="执行时间"
+                  type="time"
+                  value={timeOfDay}
+                  onChange={(e) => setTimeOfDay(e.target.value)}
+                  className="rounded-lg border border-slate-700 bg-elevated px-2.5 py-1.5 text-slate-100"
+                />
+              )}
+              {scheduleKind === "weekly" && (
+                <select
+                  aria-label="执行星期"
+                  value={weekday}
+                  onChange={(e) => setWeekday(Number(e.target.value))}
+                  className="rounded-lg border border-slate-700 bg-elevated px-2.5 py-1.5 text-slate-100"
+                >
+                  {BACKUP_WEEKDAY_LABELS.map((label, idx) => (
+                    <option key={label} value={idx}>
+                      每{label}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {scheduleKind !== "interval" && (
+                <input
+                  aria-label="时区"
+                  placeholder="UTC 或 UTC+08:00"
+                  value={timezone}
+                  onChange={(e) => setTimezone(e.target.value)}
+                  className="w-32 rounded-lg border border-slate-700 bg-elevated px-2.5 py-1.5 font-mono text-slate-100 outline-none focus:border-accent"
+                />
+              )}
               <input
                 aria-label="保留份数"
                 type="number"
@@ -327,7 +395,7 @@ export function DbBackupModal({
                       <div className="font-semibold text-slate-100">
                         {job.name}
                         <span className="ml-2 font-normal text-2xs text-slate-400">
-                          每 {job.intervalHours} 小时 · 保留 {job.retentionCount} 份
+                          {describeBackupSchedule(job)} · 保留 {job.retentionCount} 份
                         </span>
                       </div>
                       <div className="mt-0.5 font-mono text-2xs text-slate-500">{job.outputDir}</div>

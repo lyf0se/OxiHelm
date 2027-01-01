@@ -54,6 +54,7 @@ async fn test_backup_job_save_run_and_restore() {
             output_dir: out_dir.to_string_lossy().into_owned(),
             retention_count: 3,
             enabled: true,
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(core.list_backup_jobs().unwrap().len(), 1);
@@ -173,6 +174,7 @@ async fn test_backup_jobs_are_encrypted_isolated_and_validated() {
             output_dir: shared_parent.to_str().unwrap().to_string(),
             retention_count: 1,
             enabled: true,
+            ..Default::default()
         })
         .unwrap();
     let job_b = core
@@ -185,6 +187,7 @@ async fn test_backup_jobs_are_encrypted_isolated_and_validated() {
             output_dir: shared_parent.to_str().unwrap().to_string(),
             retention_count: 1,
             enabled: true,
+            ..Default::default()
         })
         .unwrap();
     assert_ne!(job_a.id, job_b.id);
@@ -262,6 +265,7 @@ async fn test_backup_jobs_are_encrypted_isolated_and_validated() {
         output_dir: shared_parent.to_str().unwrap().to_string(),
         retention_count: 3,
         enabled: true,
+        ..Default::default()
     });
     assert!(redis_job.is_err(), "Redis 等不支持引擎必须在保存阶段被拒绝");
 
@@ -277,6 +281,7 @@ async fn test_backup_jobs_are_encrypted_isolated_and_validated() {
         output_dir: a_file.to_str().unwrap().to_string(),
         retention_count: 3,
         enabled: true,
+        ..Default::default()
     });
     assert!(bad_dir_job.is_err(), "输出目录指向文件时必须拒绝");
 
@@ -330,6 +335,7 @@ async fn test_backup_jobs_survive_master_password_rotation() {
             output_dir: out_dir.to_str().unwrap().to_string(),
             retention_count: 3,
             enabled: true,
+            ..Default::default()
         })
         .unwrap();
 
@@ -353,6 +359,7 @@ async fn test_backup_jobs_survive_master_password_rotation() {
             output_dir: out_dir.to_str().unwrap().to_string(),
             retention_count: 3,
             enabled: true,
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(core.list_backup_jobs().unwrap().len(), 2);
@@ -395,6 +402,7 @@ async fn test_backup_precheck_failure_records_status_and_advances_next_run() {
             output_dir: out_dir.to_str().unwrap().to_string(),
             retention_count: 3,
             enabled: true,
+            ..Default::default()
         })
         .unwrap();
     let before_next = job.next_run_at.clone();
@@ -511,6 +519,7 @@ async fn test_legacy_file_never_overwrites_existing_vault_jobs_and_is_cleaned() 
                 output_dir: out_dir.to_str().unwrap().to_string(),
                 retention_count: 3,
                 enabled: true,
+                ..Default::default()
             })
             .unwrap(),
         );
@@ -566,6 +575,7 @@ async fn test_legacy_cleanup_failure_is_propagated_before_rotation() {
             output_dir: dir.join("out").to_str().unwrap().to_string(),
             retention_count: 3,
             enabled: true,
+            ..Default::default()
         })
         .unwrap();
     let legacy_path = dir.join("db_backup_jobs.json");

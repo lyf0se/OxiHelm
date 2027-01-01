@@ -31,6 +31,11 @@ export const SUPPORTED_LOCAL_DATA_EXTS = new Set([
   "sqlite3",
   "db",
   "db3",
+  "xlsx",
+  "xlsm",
+  "xlsb",
+  "xls",
+  "ods",
 ]);
 
 /** 判断本地文件路径是否为支持即拖即查的数据文件。 */

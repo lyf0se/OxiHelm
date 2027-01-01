@@ -7,7 +7,7 @@
 //!   对象树、`system.columns` + `SHOW CREATE TABLE` 结构与 DDL 浏览，以及 `system.processes` 活跃会话监控。
 
 use oxihelm_types::{
-    ConnectionSummary, DbActiveSession, DbBatchTxResult, DbColumnMeta, DbDatabaseNode, DbIndexMeta,
+    ConnectionSummary, DbActiveSession, DbBatchTxResult, DbColumnMeta, DbDatabaseNode,
     DbQueryResult, DbSchemaTree, DbSessionListResult, DbSslMode, DbTableNode, DbTableStructure,
     DbTestResult, OxiError, OxiResult,
 };
@@ -155,10 +155,6 @@ fn strip_leading_sql_comments(mut sql: &str) -> &str {
 
 fn escape_ch_string(raw: &str) -> String {
     raw.replace('\\', "\\\\").replace('\'', "\\'")
-}
-
-fn quote_ch_ident(ident: &str) -> String {
-    format!("`{}`", ident.replace('`', "``"))
 }
 
 /// 解析 ClickHouse `JSONCompact` 响应体为统一 `DbQueryResult`。
@@ -502,26 +498,6 @@ pub async fn fetch_table_structure(
         });
     }
 
-    let mut indexes = Vec::new();
-    if !pk_cols.is_empty() {
-        indexes.push(DbIndexMeta {
-            name: "PRIMARY KEY".to_string(),
-            columns: pk_cols,
-            is_unique: false,
-            is_primary: true,
-            index_type: Some("MergeTree".to_string()),
-        });
-    }
-    if !sort_cols.is_empty() {
-        indexes.push(DbIndexMeta {
-            name: "ORDER BY (Sorting Key)".to_string(),
-            columns: sort_cols,
-            is_unique: false,
-            is_primary: false,
-            index_type: Some("SORTING".to_string()),
-        });
-    }
-
     // 读取数据跳数索引（部分旧版 ClickHouse 可能不含该表，静默降级）
     let idx_sql = format!(
         "SELECT name, expr, type FROM system.data_skipping_indices \
@@ -529,46 +505,35 @@ pub async fn fetch_table_structure(
         escape_ch_string(db_name),
         escape_ch_string(table)
     );
+    let mut skipping: Vec<(String, String, Option<String>)> = Vec::new();
     if let Ok(idx_res) = execute_query(conn_info, password, Some(db_name), &idx_sql).await {
         for row in idx_res.rows {
             let name = row
                 .first()
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
+                .trim()
                 .to_string();
+            if name.is_empty() {
+                continue;
+            }
             let expr = row
                 .get(1)
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
             let idx_type = row.get(2).and_then(|v| v.as_str()).map(str::to_string);
-            if !name.is_empty() {
-                indexes.push(DbIndexMeta {
-                    name,
-                    columns: vec![expr],
-                    is_unique: false,
-                    is_primary: false,
-                    index_type: idx_type,
-                });
-            }
+            skipping.push((name, expr, idx_type));
         }
     }
 
-    let ddl_sql = format!(
-        "SHOW CREATE TABLE {}.{}",
-        quote_ch_ident(db_name),
-        quote_ch_ident(table)
+    let indexes = crate::engine_depth::clickhouse_ext::assemble_clickhouse_indexes(
+        pk_cols, sort_cols, skipping,
     );
-    let ddl = execute_query(conn_info, password, Some(db_name), &ddl_sql)
-        .await
-        .ok()
-        .and_then(|res| {
-            res.rows
-                .first()
-                .and_then(|r| r.first())
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-        });
+    let ddl = crate::engine_depth::clickhouse_ext::fetch_table_ddl(
+        conn_info, password, db_name, table, &columns,
+    )
+    .await;
 
     Ok(DbTableStructure {
         database: db_name.to_string(),

@@ -7,6 +7,10 @@ import type {
   DbTableStructure,
 } from "../../types/oxihelm";
 import { quoteTableIdent } from "../devSqlMutation";
+import { formatSqlWithLexer } from "./sqlFormatLexer";
+
+/** 表查看器单页最大行数（与后端预览上限一致）。 */
+export const MAX_TABLE_PAGE_SIZE = 2000;
 
 export interface SqlQueryTab {
   id: string;
@@ -66,6 +70,10 @@ export const REDIS_TYPE_BADGE: Record<string, string> = {
   list: "bg-amber-500/15 text-amber-400",
   set: "bg-purple-500/15 text-purple-400",
   zset: "bg-pink-500/15 text-pink-400",
+  stream: "bg-teal-500/15 text-teal-300",
+  json: "bg-lime-500/15 text-lime-300",
+  rejson: "bg-lime-500/15 text-lime-300",
+  "rejson-rl": "bg-lime-500/15 text-lime-300",
 };
 
 export const SQL_KEYWORDS = [
@@ -239,7 +247,7 @@ export function buildTableSelectSql(
   const cleanWhere = whereClause.trim();
   const cleanOrder = orderByClause.trim();
   const safePage = Math.max(1, page);
-  const safeSize = Math.min(500, Math.max(1, pageSize));
+  const safeSize = Math.min(MAX_TABLE_PAGE_SIZE, Math.max(1, pageSize));
   const offset = (safePage - 1) * safeSize;
 
   if (kind === "sqlserver") {
@@ -335,30 +343,87 @@ export function simpleFormatSql(
   keywordCase: SqlKeywordCase = "upper",
   indentSpaces = 2,
 ): string {
-  const pad = " ".repeat(indentSpaces);
-  const applyCase = (kw: string) =>
-    keywordCase === "upper"
-      ? kw.toUpperCase()
-      : keywordCase === "lower"
-        ? kw.toLowerCase()
-        : kw;
-  let formatted = raw
-    .trim()
-    .replace(/\s+/g, " ")
-    .replace(
-      /\s+(FROM|WHERE|GROUP BY|ORDER BY|HAVING|LIMIT|LEFT JOIN|RIGHT JOIN|INNER JOIN|JOIN|VALUES|SET)\s+/gi,
-      (_, kw: string) => `\n${applyCase(kw)}\n${pad}`,
-    )
-    .replace(/^(SELECT)\s+/i, (_, kw: string) => `${applyCase(kw)}\n${pad}`);
-  if (keywordCase !== "preserve") {
-    formatted = formatted.replace(/\b(select|as|and|or|on|in|desc|asc)\b/gi, (m) =>
-      applyCase(m),
-    );
-  }
-  return formatted.replace(/,\s*/g, `,\n${pad}`);
+  return formatSqlWithLexer(raw, keywordCase, indentSpaces);
 }
 
-/** 从已加载的对象树元数据中找出当前表关联的触发器。 */
+/** 去掉标识符外层引号（`"x"` / `` `x` `` / `[x]`）并还原转义的双写引号。 */
+function unquoteIdentSegment(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2) {
+    const first = trimmed[0];
+    const last = trimmed[trimmed.length - 1];
+    if (first === '"' && last === '"') {
+      return trimmed.slice(1, -1).replace(/""/g, '"');
+    }
+    if (first === "`" && last === "`") {
+      return trimmed.slice(1, -1).replace(/``/g, "`");
+    }
+    if (first === "[" && last === "]") {
+      return trimmed.slice(1, -1);
+    }
+  }
+  return trimmed;
+}
+
+/** 取限定名的最后一段（兼容带引号且含点号的标识符）。 */
+function lastQualifiedSegment(raw: string): string {
+  const parts: string[] = [];
+  let buf = "";
+  let quote: string | null = null;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (quote) {
+      buf += ch;
+      if (ch === quote) {
+        if (quote === "[" ? raw[i + 1] === "]" : raw[i + 1] === quote) {
+          buf += raw[i + 1];
+          i += 1;
+        } else {
+          quote = null;
+        }
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "`" || ch === "[") {
+      quote = ch;
+      buf += ch;
+      continue;
+    }
+    if (ch === ".") {
+      parts.push(buf);
+      buf = "";
+      continue;
+    }
+    buf += ch;
+  }
+  parts.push(buf);
+  const tail = parts[parts.length - 1] ?? "";
+  return unquoteIdentSegment(tail);
+}
+
+function sameTableRef(a: string, b: string): boolean {
+  return a === b || a.toLowerCase() === b.toLowerCase();
+}
+
+const TRIGGER_IDENT_PATTERN =
+  '(?:"[^"]+"|`[^`]+`|\\[[^\\]]+\\]|[A-Za-z_\\u0080-\\uFFFF][\\w$\\u0080-\\uFFFF]*)';
+const TRIGGER_ON_TABLE_RE = new RegExp(
+  `\\bON\\s+(?:${TRIGGER_IDENT_PATTERN}\\s*\\.\\s*)*(${TRIGGER_IDENT_PATTERN})`,
+  "i",
+);
+
+/** 仅在驱动未提供 `parentTable` 时，从定义文本中按词边界解析 `ON [schema.]table` 引用的表名。 */
+function definitionReferencesTable(definition: string, tableName: string): boolean {
+  const match = TRIGGER_ON_TABLE_RE.exec(definition);
+  if (!match) return false;
+  return sameTableRef(unquoteIdentSegment(match[1]), tableName);
+}
+
+/**
+ * 从已加载的对象树元数据中找出当前表关联的触发器。
+ * 严格以驱动返回的 `parentTable` 为准（整名或限定名末段精确相等，不做子串匹配）；
+ * 仅当 `parentTable` 缺失时才回退到对定义文本的词边界解析。
+ */
 export function findTableTriggers(
   schemasByConn: Record<string, { databases: Array<{ name: string; objects?: DbObjectNode[] }> }>,
   connId: string,
@@ -366,10 +431,18 @@ export function findTableTriggers(
   tableName: string,
 ): DbObjectNode[] {
   return (schemasByConn[connId]?.databases.find((d) => d.name === database)?.objects ?? []).filter(
-    (obj) =>
-      obj.objectType === "TRIGGER" &&
-      (obj.parentTable === tableName ||
-        obj.parentTable === `${database}.${tableName}` ||
-        (obj.definition?.includes(tableName) ?? false)),
+    (obj) => {
+      if (obj.objectType.toUpperCase() !== "TRIGGER") return false;
+      const parent = (obj.parentTable ?? "").trim();
+      if (parent.length > 0) {
+        const parentNoQuotes = unquoteIdentSegment(parent);
+        if (sameTableRef(parent, tableName) || sameTableRef(parentNoQuotes, tableName)) {
+          return true;
+        }
+        if (sameTableRef(parent, `${database}.${tableName}`)) return true;
+        return sameTableRef(lastQualifiedSegment(parent), tableName);
+      }
+      return obj.definition ? definitionReferencesTable(obj.definition, tableName) : false;
+    },
   );
 }

@@ -9,16 +9,18 @@
 //! - 仅允许支持 SQL 转储 / 导入的引擎创建备份任务。
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Instant;
 
 use chrono::{Duration, Utc};
 use oxihelm_types::{
-    ConnectionKind, DbBackupJob, DbBackupRunResult, DbBackupRunSummary, DbDumpSqlInput,
-    DbImportSqlInput, DbImportSqlResult, OxiError, OxiResult, SaveDbBackupJobInput,
+    ConnectionKind, DbBackupJob, DbBackupRunResult, DbBackupRunSummary, DbBackupScheduleKind,
+    DbDumpSqlInput, DbImportSqlInput, DbImportSqlResult, OxiError, OxiResult, SaveDbBackupJobInput,
 };
 use serde::{Deserialize, Serialize};
 
+pub(crate) use crate::backup_paths::apply_retention;
+use crate::backup_paths::{backup_job_dir_name, canonicalize_dir, strip_verbatim_prefix};
 use crate::backup_retry::backup_backoff_secs;
 use crate::OxiHelmCore;
 
@@ -44,91 +46,6 @@ pub fn backup_supported_kind(kind: ConnectionKind) -> bool {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct BackupStoreFile {
     pub(crate) jobs: Vec<DbBackupJob>,
-}
-
-/// 剥离 Windows `canonicalize` 产生的 `\\?\` 扩展前缀，保留用户可读的绝对路径。
-fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
-    let text = path.to_string_lossy();
-    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-        return PathBuf::from(format!(r"\\{rest}"));
-    }
-    if let Some(rest) = text.strip_prefix(r"\\?\") {
-        return PathBuf::from(rest);
-    }
-    path
-}
-
-/// 校验并规范化目录路径：拒绝指向文件，自动创建缺失目录后 `canonicalize`。
-fn canonicalize_dir(raw: &str, label: &str) -> OxiResult<PathBuf> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(OxiError::Validation(format!("{label}不能为空")));
-    }
-    let dir = PathBuf::from(trimmed);
-    if dir.exists() && !dir.is_dir() {
-        return Err(OxiError::Validation(format!(
-            "{label}不是有效目录：{}",
-            dir.display()
-        )));
-    }
-    fs::create_dir_all(&dir)
-        .map_err(|e| OxiError::Execution(format!("创建{label}失败（{}）: {e}", dir.display())))?;
-    let canonical = fs::canonicalize(&dir)
-        .map_err(|e| OxiError::Execution(format!("解析{label}失败（{}）: {e}", dir.display())))?;
-    Ok(strip_verbatim_prefix(canonical))
-}
-
-/// 将任务 ID 转为安全的专属子目录名，保证任务之间互不覆盖/误删。
-pub(crate) fn backup_job_dir_name(job_id: &str) -> String {
-    let cleaned: String = job_id
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if cleaned.is_empty() {
-        "job".into()
-    } else {
-        cleaned
-    }
-}
-
-/// 判断文件名是否为本任务生成的成功备份文件（`<prefix>_<纯数字/下划线时间戳>.sql`）。
-pub(crate) fn is_job_backup_file(name: &str, prefix: &str) -> bool {
-    let Some(rest) = name.strip_prefix(prefix).and_then(|s| s.strip_prefix('_')) else {
-        return false;
-    };
-    let Some(stamp) = rest.strip_suffix(".sql") else {
-        return false;
-    };
-    !stamp.is_empty() && stamp.chars().all(|c| c.is_ascii_digit() || c == '_')
-}
-
-/// 仅清理任务专属子目录内由本任务生成的旧备份文件，绝不触碰父目录或其他任务文件。
-pub(crate) fn apply_retention(job_dir: &Path, prefix: &str, keep: u32) {
-    let Ok(entries) = fs::read_dir(job_dir) else {
-        return;
-    };
-    let mut files: Vec<(PathBuf, std::time::SystemTime)> = entries
-        .filter_map(|e| e.ok())
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if is_job_backup_file(&name, prefix) {
-                let modified = e.metadata().and_then(|m| m.modified()).ok()?;
-                Some((e.path(), modified))
-            } else {
-                None
-            }
-        })
-        .collect();
-    files.sort_by_key(|b| std::cmp::Reverse(b.1));
-    for (old_path, _) in files.into_iter().skip(keep.max(1) as usize) {
-        let _ = fs::remove_file(old_path);
-    }
 }
 
 impl OxiHelmCore {
@@ -268,14 +185,15 @@ impl OxiHelmCore {
             );
             slot.recent_runs.truncate(20);
             // 失败时把指数退避后的下次执行时间持久化进任务清单（重启后仍生效），
-            // 成功则恢复为正常调度间隔。
-            slot.next_run_at = if success {
-                (now + Duration::hours(slot.interval_hours as i64)).to_rfc3339()
+            // 成功则按任务调度规则（间隔 / 每小时 / 每日 / 每周 + 时区）计算下次执行时间。
+            let next_run_at = if success {
+                crate::backup_schedule::next_run_for_job(slot, now).to_rfc3339()
             } else {
                 let consecutive = slot.recent_runs.iter().take_while(|r| !r.success).count() as u32;
                 let backoff_secs = backup_backoff_secs(consecutive);
                 (now + Duration::seconds(backoff_secs)).to_rfc3339()
             };
+            slot.next_run_at = next_run_at;
         }
         self.write_backup_store(&fresh)
     }
@@ -309,11 +227,26 @@ impl OxiHelmCore {
         }
         self.ensure_backup_connection_supported(&input.connection_id)?;
         let output_dir = canonicalize_dir(&input.output_dir, "备份保存目录")?;
-        let interval = input.interval_hours.clamp(1, 24 * 30);
+        // 校验调度类型/时刻/星期/时区并得到规范化规格（非法输入 fail-closed 拒绝保存）
+        let spec = crate::backup_schedule::parse_schedule(&input)?;
+        let interval = spec.interval_hours;
         let retention = input.retention_count.clamp(1, 200);
         let _store_lock = self.acquire_backup_store_lock()?;
         let mut store = self.read_backup_store_under_lock()?;
-        let next_run = (Utc::now() + Duration::hours(interval as i64)).to_rfc3339();
+        let now = Utc::now();
+        let next_run = crate::backup_schedule::compute_next_run_at(&spec, now).to_rfc3339();
+        let time_of_day_value =
+            if spec.kind == DbBackupScheduleKind::Interval && input.time_of_day.is_none() {
+                None
+            } else {
+                Some(format!("{:02}:{:02}", spec.hour, spec.minute))
+            };
+        let timezone_value = input
+            .timezone
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         let existing = input
             .id
             .as_deref()
@@ -335,13 +268,19 @@ impl OxiHelmCore {
             connection_id: input.connection_id,
             database: input.database.trim().to_string(),
             interval_hours: interval,
+            schedule_kind: spec.kind,
+            time_of_day: time_of_day_value,
+            weekday: spec.weekday.map(|d| d as u8),
+            timezone: timezone_value,
             output_dir: output_dir.display().to_string(),
             retention_count: retention,
             enabled: input.enabled,
-            next_run_at: existing
-                .as_ref()
-                .map(|j| j.next_run_at.clone())
-                .unwrap_or(next_run),
+            next_run_at: match existing.as_ref() {
+                Some(j) if !crate::backup_schedule::schedule_changed(j, &spec) => {
+                    j.next_run_at.clone()
+                }
+                _ => next_run,
+            },
             last_run_at: existing.as_ref().and_then(|j| j.last_run_at.clone()),
             last_status: existing
                 .as_ref()

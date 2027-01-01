@@ -1,15 +1,16 @@
 import { useState } from "react";
-import { Code2, Download, Filter, Plus, RefreshCw, RotateCcw, Table2, Trash2, Upload } from "lucide-react";
+import { Code2, Table2 } from "lucide-react";
 import { buildBatchRowInsertStatements, buildBatchRowUpdateStatements } from "../devSqlMutation";
-import { buildTableSelectSql, exportResultCsv, exportResultJson, formatCellValue } from "./helpers";
+import { formatCellValue } from "./helpers";
 import { CellInspectorDrawer } from "./CellInspectorDrawer";
+import { GridToolbar } from "./gridToolbar";
 import { TableVisualFilterBar } from "./TableVisualFilterBar";
 import { TablePendingBar } from "./TablePendingBar";
 import { TableColumnFilter } from "./TableColumnFilter";
 import { TableDataGrid } from "./TableDataGrid";
 import { TablePaginationBar } from "./TablePaginationBar";
 import { TableStructureView } from "./TableStructureView";
-import { isReadOnlyConnection, READ_ONLY_TOOLTIP } from "./readOnly";
+import { isReadOnlyConnection } from "./readOnly";
 import type { VisualFilterCombinator, VisualFilterRule } from "./gridFormatters";
 import type { PendingInsertRowSpec, PendingRowEditsMap } from "../devSqlMutation";
 import type { TableViewerTab } from "./helpers";
@@ -125,6 +126,16 @@ export interface TableViewerProps {
   ) => void;
   /** 当前表关联的触发器（来自对象树元数据） */
   tableTriggers?: DbObjectNode[];
+  /**
+   * TSV 批量粘贴新增回调（透传给 TableDataGrid；主线程在 DevWorkbench 接线）：
+   * 多行/多列粘贴时触发，`startColIndex` 为原始列顺序下标。
+   */
+  onBulkPasteRows?: (rows: string[][], startColIndex: number) => void;
+  /**
+   * 克隆选中行为待提交新行回调（透传给工具栏/右键菜单；主线程在 DevWorkbench 接线）：
+   * `rows` 为按原始行下标升序排列的整行数组，`startColIndex` 固定为 0。
+   */
+  onCloneRows?: (rows: unknown[][], startColIndex: number) => void;
 }
 
 export function TableViewer({
@@ -170,6 +181,8 @@ export function TableViewer({
   onEditTableStructure,
   onOpenDataImport,
   tableTriggers = [],
+  onBulkPasteRows,
+  onCloneRows,
 }: TableViewerProps) {
   const [visualFilterOpenByTab, setVisualFilterOpenByTab] = useState<Record<string, boolean>>({});
   const [visualFilterRulesByTab, setVisualFilterRulesByTab] = useState<Record<string, VisualFilterRule[]>>({});
@@ -335,236 +348,52 @@ export function TableViewer({
 
       {tab.viewMode === "data" && (
         <>
-          {/* 筛选与导出工具栏 */}
-          <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-800 bg-elevated/25 px-4 py-2 text-xs">
-            <button
-              type="button"
-              disabled={readOnly || tab.isView || (tab.loading && !tab.structure && !tab.result)}
-              title={readOnly ? READ_ONLY_TOOLTIP : tab.isView ? "视图不支持直接新增数据" : "在表顶部直接插入行内新记录"}
-              onClick={() => void handleOpenInsertRow(conn, tab)}
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-45"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>新增行</span>
-            </button>
-
-            {!tab.isView && (
-              <button
-                type="button"
-                disabled={readOnly || selectedCount === 0}
-                title={readOnly ? READ_ONLY_TOOLTIP : selectedCount > 0 ? `删除已选中的 ${selectedCount} 行（也可右键任意行删除）` : "单击选中行（支持 Ctrl / Shift 多选），或右键任意行删除"}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => void handleDeleteRowSelection(conn, tab, selectedKeys)}
-                className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
-                  selectedCount > 0
-                    ? "border-red-500/40 bg-red-500/10 text-red-400 hover:bg-red-500/20"
-                    : "border-slate-700 bg-panel text-slate-500 opacity-50"
-                }`}
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                <span>{selectedCount > 1 ? `删除 (${selectedCount})` : "删除"}</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() =>
-                handleNewQueryTab(
-                  buildTableSelectSql(
-                    conn.kind,
-                    tab.database,
-                    tab.tableName,
-                    tab.whereClause,
-                    tab.orderByClause,
-                    1,
-                    tab.pageSize,
-                  ),
-                )
+          <GridToolbar
+            conn={conn}
+            tab={tab}
+            readOnly={readOnly}
+            selectedCount={selectedCount}
+            selectedKeys={selectedKeys}
+            imeGateRef={imeGateRef}
+            visualFilterOpen={visualFilterOpen}
+            activeVisualRuleCount={activeVisualRuleCount}
+            updateTableTab={updateTableTab}
+            runTableQuery={runTableQuery}
+            handleOpenInsertRow={handleOpenInsertRow}
+            handleDeleteRowSelection={handleDeleteRowSelection}
+            handleNewQueryTab={handleNewQueryTab}
+            onToggleVisualFilter={() => {
+              const nextOpen = !visualFilterOpen;
+              setVisualFilterOpenByTab((prev) => ({ ...prev, [tab.id]: nextOpen }));
+              if (nextOpen && visualFilterRules.length === 0 && gridColumns.length > 0) {
+                setVisualFilterRulesByTab((prev) => ({
+                  ...prev,
+                  [tab.id]: [
+                    {
+                      id: `vf-${Date.now()}`,
+                      column: gridColumns[0],
+                      operator: "eq",
+                      value: "",
+                      enabled: true,
+                    },
+                  ],
+                }));
               }
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-elevated"
-            >
-              <Code2 className="h-3.5 w-3.5 text-slate-400" />
-              <span>新建查询</span>
-            </button>
-
-            <div className="flex min-w-[200px] flex-1 items-center gap-1.5">
-              <span className="shrink-0 font-mono text-2xs font-semibold text-slate-500">
-                WHERE
-              </span>
-              <input
-                type="text"
-                value={tab.whereClause}
-                onChange={(e) =>
-                  updateTableTab(conn, tab.id, (t) => ({ ...t, whereClause: e.target.value }))
-                }
-                onCompositionStart={() => imeGateRef.current.onCompositionStart()}
-                onCompositionEnd={() => imeGateRef.current.onCompositionEnd()}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !imeGateRef.current.isComposingOrRecent(e)) {
-                    const next = { ...tab, page: 1 };
-                    updateTableTab(conn, tab.id, () => next);
-                    void runTableQuery(conn, next);
-                  }
-                }}
-                placeholder="条件，例如 id > 0"
-                className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 font-mono text-xs text-slate-100 outline-none focus:border-accent"
-              />
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <span className="shrink-0 font-mono text-2xs font-semibold text-slate-500">
-                ORDER BY
-              </span>
-              <input
-                type="text"
-                value={tab.orderByClause}
-                onChange={(e) =>
-                  updateTableTab(conn, tab.id, (t) => ({ ...t, orderByClause: e.target.value }))
-                }
-                onCompositionStart={() => imeGateRef.current.onCompositionStart()}
-                onCompositionEnd={() => imeGateRef.current.onCompositionEnd()}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !imeGateRef.current.isComposingOrRecent(e)) {
-                    const next = { ...tab, page: 1 };
-                    updateTableTab(conn, tab.id, () => next);
-                    void runTableQuery(conn, next);
-                  }
-                }}
-                placeholder="id DESC"
-                className="w-32 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 font-mono text-xs text-slate-100 outline-none focus:border-accent"
-              />
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                const nextOpen = !visualFilterOpen;
-                setVisualFilterOpenByTab((prev) => ({ ...prev, [tab.id]: nextOpen }));
-                if (nextOpen && visualFilterRules.length === 0 && gridColumns.length > 0) {
-                  setVisualFilterRulesByTab((prev) => ({
-                    ...prev,
-                    [tab.id]: [
-                      {
-                        id: `vf-${Date.now()}`,
-                        column: gridColumns[0],
-                        operator: "eq",
-                        value: "",
-                        enabled: true,
-                      },
-                    ],
-                  }));
-                }
-              }}
-              className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
-                visualFilterOpen || activeVisualRuleCount > 0
-                  ? "border-accent/50 bg-accent-soft text-accent"
-                  : "border-slate-700 bg-panel text-slate-300 hover:bg-elevated hover:text-slate-100"
-              }`}
-            >
-              <Filter className="h-3 w-3" />
-              <span>条件构建器</span>
-              {activeVisualRuleCount > 0 && (
-                <span className="rounded-full bg-accent px-1.5 text-2xs font-semibold text-accent-fg">
-                  {activeVisualRuleCount}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              disabled={tab.loading}
-              onClick={() => {
-                const next = { ...tab, page: 1 };
-                updateTableTab(conn, tab.id, () => next);
-                void runTableQuery(conn, next);
-              }}
-              className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1 text-xs font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-50"
-            >
-              筛选
-            </button>
-
-            {hasFilter && (
-              <button
-                type="button"
-                onClick={() => {
-                  const next: TableViewerTab = {
-                    ...tab,
-                    whereClause: "",
-                    orderByClause: "",
-                    page: 1,
-                  };
-                  updateTableTab(conn, tab.id, () => next);
-                  void runTableQuery(conn, next);
-                }}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-xs text-slate-400 hover:bg-elevated hover:text-slate-100"
-              >
-                <RotateCcw className="h-3 w-3" />
-                <span>重置</span>
-              </button>
-            )}
-
-            <div className="ml-auto flex items-center gap-1">
-              <button
-                type="button"
-                title="刷新表数据"
-                disabled={tab.loading}
-                onClick={() => void runTableQuery(conn, tab)}
-                className="rounded-lg border border-slate-700 bg-panel p-1.5 text-slate-400 hover:bg-elevated hover:text-slate-100 disabled:opacity-50"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${tab.loading ? "animate-spin" : ""}`} />
-              </button>
-              <button
-                type="button"
-                disabled={!tab.result || tab.result.columns.length === 0}
-                onClick={() => tab.result && exportResultCsv(tab.result, tab.tableName)}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-2xs font-medium text-slate-300 hover:bg-elevated disabled:opacity-40"
-              >
-                <Download className="h-3 w-3" />
-                CSV
-              </button>
-              <button
-                type="button"
-                disabled={!tab.result || tab.result.columns.length === 0}
-                onClick={() => tab.result && exportResultJson(tab.result, tab.tableName)}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-2xs font-medium text-slate-300 hover:bg-elevated disabled:opacity-40"
-              >
-                <Download className="h-3 w-3" />
-                JSON
-              </button>
-              {!tab.isView && onOpenDataImport && (
-                <button
-                  type="button"
-                  disabled={readOnly}
-                  title={readOnly ? READ_ONLY_TOOLTIP : "向导式导入 CSV / JSON / NDJSON 数据到此表"}
-                  onClick={() =>
-                    onOpenDataImport(conn, tab.database, tab.tableName, tab.structure)
-                  }
-                  className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent-soft/50 px-2 py-1 text-2xs font-medium text-accent hover:bg-accent-soft"
-                >
-                  <Upload className="h-3 w-3" />
-                  导入
-                </button>
-              )}
-              {!tab.isView && (
-                <button
-                  type="button"
-                  title="将此表结构与数据流式导出为 .sql 转储文件"
-                  onClick={() =>
-                    setSqlIoModal({
-                      mode: "dump",
-                      conn,
-                      database: tab.database,
-                      initialTables: [tab.tableName],
-                    })
-                  }
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-2xs font-medium text-slate-300 hover:bg-elevated"
-                >
-                  <Download className="h-3 w-3" />
-                  SQL
-                </button>
-              )}
-            </div>
-          </div>
+            }}
+            onResetFilter={() => {
+              const next: TableViewerTab = {
+                ...tab,
+                whereClause: "",
+                orderByClause: "",
+                page: 1,
+              };
+              updateTableTab(conn, tab.id, () => next);
+              void runTableQuery(conn, next);
+            }}
+            onOpenDataImport={onOpenDataImport}
+            setSqlIoModal={setSqlIoModal}
+            onCloneRows={onCloneRows}
+          />
 
           {/* 可视化条件筛选构建器（按需展开，自动编译为服务端 WHERE） */}
           {visualFilterOpen && (
@@ -654,6 +483,7 @@ export function TableViewer({
               tabColFilters={tabColFilters}
               activeColFilterEntries={activeColFilterEntries}
               indexedRows={indexedRows}
+              onBulkPasteRows={onBulkPasteRows}
             />
             {inspectedCell && inspectedCell.tabId === tab.id && (
               <CellInspectorDrawer

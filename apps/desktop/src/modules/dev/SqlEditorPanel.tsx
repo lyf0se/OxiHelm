@@ -44,6 +44,10 @@ export interface SqlEditorPanelProps {
   handleRunSql: (overrideSql?: string, mode?: "current" | "all") => Promise<void>;
   handleExplainSql?: (overrideSql?: string) => Promise<void>;
   handleAiConvertSql: () => Promise<void>;
+  /** 最近一次执行错误文本（用于编辑器内错误位置高亮定位）。 */
+  errorMessage?: string | null;
+  /** Ctrl/Cmd+Click 命中表名时跳转表结构。 */
+  onOpenTable?: (database: string | null, table: string) => void;
 }
 
 export function SqlEditorPanel({
@@ -70,6 +74,8 @@ export function SqlEditorPanel({
   handleRunSql,
   handleExplainSql,
   handleAiConvertSql,
+  errorMessage = null,
+  onOpenTable,
 }: SqlEditorPanelProps) {
   const statementCount = useMemo(() => splitSqlStatements(sqlText).length, [sqlText]);
   const readOnly = isReadOnlyConnection(connection);
@@ -258,9 +264,11 @@ export function SqlEditorPanel({
           schema={cmSchema}
           defaultSchema={activeDatabase}
           dbPrefs={dbPrefs}
+          errorMessage={errorMessage}
           onChange={updateActiveSql}
           onRunSelectionOrCurrent={() => void handleRunSql(undefined, "current")}
           onRunAll={() => void handleRunSql(undefined, "all")}
+          onOpenTableRef={onOpenTable}
         />
       </div>
     </>

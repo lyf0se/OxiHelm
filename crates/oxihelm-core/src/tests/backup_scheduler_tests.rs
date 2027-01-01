@@ -1,6 +1,6 @@
 //! 备份调度器保留策略与失败冷却回归测试（位于 tests/ 目录，避免撑大源码模块行数）。
 
-use crate::backup_scheduler::{apply_retention, backup_job_dir_name, is_job_backup_file};
+use crate::backup_paths::{apply_retention, backup_job_dir_name, is_job_backup_file};
 use crate::OxiHelmCore;
 use chrono::{Duration, Utc};
 use std::fs;
@@ -102,6 +102,7 @@ async fn due_job_precheck_failure_marks_error_and_is_not_hot_retried() {
             output_dir: dir.join("due-out").to_string_lossy().into_owned(),
             retention_count: 1,
             enabled: true,
+            ..Default::default()
         })
         .unwrap();
     // 手动把 next_run_at 改为过去，使任务到点
@@ -230,6 +231,7 @@ async fn setup_sqlite_backup_core(
             output_dir: dir.join("out").to_string_lossy().into_owned(),
             retention_count: 3,
             enabled: true,
+            ..Default::default()
         })
         .unwrap();
     let mut store = core.read_backup_store().unwrap();
@@ -757,6 +759,7 @@ async fn concurrent_backup_store_updates_do_not_lose_jobs_across_instances() {
                 output_dir: out_dir.clone(),
                 retention_count: 3,
                 enabled: true,
+                ..Default::default()
             })
             .unwrap();
         jobs.push(job);
@@ -966,6 +969,7 @@ async fn legacy_backup_migration_is_serialized_with_concurrent_save_across_insta
                 output_dir: out_dir,
                 retention_count: 3,
                 enabled: true,
+                ..Default::default()
             })
             .unwrap();
         });
@@ -986,4 +990,352 @@ async fn legacy_backup_migration_is_serialized_with_concurrent_save_across_insta
     drop(core2);
     drop(core1);
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn schedule_timezone_and_time_of_day_validation() {
+    use crate::backup_schedule::{parse_time_of_day, parse_timezone_offset};
+    assert_eq!(parse_timezone_offset(None).unwrap(), 0);
+    assert_eq!(parse_timezone_offset(Some("")).unwrap(), 0);
+    assert_eq!(parse_timezone_offset(Some("UTC")).unwrap(), 0);
+    assert_eq!(parse_timezone_offset(Some("utc+8")).unwrap(), 480);
+    assert_eq!(parse_timezone_offset(Some("UTC+08:00")).unwrap(), 480);
+    assert_eq!(parse_timezone_offset(Some("+08:00")).unwrap(), 480);
+    assert_eq!(parse_timezone_offset(Some("UTC-05:30")).unwrap(), -330);
+    assert_eq!(parse_timezone_offset(Some("UTC+0530")).unwrap(), 330);
+    assert_eq!(parse_timezone_offset(Some("GMT-12:00")).unwrap(), -720);
+    assert_eq!(parse_timezone_offset(Some("UTC+14:00")).unwrap(), 840);
+    for bad in [
+        "Asia/Shanghai",
+        "Europe/Berlin",
+        "UTC+15:00",
+        "UTC+14:01",
+        "UTC-13:00",
+        "UTC+08:60",
+        "UTC+ab",
+        "UTC+",
+    ] {
+        assert!(
+            parse_timezone_offset(Some(bad)).is_err(),
+            "应拒绝时区: {bad}"
+        );
+    }
+    assert_eq!(parse_time_of_day(None, "00:00").unwrap(), (0, 0));
+    assert_eq!(parse_time_of_day(Some("09:05"), "00:00").unwrap(), (9, 5));
+    assert_eq!(parse_time_of_day(Some("23:59"), "00:00").unwrap(), (23, 59));
+    for bad in ["24:00", "12:60", "12:5", "12", "12:00:00", "ab:cd", ":30"] {
+        assert!(
+            parse_time_of_day(Some(bad), "00:00").is_err(),
+            "应拒绝时刻: {bad}"
+        );
+    }
+}
+
+#[test]
+fn schedule_compute_next_run_hourly_daily_weekly_with_offsets() {
+    use crate::backup_schedule::{compute_next_run_at, ScheduleSpec};
+    use oxihelm_types::DbBackupScheduleKind::{Daily, Hourly, Interval, Weekly};
+    let at = |s: &str| {
+        chrono::DateTime::parse_from_rfc3339(s)
+            .unwrap()
+            .with_timezone(&Utc)
+    };
+    let mk = |kind, interval_hours, hour, minute, weekday, offset_minutes| ScheduleSpec {
+        kind,
+        interval_hours,
+        hour,
+        minute,
+        weekday,
+        offset_minutes,
+    };
+    // 固定间隔
+    assert_eq!(
+        compute_next_run_at(&mk(Interval, 24, 0, 0, None, 0), at("2027-01-01T10:00:00Z")),
+        at("2027-01-02T10:00:00Z")
+    );
+    // 每小时第 15 分
+    let hourly = mk(Hourly, 1, 0, 15, None, 0);
+    assert_eq!(
+        compute_next_run_at(&hourly, at("2027-01-01T10:05:00Z")),
+        at("2027-01-01T10:15:00Z")
+    );
+    assert_eq!(
+        compute_next_run_at(&hourly, at("2027-01-01T10:15:00Z")),
+        at("2027-01-01T11:15:00Z")
+    );
+    assert_eq!(
+        compute_next_run_at(&hourly, at("2027-01-01T10:15:01Z")),
+        at("2027-01-01T11:15:00Z")
+    );
+    assert_eq!(
+        compute_next_run_at(&hourly, at("2027-12-31T23:30:00Z")),
+        at("2028-01-01T00:15:00Z")
+    );
+    // 每小时 + 东八区偏移：UTC 10:05 即本地 18:05，下一次本地 18:30 → UTC 10:30
+    let hourly_cn = mk(Hourly, 1, 0, 30, None, 480);
+    assert_eq!(
+        compute_next_run_at(&hourly_cn, at("2027-01-01T10:05:00Z")),
+        at("2027-01-01T10:30:00Z")
+    );
+    // 每日 09:30：未到点当天、到点顺延次日、跨年
+    let daily = mk(Daily, 24, 9, 30, None, 0);
+    assert_eq!(
+        compute_next_run_at(&daily, at("2027-01-01T08:00:00Z")),
+        at("2027-01-01T09:30:00Z")
+    );
+    assert_eq!(
+        compute_next_run_at(&daily, at("2027-01-01T09:30:00Z")),
+        at("2027-01-02T09:30:00Z")
+    );
+    assert_eq!(
+        compute_next_run_at(&daily, at("2027-12-31T10:00:00Z")),
+        at("2028-01-01T09:30:00Z")
+    );
+    // 每日 08:00 UTC+08:00（= UTC 00:00）：跨日边界按本地日期
+    let daily_cn = mk(Daily, 24, 8, 0, None, 480);
+    assert_eq!(
+        compute_next_run_at(&daily_cn, at("2026-12-31T23:00:00Z")),
+        at("2027-01-01T00:00:00Z")
+    );
+    assert_eq!(
+        compute_next_run_at(&daily_cn, at("2027-01-01T00:30:00Z")),
+        at("2027-01-02T00:00:00Z")
+    );
+    // 每日 23:00 UTC-05:00：UTC 2027-01-01T03:00 为本地 2026-12-31 22:00 → 本地 23:00 即 UTC 04:00
+    let daily_west = mk(Daily, 24, 23, 0, None, -300);
+    assert_eq!(
+        compute_next_run_at(&daily_west, at("2027-01-01T03:00:00Z")),
+        at("2027-01-01T04:00:00Z")
+    );
+    // 每周调度（2027-01-01 为周五）
+    let weekly_sun = mk(Weekly, 24, 3, 0, Some(0), 0);
+    assert_eq!(
+        compute_next_run_at(&weekly_sun, at("2027-01-01T10:00:00Z")),
+        at("2027-01-03T03:00:00Z")
+    );
+    let weekly_fri_exact = mk(Weekly, 24, 10, 0, Some(5), 0);
+    assert_eq!(
+        compute_next_run_at(&weekly_fri_exact, at("2027-01-01T10:00:00Z")),
+        at("2027-01-08T10:00:00Z")
+    );
+    let weekly_fri_later = mk(Weekly, 24, 11, 0, Some(5), 0);
+    assert_eq!(
+        compute_next_run_at(&weekly_fri_later, at("2027-01-01T10:00:00Z")),
+        at("2027-01-01T11:00:00Z")
+    );
+    let weekly_sat = mk(Weekly, 24, 3, 0, Some(6), 0);
+    assert_eq!(
+        compute_next_run_at(&weekly_sat, at("2027-01-01T10:00:00Z")),
+        at("2027-01-02T03:00:00Z")
+    );
+    // 所有结果严格晚于参考时刻
+    for spec in [
+        hourly,
+        daily,
+        daily_cn,
+        daily_west,
+        weekly_sun,
+        weekly_fri_exact,
+    ] {
+        let now = at("2027-01-01T10:00:00Z");
+        assert!(compute_next_run_at(&spec, now) > now);
+    }
+}
+
+#[test]
+fn schedule_parse_validation_and_legacy_defaults() {
+    use crate::backup_schedule::{parse_schedule, schedule_changed, schedule_from_job};
+    use oxihelm_types::{DbBackupJob, DbBackupScheduleKind, SaveDbBackupJobInput};
+    let base = SaveDbBackupJobInput {
+        name: "n".into(),
+        connection_id: "c".into(),
+        interval_hours: 0,
+        output_dir: "o".into(),
+        retention_count: 1,
+        enabled: true,
+        ..Default::default()
+    };
+    // 旧前端载荷（未传新字段）默认固定间隔，且 interval_hours 钳制为 1..=720
+    let spec = parse_schedule(&base).unwrap();
+    assert_eq!(spec.kind, DbBackupScheduleKind::Interval);
+    assert_eq!(spec.interval_hours, 1);
+    // 每周缺少 weekday / 越界 weekday / 非法时刻与 IANA 时区全部拒绝
+    for bad in [
+        SaveDbBackupJobInput {
+            schedule_kind: DbBackupScheduleKind::Weekly,
+            ..base.clone()
+        },
+        SaveDbBackupJobInput {
+            schedule_kind: DbBackupScheduleKind::Weekly,
+            weekday: Some(7),
+            ..base.clone()
+        },
+        SaveDbBackupJobInput {
+            schedule_kind: DbBackupScheduleKind::Daily,
+            time_of_day: Some("25:00".into()),
+            ..base.clone()
+        },
+        SaveDbBackupJobInput {
+            timezone: Some("Asia/Shanghai".into()),
+            ..base.clone()
+        },
+        SaveDbBackupJobInput {
+            schedule_kind: DbBackupScheduleKind::Hourly,
+            weekday: Some(9),
+            ..base.clone()
+        },
+    ] {
+        assert!(parse_schedule(&bad).is_err());
+    }
+    let daily = SaveDbBackupJobInput {
+        schedule_kind: DbBackupScheduleKind::Daily,
+        time_of_day: Some("09:30".into()),
+        timezone: Some("UTC+08:00".into()),
+        ..base.clone()
+    };
+    let daily_spec = parse_schedule(&daily).unwrap();
+    assert_eq!(
+        (
+            daily_spec.hour,
+            daily_spec.minute,
+            daily_spec.offset_minutes
+        ),
+        (9, 30, 480)
+    );
+    // 旧版 JSON（缺新字段）反序列化为固定间隔任务
+    let legacy_json = r#"{"id":"job_1","name":"旧任务","connectionId":"c1","database":"main","intervalHours":6,"outputDir":"/tmp/x","retentionCount":3,"enabled":true,"lastRunAt":null,"nextRunAt":"2027-01-01T00:00:00+00:00","lastStatus":"never"}"#;
+    let legacy: DbBackupJob = serde_json::from_str(legacy_json).unwrap();
+    assert_eq!(legacy.schedule_kind, DbBackupScheduleKind::Interval);
+    assert!(legacy.time_of_day.is_none() && legacy.weekday.is_none() && legacy.timezone.is_none());
+    let legacy_spec = schedule_from_job(&legacy).unwrap();
+    assert_eq!(legacy_spec.interval_hours, 6);
+    assert!(schedule_changed(&legacy, &daily_spec));
+    let same_as_legacy = SaveDbBackupJobInput {
+        interval_hours: 6,
+        ..base.clone()
+    };
+    assert!(!schedule_changed(
+        &legacy,
+        &parse_schedule(&same_as_legacy).unwrap()
+    ));
+}
+
+#[tokio::test]
+async fn save_backup_job_persists_schedule_fields_and_rejects_invalid() {
+    use oxihelm_types::{
+        ConnectionKind, DbBackupScheduleKind, EnvironmentTag, SaveConnectionInput,
+        SaveDbBackupJobInput,
+    };
+    let dir =
+        std::env::temp_dir().join(format!("oxihelm_backup_sched_unit_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let _cleanup = TempDirCleanup(dir.clone());
+    let core = OxiHelmCore::open_at(&dir).unwrap();
+    core.vault_initialize("Due#2026pass").unwrap();
+    let conn = core
+        .save_connection(SaveConnectionInput {
+            id: None,
+            name: "调度源".to_string(),
+            kind: ConnectionKind::Sqlite,
+            env: EnvironmentTag::Dev,
+            host: dir.join("sched.sqlite").to_string_lossy().into_owned(),
+            port: 0,
+            username: None,
+            database: None,
+            color: None,
+            notes: None,
+            ssh_tunnel_connection_id: None,
+            ssl_mode: None,
+            read_only: false,
+            ssl_ca_pem: None,
+            ssl_cert_pem: None,
+            ssl_key_pem: None,
+            secret_payload: None,
+        })
+        .unwrap();
+    let out_dir = dir.join("sched-out").to_string_lossy().into_owned();
+    let base = SaveDbBackupJobInput {
+        name: "每日备份".to_string(),
+        connection_id: conn.id.clone(),
+        output_dir: out_dir,
+        retention_count: 3,
+        enabled: true,
+        interval_hours: 24,
+        ..Default::default()
+    };
+    let job = core
+        .save_backup_job(SaveDbBackupJobInput {
+            schedule_kind: DbBackupScheduleKind::Daily,
+            time_of_day: Some("08:30".to_string()),
+            timezone: Some("UTC+08:00".to_string()),
+            ..base.clone()
+        })
+        .unwrap();
+    assert_eq!(job.schedule_kind, DbBackupScheduleKind::Daily);
+    assert_eq!(job.time_of_day.as_deref(), Some("08:30"));
+    assert_eq!(job.timezone.as_deref(), Some("UTC+08:00"));
+    let spec = crate::backup_schedule::schedule_from_job(&job).unwrap();
+    let expected = crate::backup_schedule::compute_next_run_at(&spec, Utc::now());
+    let actual = chrono::DateTime::parse_from_rfc3339(&job.next_run_at)
+        .unwrap()
+        .with_timezone(&Utc);
+    assert!(
+        (actual - expected).num_seconds().abs() <= 5,
+        "next_run_at={} expected={expected}",
+        job.next_run_at
+    );
+    // 非法调度输入被拒绝且不落库
+    for bad in [
+        SaveDbBackupJobInput {
+            schedule_kind: DbBackupScheduleKind::Weekly,
+            time_of_day: Some("09:00".into()),
+            ..base.clone()
+        },
+        SaveDbBackupJobInput {
+            timezone: Some("Asia/Shanghai".into()),
+            ..base.clone()
+        },
+        SaveDbBackupJobInput {
+            schedule_kind: DbBackupScheduleKind::Daily,
+            time_of_day: Some("25:00".into()),
+            ..base.clone()
+        },
+    ] {
+        assert!(core.save_backup_job(bad).is_err());
+    }
+    assert_eq!(core.list_backup_jobs().unwrap().len(), 1);
+    // 更新任务改变触发时刻 → next_run_at 重算；相同配置再次保存保持不变
+    let updated = core
+        .save_backup_job(SaveDbBackupJobInput {
+            id: Some(job.id.clone()),
+            schedule_kind: DbBackupScheduleKind::Daily,
+            time_of_day: Some("09:30".into()),
+            timezone: Some("UTC+08:00".into()),
+            ..base.clone()
+        })
+        .unwrap();
+    assert_eq!(updated.time_of_day.as_deref(), Some("09:30"));
+    assert_ne!(updated.next_run_at, job.next_run_at);
+    let again = core
+        .save_backup_job(SaveDbBackupJobInput {
+            id: Some(job.id.clone()),
+            schedule_kind: DbBackupScheduleKind::Daily,
+            time_of_day: Some("09:30".into()),
+            timezone: Some("UTC+08:00".into()),
+            ..base.clone()
+        })
+        .unwrap();
+    assert_eq!(again.next_run_at, updated.next_run_at);
+    // 旧版前端只传 interval_hours：调度类型回落为 interval，时刻/时区清空
+    let legacy_job = core
+        .save_backup_job(SaveDbBackupJobInput {
+            id: Some(job.id.clone()),
+            ..base.clone()
+        })
+        .unwrap();
+    assert_eq!(legacy_job.schedule_kind, DbBackupScheduleKind::Interval);
+    assert!(legacy_job.time_of_day.is_none());
+    assert!(legacy_job.timezone.is_none());
+    drop(core);
 }

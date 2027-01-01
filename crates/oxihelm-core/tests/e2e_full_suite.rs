@@ -2547,6 +2547,7 @@ async fn e2e_excel_export_preview_and_import_roundtrip() {
             delimiter: None,
             has_header: Some(true),
             max_rows: Some(20),
+            sheet: None,
         })
         .unwrap();
     assert_eq!(preview.format, oxihelm_types::DbDataFileFormat::Xlsx);
@@ -2572,6 +2573,7 @@ async fn e2e_excel_export_preview_and_import_roundtrip() {
                 format: None,
                 delimiter: None,
                 has_header: Some(true),
+                sheet: None,
                 mappings: preview
                     .columns
                     .iter()

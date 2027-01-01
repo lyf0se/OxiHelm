@@ -87,8 +87,34 @@ fn dedup_headers(raw: &[String]) -> Vec<String> {
 
 type SheetData = (Vec<String>, Vec<Vec<JsonValue>>, Option<u64>);
 
-fn read_first_sheet(
+/// 列出电子表格内全部工作表名称（按工作簿顺序）。
+pub fn list_excel_sheets(path: &Path) -> OxiResult<Vec<String>> {
+    let wb = open_workbook_auto(path).map_err(|e| {
+        OxiError::Execution(format!("打开 Excel 文件失败（{}）: {e}", path.display()))
+    })?;
+    Ok(wb.sheet_names())
+}
+
+/// 解析目标工作表：显式指定时校验存在性并返回原名，未指定时取首个工作表。
+fn resolve_sheet_name(sheet_names: &[String], requested: Option<&str>) -> OxiResult<String> {
+    if let Some(name) = requested.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(found) = sheet_names.iter().find(|s| s.as_str() == name) {
+            return Ok(found.clone());
+        }
+        return Err(OxiError::Validation(format!(
+            "工作表 `{name}` 不存在，可用工作表：{}",
+            sheet_names.join("、")
+        )));
+    }
+    sheet_names
+        .first()
+        .cloned()
+        .ok_or_else(|| OxiError::Validation("Excel 文件中没有任何工作表".into()))
+}
+
+fn read_sheet(
     path: &Path,
+    sheet: Option<&str>,
     has_header: bool,
     row_limit: Option<usize>,
 ) -> OxiResult<SheetData> {
@@ -96,13 +122,10 @@ fn read_first_sheet(
         OxiError::Execution(format!("打开 Excel 文件失败（{}）: {e}", path.display()))
     })?;
     let sheet_names = wb.sheet_names();
-    let first_sheet = sheet_names
-        .first()
-        .cloned()
-        .ok_or_else(|| OxiError::Validation("Excel 文件中没有任何工作表".into()))?;
-    let range = wb
-        .worksheet_range(&first_sheet)
-        .map_err(|e| OxiError::Execution(format!("读取 Excel 工作表 `{first_sheet}` 失败: {e}")))?;
+    let target_sheet = resolve_sheet_name(&sheet_names, sheet)?;
+    let range = wb.worksheet_range(&target_sheet).map_err(|e| {
+        OxiError::Execution(format!("读取 Excel 工作表 `{target_sheet}` 失败: {e}"))
+    })?;
     let mut all_rows = range.rows();
     let header_row = all_rows.next().unwrap_or(&[]);
     let headers = if has_header {
@@ -153,6 +176,16 @@ fn read_first_sheet(
     Ok((headers, rows, Some(total_data_rows)))
 }
 
+/// 读取指定工作表为二维表（供本地文件即查 `.xlsx` 装载复用，按首个工作表读取）。
+pub(crate) fn read_sheet_rows(
+    path: &Path,
+    sheet: Option<&str>,
+    has_header: bool,
+    row_limit: Option<usize>,
+) -> OxiResult<SheetData> {
+    read_sheet(path, sheet, has_header, row_limit)
+}
+
 fn infer_type(values: &[JsonValue]) -> &'static str {
     let mut seen_non_null = false;
     for v in values {
@@ -183,8 +216,9 @@ fn infer_type(values: &[JsonValue]) -> &'static str {
 pub fn load_excel_records(
     path: &Path,
     has_header: bool,
+    sheet: Option<&str>,
 ) -> OxiResult<Vec<JsonMap<String, JsonValue>>> {
-    let (headers, rows, _) = read_first_sheet(path, has_header, Some(MAX_EXCEL_IMPORT_ROWS))?;
+    let (headers, rows, _) = read_sheet(path, sheet, has_header, Some(MAX_EXCEL_IMPORT_ROWS))?;
     let records = rows
         .into_iter()
         .map(|row| {
@@ -203,8 +237,13 @@ pub fn preview_excel(
     file_size_bytes: u64,
     max_rows: usize,
     has_header: bool,
+    sheet: Option<&str>,
 ) -> OxiResult<DbDataPreviewResult> {
-    let (headers, rows, estimated) = read_first_sheet(path, has_header, Some(max_rows))?;
+    // 列出工作簿内全部工作表并校验目标表名，供前端多 Sheet 选择器使用
+    let sheets = list_excel_sheets(path)?;
+    let selected_sheet = resolve_sheet_name(&sheets, sheet)?;
+    let (headers, rows, estimated) =
+        read_sheet(path, Some(&selected_sheet), has_header, Some(max_rows))?;
     let columns: Vec<DbDataPreviewColumn> = headers
         .iter()
         .enumerate()
@@ -239,6 +278,8 @@ pub fn preview_excel(
         columns,
         rows,
         estimated_total_rows: estimated,
+        sheets,
+        selected_sheet: Some(selected_sheet),
     })
 }
 
@@ -436,96 +477,5 @@ pub fn write_query_result_xlsx(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_excel_roundtrip_export_then_preview_and_records() {
-        let dir = std::env::temp_dir().join(format!("oxihelm_xlsx_test_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("roundtrip.xlsx");
-        let cols = vec![
-            "id".to_string(),
-            "name".to_string(),
-            "score".to_string(),
-            "active".to_string(),
-        ];
-        let rows = vec![
-            vec![
-                serde_json::json!(1),
-                serde_json::json!("Alice"),
-                serde_json::json!(98.5),
-                serde_json::json!(true),
-            ],
-            vec![
-                serde_json::json!(2),
-                serde_json::json!("Bob"),
-                serde_json::json!(72),
-                serde_json::json!(false),
-            ],
-        ];
-        let written = write_query_result_xlsx(&cols, &rows, &file, "Orders").unwrap();
-        assert_eq!(written, 2);
-        assert!(file.is_file());
-
-        let size = std::fs::metadata(&file).unwrap().len();
-        let preview = preview_excel(&file, size, 10, true).unwrap();
-        assert_eq!(preview.format, DbDataFileFormat::Xlsx);
-        assert_eq!(preview.columns.len(), 4);
-        assert_eq!(preview.columns[0].name, "id");
-        assert_eq!(preview.rows.len(), 2);
-        assert_eq!(preview.rows[0][1], serde_json::json!("Alice"));
-
-        let records = load_excel_records(&file, true).unwrap();
-        assert_eq!(records.len(), 2);
-        assert_eq!(records[1].get("name"), Some(&serde_json::json!("Bob")));
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_big_integer_and_uppercase_extension_preserved() {
-        let dir = std::env::temp_dir().join(format!("oxihelm_xlsx_bigint_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("bigint.XLSX");
-        let cols = vec!["id".to_string(), "label".to_string()];
-        let rows = vec![
-            vec![
-                serde_json::json!(9007199254740993_i64),
-                serde_json::json!("big"),
-            ],
-            vec![serde_json::json!(42_i64), serde_json::json!("small")],
-        ];
-        write_query_result_xlsx(&cols, &rows, &file, "Big").unwrap();
-        // 大写扩展名不应再追加一层 .xlsx
-        assert!(file.is_file());
-        assert!(!dir.join("bigint.XLSX.xlsx").exists());
-
-        let size = std::fs::metadata(&file).unwrap().len();
-        let preview = preview_excel(&file, size, 10, true).unwrap();
-        assert_eq!(preview.format, DbDataFileFormat::Xlsx);
-        assert_eq!(
-            preview.rows[0][0],
-            serde_json::json!("9007199254740993"),
-            "大整数必须以文本单元格精确保真"
-        );
-        assert_eq!(preview.rows[1][0], serde_json::json!(42.0));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_preview_format_distinguishes_xls_and_ods() {
-        assert_eq!(
-            spreadsheet_format_for_path(Path::new("legacy.xls")),
-            DbDataFileFormat::Xls
-        );
-        assert_eq!(
-            spreadsheet_format_for_path(Path::new("sheet.ODS")),
-            DbDataFileFormat::Ods
-        );
-        assert_eq!(
-            spreadsheet_format_for_path(Path::new("book.xlsx")),
-            DbDataFileFormat::Xlsx
-        );
-    }
-}
+#[path = "excel_io_tests.rs"]
+mod tests;

@@ -502,7 +502,7 @@ export interface MongoMutationResult {
 // 本地数据文件即拖即查（CSV / TSV / JSON / NDJSON / Parquet / SQLite，M3.3）
 // ===========================================================================
 
-export type LocalDataFileFormat = "csv" | "tsv" | "json" | "ndjson" | "parquet" | "sqlite";
+export type LocalDataFileFormat = "csv" | "tsv" | "json" | "ndjson" | "parquet" | "sqlite" | "xlsx";
 
 export interface LocalDataFileColumn {
   name: string;

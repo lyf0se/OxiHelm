@@ -485,9 +485,10 @@ describe("DevWorkbench 数据库文档顶栏入口", () => {
       />,
     );
 
-    const entry = await screen.findByRole("button", { name: "数据库文档" });
-    expect(entry).toBeInTheDocument();
-    fireEvent.click(entry);
+    const toolMenu = await screen.findByRole("button", { name: "工具" });
+    expect(toolMenu).toBeInTheDocument();
+    fireEvent.click(toolMenu);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "数据库文档" }));
 
     const dialog = await screen.findByRole("dialog", { name: "数据库文档" });
     await waitFor(() => {

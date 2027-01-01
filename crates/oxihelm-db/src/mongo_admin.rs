@@ -11,6 +11,59 @@ use oxihelm_types::DbSslMode;
 use std::time::Duration;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// 聚合管道未显式指定上限时的默认 `$limit`，防止无界返回拖垮桌面端。
+pub const DEFAULT_AGGREGATE_LIMIT: u64 = 200;
+/// 聚合返回条数上限（输入 `limit` 超出时收敛到该值）。
+pub const MAX_AGGREGATE_LIMIT: u64 = 1000;
+/// 只读聚合禁止的写阶段。
+const FORBIDDEN_WRITE_STAGES: [&str; 2] = ["$out", "$merge"];
+/// 只读聚合禁止的服务端 JavaScript 操作符（递归匹配任意嵌套层级）。
+const FORBIDDEN_JS_OPERATORS: [&str; 5] = [
+    "$function",
+    "$accumulator",
+    "$where",
+    "mapReduce",
+    "$mapReduce",
+];
+
+fn path_label(path: &[String]) -> String {
+    path.join(" → ")
+}
+
+/// 递归扫描聚合管道 JSON，返回首个命中的禁用键及其路径。
+fn find_forbidden_aggregate_key(
+    value: &JsonValue,
+    path: &mut Vec<String>,
+) -> Option<(String, String)> {
+    match value {
+        JsonValue::Object(map) => {
+            for (key, child) in map {
+                if FORBIDDEN_WRITE_STAGES.contains(&key.as_str())
+                    || FORBIDDEN_JS_OPERATORS.contains(&key.as_str())
+                {
+                    return Some((key.clone(), path_label(path)));
+                }
+                path.push(key.clone());
+                if let Some(found) = find_forbidden_aggregate_key(child, path) {
+                    return Some(found);
+                }
+                path.pop();
+            }
+            None
+        }
+        JsonValue::Array(items) => {
+            for (idx, item) in items.iter().enumerate() {
+                path.push(format!("[{}]", idx));
+                if let Some(found) = find_forbidden_aggregate_key(item, path) {
+                    return Some(found);
+                }
+                path.pop();
+            }
+            None
+        }
+        _ => None,
+    }
+}
 
 async fn open_client(conn_info: &ConnectionSummary, password: Option<&str>) -> OxiResult<Client> {
     let uri = build_mongo_uri(conn_info, password)?;
@@ -34,7 +87,8 @@ async fn open_client(conn_info: &ConnectionSummary, password: Option<&str>) -> O
 }
 use futures_util::TryStreamExt;
 
-/// 校验聚合管道 JSON（必须为数组且拒绝 `$out` / `$merge` 等写阶段）。
+/// 校验聚合管道 JSON：必须为数组，递归拒绝 `$out` / `$merge` 等写阶段与
+/// `$function` / `$accumulator` / `$where` 等服务端 JavaScript 操作符（含 `$facet` / `$lookup` 嵌套）。
 pub fn validate_aggregate_pipeline(pipeline_json: &str) -> OxiResult<Vec<Document>> {
     let value: JsonValue = serde_json::from_str(pipeline_json.trim())
         .map_err(|e| OxiError::Validation(format!("聚合管道必须是合法 JSON 数组: {e}")))?;
@@ -46,15 +100,22 @@ pub fn validate_aggregate_pipeline(pipeline_json: &str) -> OxiResult<Vec<Documen
     }
     let mut stages = Vec::with_capacity(arr.len());
     for (idx, item) in arr.iter().enumerate() {
-        let obj = item.as_object().ok_or_else(|| {
-            OxiError::Validation(format!("第 {} 个管道阶段必须是 JSON 对象", idx + 1))
-        })?;
-        for key in obj.keys() {
-            if matches!(key.as_str(), "$out" | "$merge") {
+        if !item.is_object() {
+            return Err(OxiError::Validation(format!(
+                "第 {} 个管道阶段必须是 JSON 对象",
+                idx + 1
+            )));
+        }
+        let mut path = vec![format!("第 {} 个阶段", idx + 1)];
+        if let Some((key, located)) = find_forbidden_aggregate_key(item, &mut path) {
+            if FORBIDDEN_WRITE_STAGES.contains(&key.as_str()) {
                 return Err(OxiError::Validation(format!(
-                    "只读聚合工作台禁止写阶段 `{key}`，请改用只读阶段（$match/$group/$sort/$limit 等）"
+                    "只读聚合工作台禁止写阶段 `{key}`（位于 {located}），请改用只读阶段（$match/$group/$sort/$limit 等）"
                 )));
             }
+            return Err(OxiError::Validation(format!(
+                "只读聚合工作台禁止服务端 JavaScript 操作符 `{key}`（位于 {located}）：存在脚本注入与性能风险，请改用 $group/$expr 等声明式阶段"
+            )));
         }
         let bson_val = mongodb::bson::to_bson(item)
             .map_err(|e| OxiError::Validation(format!("管道阶段转换 BSON 失败: {e}")))?;
@@ -64,6 +125,51 @@ pub fn validate_aggregate_pipeline(pipeline_json: &str) -> OxiResult<Vec<Documen
         stages.push(doc);
     }
     Ok(stages)
+}
+
+/// 计算实际生效的聚合上限（默认 200，范围 1–1000）。
+pub fn effective_aggregate_limit(limit: Option<u64>) -> u64 {
+    limit
+        .unwrap_or(DEFAULT_AGGREGATE_LIMIT)
+        .clamp(1, MAX_AGGREGATE_LIMIT)
+}
+
+/// 管道顶层是否已有 `$limit` 阶段（嵌套在 `$facet` 内的 `$limit` 不约束顶层输出）。
+pub fn pipeline_has_top_level_limit(stages: &[Document]) -> bool {
+    stages
+        .iter()
+        .any(|stage| stage.keys().any(|key| key == "$limit"))
+}
+
+/// 在缺少顶层 `$limit` 时追加默认 `$limit` 阶段，返回 `(新阶段列表, 生效上限)`。
+pub fn prepare_aggregate_stages(
+    mut stages: Vec<Document>,
+    limit: Option<u64>,
+) -> (Vec<Document>, u64) {
+    let cap = effective_aggregate_limit(limit);
+    if !pipeline_has_top_level_limit(&stages) {
+        let mut limit_stage = Document::new();
+        limit_stage.insert("$limit", Bson::Int64(cap as i64));
+        stages.push(limit_stage);
+    }
+    (stages, cap)
+}
+
+/// 把已校验的索引键文档展开为保序 `(字段名, 方向/类型)` 列表（`1→ASC`、`-1→DESC`、字符串类型原样）。
+pub fn index_key_directions(keys: &Document) -> Vec<(String, String)> {
+    keys.iter()
+        .map(|(field, value)| {
+            let direction = match value {
+                Bson::Int32(1) | Bson::Int64(1) => "ASC".to_string(),
+                Bson::Int32(-1) | Bson::Int64(-1) => "DESC".to_string(),
+                Bson::Double(d) if *d == 1.0 => "ASC".to_string(),
+                Bson::Double(d) if *d == -1.0 => "DESC".to_string(),
+                Bson::String(s) => s.trim().to_string(),
+                _ => "ASC".to_string(),
+            };
+            (field.clone(), direction)
+        })
+        .collect()
 }
 
 /// 校验索引键 JSON（值仅允许 ±1 或合法特殊索引类型）。
@@ -126,8 +232,8 @@ pub async fn mongo_aggregate(
     pipeline_json: &str,
     limit: Option<u64>,
 ) -> OxiResult<JsonValue> {
-    let stages = validate_aggregate_pipeline(pipeline_json)?;
-    let cap = limit.unwrap_or(200).clamp(1, 1000);
+    let (stages, cap) =
+        prepare_aggregate_stages(validate_aggregate_pipeline(pipeline_json)?, limit);
     let client = open_client(conn_info, password).await?;
     let coll = client
         .database(database.trim())
@@ -255,5 +361,111 @@ mod tests {
         assert!(validate_index_name("_id_").is_err());
         assert!(validate_index_name("bad;DROP").is_err());
         assert!(validate_index_name("email_1").is_ok());
+    }
+
+    #[test]
+    fn test_aggregate_pipeline_rejects_server_side_js_everywhere() {
+        let cases = [
+            // 顶层 $function / $accumulator
+            r#"[{"$addFields":{"x":{"$function":{"body":"function(){return 1}","args":[],"lang":"js"}}}}]"#,
+            r#"[{"$group":{"_id":null,"v":{"$accumulator":{"init":"function(){return 0}","accumulate":"function(a){return a}","accumulateArgs":[],"merge":"function(a){return a}","lang":"js"}}}}]"#,
+            // $match 内嵌 $where
+            r#"[{"$match":{"$where":"this.age > 18"}}]"#,
+            // $facet 嵌套 $function
+            r#"[{"$facet":{"a":[{"$addFields":{"x":{"$function":{"body":"function(){return 1}","args":[],"lang":"js"}}}}]}}]"#,
+            // $lookup.pipeline 嵌套 $accumulator
+            r#"[{"$lookup":{"from":"t","pipeline":[{"$group":{"_id":null,"x":{"$accumulator":{"init":"function(){}"}}}}],"as":"out"}}]"#,
+            // mapReduce 服务端 JS 键
+            r#"[{"$addFields":{"x":{"mapReduce":"function(){ emit(1,1) }"}}}]"#,
+        ];
+        for case in cases {
+            let err = validate_aggregate_pipeline(case).unwrap_err().to_string();
+            assert!(
+                err.contains("JavaScript") || err.contains("写阶段"),
+                "未拦截服务端 JS 管道: {case} -> {err}"
+            );
+        }
+        let err = validate_aggregate_pipeline(
+            r#"[{"$facet":{"a":[{"$addFields":{"x":{"$function":{"body":"f"}}}}]}}]"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("$function"), "错误信息应指明操作符: {err}");
+        assert!(err.contains("$facet"), "错误信息应指明嵌套路径: {err}");
+        let write_err = validate_aggregate_pipeline(r#"[{"$facet":{"a":[{"$out":"evil"}]}}]"#)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            write_err.contains("写阶段"),
+            "嵌套写阶段也要拦截: {write_err}"
+        );
+        // 正常只读管道（含嵌套 $facet）不误伤
+        assert!(validate_aggregate_pipeline(
+            r#"[{"$match":{"a":1}},{"$facet":{"x":[{"$group":{"_id":"$a"}}]}}]"#
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn test_prepare_aggregate_stages_applies_default_limit_only_when_missing() {
+        let stages = validate_aggregate_pipeline(r#"[{"$match":{"a":1}}]"#).unwrap();
+        let (prepared, cap) = prepare_aggregate_stages(stages, None);
+        assert_eq!(cap, DEFAULT_AGGREGATE_LIMIT);
+        assert_eq!(prepared.len(), 2);
+        assert!(pipeline_has_top_level_limit(&prepared));
+        assert_eq!(prepared[1].get_i64("$limit").unwrap(), 200);
+
+        // 显式 limit 覆盖默认值并收敛到上限
+        let stages = validate_aggregate_pipeline(r#"[{"$match":{}}]"#).unwrap();
+        let (prepared, cap) = prepare_aggregate_stages(stages, Some(5_000));
+        assert_eq!(cap, MAX_AGGREGATE_LIMIT);
+        assert_eq!(prepared[1].get_i64("$limit").unwrap(), 1000);
+        let (_, cap) = prepare_aggregate_stages(
+            validate_aggregate_pipeline(r#"[{"$match":{}}]"#).unwrap(),
+            Some(0),
+        );
+        assert_eq!(cap, 1);
+
+        // 已有顶层 $limit 不重复追加
+        let stages = validate_aggregate_pipeline(r#"[{"$sort":{"a":1}},{"$limit":7}]"#).unwrap();
+        let (prepared, cap) = prepare_aggregate_stages(stages, Some(50));
+        assert_eq!(cap, 50);
+        assert_eq!(prepared.len(), 2);
+        assert_eq!(prepared[1].get_i64("$limit").unwrap(), 7);
+
+        // 仅 $facet 内嵌 $limit 不视为顶层已限制
+        let stages = validate_aggregate_pipeline(r#"[{"$facet":{"a":[{"$limit":3}]}}]"#).unwrap();
+        let (prepared, _) = prepare_aggregate_stages(stages, None);
+        assert_eq!(prepared.len(), 2);
+        assert_eq!(prepared[1].get_i64("$limit").unwrap(), 200);
+
+        // 错误路径：未解析的非法管道仍拒绝
+        assert!(validate_aggregate_pipeline(r#"[1,2]"#).is_err());
+    }
+
+    #[test]
+    fn test_index_key_directions_maps_compound_keys_and_types() {
+        // 工作区 serde_json 保留输入键顺序：复合索引方向按用户输入顺序输出
+        let keys = validate_index_keys(r#"{"email":1,"createdAt":-1,"loc":"2dsphere"}"#).unwrap();
+        let dirs = index_key_directions(&keys);
+        assert_eq!(
+            dirs,
+            vec![
+                ("email".to_string(), "ASC".to_string()),
+                ("createdAt".to_string(), "DESC".to_string()),
+                ("loc".to_string(), "2dsphere".to_string()),
+            ]
+        );
+        // 越界/异常 Bson 值不会 panic，回落 ASC
+        let mut odd = Document::new();
+        odd.insert("x", Bson::Double(1.0));
+        odd.insert("y", Bson::Boolean(true));
+        assert_eq!(
+            index_key_directions(&odd),
+            vec![
+                ("x".to_string(), "ASC".to_string()),
+                ("y".to_string(), "ASC".to_string()),
+            ]
+        );
     }
 }

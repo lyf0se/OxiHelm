@@ -1,4 +1,4 @@
-//! 本地数据文件即拖即查引擎（CSV / TSV / JSON / NDJSON / Parquet / SQLite，M3.3）。
+//! 本地数据文件即拖即查引擎（CSV / TSV / JSON / NDJSON / XLSX / XLS / ODS / Parquet / SQLite，M3.3）。
 //!
 //! 设计特点：
 //! - 轻量化零 C++ 重型引擎依赖：采用纯 Rust `parquet` 读取器 + 内存 `rusqlite` 临时表；
@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
@@ -18,10 +18,18 @@ use oxihelm_types::{
     LocalDataSessionInfo, OxiError, OxiResult,
 };
 use parquet::file::reader::{FileReader, SerializedFileReader};
-use parquet::record::Field as ParquetField;
-use rusqlite::types::{Value as SqliteValue, ValueRef};
+use rusqlite::types::Value as SqliteValue;
 use rusqlite::{params_from_iter, Connection, OpenFlags};
-use serde_json::Value as JsonValue;
+use serde_json::{Map as JsonMap, Value as JsonValue};
+
+use crate::data_io_ext::encoding::decode_head_sample;
+use crate::data_io_ext::local_files::{
+    deduplicate_column_names, detect_csv_delimiter, infer_json_column_sql_type,
+    infer_json_values_column_sql_type, infer_text_column_sql_type, json_cell_to_sqlite,
+    parse_text_cell_for_type, sqlite_ref_to_json, JsonObjectStream, StreamCsvReader,
+    JSON_SAMPLE_ROWS,
+};
+
 /// 内存临时表最大装载行数（兼顾分析能力与桌面内存安全）。
 const MAX_IN_MEMORY_ROWS: usize = 200_000;
 /// 单次 SQL 查询预览最大返回行数。
@@ -47,7 +55,7 @@ fn session_store() -> &'static Mutex<HashMap<String, LocalSessionEntry>> {
 // 一、公共入口：打开本地文件、执行 SQL、关闭释放
 // ===========================================================================
 
-/// 打开本地数据文件（CSV / TSV / JSON / NDJSON / Parquet / SQLite）并创建临时查询会话。
+/// 打开本地数据文件（CSV / TSV / JSON / NDJSON / XLSX / XLS / ODS / Parquet / SQLite）并创建临时查询会话。
 pub async fn open_local_data_file(file_path: String) -> OxiResult<LocalDataSessionInfo> {
     tokio::task::spawn_blocking(move || open_local_data_file_sync(&file_path))
         .await
@@ -102,6 +110,7 @@ fn open_local_data_file_sync(raw_path: &str) -> OxiResult<LocalDataSessionInfo> 
         LocalDataFileFormat::Tsv => load_delimited_into_memory(path, &file_name, Some('\t'))?,
         LocalDataFileFormat::Json => load_json_into_memory(path, &file_name, false)?,
         LocalDataFileFormat::Ndjson => load_json_into_memory(path, &file_name, true)?,
+        LocalDataFileFormat::Xlsx => load_xlsx_into_memory(path, &file_name)?,
     };
 
     let default_sql = if table_name.is_empty() {
@@ -185,38 +194,9 @@ fn query_local_data_file_sync(input: &LocalDataQueryInput) -> OxiResult<DbQueryR
     execute_readonly_sqlite_query(&entry.conn, sql)
 }
 
-/// 限制本地临时查询引擎仅执行只读分析语句，避免意外修改只读 SQLite 文件或破坏临时表。
+/// 限制本地临时查询引擎仅执行只读分析语句与只读元数据 PRAGMA（fail-closed，实现见 data_io_ext::local_guard）。
 fn ensure_readonly_local_sql(sql: &str) -> OxiResult<()> {
-    let mut s = sql.trim();
-    loop {
-        if let Some(rest) = s.strip_prefix("--") {
-            s = rest
-                .find('\n')
-                .map(|i| rest[i + 1..].trim_start())
-                .unwrap_or("");
-        } else if let Some(rest) = s.strip_prefix("/*") {
-            s = rest
-                .find("*/")
-                .map(|i| rest[i + 2..].trim_start())
-                .unwrap_or("");
-        } else {
-            break;
-        }
-    }
-    let first = s
-        .split(|c: char| c.is_whitespace() || c == '(')
-        .next()
-        .unwrap_or("")
-        .to_uppercase();
-    if matches!(
-        first.as_str(),
-        "SELECT" | "WITH" | "EXPLAIN" | "PRAGMA" | "VALUES"
-    ) {
-        return Ok(());
-    }
-    Err(OxiError::Validation(format!(
-        "本地文件即查模式仅支持只读 SQL 查询与聚合分析（SELECT / WITH / EXPLAIN / PRAGMA），不支持 `{first}`"
-    )))
+    crate::data_io_ext::local_guard::ensure_readonly_local_sql(sql)
 }
 
 fn execute_readonly_sqlite_query(conn: &Connection, sql: &str) -> OxiResult<DbQueryResult> {
@@ -268,18 +248,6 @@ fn execute_readonly_sqlite_query(conn: &Connection, sql: &str) -> OxiResult<DbQu
     })
 }
 
-fn sqlite_ref_to_json(v: ValueRef<'_>) -> JsonValue {
-    match v {
-        ValueRef::Null => JsonValue::Null,
-        ValueRef::Integer(i) => JsonValue::from(i),
-        ValueRef::Real(f) => serde_json::Number::from_f64(f)
-            .map(JsonValue::Number)
-            .unwrap_or(JsonValue::Null),
-        ValueRef::Text(bytes) => JsonValue::String(String::from_utf8_lossy(bytes).into_owned()),
-        ValueRef::Blob(bytes) => JsonValue::String(format!("<BLOB {} bytes>", bytes.len())),
-    }
-}
-
 // ===========================================================================
 // 三、格式探测与文件名清洗
 // ===========================================================================
@@ -308,10 +276,11 @@ pub fn detect_local_file_format(path: &Path) -> OxiResult<LocalDataFileFormat> {
     match ext.as_str() {
         "parquet" | "pq" => Ok(LocalDataFileFormat::Parquet),
         "sqlite" | "sqlite3" | "db" | "db3" => Ok(LocalDataFileFormat::Sqlite),
-        "tsv" => Ok(LocalDataFileFormat::Tsv),
+        "xlsx" | "xlsm" | "xlsb" | "xls" | "ods" => Ok(LocalDataFileFormat::Xlsx),
+        "tsv" | "tab" => Ok(LocalDataFileFormat::Tsv),
         "ndjson" | "jsonl" => Ok(LocalDataFileFormat::Ndjson),
         "json" => {
-            let trimmed = String::from_utf8_lossy(sample);
+            let trimmed = decode_head_sample(sample);
             let first = trimmed.trim_start_matches('\u{feff}').trim_start();
             if first.starts_with('[') {
                 Ok(LocalDataFileFormat::Json)
@@ -321,7 +290,7 @@ pub fn detect_local_file_format(path: &Path) -> OxiResult<LocalDataFileFormat> {
         }
         "csv" | "txt" => Ok(LocalDataFileFormat::Csv),
         other => Err(OxiError::Validation(format!(
-            "暂不支持的文件扩展名 `.{other}`，支持 .csv / .tsv / .json / .jsonl / .ndjson / .parquet / .sqlite / .db"
+            "暂不支持的文件扩展名 `.{other}`，支持 .csv / .tsv / .json / .jsonl / .ndjson / .xlsx / .xls / .ods / .parquet / .sqlite / .db"
         ))),
     }
 }
@@ -353,30 +322,6 @@ fn sanitize_table_name(file_name: &str) -> String {
     } else {
         cleaned
     }
-}
-
-fn deduplicate_column_names(raw: Vec<String>) -> Vec<String> {
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    let mut out = Vec::with_capacity(raw.len());
-    for (idx, name) in raw.into_iter().enumerate() {
-        let base = {
-            let t = name.trim();
-            if t.is_empty() {
-                format!("col_{}", idx + 1)
-            } else {
-                t.to_string()
-            }
-        };
-        let key = base.to_lowercase();
-        let count = seen.entry(key).or_insert(0);
-        *count += 1;
-        if *count == 1 {
-            out.push(base);
-        } else {
-            out.push(format!("{base}_{}", *count));
-        }
-    }
-    out
 }
 
 fn quote_sqlite_ident(name: &str) -> String {
@@ -504,7 +449,9 @@ fn load_parquet_into_memory(path: &Path, file_name: &str) -> OxiResult<LoadedTab
                 row_res.map_err(|e| OxiError::Execution(format!("解码 Parquet 行失败: {e}")))?;
             let mut vals = Vec::with_capacity(columns.len());
             for (_, field) in row.get_column_iter().take(columns.len()) {
-                vals.push(parquet_field_to_sqlite(field));
+                vals.push(crate::data_io_ext::parquet_fmt::parquet_field_to_sqlite(
+                    field,
+                ));
             }
             while vals.len() < columns.len() {
                 vals.push(SqliteValue::Null);
@@ -521,87 +468,46 @@ fn load_parquet_into_memory(path: &Path, file_name: &str) -> OxiResult<LoadedTab
     Ok((conn, table_name, available, columns, row_count, truncated))
 }
 
-fn parquet_field_to_sqlite(field: &ParquetField) -> SqliteValue {
-    match field {
-        ParquetField::Null => SqliteValue::Null,
-        ParquetField::Bool(b) => SqliteValue::Integer(if *b { 1 } else { 0 }),
-        ParquetField::Byte(v) => SqliteValue::Integer(i64::from(*v)),
-        ParquetField::Short(v) => SqliteValue::Integer(i64::from(*v)),
-        ParquetField::Int(v) => SqliteValue::Integer(i64::from(*v)),
-        ParquetField::Long(v) => SqliteValue::Integer(*v),
-        ParquetField::UByte(v) => SqliteValue::Integer(i64::from(*v)),
-        ParquetField::UShort(v) => SqliteValue::Integer(i64::from(*v)),
-        ParquetField::UInt(v) => SqliteValue::Integer(i64::from(*v)),
-        ParquetField::ULong(v) => {
-            if let Ok(i) = i64::try_from(*v) {
-                SqliteValue::Integer(i)
-            } else {
-                SqliteValue::Text(v.to_string())
-            }
-        }
-        ParquetField::Float(v) => SqliteValue::Real(f64::from(*v)),
-        ParquetField::Double(v) => SqliteValue::Real(*v),
-        ParquetField::Str(s) => SqliteValue::Text(s.clone()),
-        ParquetField::Bytes(b) => match std::str::from_utf8(b.data()) {
-            Ok(s) => SqliteValue::Text(s.to_string()),
-            Err(_) => SqliteValue::Blob(b.data().to_vec()),
-        },
-        ParquetField::Decimal(d) => SqliteValue::Text(format!("{d:?}")),
-        ParquetField::Date(days) => {
-            let base = chrono::NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()
-                + chrono::Duration::days(i64::from(*days));
-            SqliteValue::Text(base.format("%Y-%m-%d").to_string())
-        }
-        ParquetField::TimestampMillis(ms) => {
-            if let Some(dt) = chrono::DateTime::from_timestamp_millis(*ms) {
-                SqliteValue::Text(dt.format("%Y-%m-%d %H:%M:%S%.3f").to_string())
-            } else {
-                SqliteValue::Integer(*ms)
-            }
-        }
-        ParquetField::TimestampMicros(us) => {
-            if let Some(dt) = chrono::DateTime::from_timestamp_micros(*us) {
-                SqliteValue::Text(dt.format("%Y-%m-%d %H:%M:%S%.6f").to_string())
-            } else {
-                SqliteValue::Integer(*us)
-            }
-        }
-        other => SqliteValue::Text(other.to_string()),
-    }
-}
-
 fn load_delimited_into_memory(
     path: &Path,
     file_name: &str,
     forced_delim: Option<char>,
 ) -> OxiResult<LoadedTableTuple> {
-    let raw_text = fs::read_to_string(path)
-        .map_err(|e| OxiError::Execution(format!("读取 CSV/TSV 文件失败（需 UTF-8 编码）: {e}")))?;
-    let content = raw_text.trim_start_matches('\u{feff}');
-    let delim = forced_delim.unwrap_or_else(|| detect_csv_delimiter(content));
+    // 仅读取文件头 64KB 样本（按探测编码解码）识别分隔符，随后全程流式逐记录读取
+    let delim = match forced_delim {
+        Some(d) => d,
+        None => {
+            let mut head = vec![0u8; 64 * 1024];
+            let mut file = File::open(path)
+                .map_err(|e| OxiError::Execution(format!("打开 CSV/TSV 文件失败: {e}")))?;
+            let n = file
+                .read(&mut head)
+                .map_err(|e| OxiError::Execution(format!("读取 CSV/TSV 文件失败: {e}")))?;
+            head.truncate(n);
+            detect_csv_delimiter(&decode_head_sample(&head))
+        }
+    };
 
-    let mut records = parse_rfc4180_csv(content, delim, MAX_IN_MEMORY_ROWS + 2);
-    if records.is_empty() {
+    let mut reader = StreamCsvReader::open(path, delim)?;
+    let Some(header_row) = reader.next_row()? else {
         return Err(OxiError::Validation("CSV/TSV 文件内容为空".to_string()));
-    }
-
-    let header_row = records.remove(0);
+    };
     let col_names = deduplicate_column_names(header_row);
-    let truncated = records.len() > MAX_IN_MEMORY_ROWS;
-    if truncated {
-        records.truncate(MAX_IN_MEMORY_ROWS);
-    }
 
-    // 采样前 200 行推断列类型
+    // 采样前 200 行推断列类型；采样结束后建表并继续流式写入剩余记录
+    let mut sample_rows: Vec<Vec<String>> = Vec::new();
+    while sample_rows.len() < 200 {
+        match reader.next_row()? {
+            Some(row) => sample_rows.push(row),
+            None => break,
+        }
+    }
     let columns: Vec<LocalDataFileColumn> = col_names
         .iter()
         .enumerate()
-        .map(|(col_idx, name)| {
-            let sql_type = infer_text_column_sql_type(&records, col_idx);
-            LocalDataFileColumn {
-                name: name.clone(),
-                sql_type: sql_type.to_string(),
-            }
+        .map(|(col_idx, name)| LocalDataFileColumn {
+            name: name.clone(),
+            sql_type: infer_text_column_sql_type(&sample_rows, col_idx).to_string(),
         })
         .collect();
 
@@ -614,11 +520,13 @@ fn load_delimited_into_memory(
     let tx = conn
         .transaction()
         .map_err(|e| OxiError::Execution(format!("开启内存装载事务失败: {e}")))?;
+    let mut row_count = 0u64;
+    let mut truncated = false;
     {
         let mut stmt = tx
             .prepare(&insert_sql)
             .map_err(|e| OxiError::Execution(format!("预编译内存写入语句失败: {e}")))?;
-        for row in &records {
+        let mut write_row = |row: &[String]| -> OxiResult<()> {
             let mut vals = Vec::with_capacity(columns.len());
             for (i, col) in columns.iter().enumerate() {
                 let raw = row.get(i).map(String::as_str).unwrap_or("");
@@ -626,20 +534,83 @@ fn load_delimited_into_memory(
             }
             stmt.execute(params_from_iter(vals.iter()))
                 .map_err(|e| OxiError::Execution(format!("写入 CSV 临时行失败: {e}")))?;
+            Ok(())
+        };
+        for row in &sample_rows {
+            write_row(row)?;
+            row_count += 1;
+        }
+        while let Some(row) = reader.next_row()? {
+            if row_count as usize >= MAX_IN_MEMORY_ROWS {
+                truncated = true;
+                break;
+            }
+            write_row(&row)?;
+            row_count += 1;
         }
     }
     tx.commit()
         .map_err(|e| OxiError::Execution(format!("提交内存装载事务失败: {e}")))?;
 
     let available = create_data_alias_view(&conn, &table_name);
-    Ok((
-        conn,
-        table_name,
-        available,
-        columns,
-        records.len() as u64,
-        truncated,
-    ))
+    Ok((conn, table_name, available, columns, row_count, truncated))
+}
+
+/// 把单个 JSON 对象写入内存表；若出现采样窗口未覆盖的新字段则动态加列（TEXT），确保数据不丢。
+fn insert_json_row<'conn>(
+    tx: &'conn rusqlite::Transaction<'_>,
+    stmt: &mut Option<rusqlite::Statement<'conn>>,
+    insert_sql: &mut String,
+    raw_keys: &mut Vec<String>,
+    columns: &mut Vec<LocalDataFileColumn>,
+    table_name: &str,
+    obj: &JsonMap<String, JsonValue>,
+) -> OxiResult<()> {
+    let mut schema_changed = false;
+    for key in obj.keys() {
+        if raw_keys.iter().any(|k| k == key) {
+            continue;
+        }
+        let mut merged_keys = raw_keys.clone();
+        merged_keys.push(key.clone());
+        let col_name = deduplicate_column_names(merged_keys)
+            .last()
+            .cloned()
+            .unwrap_or_else(|| key.clone());
+        let ddl = format!(
+            "ALTER TABLE {} ADD COLUMN {} TEXT;",
+            quote_sqlite_ident(table_name),
+            quote_sqlite_ident(&col_name)
+        );
+        tx.execute(&ddl, []).map_err(|e| {
+            OxiError::Execution(format!("为 JSON 新字段 `{key}` 动态加列失败: {e}"))
+        })?;
+        raw_keys.push(key.clone());
+        columns.push(LocalDataFileColumn {
+            name: col_name,
+            sql_type: "TEXT".to_string(),
+        });
+        schema_changed = true;
+    }
+    if schema_changed {
+        *stmt = None;
+        *insert_sql = build_insert_placeholder_sql(table_name, columns);
+        *stmt = Some(
+            tx.prepare(insert_sql)
+                .map_err(|e| OxiError::Execution(format!("重建 JSON 写入语句失败: {e}")))?,
+        );
+    }
+    let mut vals = Vec::with_capacity(raw_keys.len());
+    for key in raw_keys.iter() {
+        vals.push(json_cell_to_sqlite(obj.get(key)));
+    }
+    let prepared = stmt
+        .as_mut()
+        .ok_or_else(|| OxiError::Execution("JSON 写入语句未准备".to_string()))?;
+    prepared
+        .execute(params_from_iter(vals.iter()))
+        .map_err(|e| OxiError::Execution(format!("写入 JSON 临时行失败: {e}")))?;
+    Ok(())
 }
 
 fn load_json_into_memory(
@@ -647,58 +618,24 @@ fn load_json_into_memory(
     file_name: &str,
     ndjson: bool,
 ) -> OxiResult<LoadedTableTuple> {
-    let mut objects: Vec<serde_json::Map<String, JsonValue>> = Vec::new();
-    let mut truncated = false;
-
-    if ndjson {
-        let file = File::open(path)
-            .map_err(|e| OxiError::Execution(format!("打开 NDJSON 文件失败: {e}")))?;
-        let reader = BufReader::new(file);
-        for (line_idx, line_res) in reader.lines().enumerate() {
-            let line = line_res
-                .map_err(|e| OxiError::Execution(format!("读取第 {} 行失败: {e}", line_idx + 1)))?;
-            let clean = line.trim_start_matches('\u{feff}').trim();
-            if clean.is_empty() {
-                continue;
-            }
-            if objects.len() >= MAX_IN_MEMORY_ROWS {
-                truncated = true;
-                break;
-            }
-            let val: JsonValue = serde_json::from_str(clean).map_err(|e| {
-                OxiError::Validation(format!("NDJSON 第 {} 行解析失败: {e}", line_idx + 1))
-            })?;
-            objects.push(json_val_to_row_map(val));
-        }
-    } else {
-        let raw = fs::read_to_string(path)
-            .map_err(|e| OxiError::Execution(format!("读取 JSON 文件失败: {e}")))?;
-        let parsed: JsonValue = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
-            .map_err(|e| OxiError::Validation(format!("JSON 解析失败: {e}")))?;
-        match parsed {
-            JsonValue::Array(arr) => {
-                if arr.len() > MAX_IN_MEMORY_ROWS {
-                    truncated = true;
-                }
-                for item in arr.into_iter().take(MAX_IN_MEMORY_ROWS) {
-                    objects.push(json_val_to_row_map(item));
-                }
-            }
-            other => {
-                objects.push(json_val_to_row_map(other));
-            }
+    // 流式读取对象：先读 JSON_SAMPLE_ROWS 条采样收集字段与推断类型，超出窗口的新字段动态加列
+    let mut stream = JsonObjectStream::open(path, !ndjson)?;
+    let mut sample: Vec<JsonMap<String, JsonValue>> = Vec::new();
+    while sample.len() < JSON_SAMPLE_ROWS {
+        match stream.next_object()? {
+            Some(obj) => sample.push(obj),
+            None => break,
         }
     }
-
-    if objects.is_empty() {
+    if sample.is_empty() {
         return Err(OxiError::Validation(
             "JSON 文件中未包含任何数据记录".to_string(),
         ));
     }
 
-    // 收集所有出现过的字段名（保持稳定字典序，id/_id 置顶）
+    // 收集采样窗口内出现过的字段名（保持稳定字典序，id/_id 置顶）
     let mut keys_set = BTreeSet::new();
-    for obj in objects.iter().take(500) {
+    for obj in &sample {
         for k in obj.keys() {
             keys_set.insert(k.clone());
         }
@@ -711,16 +648,12 @@ fn load_json_into_memory(
         }
     }
     let col_names = deduplicate_column_names(raw_keys.clone());
-
-    let columns: Vec<LocalDataFileColumn> = raw_keys
+    let mut columns: Vec<LocalDataFileColumn> = raw_keys
         .iter()
         .zip(col_names.iter())
-        .map(|(orig_key, col_name)| {
-            let sql_type = infer_json_column_sql_type(&objects, orig_key);
-            LocalDataFileColumn {
-                name: col_name.clone(),
-                sql_type: sql_type.to_string(),
-            }
+        .map(|(orig_key, col_name)| LocalDataFileColumn {
+            name: col_name.clone(),
+            sql_type: infer_json_column_sql_type(&sample, orig_key).to_string(),
         })
         .collect();
 
@@ -729,6 +662,78 @@ fn load_json_into_memory(
         .map_err(|e| OxiError::Execution(format!("初始化内存查询引擎失败: {e}")))?;
     create_memory_table(&conn, &table_name, &columns)?;
 
+    let tx = conn
+        .transaction()
+        .map_err(|e| OxiError::Execution(format!("开启内存装载事务失败: {e}")))?;
+    let mut insert_sql = build_insert_placeholder_sql(&table_name, &columns);
+    let mut stmt: Option<rusqlite::Statement<'_>> = Some(
+        tx.prepare(&insert_sql)
+            .map_err(|e| OxiError::Execution(format!("预编译内存写入语句失败: {e}")))?,
+    );
+    let mut row_count = 0u64;
+    let mut truncated = false;
+    for obj in &sample {
+        insert_json_row(
+            &tx,
+            &mut stmt,
+            &mut insert_sql,
+            &mut raw_keys,
+            &mut columns,
+            &table_name,
+            obj,
+        )?;
+        row_count += 1;
+    }
+    while let Some(obj) = stream.next_object()? {
+        if row_count as usize >= MAX_IN_MEMORY_ROWS {
+            truncated = true;
+            break;
+        }
+        insert_json_row(
+            &tx,
+            &mut stmt,
+            &mut insert_sql,
+            &mut raw_keys,
+            &mut columns,
+            &table_name,
+            &obj,
+        )?;
+        row_count += 1;
+    }
+    drop(stmt);
+    tx.commit()
+        .map_err(|e| OxiError::Execution(format!("提交内存装载事务失败: {e}")))?;
+
+    let available = create_data_alias_view(&conn, &table_name);
+    Ok((conn, table_name, available, columns, row_count, truncated))
+}
+
+/// 装载本地 xlsx/xls/ods 文件（读取首个工作表，首行作为表头）。
+fn load_xlsx_into_memory(path: &Path, file_name: &str) -> OxiResult<LoadedTableTuple> {
+    let (headers, mut rows, _estimated) =
+        crate::excel_io::read_sheet_rows(path, None, true, Some(MAX_IN_MEMORY_ROWS + 1))?;
+    let truncated = rows.len() > MAX_IN_MEMORY_ROWS;
+    if truncated {
+        rows.truncate(MAX_IN_MEMORY_ROWS);
+    }
+    let col_names = deduplicate_column_names(headers);
+    if col_names.is_empty() {
+        return Err(OxiError::Validation(
+            "Excel 工作表未包含任何可装载的列".to_string(),
+        ));
+    }
+    let columns: Vec<LocalDataFileColumn> = col_names
+        .iter()
+        .enumerate()
+        .map(|(idx, name)| LocalDataFileColumn {
+            name: name.clone(),
+            sql_type: infer_json_values_column_sql_type(&rows, idx).to_string(),
+        })
+        .collect();
+    let table_name = sanitize_table_name(file_name);
+    let mut conn = Connection::open_in_memory()
+        .map_err(|e| OxiError::Execution(format!("初始化内存查询引擎失败: {e}")))?;
+    create_memory_table(&conn, &table_name, &columns)?;
     let insert_sql = build_insert_placeholder_sql(&table_name, &columns);
     let tx = conn
         .transaction()
@@ -737,56 +742,25 @@ fn load_json_into_memory(
         let mut stmt = tx
             .prepare(&insert_sql)
             .map_err(|e| OxiError::Execution(format!("预编译内存写入语句失败: {e}")))?;
-        for obj in &objects {
-            let mut vals = Vec::with_capacity(raw_keys.len());
-            for key in &raw_keys {
-                vals.push(json_cell_to_sqlite(obj.get(key)));
-            }
+        for row in &rows {
+            let vals: Vec<SqliteValue> = (0..columns.len())
+                .map(|i| json_cell_to_sqlite(row.get(i)))
+                .collect();
             stmt.execute(params_from_iter(vals.iter()))
-                .map_err(|e| OxiError::Execution(format!("写入 JSON 临时行失败: {e}")))?;
+                .map_err(|e| OxiError::Execution(format!("写入 Excel 临时行失败: {e}")))?;
         }
     }
     tx.commit()
         .map_err(|e| OxiError::Execution(format!("提交内存装载事务失败: {e}")))?;
-
     let available = create_data_alias_view(&conn, &table_name);
     Ok((
         conn,
         table_name,
         available,
         columns,
-        objects.len() as u64,
+        rows.len() as u64,
         truncated,
     ))
-}
-
-fn json_val_to_row_map(val: JsonValue) -> serde_json::Map<String, JsonValue> {
-    match val {
-        JsonValue::Object(map) => map,
-        other => {
-            let mut map = serde_json::Map::new();
-            map.insert("value".to_string(), other);
-            map
-        }
-    }
-}
-
-fn json_cell_to_sqlite(val: Option<&JsonValue>) -> SqliteValue {
-    match val {
-        None | Some(JsonValue::Null) => SqliteValue::Null,
-        Some(JsonValue::Bool(b)) => SqliteValue::Integer(if *b { 1 } else { 0 }),
-        Some(JsonValue::Number(n)) => {
-            if let Some(i) = n.as_i64() {
-                SqliteValue::Integer(i)
-            } else if let Some(f) = n.as_f64() {
-                SqliteValue::Real(f)
-            } else {
-                SqliteValue::Text(n.to_string())
-            }
-        }
-        Some(JsonValue::String(s)) => SqliteValue::Text(s.clone()),
-        Some(other) => SqliteValue::Text(other.to_string()),
-    }
 }
 
 fn create_memory_table(
@@ -838,159 +812,6 @@ fn build_insert_placeholder_sql(table_name: &str, columns: &[LocalDataFileColumn
         placeholders
     )
 }
-
-fn detect_csv_delimiter(content: &str) -> char {
-    let first_line = content.lines().next().unwrap_or("");
-    let candidates = [',', '\t', ';', '|'];
-    candidates
-        .into_iter()
-        .max_by_key(|&d| first_line.matches(d).count())
-        .filter(|&d| first_line.contains(d))
-        .unwrap_or(',')
-}
-
-fn parse_rfc4180_csv(content: &str, delim: char, max_records: usize) -> Vec<Vec<String>> {
-    let mut rows = Vec::new();
-    let mut cur_row = Vec::new();
-    let mut cur_field = String::new();
-    let mut in_quotes = false;
-    let mut chars = content.chars().peekable();
-
-    while let Some(c) = chars.next() {
-        if in_quotes {
-            if c == '"' {
-                if chars.peek() == Some(&'"') {
-                    chars.next();
-                    cur_field.push('"');
-                } else {
-                    in_quotes = false;
-                }
-            } else {
-                cur_field.push(c);
-            }
-            continue;
-        }
-
-        if c == '"' && cur_field.is_empty() {
-            in_quotes = true;
-        } else if c == delim {
-            cur_row.push(std::mem::take(&mut cur_field));
-        } else if c == '\r' || c == '\n' {
-            if c == '\r' && chars.peek() == Some(&'\n') {
-                chars.next();
-            }
-            cur_row.push(std::mem::take(&mut cur_field));
-            if !(cur_row.len() == 1 && cur_row[0].is_empty()) {
-                rows.push(std::mem::take(&mut cur_row));
-                if rows.len() >= max_records {
-                    return rows;
-                }
-            } else {
-                cur_row.clear();
-            }
-        } else {
-            cur_field.push(c);
-        }
-    }
-
-    if !cur_field.is_empty() || !cur_row.is_empty() {
-        cur_row.push(cur_field);
-        if !(cur_row.len() == 1 && cur_row[0].is_empty()) {
-            rows.push(cur_row);
-        }
-    }
-    rows
-}
-
-fn infer_text_column_sql_type(rows: &[Vec<String>], col_idx: usize) -> &'static str {
-    let mut seen_non_empty = false;
-    let mut all_int = true;
-    let mut all_real = true;
-
-    for row in rows.iter().take(200) {
-        let cell = row.get(col_idx).map(String::as_str).unwrap_or("").trim();
-        if cell.is_empty() {
-            continue;
-        }
-        seen_non_empty = true;
-        if cell.parse::<i64>().is_err() {
-            all_int = false;
-        }
-        if cell.parse::<f64>().is_err() {
-            all_real = false;
-            break;
-        }
-    }
-
-    if !seen_non_empty {
-        "TEXT"
-    } else if all_int {
-        "INTEGER"
-    } else if all_real {
-        "REAL"
-    } else {
-        "TEXT"
-    }
-}
-
-fn infer_json_column_sql_type(
-    objects: &[serde_json::Map<String, JsonValue>],
-    key: &str,
-) -> &'static str {
-    let mut seen = false;
-    let mut all_int = true;
-    let all_real = true;
-
-    for obj in objects.iter().take(200) {
-        match obj.get(key) {
-            None | Some(JsonValue::Null) => {}
-            Some(JsonValue::Bool(_)) => {
-                seen = true;
-            }
-            Some(JsonValue::Number(n)) => {
-                seen = true;
-                if n.as_i64().is_none() {
-                    all_int = false;
-                }
-            }
-            _ => {
-                return "TEXT";
-            }
-        }
-    }
-
-    if !seen {
-        "TEXT"
-    } else if all_int {
-        "INTEGER"
-    } else if all_real {
-        "REAL"
-    } else {
-        "TEXT"
-    }
-}
-
-fn parse_text_cell_for_type(raw: &str, sql_type: &str) -> SqliteValue {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return SqliteValue::Null;
-    }
-    match sql_type {
-        "INTEGER" => trimmed
-            .parse::<i64>()
-            .map(SqliteValue::Integer)
-            .unwrap_or_else(|_| SqliteValue::Text(raw.to_string())),
-        "REAL" => trimmed
-            .parse::<f64>()
-            .map(SqliteValue::Real)
-            .unwrap_or_else(|_| SqliteValue::Text(raw.to_string())),
-        _ => SqliteValue::Text(raw.to_string()),
-    }
-}
-
-// ===========================================================================
-// 五、单元测试（含真实 CSV / JSON / Parquet / SQLite 端到端测试）
-// ===========================================================================
 
 #[cfg(test)]
 mod tests {
@@ -1159,5 +980,176 @@ mod tests {
 
         assert!(close_local_data_file(&info.session_id));
         let _ = fs::remove_file(&db_path);
+    }
+
+    #[tokio::test]
+    async fn test_gbk_csv_and_utf16_json_local_loading() {
+        // GBK CSV：id,name\n1,中文值\n（非法 UTF-8 回退 GB18030 流式解码）
+        let csv_path = temp_file("gbk.csv");
+        let mut gbk = b"id,name\n1,".to_vec();
+        gbk.extend_from_slice(&[0xD6, 0xD0, 0xCE, 0xC4, 0xD6, 0xB5, b'\n']);
+        fs::write(&csv_path, &gbk).unwrap();
+        let info = open_local_data_file(csv_path.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        assert_eq!(info.format, LocalDataFileFormat::Csv);
+        assert_eq!(info.row_count, 1);
+        let rows = query_local_data_file(LocalDataQueryInput {
+            session_id: info.session_id.clone(),
+            sql: "SELECT name FROM data".to_string(),
+        })
+        .await
+        .unwrap();
+        assert_eq!(rows.rows[0][0], serde_json::json!("中文值"));
+        assert!(close_local_data_file(&info.session_id));
+        let _ = fs::remove_file(&csv_path);
+
+        // UTF-16LE BOM JSON 数组
+        let json_path = temp_file("utf16.json");
+        let mut bytes = vec![0xFF, 0xFE];
+        for unit in "[{\"id\":1,\"tag\":\"甲\"}]".encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        fs::write(&json_path, &bytes).unwrap();
+        let jinfo = open_local_data_file(json_path.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        assert_eq!(jinfo.format, LocalDataFileFormat::Json);
+        assert_eq!(jinfo.row_count, 1);
+        let jrows = query_local_data_file(LocalDataQueryInput {
+            session_id: jinfo.session_id.clone(),
+            sql: "SELECT tag FROM data".to_string(),
+        })
+        .await
+        .unwrap();
+        assert_eq!(jrows.rows[0][0], serde_json::json!("甲"));
+        assert!(close_local_data_file(&jinfo.session_id));
+        let _ = fs::remove_file(&json_path);
+    }
+
+    #[tokio::test]
+    async fn test_json_streaming_sampling_and_dynamic_columns() {
+        let json_path = temp_file("many.json");
+        let mut content = String::from("[");
+        for i in 1..=2005u32 {
+            if i > 1 {
+                content.push(',');
+            }
+            if i == 2005 {
+                content.push_str(&format!("{{\"id\":{i},\"late\":\"tail-{i}\"}}"));
+            } else {
+                content.push_str(&format!("{{\"id\":{i},\"name\":\"n{i}\"}}"));
+            }
+        }
+        content.push(']');
+        fs::write(&json_path, content).unwrap();
+        let info = open_local_data_file(json_path.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        assert_eq!(info.format, LocalDataFileFormat::Json);
+        assert_eq!(info.row_count, 2005);
+        let cols: Vec<&str> = info.columns.iter().map(|c| c.name.as_str()).collect();
+        assert!(
+            cols.contains(&"name") && cols.contains(&"late"),
+            "columns: {cols:?}"
+        );
+        let rows = query_local_data_file(LocalDataQueryInput {
+            session_id: info.session_id.clone(),
+            sql: "SELECT id, name, late FROM data WHERE late IS NOT NULL".to_string(),
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            rows.rows,
+            vec![vec![
+                serde_json::json!(2005),
+                serde_json::Value::Null,
+                serde_json::json!("tail-2005"),
+            ]]
+        );
+        let count = query_local_data_file(LocalDataQueryInput {
+            session_id: info.session_id.clone(),
+            sql: "SELECT COUNT(*) FROM data".to_string(),
+        })
+        .await
+        .unwrap();
+        assert_eq!(count.rows[0][0], serde_json::json!(2005));
+        assert!(close_local_data_file(&info.session_id));
+        let _ = fs::remove_file(&json_path);
+    }
+
+    #[tokio::test]
+    async fn test_xlsx_local_file_query() {
+        let xlsx_path = temp_file("xlsx");
+        let cols = vec!["id".to_string(), "city".to_string(), "amount".to_string()];
+        let rows = vec![
+            vec![
+                serde_json::json!(1),
+                serde_json::json!("上海"),
+                serde_json::json!(10.5),
+            ],
+            vec![
+                serde_json::json!(2),
+                serde_json::json!("北京"),
+                serde_json::json!(20.0),
+            ],
+            vec![
+                serde_json::json!(3),
+                serde_json::json!("上海"),
+                serde_json::json!(5.5),
+            ],
+        ];
+        crate::excel_io::write_query_result_xlsx(&cols, &rows, &xlsx_path, "Orders").unwrap();
+        let info = open_local_data_file(xlsx_path.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        assert_eq!(info.format, LocalDataFileFormat::Xlsx);
+        assert_eq!(info.row_count, 3);
+        let agg = query_local_data_file(LocalDataQueryInput {
+            session_id: info.session_id.clone(),
+            sql: "SELECT city, SUM(amount) AS total FROM data GROUP BY city ORDER BY total DESC"
+                .to_string(),
+        })
+        .await
+        .unwrap();
+        assert_eq!(agg.rows[0][0], serde_json::json!("北京"));
+        assert_eq!(agg.rows[0][1], serde_json::json!(20.0));
+        assert_eq!(agg.rows[1][0], serde_json::json!("上海"));
+        assert_eq!(agg.rows[1][1], serde_json::json!(16.0));
+        assert!(close_local_data_file(&info.session_id));
+        let _ = fs::remove_file(&xlsx_path);
+    }
+
+    #[tokio::test]
+    async fn test_local_query_pragma_guard_blocks_writes() {
+        let csv_path = temp_file("pragma.csv");
+        fs::write(&csv_path, "id,val\n1,a\n").unwrap();
+        let info = open_local_data_file(csv_path.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        for sql in [
+            "PRAGMA writable_schema=ON",
+            "PRAGMA main.journal_mode=WAL",
+            "PRAGMA temp_store=MEMORY",
+            "PRAGMA \"writable_schema\"(1)",
+            "  /* c */ -- x\nPRAGMA writable_schema = 1",
+        ] {
+            let err = query_local_data_file(LocalDataQueryInput {
+                session_id: info.session_id.clone(),
+                sql: sql.to_string(),
+            })
+            .await
+            .unwrap_err();
+            assert!(format!("{err}").contains("PRAGMA"), "sql={sql} err={err}");
+        }
+        let allowed = query_local_data_file(LocalDataQueryInput {
+            session_id: info.session_id.clone(),
+            sql: "PRAGMA table_info('data')".to_string(),
+        })
+        .await
+        .unwrap();
+        assert!(!allowed.rows.is_empty());
+        assert!(close_local_data_file(&info.session_id));
+        let _ = fs::remove_file(&csv_path);
     }
 }

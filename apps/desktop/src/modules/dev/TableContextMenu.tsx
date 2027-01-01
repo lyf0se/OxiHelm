@@ -51,6 +51,11 @@ export interface TableContextMenuProps {
     originalRaw: unknown,
     meta?: DbColumnMeta,
   ) => void;
+  /**
+   * 将选中（或右键命中）行克隆为待提交的新增草稿行（可选；缺省隐藏菜单项，主线程在 DevWorkbench 接线）。
+   * `rows` 为整行数组，`startColIndex` 固定为 0。
+   */
+  onCloneRows?: (rows: unknown[][], startColIndex: number) => void;
 }
 
 export function TableContextMenu({
@@ -64,6 +69,7 @@ export function TableContextMenu({
   handleDiscardPendingEdits,
   handleCopyText,
   handleOpenCellInspector,
+  onCloneRows,
 }: TableContextMenuProps) {
   return (
     <div
@@ -220,6 +226,26 @@ export function TableContextMenu({
                 <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                 <span>复制为 TSV{copySuffix}</span>
               </button>
+              {onCloneRows && !tab.isView && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={readOnly}
+                  title={
+                    readOnly
+                      ? READ_ONLY_TOOLTIP
+                      : "将选中行克隆为待提交的新增草稿行（不直接写库）"
+                  }
+                  onClick={() => {
+                    setTableContextMenu(null);
+                    onCloneRows(copyRows, 0);
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Copy className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                  <span>克隆为新行{copySuffix}</span>
+                </button>
+              )}
               <div className="my-1 border-t border-slate-800" />
               {!tab.isView && !isBin && target.colName && (
                 <button

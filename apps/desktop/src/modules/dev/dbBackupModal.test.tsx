@@ -156,3 +156,70 @@ describe("P0-8 DbBackupModal 原生目录选择 / 引擎白名单 / 失败告警
     expect(oxiBridge.dbRestoreSqlBackup).not.toHaveBeenCalled();
   });
 });
+
+describe("P1-6 定时备份调度方式（hourly / daily / weekly + 时区）", () => {
+  it("选择每周定时后保存，载荷携带调度字段；非法时区被前端校验拦截", async () => {
+    vi.mocked(oxiBridge.dbSaveBackupJob).mockResolvedValue(makeJob());
+    render(
+      <DbBackupModal connections={[mysqlConn]} onClose={vi.fn()} onNotify={vi.fn()} />,
+    );
+    await waitFor(() => expect(oxiBridge.dbListBackupJobs).toHaveBeenCalled());
+
+    fireEvent.change(screen.getByLabelText("备份任务名称"), { target: { value: "每周归档" } });
+    fireEvent.change(screen.getByLabelText("备份保存目录"), { target: { value: "D:\\backups" } });
+    fireEvent.change(screen.getByLabelText("调度方式"), { target: { value: "weekly" } });
+    fireEvent.change(screen.getByLabelText("执行时间"), { target: { value: "03:30" } });
+    fireEvent.change(screen.getByLabelText("执行星期"), { target: { value: "5" } });
+    fireEvent.change(screen.getByLabelText("时区"), { target: { value: "Asia/Shanghai" } });
+    fireEvent.click(screen.getByRole("button", { name: "添加定时任务" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("UTC±HH:MM");
+    });
+    expect(oxiBridge.dbSaveBackupJob).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("时区"), { target: { value: "UTC+08:00" } });
+    await waitFor(() => expect(screen.getByLabelText("时区")).toHaveValue("UTC+08:00"));
+    fireEvent.click(screen.getByRole("button", { name: "添加定时任务" }));
+    await waitFor(() => {
+      expect(oxiBridge.dbSaveBackupJob).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "每周归档",
+          intervalHours: 24,
+          scheduleKind: "weekly",
+          timeOfDay: "03:30",
+          weekday: 5,
+          timezone: "UTC+08:00",
+        }),
+      );
+    });
+  });
+
+  it("展示任务调度文案：旧 interval 任务与 daily/weekly 任务", async () => {
+    vi.mocked(oxiBridge.dbListBackupJobs).mockResolvedValue([
+      makeJob({ id: "j-interval", name: "旧任务" }),
+      makeJob({
+        id: "j-daily",
+        name: "每日任务",
+        scheduleKind: "daily",
+        timeOfDay: "02:00",
+        timezone: "UTC",
+      }),
+      makeJob({
+        id: "j-weekly",
+        name: "每周任务",
+        scheduleKind: "weekly",
+        timeOfDay: "23:00",
+        weekday: 6,
+        timezone: "UTC+08:00",
+      }),
+    ]);
+    render(
+      <DbBackupModal connections={[mysqlConn]} onClose={vi.fn()} onNotify={vi.fn()} />,
+    );
+    await waitFor(() => {
+      expect(screen.getByText(/每 24 小时 · 保留 7 份/)).toBeInTheDocument();
+      expect(screen.getByText(/每天 02:00（UTC） · 保留 7 份/)).toBeInTheDocument();
+      expect(screen.getByText(/每周六 23:00（UTC\+08:00） · 保留 7 份/)).toBeInTheDocument();
+    });
+  });
+});

@@ -9,8 +9,7 @@
 //! - 识别 `/*! ... */` / `/*M! ... */` 可执行注释内的真实语句类型；
 //! - 失败时回滚当前 DML 事务并报告行号；此前隐式提交的 DDL 变更无法回滚（MySQL 固有语义）。
 
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -250,9 +249,8 @@ where
         )));
     }
     let total_bytes = fs::metadata(file_path).map(|m| m.len()).unwrap_or(0);
-    let file = File::open(file_path)
-        .map_err(|e| OxiError::Execution(format!("打开 SQL 文件失败: {e}")))?;
-    let mut reader = BufReader::with_capacity(256 * 1024, file);
+    // 流式按探测编码逐行解码（UTF-8 / UTF-16 / GB18030），自动剥离 BOM
+    let (mut reader, _encoding) = crate::data_io_ext::encoding::EncodedLines::open_path(file_path)?;
     let db_opt = input
         .database
         .as_deref()
@@ -274,7 +272,6 @@ where
     let mut bytes_read = 0u64;
     let mut line_no = 0usize;
     let mut last_report = Instant::now();
-    let mut raw_buf = Vec::new();
 
     let run_res: OxiResult<()> = async {
         loop {
@@ -284,16 +281,11 @@ where
                     stats.executed_count
                 )));
             }
-            raw_buf.clear();
-            let n = reader
-                .read_until(b'\n', &mut raw_buf)
-                .map_err(|e| OxiError::Execution(format!("读取 SQL 文件失败: {e}")))?;
-            if n == 0 {
+            let Some(line) = reader.next_line()? else {
                 break;
-            }
-            bytes_read += n as u64;
+            };
+            bytes_read = reader.bytes_read();
             line_no += 1;
-            let line = String::from_utf8_lossy(&raw_buf);
             for (stmt_line, stmt) in splitter.push_line_numbered(&line, line_no) {
                 run_statement_on_conn(&mut conn, &mut planner, input, &mut stats, &stmt, stmt_line)
                     .await?;

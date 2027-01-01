@@ -79,45 +79,13 @@ pub async fn explain_sql(
             Ok(parse_sqlite_explain_rows(&res, &explain_stmt, elapsed_ms))
         }
         ConnectionKind::Clickhouse => {
-            let explain_stmt = format!("EXPLAIN PLAN {target_sql}");
-            let res = crate::clickhouse::execute_query(conn_info, secret, database, &explain_stmt)
-                .await?;
-            let elapsed_ms = start.elapsed().as_millis() as u64;
-            let raw_lines: Vec<String> = res
-                .rows
-                .iter()
-                .filter_map(|r| r.first().and_then(|v| v.as_str()).map(str::to_string))
-                .collect();
-            let nodes: Vec<DbExplainNode> = raw_lines
-                .iter()
-                .enumerate()
-                .map(|(i, line)| DbExplainNode {
-                    id: format!("ch-{}", i + 1),
-                    title: line.trim().to_string(),
-                    operation: line.split_whitespace().next().unwrap_or("PLAN").to_string(),
-                    table_name: None,
-                    access_type: None,
-                    index_name: None,
-                    possible_keys: vec![],
-                    estimated_rows: None,
-                    estimated_cost: None,
-                    filtered_pct: None,
-                    filter_condition: None,
-                    extra: vec![],
-                    is_full_table_scan: false,
-                    is_high_rows: false,
-                    warnings: vec![],
-                    children: vec![],
-                })
-                .collect();
-            Ok(finalize_explain_result(
-                "clickhouse",
-                &explain_stmt,
-                elapsed_ms,
-                None,
-                nodes,
-                raw_lines.join("\n"),
-            ))
+            crate::engine_depth::clickhouse_ext::explain_clickhouse(
+                conn_info,
+                secret,
+                database,
+                &target_sql,
+            )
+            .await
         }
         other => Err(OxiError::NotImplemented(format!(
             "{other:?} 暂不支持 EXPLAIN 执行计划可视化"

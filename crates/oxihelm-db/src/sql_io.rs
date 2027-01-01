@@ -8,8 +8,7 @@
 //! - 转储导出已抽取到独立模块 [`crate::sql_dump`]（驱动层原始字节 / HEX 字面量 / 方言分页），
 //!   此处仅重新导出 `dump_sql_file` 保持既有调用路径。
 
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -126,9 +125,8 @@ where
         .await;
     }
     let total_bytes = fs::metadata(file_path).map(|m| m.len()).unwrap_or(0);
-    let file = File::open(file_path)
-        .map_err(|e| OxiError::Execution(format!("打开 SQL 文件失败: {e}")))?;
-    let mut reader = BufReader::with_capacity(256 * 1024, file);
+    // 按探测到的编码（UTF-8/UTF-16/GB18030）流式逐行解码，自动剥离 BOM
+    let (mut reader, _encoding) = crate::data_io_ext::encoding::EncodedLines::open_path(file_path)?;
 
     let db_opt = input
         .database
@@ -169,7 +167,6 @@ where
     let mut last_report = Instant::now();
 
     let run_res: OxiResult<()> = async {
-        let mut raw_buf = Vec::new();
         loop {
             if cancel_flag.load(Ordering::SeqCst) {
                 return Err(OxiError::Execution(format!(
@@ -177,16 +174,11 @@ where
                     stats.executed_count
                 )));
             }
-            raw_buf.clear();
-            let n = reader
-                .read_until(b'\n', &mut raw_buf)
-                .map_err(|e| OxiError::Execution(format!("读取 SQL 文件失败: {e}")))?;
-            if n == 0 {
+            let Some(line) = reader.next_line()? else {
                 break;
-            }
-            bytes_read += n as u64;
+            };
+            bytes_read = reader.bytes_read();
             line_no += 1;
-            let line = String::from_utf8_lossy(&raw_buf);
             let stmts = splitter.push_line_numbered(&line, line_no);
             for (stmt_line, stmt) in stmts {
                 if cancel_flag.load(Ordering::SeqCst) {

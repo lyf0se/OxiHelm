@@ -227,6 +227,7 @@ async fn test_import_data_file_replace_escalates_to_l2() {
             delimiter: None,
             has_header: Some(true),
             max_rows: Some(10),
+            sheet: None,
         })
         .unwrap();
     let mappings: Vec<DbColumnMapping> = preview
@@ -247,6 +248,7 @@ async fn test_import_data_file_replace_escalates_to_l2() {
         format: None,
         delimiter: None,
         has_header: Some(true),
+        sheet: None,
         mappings: mappings.clone(),
         batch_size: Some(100),
         conflict_mode: mode,
@@ -402,7 +404,7 @@ async fn test_excel_export_5000_rows_not_truncated_and_bigint_exact() {
     assert_eq!(res.file_path, xlsx.to_string_lossy().to_string());
 
     let size = std::fs::metadata(&xlsx).unwrap().len();
-    let preview = oxihelm_db::excel_io::preview_excel(&xlsx, size, 10_000, true).unwrap();
+    let preview = oxihelm_db::excel_io::preview_excel(&xlsx, size, 10_000, true, None).unwrap();
     assert_eq!(preview.rows.len(), 5000, "导出不得被 2000 行预览截断");
     assert_eq!(preview.columns.len(), 2);
     assert_eq!(preview.rows[4999][0], serde_json::json!(5000.0));
@@ -420,7 +422,8 @@ async fn test_excel_export_5000_rows_not_truncated_and_bigint_exact() {
         .await
         .unwrap();
     assert_eq!(nums_res.row_count, 1);
-    let nums_preview = oxihelm_db::excel_io::preview_excel(&nums_xlsx, 1024, 10, true).unwrap();
+    let nums_preview =
+        oxihelm_db::excel_io::preview_excel(&nums_xlsx, 1024, 10, true, None).unwrap();
     assert_eq!(
         nums_preview.rows[0][0],
         serde_json::json!("9007199254740993"),
@@ -444,7 +447,7 @@ async fn test_excel_export_5000_rows_not_truncated_and_bigint_exact() {
     assert!(clipped.truncated, "达到 max_rows 上限应标记 truncated");
     assert!(clipped.message.contains("截断"), "{}", clipped.message);
     let clipped_preview =
-        oxihelm_db::excel_io::preview_excel(&clipped_xlsx, 1024, 10, true).unwrap();
+        oxihelm_db::excel_io::preview_excel(&clipped_xlsx, 1024, 10, true, None).unwrap();
     assert_eq!(clipped_preview.rows.len(), 3);
 
     let _ = std::fs::remove_dir_all(&dir);

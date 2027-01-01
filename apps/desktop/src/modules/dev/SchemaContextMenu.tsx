@@ -19,6 +19,14 @@ import {
 import { quoteColumnIdent, quoteTableIdent } from "../devSqlMutation";
 import { isSystemDb } from "./helpers";
 import { validateRenameTarget } from "./renameSchemaObject";
+import {
+  SchemaAnalysisMenuItems,
+  SchemaObjectContextMenu,
+  SchemaPinMenuItem,
+} from "./SchemaContextMenuItems";
+import type { SchemaAnalysisOpener } from "./SchemaContextMenuItems";
+import { databasePinKey, tablePinKey } from "./schemaTreePrefs";
+import { buildDeleteTemplate, buildUpdateTemplate } from "./schemaMenuTemplates";
 import type { ConnectionSummary } from "../../types/oxihelm";
 import type { SchemaContextMenuState } from "./types";
 import type { Dispatch, SetStateAction } from "react";
@@ -60,6 +68,8 @@ export interface SchemaContextMenuProps {
   onOpenDataImport?: (conn: ConnectionSummary, database: string, tableName: string) => void;
   onOpenErDiagram?: (conn: ConnectionSummary, database: string) => void;
   onOpenSchemaDiff?: (conn: ConnectionSummary, database: string) => void;
+  /** 跳转字段血缘 / 数据库文档 / 定时备份等辅助工具。 */
+  onOpenAnalysis?: SchemaAnalysisOpener;
 }
 
 export function SchemaContextMenu({
@@ -77,6 +87,7 @@ export function SchemaContextMenu({
   onOpenDataImport,
   onOpenErDiagram,
   onOpenSchemaDiff,
+  onOpenAnalysis,
 }: SchemaContextMenuProps) {
   const { conn, target } = menu;
   const readOnly = isReadOnlyConnection(conn);
@@ -91,6 +102,18 @@ export function SchemaContextMenu({
     setRenameDraft("");
     setRenameError("");
   }, [menu.x, menu.y, menu.target]);
+
+  if (target.kind === "object") {
+    return (
+      <SchemaObjectContextMenu
+        menu={menu}
+        setMenu={setMenu}
+        onNewQueryInDatabase={onNewQueryInDatabase}
+        onCopyText={onCopyText}
+        onOpenAnalysis={onOpenAnalysis}
+      />
+    );
+  }
 
   if (target.kind === "database") {
     const { database } = target;
@@ -188,6 +211,13 @@ export function SchemaContextMenu({
           <Copy className="h-3.5 w-3.5 shrink-0 text-slate-400" />
           <span>复制数据库名</span>
         </button>
+        <SchemaPinMenuItem conn={conn} pinKey={databasePinKey(database)} dismiss={dismiss} />
+        <SchemaAnalysisMenuItems
+          conn={conn}
+          database={database}
+          onOpenAnalysis={onOpenAnalysis}
+          dismiss={dismiss}
+        />
         <div className="my-1 border-t border-slate-800" />
         <button
           type="button"
@@ -243,6 +273,8 @@ export function SchemaContextMenu({
   const qTable = quoteTableIdent(conn.kind, database, tableName);
   const selectTpl = `SELECT *\nFROM ${qTable}\nLIMIT 100;`;
   const insertTpl = `INSERT INTO ${qTable} (col1, col2)\nVALUES ('val1', 'val2');`;
+  const updateTpl = buildUpdateTemplate(conn.kind, database, tableName);
+  const deleteTpl = buildDeleteTemplate(conn.kind, database, tableName);
   const truncateSql =
     conn.kind === "sqlite" ? `DELETE FROM ${qTable};` : `TRUNCATE TABLE ${qTable};`;
   const dropSql = isView ? `DROP VIEW ${qTable};` : `DROP TABLE ${qTable};`;
@@ -405,6 +437,32 @@ export function SchemaContextMenu({
         role="menuitem"
         onClick={() => {
           dismiss();
+          onNewQueryInDatabase(conn, database, updateTpl);
+        }}
+        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+      >
+        <FilePlus2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+        <span>生成 UPDATE 模板</span>
+      </button>
+      {!isView && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            dismiss();
+            onNewQueryInDatabase(conn, database, deleteTpl);
+          }}
+          className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+        >
+          <FilePlus2 className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+          <span>生成 DELETE 模板</span>
+        </button>
+      )}
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          dismiss();
           void onCopyText(tableName, "表名");
         }}
         className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
@@ -412,6 +470,23 @@ export function SchemaContextMenu({
         <Copy className="h-3.5 w-3.5 shrink-0 text-slate-400" />
         <span>复制表名</span>
       </button>
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          dismiss();
+          void onCopyText(qTable, "完整表名");
+        }}
+        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-slate-200 hover:bg-elevated"
+      >
+        <Copy className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+        <span>复制完整表名（跨库粘贴）</span>
+      </button>
+      <SchemaPinMenuItem
+        conn={conn}
+        pinKey={tablePinKey(database, tableName)}
+        dismiss={dismiss}
+      />
       {onRenameObject && (
         <button
           type="button"
@@ -459,6 +534,13 @@ export function SchemaContextMenu({
           <span>导入 CSV / JSON 数据</span>
         </button>
       )}
+      <SchemaAnalysisMenuItems
+        conn={conn}
+        database={database}
+        tableName={tableName}
+        onOpenAnalysis={onOpenAnalysis}
+        dismiss={dismiss}
+      />
       <div className="my-1 border-t border-slate-800" />
       {!isView && (
         <button

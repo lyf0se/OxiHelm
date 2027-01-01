@@ -14,8 +14,6 @@ use serde_json::{Map as JsonMap, Value as JsonValue};
 
 use crate::pool::acquire_redis_conn;
 
-/// 单次键空间扫描上限。
-const MAX_SCAN_LIMIT: usize = 200;
 /// 集合类键值详情最大返回元素数量。
 const MAX_COLLECTION_ITEMS: isize = 200;
 
@@ -59,82 +57,18 @@ pub async fn test_connection(
     })
 }
 
-/// 使用 `SCAN` 游标安全扫描键列表，并批量读取每个键的类型与 TTL。
+/// 使用 `SCAN` 游标安全扫描键列表，并批量读取每个键的类型与 TTL（单页最多 200 键）。
+///
+/// 需要持续分批加载时改用 `engine_depth::redis_ext::scan_keys_page` 获取 `next_cursor`。
 pub async fn scan_keys(
     conn_info: &ConnectionSummary,
     password: Option<&str>,
     pattern: &str,
     count: usize,
 ) -> OxiResult<Vec<RedisKeyEntry>> {
-    let mut conn = open_conn(conn_info, password).await?;
-    let match_pat = if pattern.trim().is_empty() {
-        "*"
-    } else {
-        pattern.trim()
-    };
-    let limit = count.clamp(1, MAX_SCAN_LIMIT);
-
-    // 限制扫描轮数，防止在超大库上死循环阻塞
-    let mut cursor: u64 = 0;
-    let mut collected_keys: Vec<String> = Vec::new();
-    for _ in 0..8 {
-        let (next_cursor, batch): (u64, Vec<String>) = redis::cmd("SCAN")
-            .arg(cursor)
-            .arg("MATCH")
-            .arg(match_pat)
-            .arg("COUNT")
-            .arg(limit)
-            .query_async(&mut conn)
-            .await
-            .map_err(|e| OxiError::Execution(format!("Redis SCAN 失败: {e}")))?;
-
-        for k in batch {
-            if !collected_keys.contains(&k) {
-                collected_keys.push(k);
-                if collected_keys.len() >= limit {
-                    break;
-                }
-            }
-        }
-        cursor = next_cursor;
-        if cursor == 0 || collected_keys.len() >= limit {
-            break;
-        }
-    }
-
-    collected_keys.sort();
-    if collected_keys.is_empty() {
-        return Ok(vec![]);
-    }
-
-    let mut pipe = redis::pipe();
-    for k in &collected_keys {
-        pipe.cmd("TYPE").arg(k).cmd("TTL").arg(k);
-    }
-    let meta: Vec<RedisValue> = pipe
-        .query_async(&mut conn)
-        .await
-        .map_err(|e| OxiError::Execution(format!("读取 Redis 键元数据失败: {e}")))?;
-
-    let mut entries = Vec::with_capacity(collected_keys.len());
-    for (idx, key) in collected_keys.into_iter().enumerate() {
-        let key_type = meta
-            .get(idx * 2)
-            .map(redis_val_to_plain_string)
-            .unwrap_or_else(|| "unknown".to_string());
-        let ttl_secs = meta
-            .get(idx * 2 + 1)
-            .and_then(|v| match v {
-                RedisValue::Int(i) => Some(*i),
-                _ => None,
-            })
-            .unwrap_or(-2);
-        entries.push(RedisKeyEntry {
-            key,
-            key_type,
-            ttl_secs,
-        });
-    }
+    let (entries, _next_cursor) =
+        crate::engine_depth::redis_ext::scan_keys_page(conn_info, password, pattern, count, 0)
+            .await?;
     Ok(entries)
 }
 
@@ -176,11 +110,12 @@ pub async fn get_key_detail(
             redis_val_to_json(&v)
         }
         "hash" => {
-            let v: RedisValue = redis::cmd("HGETALL")
-                .arg(key)
-                .query_async(&mut conn)
-                .await
-                .map_err(|e| OxiError::Execution(format!("读取 Hash 失败: {e}")))?;
+            let v = crate::engine_depth::redis_ext::fetch_hash_limited(
+                &mut conn,
+                key,
+                MAX_COLLECTION_ITEMS,
+            )
+            .await?;
             if let Some((fmt, decoded)) = decode_collection_if_encoded(&v, true) {
                 value_format = Some(fmt);
                 decoded_value = Some(decoded);
@@ -202,11 +137,12 @@ pub async fn get_key_detail(
             redis_val_to_json(&v)
         }
         "set" => {
-            let v: RedisValue = redis::cmd("SMEMBERS")
-                .arg(key)
-                .query_async(&mut conn)
-                .await
-                .map_err(|e| OxiError::Execution(format!("读取 Set 失败: {e}")))?;
+            let v = crate::engine_depth::redis_ext::fetch_set_limited(
+                &mut conn,
+                key,
+                MAX_COLLECTION_ITEMS,
+            )
+            .await?;
             if let Some((fmt, decoded)) = decode_collection_if_encoded(&v, false) {
                 value_format = Some(fmt);
                 decoded_value = Some(decoded);
@@ -229,6 +165,18 @@ pub async fn get_key_detail(
             redis_val_to_json(&v)
         }
         "none" => JsonValue::Null,
+        "stream" | "ReJSON-RL" | "ReJSON" | "json" => {
+            let (v, fmt, decoded) = crate::engine_depth::redis_ext::fetch_extended_detail(
+                &mut conn,
+                key,
+                &key_type,
+                MAX_COLLECTION_ITEMS,
+            )
+            .await;
+            value_format = fmt;
+            decoded_value = decoded;
+            v
+        }
         other => JsonValue::String(format!("暂不支持直接展开类型 `{other}`，请在命令区查询")),
     };
 

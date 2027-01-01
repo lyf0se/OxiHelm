@@ -1,7 +1,8 @@
 import { AlertTriangle, Download, Gauge, Table2 } from "lucide-react";
 import { ExplainPlanPanel } from "./ExplainPlanPanel";
 import type { ExplainPanelState } from "./ExplainPlanPanel";
-import { exportResultCsv, exportResultJson, formatCellValue, inferColumnType } from "./helpers";
+import { exportResultJson, formatCellValue, inferColumnType } from "./helpers";
+import { exportTableCsv, exportTableMarkdown, exportTableTsv } from "./gridExport";
 import { oxiBridge } from "../../lib/bridge";
 import { MultiResultAndTxPanel } from "./MultiResultAndTxPanel";
 import { useEffect, useRef, useState } from "react";
@@ -282,11 +283,30 @@ export function SqlResultPanel({
               <div className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => exportResultCsv(queryResult, `oxihelm_query_${safeIdx + 1}`)}
+                  title="导出 CSV（已启用电子表格公式注入防护）"
+                  onClick={() => exportTableCsv(queryResult, `oxihelm_query_${safeIdx + 1}`)}
                   className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs font-medium text-slate-300 hover:bg-elevated"
                 >
                   <Download className="h-3 w-3" />
                   CSV
+                </button>
+                <button
+                  type="button"
+                  title="导出 TSV（已启用电子表格公式注入防护）"
+                  onClick={() => exportTableTsv(queryResult, `oxihelm_query_${safeIdx + 1}`)}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs font-medium text-slate-300 hover:bg-elevated"
+                >
+                  <Download className="h-3 w-3" />
+                  TSV
+                </button>
+                <button
+                  type="button"
+                  title="导出 Markdown 表格"
+                  onClick={() => exportTableMarkdown(queryResult, `oxihelm_query_${safeIdx + 1}`)}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs font-medium text-slate-300 hover:bg-elevated"
+                >
+                  <Download className="h-3 w-3" />
+                  Markdown
                 </button>
                 <button
                   type="button"

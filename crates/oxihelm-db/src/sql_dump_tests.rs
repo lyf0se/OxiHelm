@@ -102,6 +102,23 @@ fn test_dialect_pagination_and_snapshot_sql() {
         .contains("REPEATABLE READ READ ONLY"));
     assert!(snapshot_begin_sql(ConnectionKind::Sqlserver).is_none());
     assert_eq!(snapshot_end_sql(ConnectionKind::Postgres), "COMMIT");
+    // 快照事务能力矩阵：仅 MySQL/MariaDB/PostgreSQL 开启只读一致性快照，其余不破坏现有行为
+    assert!(snapshot_begin_sql(ConnectionKind::Mariadb)
+        .unwrap()
+        .contains("WITH CONSISTENT SNAPSHOT"));
+    assert_eq!(snapshot_end_sql(ConnectionKind::Mysql), "COMMIT");
+    for kind in [
+        ConnectionKind::Sqlite,
+        ConnectionKind::Clickhouse,
+        ConnectionKind::Oracle,
+        ConnectionKind::Sqlserver,
+    ] {
+        assert!(
+            snapshot_begin_sql(kind).is_none(),
+            "{kind:?} 不应开启快照事务"
+        );
+        assert_eq!(snapshot_end_sql(kind), "ROLLBACK");
+    }
 }
 
 #[test]

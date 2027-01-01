@@ -91,6 +91,8 @@ describe("M3.3 本地 CSV / JSON / Parquet 文件即拖即查", () => {
     expect(isSupportedLocalDataFile("C:/demo/sales.parquet")).toBe(true);
     expect(isSupportedLocalDataFile("C:/demo/local.sqlite")).toBe(true);
     expect(isSupportedLocalDataFile("C:/demo/archive.db")).toBe(true);
+    expect(isSupportedLocalDataFile("C:/demo/报表.xlsx")).toBe(true);
+    expect(isSupportedLocalDataFile("C:/demo/legacy.xls")).toBe(true);
     expect(isSupportedLocalDataFile("C:/demo/photo.png")).toBe(false);
     expect(isSupportedLocalDataFile("C:/demo/app.exe")).toBe(false);
   });

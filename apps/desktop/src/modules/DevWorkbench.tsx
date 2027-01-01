@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FileSpreadsheet, Sparkles, X } from "lucide-react";
+import { FileSpreadsheet } from "lucide-react";
 import type { SQLNamespace } from "@codemirror/lang-sql";
 import { isTauriRuntime, oxiBridge } from "../lib/bridge";
 import { createImeGate } from "../lib/ime";
-import { startPanelResizeDrag } from "../lib/resizeDrag";
 import { appendSqlHistory, loadSqlHistory } from "../lib/sqlHistory";
 import { loadSqlSnippets } from "../lib/sqlSnippets";
 import { extractStatementAtCursor, splitSqlStatements } from "../lib/sqlSplit";
@@ -59,6 +58,11 @@ import { SchemaDiffModal } from "./dev/SchemaDiffModal";
 import { buildCmSchema } from "./dev/cmSchema";
 import { blockReadOnlyWrite } from "./dev/readOnly";
 import { useBulkColumns } from "./dev/useBulkColumns";
+import { useTableDraftRowInsertion } from "./dev/useTableDraftRowInsertion";
+import {
+  EditorResizeHandle,
+  SidebarResizeHandle,
+} from "./dev/PanelResizeSeparators";
 import { DevAnalysisModals, DevAnalysisToolbarButtons } from "./dev/DevAnalysisTools";
 import type { DevAnalysisTarget } from "./dev/DevAnalysisTools";
 import {
@@ -68,6 +72,7 @@ import {
 import type { ExplainPanelState } from "./dev/ExplainPlanPanel";
 import { SessionMonitorDrawer } from "./dev/SessionMonitorDrawer";
 import { WorkbenchModals } from "./dev/WorkbenchModals";
+import { WorkbenchErrorBanner } from "./dev/WorkbenchErrorBanner";
 import type { SqlEditorHandle } from "./dev/SqlCodeMirror";
 import type { SqlResultEntry } from "./dev/SqlResultPanel";
 import type { RedisKeyEditorSubmitPayload } from "../components/RedisKeyEditorModal";
@@ -507,6 +512,13 @@ export function DevWorkbench({
     ? activeDbByConn[connection.id] ?? connection.database ?? ""
     : "";
   const bulkColumnsByDb = useBulkColumns(connection, activeDatabase, loadedDbs, currentSchema);
+  const { handleBulkPasteRows, handleCloneRows } = useTableDraftRowInsertion({
+    connection,
+    activeTab,
+    setPendingInsertsByTab,
+    onNotify,
+    nextTempId: () => `new-${Date.now()}-${insertRowSeqRef.current++}`,
+  });
 
   const queryResults = connection ? queryResultsByConn[connection.id] ?? [] : [];
   const activeResultIdx = connection ? activeResultIdxByConn[connection.id] ?? 0 : 0;
@@ -2936,24 +2948,11 @@ export function DevWorkbench({
       </OpenObjectDefinitionContext.Provider>
 
       {/* 可拖拽侧栏分割条 */}
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="调整连接栏宽度"
-        title="拖动调整宽度"
-        onMouseDown={(e) => {
-          dragCleanupRef.current?.();
-          dragCleanupRef.current = startPanelResizeDrag({
-            event: e,
-            axis: "x",
-            startSize: sidebarWidth,
-            min: 210,
-            max: 420,
-            targetEl: sidebarAsideRef.current,
-            onCommit: setSidebarWidth,
-          });
-        }}
-        className="relative w-px shrink-0 cursor-col-resize bg-slate-800 before:absolute before:inset-y-0 before:-left-1.5 before:-right-1.5 before:z-10 before:content-[''] after:pointer-events-none after:absolute after:inset-y-0 after:-left-px after:z-10 after:w-[3px] after:bg-transparent after:transition-colors after:content-[''] hover:after:bg-accent/55 data-[dragging=1]:after:bg-accent"
+      <SidebarResizeHandle
+        sidebarWidth={sidebarWidth}
+        sidebarAsideRef={sidebarAsideRef}
+        dragCleanupRef={dragCleanupRef}
+        onCommit={setSidebarWidth}
       />
 
       {/* 右侧主工作区 */}
@@ -2983,32 +2982,17 @@ export function DevWorkbench({
       ) : (
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           {error && (
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-red-500/30 bg-red-500/10 px-4 py-1.5 text-xs text-red-400">
-              <span className="min-w-0 flex-1 break-words">{error}</span>
-              <div className="flex shrink-0 items-center gap-1.5">
-                {activeTab?.kind === "query" &&
-                  lastFailedSql &&
-                  lastFailedSql.connId === connection.id && (
-                    <button
-                      type="button"
-                      disabled={aiDiagnosing}
-                      onClick={() => void handleAiDiagnoseSql()}
-                      className="inline-flex items-center gap-1 rounded-md border border-accent/45 bg-accent-soft px-2 py-0.5 text-2xs font-semibold text-accent hover:bg-accent hover:text-accent-fg disabled:opacity-50"
-                    >
-                      <Sparkles className="h-3 w-3" />
-                      <span>{aiDiagnosing ? "诊断中..." : "AI 诊断修复"}</span>
-                    </button>
-                  )}
-                <button
-                  type="button"
-                  title="关闭错误提示"
-                  onClick={() => setError(null)}
-                  className="rounded p-0.5 text-red-400/80 hover:bg-red-500/20 hover:text-red-300"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
+            <WorkbenchErrorBanner
+              error={error}
+              aiDiagnosing={aiDiagnosing}
+              canAiDiagnose={
+                activeTab?.kind === "query" &&
+                Boolean(lastFailedSql) &&
+                lastFailedSql?.connId === connection.id
+              }
+              onAiDiagnose={() => void handleAiDiagnoseSql()}
+              onDismiss={() => setError(null)}
+            />
           )}
 
           {connection.kind === "redis" ? (
@@ -3141,6 +3125,8 @@ export function DevWorkbench({
                   onEditTableStructure={(c, db, tbl) => void handleOpenAlterTable(c, db, tbl)}
                   onOpenDataImport={handleOpenDataImport}
                   tableTriggers={activeTableTriggers}
+                  onBulkPasteRows={handleBulkPasteRows}
+                  onCloneRows={handleCloneRows}
                 />
               ) : (
                 <>
@@ -3168,27 +3154,18 @@ export function DevWorkbench({
                     handleRunSql={handleRunSql}
                     handleExplainSql={handleExplainSql}
                     handleAiConvertSql={handleAiConvertSql}
+                    errorMessage={error}
+                    onOpenTable={(db, table) =>
+                      openTableViewer(connection, db ?? activeDatabase, table, "TABLE", "structure")
+                    }
                   />
 
                   {/* 编辑器与结果区上下拖拽分割条 */}
-                  <div
-                    role="separator"
-                    aria-orientation="horizontal"
-                    aria-label="调整编辑器高度"
-                    title="拖动调整编辑器高度"
-                    onMouseDown={(e) => {
-                      dragCleanupRef.current?.();
-                      dragCleanupRef.current = startPanelResizeDrag({
-                        event: e,
-                        axis: "y",
-                        startSize: editorHeight,
-                        min: 110,
-                        max: 480,
-                        targetEl: editorBoxRef.current,
-                        onCommit: setEditorHeight,
-                      });
-                    }}
-                    className="relative h-px shrink-0 cursor-row-resize bg-slate-800 before:absolute before:inset-x-0 before:-top-1.5 before:-bottom-1.5 before:z-10 before:content-[''] after:pointer-events-none after:absolute after:inset-x-0 after:-top-px after:z-10 after:h-[3px] after:bg-transparent after:transition-colors after:content-[''] hover:after:bg-accent/55 data-[dragging=1]:after:bg-accent"
+                  <EditorResizeHandle
+                    editorHeight={editorHeight}
+                    editorBoxRef={editorBoxRef}
+                    dragCleanupRef={dragCleanupRef}
+                    onCommit={setEditorHeight}
                   />
 
                   <SqlResultPanel
@@ -3257,6 +3234,9 @@ export function DevWorkbench({
           onOpenDataImport={handleOpenDataImport}
           onOpenErDiagram={(c, db) => setErDiagramTarget({ conn: c, database: db })}
           onOpenSchemaDiff={(c, db) => setSchemaDiffTarget({ conn: c, database: db })}
+          onOpenAnalysis={(kind, c, db, table) =>
+            setAnalysisTool({ kind, conn: c, database: db, focusTable: table })
+          }
         />
       )}
 
@@ -3370,6 +3350,7 @@ export function DevWorkbench({
           handleDiscardPendingEdits={handleDiscardPendingEdits}
           handleCopyText={handleCopyText}
           handleOpenCellInspector={handleOpenCellInspector}
+          onCloneRows={handleCloneRows}
         />
       )}
 

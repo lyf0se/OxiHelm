@@ -9,6 +9,7 @@
 use std::error::Error;
 use std::time::Instant;
 
+use crate::engine_depth::pg_types::decode_pg_numeric;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use oxihelm_types::{
     ConnectionSummary, DbBatchTxResult, DbColumnMeta, DbDatabaseNode, DbForeignKeyMeta,
@@ -16,7 +17,7 @@ use oxihelm_types::{
     DbTestResult, OxiError, OxiResult,
 };
 use serde_json::Value as JsonValue;
-use tokio_postgres::types::{FromSql, Type};
+use tokio_postgres::types::{FromSql, Kind, Type};
 use tokio_postgres::{Client, Row, SimpleQueryMessage};
 use uuid::Uuid;
 
@@ -738,19 +739,32 @@ pub async fn execute_query_cancellable(
     }
 }
 
+fn format_pg_error_message(
+    code: &str,
+    message: &str,
+    detail: Option<&str>,
+    position: Option<&tokio_postgres::error::ErrorPosition>,
+) -> String {
+    // 保留驱动 1-based 原始语句位置；Internal 指向服务端内部生成查询，无法映射回原文故忽略
+    let position_suffix = match position {
+        Some(tokio_postgres::error::ErrorPosition::Original(pos)) => format!("（位置: {pos}）"),
+        _ => String::new(),
+    };
+    match detail {
+        Some(detail) => format!("[{code}] {message}（{detail}）{position_suffix}"),
+        None => format!("[{code}] {message}{position_suffix}"),
+    }
+}
+
 fn format_pg_error(err: &tokio_postgres::Error) -> String {
-    if let Some(db_err) = err.as_db_error() {
-        if let Some(detail) = db_err.detail() {
-            format!(
-                "[{}] {}（{detail}）",
-                db_err.code().code(),
-                db_err.message()
-            )
-        } else {
-            format!("[{}] {}", db_err.code().code(), db_err.message())
-        }
-    } else {
-        err.to_string()
+    match err.as_db_error() {
+        Some(db_err) => format_pg_error_message(
+            db_err.code().code(),
+            db_err.message(),
+            db_err.detail(),
+            db_err.position(),
+        ),
+        None => err.to_string(),
     }
 }
 
@@ -971,92 +985,54 @@ pub(crate) fn pg_cell_to_json(row: &Row, idx: usize, ty: &Type) -> JsonValue {
                 Err(_) => fallback_raw(row, idx),
             }
         }
-        _ => fallback_raw(row, idx),
+        Type::TIMETZ => decode_raw_cell(row, idx, |raw| {
+            crate::engine_depth::pg_types::decode_timetz(raw).map(JsonValue::String)
+        }),
+        Type::INTERVAL => decode_raw_cell(row, idx, |raw| {
+            crate::engine_depth::pg_types::decode_interval(raw).map(JsonValue::String)
+        }),
+        Type::INET => decode_raw_cell(row, idx, |raw| {
+            crate::engine_depth::pg_types::decode_inet(raw, false).map(JsonValue::String)
+        }),
+        Type::CIDR => decode_raw_cell(row, idx, |raw| {
+            crate::engine_depth::pg_types::decode_inet(raw, true).map(JsonValue::String)
+        }),
+        _ => {
+            // 数组（含多维 / NULL 元素）按元素类型 OID 统一解码；失败回落到原始字节
+            if let Kind::Array(elem) = ty.kind() {
+                return decode_raw_cell(row, idx, |raw| {
+                    crate::engine_depth::pg_types::decode_array(raw, elem.oid())
+                });
+            }
+            fallback_raw(row, idx)
+        }
     }
 }
 
-fn fallback_raw(row: &Row, idx: usize) -> JsonValue {
+fn raw_bytes_to_json(raw: &[u8]) -> JsonValue {
+    match String::from_utf8(raw.to_vec()) {
+        Ok(s) => JsonValue::String(s),
+        Err(e) => JsonValue::String(format!("<BINARY {} bytes>", e.into_bytes().len())),
+    }
+}
+
+fn decode_raw_cell(
+    row: &Row,
+    idx: usize,
+    decode: impl FnOnce(&[u8]) -> Option<JsonValue>,
+) -> JsonValue {
     match row.try_get::<_, Option<PgRawBytes>>(idx) {
-        Ok(Some(raw)) => match String::from_utf8(raw.0) {
-            Ok(s) => JsonValue::String(s),
-            Err(e) => JsonValue::String(format!("<BINARY {} bytes>", e.into_bytes().len())),
-        },
+        Ok(Some(raw)) => decode(&raw.0).unwrap_or_else(|| raw_bytes_to_json(&raw.0)),
         Ok(None) => JsonValue::Null,
         Err(_) => JsonValue::Null,
     }
 }
 
-/// 纯 Rust 解码 PostgreSQL 二进制 `NUMERIC` 格式（base-10000 分组），零精度损失保留符号与尾部 0。
-pub(crate) fn decode_pg_numeric(raw: &[u8]) -> String {
-    if raw.len() < 8 {
-        return String::from_utf8(raw.to_vec())
-            .unwrap_or_else(|_| format!("<NUMERIC {} bytes>", raw.len()));
-    }
-    let ndigits = u16::from_be_bytes([raw[0], raw[1]]) as usize;
-    let weight = i16::from_be_bytes([raw[2], raw[3]]) as i32;
-    let sign = u16::from_be_bytes([raw[4], raw[5]]);
-    let dscale = u16::from_be_bytes([raw[6], raw[7]]) as usize;
-
-    match sign {
-        0xC000 => return "NaN".to_string(),
-        0xD000 => return "Infinity".to_string(),
-        0xF000 => return "-Infinity".to_string(),
-        _ => {}
-    }
-
-    if raw.len() < 8 + ndigits * 2 {
-        return format!("<NUMERIC {} bytes>", raw.len());
-    }
-
-    let mut digits = Vec::with_capacity(ndigits);
-    for i in 0..ndigits {
-        let off = 8 + i * 2;
-        digits.push(i16::from_be_bytes([raw[off], raw[off + 1]]));
-    }
-
-    let mut int_part = String::new();
-    let int_groups = if weight >= 0 { weight + 1 } else { 0 };
-    if int_groups == 0 || ndigits == 0 {
-        int_part.push('0');
-    } else {
-        for g in 0..int_groups {
-            let d = if (g as usize) < digits.len() {
-                digits[g as usize].max(0)
-            } else {
-                0
-            };
-            if g == 0 {
-                int_part.push_str(&d.to_string());
-            } else {
-                int_part.push_str(&format!("{d:04}"));
-            }
-        }
-    }
-
-    let mut frac_part = String::new();
-    if dscale > 0 {
-        let mut produced = 0usize;
-        let first_frac_group = weight + 1;
-        let needed_groups = dscale.div_ceil(4);
-        for offset in 0..needed_groups {
-            let g = first_frac_group + offset as i32;
-            let d = if g >= 0 && (g as usize) < digits.len() {
-                digits[g as usize].max(0)
-            } else {
-                0
-            };
-            let chunk = format!("{d:04}");
-            let take = (dscale - produced).min(4);
-            frac_part.push_str(&chunk[..take]);
-            produced += take;
-        }
-    }
-
-    let prefix = if sign == 0x4000 { "-" } else { "" };
-    if frac_part.is_empty() {
-        format!("{prefix}{int_part}")
-    } else {
-        format!("{prefix}{int_part}.{frac_part}")
+fn fallback_raw(row: &Row, idx: usize) -> JsonValue {
+    match row.try_get::<_, Option<PgRawBytes>>(idx) {
+        Ok(Some(raw)) => raw_bytes_to_json(&raw.0),
+        Ok(None) => JsonValue::Null,
+        Err(_) => JsonValue::Null,
     }
 }
 
@@ -1240,6 +1216,13 @@ mod tests {
                             ("big_id", 20, 8, 0),
                             ("ok", 16, 1, 0),
                             ("note", 25, -1, 0),
+                            ("timetz", 1266, 12, 0),
+                            ("interval", 1186, 16, 0),
+                            ("inet", 869, -1, 0),
+                            ("cidr", 650, -1, 0),
+                            ("tags", 1009, -1, 0),
+                            ("nums", 1007, -1, 0),
+                            ("tstz", 1184, 8, 0),
                         ]),
                     )
                     .await;
@@ -1257,6 +1240,41 @@ mod tests {
                     }
                     write_pg_msg(&mut sock, b'2', &[]).await;
                     let big = 1_864_293_847_261_923_456_i64.to_be_bytes();
+                    let mut timetz = Vec::new();
+                    timetz.extend_from_slice(
+                        &((12 * 3600 + 30 * 60 + 45) * 1_000_000i64 + 500_000).to_be_bytes(),
+                    );
+                    timetz.extend_from_slice(&(-28_800i32).to_be_bytes());
+                    let mut interval = Vec::new();
+                    interval.extend_from_slice(
+                        &((4 * 3600 + 5 * 60 + 6) * 1_000_000i64 + 789_000).to_be_bytes(),
+                    );
+                    interval.extend_from_slice(&3i32.to_be_bytes());
+                    interval.extend_from_slice(&14i32.to_be_bytes());
+                    let inet = [2u8, 24, 0, 4, 192, 168, 1, 10];
+                    let cidr = [2u8, 24, 0, 4, 10, 0, 0, 0];
+                    // text[] = ['a', NULL]
+                    let mut tags = Vec::new();
+                    tags.extend_from_slice(&1i32.to_be_bytes());
+                    tags.extend_from_slice(&1i32.to_be_bytes());
+                    tags.extend_from_slice(&25u32.to_be_bytes());
+                    tags.extend_from_slice(&2i32.to_be_bytes());
+                    tags.extend_from_slice(&1i32.to_be_bytes());
+                    tags.extend_from_slice(&1i32.to_be_bytes());
+                    tags.push(b'a');
+                    tags.extend_from_slice(&(-1i32).to_be_bytes());
+                    // int4[] = [1, 2, 3]
+                    let mut nums = Vec::new();
+                    nums.extend_from_slice(&1i32.to_be_bytes());
+                    nums.extend_from_slice(&0i32.to_be_bytes());
+                    nums.extend_from_slice(&23u32.to_be_bytes());
+                    nums.extend_from_slice(&3i32.to_be_bytes());
+                    nums.extend_from_slice(&1i32.to_be_bytes());
+                    for n in 1i32..=3 {
+                        nums.extend_from_slice(&4i32.to_be_bytes());
+                        nums.extend_from_slice(&n.to_be_bytes());
+                    }
+                    let tstz = 0i64.to_be_bytes();
                     write_pg_msg(
                         &mut sock,
                         b'D',
@@ -1265,6 +1283,13 @@ mod tests {
                             Some(&big),
                             Some(&[1u8]),
                             None,
+                            Some(&timetz),
+                            Some(&interval),
+                            Some(&inet),
+                            Some(&cidr),
+                            Some(&tags),
+                            Some(&nums),
+                            Some(&tstz),
                         ]),
                     )
                     .await;
@@ -1303,12 +1328,62 @@ mod tests {
         let res = execute_query(&conn, None, None, "SELECT id, big_id, ok, note FROM demo")
             .await
             .unwrap();
-        assert_eq!(res.columns, vec!["id", "big_id", "ok", "note"]);
+        assert_eq!(
+            res.columns,
+            vec![
+                "id".to_string(),
+                "big_id".to_string(),
+                "ok".to_string(),
+                "note".to_string(),
+                "timetz".to_string(),
+                "interval".to_string(),
+                "inet".to_string(),
+                "cidr".to_string(),
+                "tags".to_string(),
+                "nums".to_string(),
+                "tstz".to_string(),
+            ]
+        );
         assert_eq!(res.rows.len(), 1);
         assert_eq!(res.rows[0][0], json!(42));
         assert_eq!(res.rows[0][1], json!("1864293847261923456"));
         assert_eq!(res.rows[0][2], json!(true));
         assert!(res.rows[0][3].is_null());
+        assert_eq!(res.rows[0][4], json!("12:30:45.500+08:00"));
+        assert_eq!(res.rows[0][5], json!("1 year 2 mons 3 days 04:05:06.789"));
+        assert_eq!(res.rows[0][6], json!("192.168.1.10/24"));
+        assert_eq!(res.rows[0][7], json!("10.0.0.0/24"));
+        assert_eq!(res.rows[0][8], json!(["a", null]));
+        assert_eq!(res.rows[0][9], json!([1, 2, 3]));
+        assert_eq!(res.rows[0][10], json!("2000-01-01T00:00:00+00:00"));
+
+        // 驱动 1-based 错误位置保留在消息中（前端 sqlErrorLocation 解析 `位置: N`）
+        let original = tokio_postgres::error::ErrorPosition::Original(18);
+        assert_eq!(
+            format_pg_error_message("42601", "syntax error", None, Some(&original)),
+            "[42601] syntax error（位置: 18）"
+        );
+        assert_eq!(
+            format_pg_error_message(
+                "23505",
+                "duplicate key",
+                Some("Key (id)=(1)"),
+                Some(&original)
+            ),
+            "[23505] duplicate key（Key (id)=(1)）（位置: 18）"
+        );
+        let internal = tokio_postgres::error::ErrorPosition::Internal {
+            position: 7,
+            query: "SELECT 1".to_string(),
+        };
+        assert_eq!(
+            format_pg_error_message("42601", "syntax error", None, Some(&internal)),
+            "[42601] syntax error"
+        );
+        assert_eq!(
+            format_pg_error_message("42P01", "relation does not exist", None, None),
+            "[42P01] relation does not exist"
+        );
 
         server.await.unwrap();
     }

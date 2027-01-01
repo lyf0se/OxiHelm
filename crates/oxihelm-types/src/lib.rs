@@ -8,6 +8,7 @@ pub mod ai;
 pub mod app;
 pub mod connection;
 pub mod db;
+pub mod db_data_io;
 pub mod docker;
 pub mod error;
 pub mod http;

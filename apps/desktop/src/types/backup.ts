@@ -1,3 +1,5 @@
+export type DbBackupScheduleKind = "interval" | "hourly" | "daily" | "weekly";
+
 export interface DbBackupRunSummary {
   ranAt: string;
   filePath: string;
@@ -12,6 +14,10 @@ export interface DbBackupJob {
   connectionId: string;
   database: string;
   intervalHours: number;
+  scheduleKind?: DbBackupScheduleKind;
+  timeOfDay?: string | null;
+  weekday?: number | null;
+  timezone?: string | null;
   outputDir: string;
   retentionCount: number;
   enabled: boolean;
@@ -27,6 +33,10 @@ export interface SaveDbBackupJobInput {
   connectionId: string;
   database: string;
   intervalHours: number;
+  scheduleKind?: DbBackupScheduleKind;
+  timeOfDay?: string | null;
+  weekday?: number | null;
+  timezone?: string | null;
   outputDir: string;
   retentionCount: number;
   enabled: boolean;

@@ -1,6 +1,7 @@
 import type {
   ConnectionSummary,
   DbColumnMeta,
+  DbObjectNode,
   DbTableStructure,
   RedisKeyDetail,
   RiskAssessInput,
@@ -141,10 +142,11 @@ export interface InspectedCellState {
   meta?: DbColumnMeta;
 }
 
-/** 左侧对象树右键菜单目标（库节点或表/视图节点）。 */
+/** 左侧对象树右键菜单目标（库节点、表/视图节点或例程/触发器/序列/事件对象节点）。 */
 export type SchemaContextMenuTarget =
   | { kind: "database"; database: string }
-  | { kind: "table"; database: string; tableName: string; tableType: string };
+  | { kind: "table"; database: string; tableName: string; tableType: string }
+  | { kind: "object"; database: string; object: DbObjectNode };
 
 /** 左侧对象树右键菜单状态。 */
 export interface SchemaContextMenuState {

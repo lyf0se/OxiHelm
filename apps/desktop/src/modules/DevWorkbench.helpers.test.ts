@@ -434,7 +434,8 @@ describe("DevWorkbench CodeMirror Schema 合并全库列目录", () => {
     const main = root.main;
     expect(main.orders.map((c) => c.label)).toEqual(["order_id", "amount"]);
     expect(main.orders[1].detail).toBe("DECIMAL(10,2)");
-    expect(main.orders[1].info).toBe("金额");
+    expect(main.orders[1].info).toContain("注释: 金额");
+    expect(main.orders[0].info).toContain("主键 PK");
     expect(root.orders).toEqual(main.orders);
     expect(root.users).toEqual(main.users);
     expect(root.events).toBeUndefined();
