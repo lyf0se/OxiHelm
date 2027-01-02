@@ -1,18 +1,18 @@
 # OxiHelm 使用指南
 
-欢迎使用 **OxiHelm（锈舵）v0.2.1（含迭代 A–G）**。本指南帮助你快速完成安装、安全初始化及日常研发运测全流程操作。
+欢迎使用 **OxiHelm（锈舵）v0.2.2**。本指南帮助你快速完成安装、安全初始化及日常研发运测全流程操作。
 
 ---
 
 ## 一、安装与便携模式
 
 ### 1. Windows 安装
-1. 前往 [GitHub Releases](https://github.com/lyf0se/OxiHelm/releases/tag/v0.2.1) 下载：
-   - **个人推荐**：`OxiHelm_0.2.1_x64-setup.exe`（NSIS 安装器，默认安装至当前用户目录，无需管理员权限）。
-   - **企业分发**：`OxiHelm_0.2.1_x64_zh-CN.msi`。
+1. 前往 [GitHub Releases](https://github.com/lyf0se/OxiHelm/releases/tag/v0.2.2) 下载：
+   - **个人推荐**：`OxiHelm_0.2.2_x64-setup.exe`（NSIS 安装器，默认安装至当前用户目录，无需管理员权限）。
+   - **企业分发**：`OxiHelm_0.2.2_x64_zh-CN.msi`。
 2. （可选）使用发布的 `SHA256SUMS.txt` 校验文件完整性：
    ```powershell
-   Get-FileHash .\OxiHelm_0.2.1_x64-setup.exe -Algorithm SHA256
+   Get-FileHash .\OxiHelm_0.2.2_x64-setup.exe -Algorithm SHA256
    ```
 
 ### 2. 便携模式
