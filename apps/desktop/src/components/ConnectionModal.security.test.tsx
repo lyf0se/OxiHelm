@@ -147,6 +147,10 @@ describe("P0-6 SSL PEM 驱动能力清单：不支持引擎不展示静默忽略
     expect(screen.getByLabelText("CA 证书")).toHaveValue(CA_PEM);
     expect(screen.getByLabelText("客户端证书")).toHaveValue(CERT_PEM);
     const keyInput = screen.getByLabelText("客户端私钥");
+    expect(keyInput).toHaveAttribute(
+      "placeholder",
+      expect.stringContaining("MySQL / MariaDB"),
+    );
     fireEvent.change(keyInput, { target: { value: KEY_PEM } });
     expect(screen.queryByRole("note")).not.toBeInTheDocument();
 

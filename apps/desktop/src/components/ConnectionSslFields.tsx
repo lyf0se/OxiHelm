@@ -114,7 +114,7 @@ export function ConnectionSslFields({
                     onSslKeyPemChange(text);
                   }
                 }}
-                placeholder="客户端证书支持 PKCS#8 PEM（PostgreSQL / ClickHouse）；留空保留已保存私钥，填写新私钥将替换"
+                placeholder="mTLS 客户端私钥支持 PKCS#8 PEM（MySQL / MariaDB / PostgreSQL / ClickHouse 等已支持引擎）；留空保留已保存私钥，填写新私钥将替换"
                 className="w-full rounded-lg border border-slate-700 bg-panel py-2 pl-3 pr-9 font-mono text-xs text-slate-100 outline-none focus:border-accent disabled:opacity-50"
                 autoComplete="off"
               />
