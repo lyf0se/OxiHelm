@@ -7,7 +7,7 @@
 //! [`MongoTlsFiles`]：临时文件仅存活至 `Client::with_options` 返回即被删除（连同本次专属目录），
 //! 不依赖进程退出/锁库清理；Unix 下目录 0700、文件 0600 由创建选项原子生效（无先写后 chmod 竞态）。
 //!
-//! 预校验与驱动真实后端（`rustls-pemfile` + rustls）一致：不限制客户端私钥算法
+//! 预校验与驱动真实后端（`rustls-pki-types` + rustls）一致：不限制客户端私钥算法
 //! （ECDSA/RSA PKCS#8 均可），不会出现 Windows SChannel 只认 RSA 的误拒。
 
 use std::fs::{self, OpenOptions};
@@ -18,6 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use mongodb::options::{ClientOptions, Tls, TlsOptions};
 use oxihelm_types::{ConnectionSummary, DbSslMode, OxiError, OxiResult};
+use rustls_pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 
 use crate::tls_policy::TlsMaterial;
 
@@ -83,10 +84,14 @@ fn write_private_file(path: &Path, content: &[u8]) -> OxiResult<()> {
     Ok(())
 }
 
-fn parse_pem_certs(pem: &str, label: &str) -> OxiResult<Vec<Vec<u8>>> {
+fn parse_pem_certs(pem: &str, label: &str) -> OxiResult<Vec<CertificateDer<'static>>> {
     let mut reader = BufReader::new(pem.as_bytes());
-    let certs = rustls_pemfile::certs(&mut reader)
-        .map_err(|e| OxiError::Execution(format!("解析 MongoDB {label}失败: {e}")))?;
+    let mut certs = Vec::new();
+    for item in CertificateDer::pem_reader_iter(&mut reader) {
+        let cert =
+            item.map_err(|e| OxiError::Execution(format!("解析 MongoDB {label}失败: {e}")))?;
+        certs.push(cert);
+    }
     if certs.is_empty() {
         return Err(OxiError::Execution(format!(
             "解析 MongoDB {label}失败: 未找到有效的 PEM 证书块"
@@ -102,24 +107,12 @@ fn validate_ca_pem(ca_pem: &str) -> OxiResult<()> {
 fn validate_client_identity(cert_pem: &str, key_pem: &str) -> OxiResult<()> {
     parse_pem_certs(cert_pem, "客户端证书")?;
     let mut reader = BufReader::new(key_pem.as_bytes());
-    loop {
-        match rustls_pemfile::read_one(&mut reader) {
-            Ok(Some(rustls_pemfile::Item::PKCS8Key(_)))
-            | Ok(Some(rustls_pemfile::Item::RSAKey(_))) => return Ok(()),
-            Ok(Some(_)) => continue,
-            Ok(None) => {
-                return Err(OxiError::Execution(
-                    "解析 MongoDB 客户端私钥失败：未找到 PKCS#8 或 RSA PEM 私钥（需 PEM 格式）"
-                        .into(),
-                ))
-            }
-            Err(e) => {
-                return Err(OxiError::Execution(format!(
-                    "解析 MongoDB 客户端私钥失败: {e}"
-                )))
-            }
-        }
-    }
+    PrivateKeyDer::from_pem_reader(&mut reader).map_err(|e| {
+        OxiError::Execution(format!(
+            "解析 MongoDB 客户端私钥失败: {e}（需 PKCS#8/PKCS#1/SEC1 PEM 私钥）"
+        ))
+    })?;
+    Ok(())
 }
 
 fn write_tls_files(

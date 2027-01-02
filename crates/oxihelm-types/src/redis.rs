@@ -264,34 +264,6 @@ pub struct RedisDataIoResult {
     pub message: String,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scan_page_cursor_serializes_as_string_without_precision_loss() {
-        let page = RedisScanPage {
-            entries: Vec::new(),
-            next_cursor: u64::MAX,
-        };
-        let json = serde_json::to_value(&page).unwrap();
-        assert_eq!(
-            json["nextCursor"],
-            serde_json::json!("18446744073709551615")
-        );
-
-        // 字符串与数字两种输入都能反序列化（兼容旧载荷与手写测试夹具）
-        let back: RedisScanPage = serde_json::from_value(json).unwrap();
-        assert_eq!(back.next_cursor, u64::MAX);
-        let from_string: RedisScanPage =
-            serde_json::from_value(serde_json::json!({"entries": [], "nextCursor": "42"})).unwrap();
-        assert_eq!(from_string.next_cursor, 42);
-        let from_number: RedisScanPage =
-            serde_json::from_value(serde_json::json!({"entries": [], "nextCursor": 7})).unwrap();
-        assert_eq!(from_number.next_cursor, 7);
-    }
-}
-
 /// Redis 批量删除键输入参数（自动经服务端风控复核）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -331,4 +303,32 @@ pub struct RedisSetTtlInput {
     /// L2 高危场景确认口令。
     #[serde(default)]
     pub confirm_phrase: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_page_cursor_serializes_as_string_without_precision_loss() {
+        let page = RedisScanPage {
+            entries: Vec::new(),
+            next_cursor: u64::MAX,
+        };
+        let json = serde_json::to_value(&page).unwrap();
+        assert_eq!(
+            json["nextCursor"],
+            serde_json::json!("18446744073709551615")
+        );
+
+        // 字符串与数字两种输入都能反序列化（兼容旧载荷与手写测试夹具）
+        let back: RedisScanPage = serde_json::from_value(json).unwrap();
+        assert_eq!(back.next_cursor, u64::MAX);
+        let from_string: RedisScanPage =
+            serde_json::from_value(serde_json::json!({"entries": [], "nextCursor": "42"})).unwrap();
+        assert_eq!(from_string.next_cursor, 42);
+        let from_number: RedisScanPage =
+            serde_json::from_value(serde_json::json!({"entries": [], "nextCursor": 7})).unwrap();
+        assert_eq!(from_number.next_cursor, 7);
+    }
 }
