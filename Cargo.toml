@@ -33,16 +33,16 @@ chrono = { version = "0.4", features = ["serde"] }
 # IANA 时区数据库（纯 Rust，零本地编译依赖；复用已有传递依赖 jiff 的捆绑 tzdb）：定时备份调度支持夏令时规则
 jiff = "1"
 uuid = { version = "1.11", features = ["v4", "serde"] }
-base64 = "0.22"
-dirs = "6.0"
+base64 = "0.23"
+dirs = "7.0"
 # CLI 命令行解析（纯 Rust，零 C/CMake 依赖）
 clap = { version = "4.5", features = ["derive", "env"] }
 
 # 本地存储与零知识加密
 rusqlite = { version = "0.44", features = ["bundled"] }
-argon2 = "0.5"
-aes-gcm = "0.10"
-rand = "0.8"
+argon2 = "0.6"
+aes-gcm = "0.11"
+rand = "0.10"
 zeroize = { version = "1.8", features = ["derive"] }
 hmac = "0.13"
 sha1 = "0.11"
@@ -50,7 +50,7 @@ sha2 = "0.11"
 url = "2.5"
 
 # SQL 解析（AI 安全风控）
-sqlparser = "0.53"
+sqlparser = "0.64"
 
 # 异步运行时与网络/数据库驱动（统一使用 native-tls，Windows 走系统 SChannel 零 OpenSSL 依赖）
 tokio = { version = "1", features = ["full"] }
@@ -62,7 +62,7 @@ postgres-native-tls = "0.5"
 native-tls = "0.2"
 redis = { version = "1", default-features = false, features = ["tokio-comp", "tokio-native-tls-comp"] }
 # 锁定 3.10.2：3.11+ 的 rustls-tls 特性强制切换为 aws_lc_rs（触发 aws-lc-sys/cmake 原生编译）；3.10.2 保留纯 Rust ring 后端，同时升级 hickory 0.26 与 rustls 0.23.45+ 消除 cargo-audit 漏洞
-mongodb = { version = "=3.10.2", default-features = false, features = ["compat-3-0-0", "rustls-tls", "dns-resolver"] }
+mongodb = { version = "=3.11.0", default-features = false, features = ["compat-3-0-0", "rustls-tls", "dns-resolver"] }
 tiberius = { version = "0.12", default-features = false, features = ["tds73", "native-tls", "chrono", "rust_decimal"] }
 parquet = { version = "60.3", default-features = false, features = ["snap", "flate2-rust_backend", "lz4"] }
 calamine = { version = "0.41", default-features = false }
@@ -71,7 +71,7 @@ rust_xlsxwriter = { version = "0.107", default-features = false, features = ["co
 oracle-rs = "0.1.7"
 tokio-util = { version = "0.7", features = ["compat"] }
 # SSH / SFTP 纯 Rust 引擎（显式使用 ring 后端，避免 Windows 下触发 aws-lc-rs/cmake）
-russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
+russh = { version = "0.67", default-features = false, features = ["ring", "rsa"] }
 russh-sftp = "4"
 # 本地 Docker 引擎直连（Windows Named Pipe / Unix Socket，纯 Rust 零 OpenSSL/CMake 依赖）
 bollard = { version = "0.22", default-features = false, features = ["pipe", "http"] }
