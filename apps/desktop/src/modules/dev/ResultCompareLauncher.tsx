@@ -17,6 +17,8 @@ export interface CompareEntry {
 
 export interface ResultCompareLauncherProps {
   entries: CompareEntry[];
+  /** 内联模式：直接输出触发按钮与弹窗，供多结果集标签栏右侧复用，避免多占一行横条。 */
+  inline?: boolean;
 }
 
 const STATUS_META: Record<CompareRowStatus, { label: string; className: string }> = {
@@ -36,7 +38,7 @@ function entryLabel(entry: CompareEntry, index: number): string {
  * 多结果集对比入口与对比弹窗：当结果区存在 ≥2 个结果集（split 多语句 / 原生多结果 / 事务内结果）时，
  * 可选择任意两个结果集按行序或公共键列对齐，展示逐单元格差异与汇总统计。
  */
-export function ResultCompareLauncher({ entries }: ResultCompareLauncherProps) {
+export function ResultCompareLauncher({ entries, inline = false }: ResultCompareLauncherProps) {
   const [open, setOpen] = useState(false);
   const [leftId, setLeftId] = useState(entries[0]?.id ?? "");
   const [rightId, setRightId] = useState(entries[1]?.id ?? "");
@@ -111,19 +113,27 @@ export function ResultCompareLauncher({ entries }: ResultCompareLauncherProps) {
     );
   };
 
+  const triggerButton = (
+    <button
+      type="button"
+      onClick={openModal}
+      title="对比任意两个结果集的差异"
+      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs font-medium text-slate-300 hover:border-accent/50 hover:text-accent"
+    >
+      <GitCompare className="h-3 w-3" />
+      <span>对比结果集</span>
+    </button>
+  );
+
   return (
     <>
-      <div className="flex shrink-0 items-center justify-end border-b border-slate-800 bg-surface/40 px-3 py-1">
-        <button
-          type="button"
-          onClick={openModal}
-          title="对比任意两个结果集的差异"
-          className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs font-medium text-slate-300 hover:border-accent/50 hover:text-accent"
-        >
-          <GitCompare className="h-3 w-3" />
-          <span>对比结果集</span>
-        </button>
-      </div>
+      {inline ? (
+        triggerButton
+      ) : (
+        <div className="flex shrink-0 items-center justify-end border-b border-slate-800 bg-surface/40 px-3 py-1">
+          {triggerButton}
+        </div>
+      )}
 
       {open && diff && leftEntry && rightEntry && (
         <ModalBackdrop

@@ -53,7 +53,7 @@ export function SqlTabBar({
 }: SqlTabBarProps) {
   return (
     <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800 bg-elevated/40 px-2">
-      <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pt-1.5">
+      <div className="flex min-w-[100px] flex-1 items-center gap-1 overflow-x-auto pt-1.5">
         {currentTabs.map((tab) => {
           const active = tab.id === activeTab?.id;
           const tabRunning = tab.kind === "query" && runningTabIds.includes(tab.id);
@@ -118,7 +118,7 @@ export function SqlTabBar({
         </button>
       </div>
 
-      <div className="flex shrink-0 items-center gap-1.5 py-1 pr-1 text-2xs">
+      <div className="flex shrink-0 items-center gap-1 py-1 pr-1 text-2xs">
         <span
           className="h-2 w-2 shrink-0 rounded-full"
           title={testInfo?.ok ? "已连接" : "未连接"}
@@ -126,13 +126,13 @@ export function SqlTabBar({
             backgroundColor: testInfo?.ok ? "#10B981" : "#94A3B8",
           }}
         />
-        <span className="hidden max-w-28 truncate font-semibold text-slate-200 md:inline">
+        <span className="hidden max-w-24 truncate font-semibold text-slate-200 2xl:inline">
           {connection.name}
         </span>
         {testInfo?.ok && (
           <span
             title={testInfo.serverVersion}
-            className="max-w-28 shrink-0 truncate rounded bg-accent-soft px-1.5 py-0.5 font-mono text-2xs font-semibold text-accent"
+            className="hidden max-w-24 shrink-0 truncate rounded bg-accent-soft px-1.5 py-0.5 font-mono text-2xs font-semibold text-accent 2xl:inline-block"
           >
             {formatCompactServerVersion(testInfo.serverVersion)}
           </span>
@@ -149,7 +149,7 @@ export function SqlTabBar({
                 }))
               }
               aria-label="选择当前数据库"
-              className="max-w-36 truncate rounded-md border border-slate-700 bg-panel px-2 py-0.5 font-mono text-2xs text-slate-200 outline-none focus:border-accent"
+              className="max-w-28 truncate rounded-md border border-slate-700 bg-panel px-1.5 py-0.5 font-mono text-2xs text-slate-200 outline-none focus:border-accent"
             >
               <option value="">默认库</option>
               {currentSchema.databases.map((d) => (
@@ -177,7 +177,7 @@ export function SqlTabBar({
             type="button"
             title="打开当前数据库的可视化 ER 关系图（SVG）"
             onClick={onOpenErDiagram}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs font-medium text-slate-300 transition hover:border-accent/50 hover:bg-elevated hover:text-accent"
+            className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-1.5 py-0.5 text-2xs font-medium text-slate-300 transition hover:border-accent/50 hover:bg-elevated hover:text-accent"
           >
             <Network className="h-3 w-3 text-accent" />
             <span>ER 图</span>
@@ -188,7 +188,7 @@ export function SqlTabBar({
             type="button"
             title="跨库 Schema Diff 结构对比并一键生成迁移 SQL"
             onClick={onOpenSchemaDiff}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs font-medium text-slate-300 transition hover:border-accent/50 hover:bg-elevated hover:text-accent"
+            className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-1.5 py-0.5 text-2xs font-medium text-slate-300 transition hover:border-accent/50 hover:bg-elevated hover:text-accent"
           >
             <GitCompare className="h-3 w-3 text-accent" />
             <span>结构对比</span>
@@ -199,7 +199,7 @@ export function SqlTabBar({
               type="button"
               title="打开数据库活跃会话监控与慢查询管理抽屉"
               onClick={onOpenSessionMonitor}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs font-medium text-slate-300 transition hover:border-accent/50 hover:bg-elevated hover:text-accent"
+              className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-1.5 py-0.5 text-2xs font-medium text-slate-300 transition hover:border-accent/50 hover:bg-elevated hover:text-accent"
             >
               <Activity className="h-3 w-3 text-accent" />
               <span>会话监控</span>
@@ -209,7 +209,7 @@ export function SqlTabBar({
           type="button"
           disabled={testing}
           onClick={() => void openConnection(connection)}
-          className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-2 py-0.5 text-2xs font-medium text-slate-300 transition hover:bg-elevated hover:text-slate-100 disabled:opacity-50"
+          className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-panel px-1.5 py-0.5 text-2xs font-medium text-slate-300 transition hover:bg-elevated hover:text-slate-100 disabled:opacity-50"
         >
           <PlugZap className="h-3 w-3" />
           {testing ? "探测中..." : "测试连接"}

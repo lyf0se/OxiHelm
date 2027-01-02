@@ -209,4 +209,14 @@ describe("连接侧栏搜索裁剪与分组反馈", () => {
     fireEvent.click(screen.getByText("确定"));
     expect(screen.getByRole("alert")).toHaveTextContent("分组名称不能为空");
   });
+
+  it("顶部搜索框全宽独占一行，新建分组表单允许换行防止报错挤压输入框", () => {
+    renderSidebar([writableConn]);
+    const searchInput = screen.getByPlaceholderText("搜索连接、拼音首字母或表名");
+    expect(searchInput.parentElement?.className).toContain("w-full");
+
+    fireEvent.click(screen.getByLabelText("新建分组"));
+    const groupInput = screen.getByLabelText("分组名称");
+    expect(groupInput.closest("form")?.className).toContain("flex-wrap");
+  });
 });

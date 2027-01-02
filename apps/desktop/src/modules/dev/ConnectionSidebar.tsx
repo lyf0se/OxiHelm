@@ -210,69 +210,73 @@ export function ConnectionSidebar(props: ConnectionSidebarProps) {
       style={{ width: sidebarWidth }}
       className="flex shrink-0 flex-col bg-canvas/35"
     >
-      <div className="flex shrink-0 items-center gap-1.5 border-b border-slate-800 p-2.5">
+      <div className="shrink-0 space-y-2 border-b border-slate-800 p-2.5">
+        <div className="flex items-center justify-between gap-1.5">
+          <Button
+            variant="primary"
+            size="sm"
+            icon={<Plus className="h-3.5 w-3.5" />}
+            onClick={() => onOpenNewConnection("mysql")}
+          >
+            新建
+          </Button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              title="导入外部客户端配置（Navicat / DBeaver / DataGrip）"
+              aria-label="导入外部客户端配置"
+              onClick={() => setImportExternalOpen(true)}
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-panel text-slate-300 transition hover:border-accent/50 hover:bg-elevated hover:text-accent"
+            >
+              <Upload className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              title="新建连接分组"
+              aria-label="新建分组"
+              onClick={() => {
+                setAddingRootGroup((v) => !v);
+                setRootGroupError(null);
+              }}
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-panel text-slate-300 transition hover:border-accent/50 hover:bg-elevated hover:text-accent"
+            >
+              <FolderPlus className="h-3.5 w-3.5" />
+            </button>
+            {onPickLocalFile && (
+              <button
+                type="button"
+                title="打开本地 CSV / JSON / Parquet / SQLite 文件即查（也支持直接拖入工作台）"
+                aria-label="打开本地数据文件"
+                onClick={() => {
+                  if (localFilesCount > 0 && onActivateLocalFiles) {
+                    onActivateLocalFiles();
+                  } else {
+                    void onPickLocalFile();
+                  }
+                }}
+                className="relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-panel text-slate-300 transition hover:border-accent/50 hover:bg-elevated hover:text-accent"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                {localFilesCount > 0 && (
+                  <span className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-accent px-0.5 font-mono text-2xs font-bold leading-none tabular-nums text-accent-fg">
+                    {localFilesCount}
+                  </span>
+                )}
+              </button>
+            )}
+          </div>
+        </div>
         <SearchInput
           value={connQuery}
           onChange={setConnQuery}
           placeholder="搜索连接、拼音首字母或表名"
-          containerClassName="min-w-0 flex-1"
+          containerClassName="w-full"
         />
-        <Button
-          variant="primary"
-          size="sm"
-          icon={<Plus className="h-3.5 w-3.5" />}
-          onClick={() => onOpenNewConnection("mysql")}
-        >
-          新建
-        </Button>
-        <button
-          type="button"
-          title="导入外部客户端配置（Navicat / DBeaver / DataGrip）"
-          aria-label="导入外部客户端配置"
-          onClick={() => setImportExternalOpen(true)}
-          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-panel text-slate-300 transition hover:border-accent/50 hover:bg-elevated hover:text-accent"
-        >
-          <Upload className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          title="新建连接分组"
-          aria-label="新建分组"
-          onClick={() => {
-            setAddingRootGroup((v) => !v);
-            setRootGroupError(null);
-          }}
-          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-panel text-slate-300 transition hover:border-accent/50 hover:bg-elevated hover:text-accent"
-        >
-          <FolderPlus className="h-3.5 w-3.5" />
-        </button>
-        {onPickLocalFile && (
-          <button
-            type="button"
-            title="打开本地 CSV / JSON / Parquet / SQLite 文件即查（也支持直接拖入工作台）"
-            aria-label="打开本地数据文件"
-            onClick={() => {
-              if (localFilesCount > 0 && onActivateLocalFiles) {
-                onActivateLocalFiles();
-              } else {
-                void onPickLocalFile();
-              }
-            }}
-            className="relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-panel text-slate-300 transition hover:border-accent/50 hover:bg-elevated hover:text-accent"
-          >
-            <FolderOpen className="h-3.5 w-3.5" />
-            {localFilesCount > 0 && (
-              <span className="absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-0.5 font-mono text-[9px] font-bold text-accent-fg">
-                {localFilesCount}
-              </span>
-            )}
-          </button>
-        )}
       </div>
 
       {addingRootGroup && (
         <form
-          className="flex shrink-0 items-center gap-1 border-b border-slate-800 px-2.5 py-1.5"
+          className="flex shrink-0 flex-wrap items-center gap-1 border-b border-slate-800 px-2.5 py-1.5"
           onSubmit={(e) => {
             e.preventDefault();
             submitRootGroup();

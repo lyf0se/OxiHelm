@@ -93,7 +93,7 @@ export function GridInsertRows({
             <td
               onClick={(e) => handleSelectTableRow(tab.id, insertKey, null, e)}
               title="单击选中此新增行（按删除按钮或右键可移除）"
-              className={`sticky left-0 z-10 w-[44px] min-w-[44px] max-w-[44px] cursor-pointer select-none border-b border-r border-emerald-500/30 px-1.5 py-1.5 text-center text-[9px] font-bold ${isInsertSelected ? "bg-emerald-500/25 text-emerald-300" : "bg-panel text-emerald-400"}`}
+              className={`sticky left-0 z-10 w-[44px] min-w-[44px] max-w-[44px] cursor-pointer select-none border-b border-r border-emerald-500/30 px-1.5 py-1.5 text-center text-2xs font-bold leading-none ${isInsertSelected ? "bg-panel text-emerald-300 shadow-[inset_0_0_0_9999px_var(--oxi-success-soft)]" : "bg-panel text-emerald-400"}`}
             >
               NEW
             </td>

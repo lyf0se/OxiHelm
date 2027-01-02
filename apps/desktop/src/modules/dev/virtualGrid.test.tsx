@@ -201,4 +201,28 @@ describe("P1 数据网格虚拟滚动", () => {
     expect(view.container.querySelector('[data-virtual-spacer="top"]')).toBeInTheDocument();
     expect(view.container.querySelector('[data-virtual-spacer="bottom"]')).toBeInTheDocument();
   });
+
+  it("SqlResultPanel 滚动容器自适应 flex-1，多结果集时对比入口内联在结果切换栏", () => {
+    const entries: SqlResultEntry[] = [
+      { id: "r-1", sql: "SELECT * FROM orders", result: makeResult(2) },
+      { id: "r-2", sql: "SELECT * FROM orders LIMIT 1", result: makeResult(1) },
+    ];
+    const view = render(
+      <SqlResultPanel
+        dbPrefs={DEFAULT_DB_PREFS}
+        results={entries}
+        activeResultIndex={0}
+        onSelectResultIndex={vi.fn()}
+      />,
+    );
+    const scrollEl = view.container.querySelector(
+      '[data-virtual-scroll="sql-result"]',
+    ) as HTMLElement;
+    expect(scrollEl.className).toContain("flex-1");
+    expect(scrollEl.style.height).toBe("");
+
+    const tablist = screen.getByRole("tablist", { name: "多结果集切换" });
+    const compareBtn = screen.getByRole("button", { name: "对比结果集" });
+    expect(tablist).toContainElement(compareBtn);
+  });
 });

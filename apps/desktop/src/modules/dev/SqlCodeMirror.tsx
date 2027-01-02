@@ -149,15 +149,15 @@ const cteUnusedField = StateField.define<DecorationSet>({
   provide: (field) => EditorView.decorations.from(field),
 });
 
-/** 适配 OxiHelm 浅色/暖白/深海/极夜四套主题的 SQL 语法高亮配色。 */
+/** 适配 OxiHelm 浅色/暖白/深海/极夜四套主题的 SQL 语法高亮配色（复用主题校准语义变量）。 */
 const oxiSqlHighlightStyle = HighlightStyle.define([
   { tag: [tags.keyword, tags.operatorKeyword], color: "var(--color-accent)", fontWeight: "600" },
-  { tag: [tags.string, tags.special(tags.string)], color: "#10b981" },
-  { tag: [tags.number, tags.bool], color: "#f59e0b" },
-  { tag: [tags.comment, tags.lineComment, tags.blockComment], color: "#64748b", fontStyle: "italic" },
-  { tag: [tags.typeName, tags.className, tags.standard(tags.name)], color: "#38bdf8" },
-  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: "#a78bfa" },
-  { tag: [tags.punctuation, tags.operator], color: "#94a3b8" },
+  { tag: [tags.string, tags.special(tags.string)], color: "var(--color-emerald-300)" },
+  { tag: [tags.number, tags.bool], color: "var(--color-amber-300)" },
+  { tag: [tags.comment, tags.lineComment, tags.blockComment], color: "var(--color-slate-500)", fontStyle: "italic" },
+  { tag: [tags.typeName, tags.className, tags.standard(tags.name)], color: "var(--color-sky-300)" },
+  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: "var(--color-purple-300)" },
+  { tag: [tags.punctuation, tags.operator], color: "var(--color-slate-400)" },
 ]);
 
 function isJsdomEnvironment(): boolean {

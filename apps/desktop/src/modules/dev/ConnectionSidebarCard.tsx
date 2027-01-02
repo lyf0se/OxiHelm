@@ -113,14 +113,14 @@ export function ConnectionSidebarCard({ conn, ctx }: { conn: ConnectionSummary; 
             <div className="flex items-center gap-1">
               <span className="truncate font-semibold text-slate-100">{conn.name}</span>
               {conn.env === "prod" && (
-                <span className="shrink-0 rounded bg-red-500/15 px-1 py-0.5 text-[9px] font-bold text-red-400">
+                <span className="shrink-0 rounded bg-red-500/15 px-1 py-0.5 text-2xs font-bold leading-tight text-red-400">
                   PROD
                 </span>
               )}
               {conn.readOnly && (
                 <span
                   title="只读连接：服务端强制禁止写入与 DDL"
-                  className="shrink-0 rounded bg-amber-500/15 px-1 py-0.5 text-[9px] font-bold text-amber-400"
+                  className="shrink-0 rounded bg-amber-500/15 px-1 py-0.5 text-2xs font-bold leading-tight text-amber-400"
                 >
                   只读
                 </span>
@@ -133,7 +133,7 @@ export function ConnectionSidebarCard({ conn, ctx }: { conn: ConnectionSummary; 
           </div>
         </div>
 
-        <div className="ml-1 hidden shrink-0 items-center gap-0.5 group-hover:flex group-focus-within:flex">
+        <div className="pointer-events-none absolute right-1.5 top-1/2 z-10 flex -translate-y-1/2 items-center gap-0.5 rounded-lg border border-slate-700/80 bg-panel/95 px-1 py-0.5 opacity-0 shadow-sm backdrop-blur-xs transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
           <select
             aria-label={`将 ${conn.name} 移动到分组`}
             title="移动到分组"

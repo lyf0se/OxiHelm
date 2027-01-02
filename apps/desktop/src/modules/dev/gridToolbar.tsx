@@ -128,7 +128,7 @@ export function GridToolbar({
 
   return (
     <>
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-800 bg-elevated/25 px-4 py-2 text-xs">
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-slate-800 bg-elevated/25 px-3 py-1.5 text-xs">
         <button
           type="button"
           disabled={readOnly || tab.isView || (tab.loading && !tab.structure && !tab.result)}
@@ -183,10 +183,12 @@ export function GridToolbar({
         <button
           type="button"
           onClick={() => handleNewQueryTab(buildTableSelectSql(conn.kind, tab.database, tab.tableName, tab.whereClause, tab.orderByClause, 1, tab.pageSize))}
-          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-elevated"
+          className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-xs font-medium text-slate-200 hover:bg-elevated"
         >
           <span>新建查询</span>
         </button>
+
+        <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-slate-800" />
 
         <div className="flex min-w-[200px] flex-1 items-center gap-1.5">
           <span className="shrink-0 font-mono text-2xs font-semibold text-slate-500">WHERE</span>
@@ -275,6 +277,7 @@ export function GridToolbar({
         )}
 
         <div className="ml-auto flex items-center gap-1">
+          <span aria-hidden="true" className="mr-0.5 h-4 w-px shrink-0 bg-slate-800" />
           <button
             type="button"
             title="刷新表数据"
@@ -289,7 +292,7 @@ export function GridToolbar({
             disabled={!hasResult}
             title="导出当前页为 CSV（已启用电子表格公式注入防护）"
             onClick={() => tab.result && exportTableCsv(tab.result, tab.tableName)}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-2xs font-medium text-slate-300 hover:bg-elevated disabled:opacity-40"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-1.5 py-1 text-2xs font-medium text-slate-300 hover:bg-elevated disabled:opacity-40"
           >
             <Download className="h-3 w-3" />
             CSV
@@ -299,7 +302,7 @@ export function GridToolbar({
             disabled={!hasResult}
             title="导出当前页为 TSV（已启用电子表格公式注入防护）"
             onClick={() => tab.result && exportTableTsv(tab.result, tab.tableName)}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-2xs font-medium text-slate-300 hover:bg-elevated disabled:opacity-40"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-1.5 py-1 text-2xs font-medium text-slate-300 hover:bg-elevated disabled:opacity-40"
           >
             <Download className="h-3 w-3" />
             TSV
@@ -309,7 +312,7 @@ export function GridToolbar({
             disabled={!hasResult}
             title="导出当前页为 Markdown 表格"
             onClick={() => tab.result && exportTableMarkdown(tab.result, tab.tableName)}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-2xs font-medium text-slate-300 hover:bg-elevated disabled:opacity-40"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-1.5 py-1 text-2xs font-medium text-slate-300 hover:bg-elevated disabled:opacity-40"
           >
             <Download className="h-3 w-3" />
             Markdown
@@ -318,7 +321,7 @@ export function GridToolbar({
             type="button"
             disabled={!hasResult}
             onClick={() => tab.result && exportResultJson(tab.result, tab.tableName)}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-2xs font-medium text-slate-300 hover:bg-elevated disabled:opacity-40"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-1.5 py-1 text-2xs font-medium text-slate-300 hover:bg-elevated disabled:opacity-40"
           >
             <Download className="h-3 w-3" />
             JSON
@@ -328,7 +331,7 @@ export function GridToolbar({
             disabled={exportingExcel || tab.loading}
             title="按当前筛选条件导出全部行到 Excel (.xlsx，独立通道不受预览 2000 行截断)"
             onClick={() => void handleExportExcel()}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-2xs font-medium text-slate-300 hover:bg-elevated disabled:opacity-40"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-1.5 py-1 text-2xs font-medium text-slate-300 hover:bg-elevated disabled:opacity-40"
           >
             <Download className="h-3 w-3" />
             {exportingExcel ? "导出中..." : "Excel"}
@@ -339,7 +342,7 @@ export function GridToolbar({
               disabled={readOnly}
               title={readOnly ? READ_ONLY_TOOLTIP : "向导式导入 CSV / JSON / NDJSON 数据到此表"}
               onClick={() => onOpenDataImport(conn, tab.database, tab.tableName, tab.structure)}
-              className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent-soft/50 px-2 py-1 text-2xs font-medium text-accent hover:bg-accent-soft"
+              className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent-soft/50 px-1.5 py-1 text-2xs font-medium text-accent hover:bg-accent-soft"
             >
               <Upload className="h-3 w-3" />
               导入
@@ -357,7 +360,7 @@ export function GridToolbar({
                   initialTables: [tab.tableName],
                 })
               }
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-2xs font-medium text-slate-300 hover:bg-elevated"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-1.5 py-1 text-2xs font-medium text-slate-300 hover:bg-elevated"
             >
               <Download className="h-3 w-3" />
               SQL

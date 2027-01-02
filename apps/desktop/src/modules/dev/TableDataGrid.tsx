@@ -413,7 +413,7 @@ export function TableDataGrid({
                           });
                         }}
                         title="单击选中此行（Ctrl/Shift 可多选，右键打开行菜单）"
-                        className={`sticky left-0 z-10 w-[44px] min-w-[44px] max-w-[44px] cursor-pointer select-none border-b border-r border-slate-800/70 px-2 ${cellPadClass} text-center text-2xs ${isRowSelected ? "bg-accent-soft font-semibold text-accent" : "bg-panel text-slate-500 group-hover:bg-elevated/90"}`}
+                        className={`sticky left-0 z-10 w-[44px] min-w-[44px] max-w-[44px] cursor-pointer select-none border-b border-r border-slate-800/70 px-2 ${cellPadClass} text-center text-2xs tabular-nums ${isRowSelected ? "bg-panel font-semibold text-accent shadow-[inset_0_0_0_9999px_var(--oxi-accent-soft)]" : "bg-panel text-slate-500 group-hover:bg-elevated"}`}
                       >
                         <span className="inline-flex items-center justify-center gap-1">
                           {hasRowPending && (
@@ -660,7 +660,7 @@ export function TableDataGrid({
                             }
                             className={`relative cursor-pointer truncate whitespace-nowrap border-b border-r border-slate-800/70 px-3 ${cellPadClass} ${
                               dcol.frozen
-                                ? `sticky z-10 ${isRowSelected ? "bg-accent-soft" : hasRowPending ? "bg-amber-950/40" : "bg-panel group-hover:bg-elevated/90"}`
+                                ? `sticky z-10 bg-panel ${isRowSelected ? "shadow-[inset_0_0_0_9999px_var(--oxi-accent-soft)]" : hasRowPending ? "shadow-[inset_0_0_0_9999px_var(--oxi-warning-soft)]" : "group-hover:bg-elevated"}`
                                 : "max-w-xs"
                             } ${isModified ? "bg-amber-500/15 ring-1 ring-inset ring-amber-500/45" : ""}`}
                           >

@@ -844,3 +844,55 @@ describe("P1-3 克隆为新行（可选回调）", () => {
     }
   });
 });
+
+describe("冻结列不透明底色与浅色主题兼容", () => {
+  it("冻结列与行号列在选中态和待提交修改态均保留 bg-panel 不透明基底且不含 bg-amber-950/40", () => {
+    const columns = ["id", "name", "note"];
+    const rows = [
+      [1, "alice", "hello"],
+      [2, "bob", "world"],
+    ];
+    const tab = makeTab({ result: makeResult(columns, rows) });
+    const view = render(
+      <TableDataGrid
+        dbPrefs={DEFAULT_DB_PREFS}
+        setActiveInlineCell={vi.fn()}
+        setActiveColFilter={vi.fn()}
+        setTableContextMenu={vi.fn()}
+        handleOpenInsertRow={vi.fn().mockResolvedValue(undefined)}
+        handleSelectTableRow={vi.fn()}
+        commitActiveInlineCell={vi.fn()}
+        handleStartInlineEdit={vi.fn()}
+        handleStartInsertCellEdit={vi.fn()}
+        handleSortByColumn={vi.fn()}
+        conn={conn}
+        tab={tab}
+        colMetaMap={new Map()}
+        hasFilter={false}
+        gridColumns={columns}
+        activeCellInTab={null}
+        effectiveInserts={[]}
+        effectivePending={{ 1: { name: { value: "bob2", isNull: false } } }}
+        selectedKeySet={new Set(["row:0"])}
+        tabColFilters={{}}
+        activeColFilterEntries={[]}
+        indexedRows={rows.map((row, rIdx) => ({ row, rIdx }))}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "列设置 id" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /冻结此列/ }));
+
+    const row0 = view.container.querySelector('tbody tr[data-row-index="0"]') as HTMLTableRowElement;
+    const row1 = view.container.querySelector('tbody tr[data-row-index="1"]') as HTMLTableRowElement;
+    const frozen0 = row0.querySelector('td[data-frozen="true"]') as HTMLElement;
+    const frozen1 = row1.querySelector('td[data-frozen="true"]') as HTMLElement;
+
+    expect(row0.cells[0].className).toContain("bg-panel");
+    expect(frozen0.className).toContain("bg-panel");
+    expect(frozen0.className).toContain("--oxi-accent-soft");
+    expect(frozen1.className).toContain("bg-panel");
+    expect(frozen1.className).toContain("--oxi-warning-soft");
+    expect(frozen1.className).not.toContain("bg-amber-950/40");
+  });
+});

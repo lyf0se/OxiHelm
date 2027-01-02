@@ -136,13 +136,13 @@ export function SqlEditorPanel({
   return (
     <>
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-panel px-3 py-1.5">
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
             disabled={runningSql}
             title="执行选中文本，或执行当前光标所在的单条 SQL（Ctrl+Enter）"
             onClick={() => void handleRunSql(undefined, "current")}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1 text-xs font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-2.5 py-1 text-xs font-semibold text-accent-fg hover:bg-accent-hover disabled:opacity-50"
           >
             <Play className="h-3 w-3 fill-current" />
             {runningSql ? "执行中..." : "执行 SQL"}
@@ -154,7 +154,7 @@ export function SqlEditorPanel({
               disabled={runningSql}
               title="按分号顺序执行编辑器内的全部 SQL 语句并展示多结果集（Ctrl+Shift+Enter）"
               onClick={() => void handleRunSql(undefined, "all")}
-              className="inline-flex items-center gap-1 rounded-lg border border-accent/45 bg-accent-soft px-2.5 py-1 text-xs font-semibold text-accent hover:bg-accent hover:text-accent-fg disabled:opacity-50"
+              className="inline-flex items-center gap-1 rounded-lg border border-accent/45 bg-accent-soft px-2 py-1 text-xs font-semibold text-accent hover:bg-accent hover:text-accent-fg disabled:opacity-50"
             >
               <PlayCircle className="h-3.5 w-3.5" />
               <span>执行全部 ({statementCount})</span>
@@ -168,7 +168,7 @@ export function SqlEditorPanel({
               aria-pressed={paramsOpen}
               title="为命名参数 :name 填写值并按方言转义替换后执行"
               onClick={() => setParamsOpen((v) => !v)}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition ${
                 paramsOpen
                   ? "border-accent/50 bg-accent-soft text-accent"
                   : "border-slate-700 bg-panel text-slate-200 hover:bg-elevated hover:text-accent"
@@ -177,20 +177,6 @@ export function SqlEditorPanel({
               <span>参数执行 ({sqlParams.length})</span>
             </button>
           )}
-
-          <button
-            type="button"
-            aria-pressed={vimMode}
-            title="切换 Vim 键位模式（CodeMirror Vim：普通/插入/可视模式与 :w / / 搜索等）"
-            onClick={toggleVimMode}
-            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 font-mono text-xs font-medium transition ${
-              vimMode
-                ? "border-accent/50 bg-accent-soft text-accent"
-                : "border-slate-700 bg-panel text-slate-200 hover:bg-elevated hover:text-accent"
-            }`}
-          >
-            Vim
-          </button>
 
           {runningSql && (
             <button
@@ -204,12 +190,14 @@ export function SqlEditorPanel({
                   });
                 }
               }}
-              className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/15 px-2.5 py-1 text-xs font-semibold text-red-400 hover:bg-red-500/25"
+              className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/15 px-2 py-1 text-xs font-semibold text-red-400 hover:bg-red-500/25"
             >
               <Square className="h-3 w-3 fill-current" />
               <span>停止</span>
             </button>
           )}
+
+          <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-slate-800" />
 
           {handleExplainSql && canExplain && (
             <button
@@ -217,7 +205,7 @@ export function SqlEditorPanel({
               disabled={runningSql || explainingSql}
               title="运行 EXPLAIN 执行计划可视化分析（单条 SELECT / WITH 查询）"
               onClick={() => void handleExplainSql()}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-xs font-medium text-slate-200 hover:border-accent/50 hover:bg-elevated hover:text-accent disabled:opacity-50"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-xs font-medium text-slate-200 hover:border-accent/50 hover:bg-elevated hover:text-accent disabled:opacity-50"
             >
               <Gauge className="h-3.5 w-3.5 text-accent" />
               <span>{explainingSql ? "分析中..." : "执行计划"}</span>
@@ -230,7 +218,7 @@ export function SqlEditorPanel({
               aria-pressed={multiWorkspaceOpen}
               title="打开/收起原生多结果集与手动事务（BEGIN / COMMIT / ROLLBACK）工作区，结果统一展示在下方的多结果标签页"
               onClick={() => setMultiResultWorkspaceOpen(!multiWorkspaceOpen)}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium transition ${
                 multiWorkspaceOpen
                   ? "border-accent/50 bg-accent-soft text-accent"
                   : "border-slate-700 bg-panel text-slate-200 hover:bg-elevated hover:text-accent"
@@ -245,11 +233,13 @@ export function SqlEditorPanel({
             type="button"
             disabled={aiConverting}
             onClick={() => void handleAiConvertSql()}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-elevated disabled:opacity-50"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-xs font-medium text-slate-200 hover:bg-elevated disabled:opacity-50"
           >
             <Sparkles className="h-3.5 w-3.5 text-accent" />
             {aiConverting ? "生成中..." : "AI 生成 SQL"}
           </button>
+
+          <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-slate-800" />
 
           <button
             type="button"
@@ -295,7 +285,7 @@ export function SqlEditorPanel({
                 ),
               )
             }
-            className="rounded-lg px-2.5 py-1 text-xs text-slate-400 hover:bg-elevated hover:text-slate-100"
+            className="rounded-lg px-2 py-1 text-xs text-slate-400 hover:bg-elevated hover:text-slate-100"
           >
             格式化
           </button>
@@ -303,20 +293,36 @@ export function SqlEditorPanel({
           <button
             type="button"
             onClick={() => updateActiveSql("")}
-            className="rounded-lg px-2.5 py-1 text-xs text-slate-400 hover:bg-elevated hover:text-slate-100"
+            className="rounded-lg px-2 py-1 text-xs text-slate-400 hover:bg-elevated hover:text-slate-100"
           >
             清空
           </button>
 
           <button
             type="button"
+            aria-pressed={vimMode}
+            title="切换 Vim 键位模式（CodeMirror Vim：普通/插入/可视模式与 :w / / 搜索等）"
+            onClick={toggleVimMode}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 font-mono text-xs font-medium transition ${
+              vimMode
+                ? "border-accent/50 bg-accent-soft text-accent"
+                : "border-slate-700 bg-panel text-slate-200 hover:bg-elevated hover:text-accent"
+            }`}
+          >
+            Vim
+          </button>
+
+          <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-slate-800" />
+
+          <button
+            type="button"
             onClick={onOpenSnippets}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-xs font-medium text-slate-300 hover:bg-elevated hover:text-slate-100"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-xs font-medium text-slate-300 hover:bg-elevated hover:text-slate-100"
           >
             <Bookmark className="h-3.5 w-3.5 text-accent" />
             <span>片段</span>
             {snippetsCount > 0 && (
-              <span className="rounded-full bg-elevated px-1.5 py-0.5 font-mono text-2xs text-slate-400">
+              <span className="rounded-full bg-elevated px-1.5 py-0.5 font-mono text-2xs tabular-nums text-slate-400">
                 {snippetsCount}
               </span>
             )}
@@ -328,12 +334,12 @@ export function SqlEditorPanel({
               setSqlHistoryQuery("");
               setSqlHistoryOpen(true);
             }}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2.5 py-1 text-xs font-medium text-slate-300 hover:bg-elevated hover:text-slate-100"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panel px-2 py-1 text-xs font-medium text-slate-300 hover:bg-elevated hover:text-slate-100"
           >
             <History className="h-3.5 w-3.5 text-slate-400" />
             <span>历史</span>
             {sqlHistoryList.length > 0 && (
-              <span className="rounded-full bg-elevated px-1.5 py-0.5 font-mono text-2xs text-slate-400">
+              <span className="rounded-full bg-elevated px-1.5 py-0.5 font-mono text-2xs tabular-nums text-slate-400">
                 {sqlHistoryList.length}
               </span>
             )}
